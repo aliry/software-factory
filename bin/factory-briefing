@@ -23,7 +23,7 @@
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
 # role, state, pid, startedAt and resetsAt. A run is named by its folder; a record whose id is
 # another is an "id mismatch", and the other fields are printed only in their expected shapes,
-# else as "?". A run.json that is not the runner's JSON, or is over 64 KB, is "unreadable". It
+# else as "?". A run.json that is not the runner's JSON, or is over 8 KB, is "unreadable". It
 # never reads a run's report, logs or output. The ledger (its last 64 KB) is the coordinator's
 # own, so its headings and next step are printed as they are, but as data: under a label that
 # says they are quoted from the ledger, each line indented and prefixed with "| ", cut at 200
@@ -67,8 +67,10 @@ unset CDPATH
 # Byte-wise matching and sorting, whatever the caller's locale.
 LC_ALL=C
 nl=$'\n'
-# The most of a file it reads: a run.json over it is unreadable, and the ledger is read to its last LIMIT bytes.
+# The most of a file it reads: the ledger is read to its last LIMIT bytes, and a run.json over
+# RUN_LIMIT is unreadable (a record is about 1 KB; many large ones must not stall a start).
 LIMIT=65536
+RUN_LIMIT=8192
 
 re_run_folder='^r[0-9]{4,18}$'
 re_key='^  "([^"\\]*)": (.*)$'
@@ -94,7 +96,9 @@ byte() {
 # nothing in it had to be replaced. It decodes UTF-8 itself, byte by byte, in the C locale:
 # - the C0 controls but tab, and DEL, become spaces, and so do the C1 controls (U+0080-U+009F),
 #   the line and paragraph separators (U+2028, U+2029), the bidi controls (U+061C, U+200E, U+200F,
-#   U+202A-U+202E, U+2066-U+2069) and the BOM (U+FEFF)
+#   U+202A-U+202E, U+2066-U+2069), the BOM (U+FEFF), the zero-width characters (U+200B-U+200D,
+#   U+2060), the noncharacters U+FFFE and U+FFFF, and the tag block (U+E0000-U+E007F), whose
+#   characters render as nothing and can hide text from a reader of the ledger
 # - a byte that isn't part of a valid UTF-8 sequence (overlong, a surrogate, past U+10FFFF, cut
 #   short) becomes "?", so what it prints is always valid UTF-8
 clean() {
@@ -147,8 +151,9 @@ clean() {
       line+='?'
       pure=0
       i=$((i + 1))
-    elif ((cp <= 0x9f || cp == 0x61c || cp == 0x200e || cp == 0x200f || (cp >= 0x2028 && cp <= 0x202e) ||
-      (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff)); then
+    elif ((cp <= 0x9f || cp == 0x61c || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) ||
+      cp == 0x2060 || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff || cp == 0xfffe || cp == 0xffff ||
+      (cp >= 0xe0000 && cp <= 0xe007f))); then
       line+=' '
       pure=0
       i=$((i + len))
@@ -179,8 +184,8 @@ read_record() {
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
-    # This read ends with status 1 at the end of the file; with 0 at a NUL or after LIMIT + 1 bytes.
-    if IFS= read -r -d '' -n $((LIMIT + 1)) content; then return 1; fi
+    # This read ends with status 1 at the end of the file; with 0 at a NUL or after RUN_LIMIT + 1 bytes.
+    if IFS= read -r -d '' -n $((RUN_LIMIT + 1)) content; then return 1; fi
   } <"$file"
   [ "${content%%$nl*}" = '{' ] || return 1
   rest=${content#*$nl}

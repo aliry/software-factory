@@ -521,9 +521,11 @@ test("a workspace path that holds a newline or another control character is neve
   }
 });
 
-test("C1 controls, line and paragraph separators, bidi controls and BOM in the ledger become spaces", (t) => {
+test("C1 controls, separators, bidi, zero-width and tag characters, noncharacters and BOM in the ledger become spaces", (t) => {
   const marks = ["\u0085", "\u009b", "\u2028", "\u2029", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e"];
   marks.push("\u2066", "\u2067", "\u2068", "\u2069", "\ufeff", "\u200e", "\u200f", "\u061c");
+  // Zero-width characters, noncharacters, and the tag block, which can hide text from a reader.
+  marks.push("\u200b", "\u200c", "\u200d", "\u2060", "\ufffe", "\uffff", "\u{e0000}", "\u{e0041}", "\u{e007f}");
   const ws = workspace(t, entry(marks.map((m) => `x${m}`).join(""), `go\u202eog`));
   const r = briefing([], { cwd: ws });
   assert.equal(
@@ -580,15 +582,15 @@ test("runs: the folder's name is printed; a record whose id differs is an id mis
   );
 });
 
-test("a run.json over 64 KB is unreadable, at once; the ledger is read to its last 64 KB", (t) => {
+test("a run.json over 8 KB is unreadable, at once; the ledger is read to its last 64 KB", (t) => {
   let ledger = "";
   for (let i = 1; ledger.length < 2 * 1024 * 1024; i++) ledger += entry(`step ${i} ${"—".repeat(200)}`, `next ${i}`);
   const ws = workspace(t, ledger);
   const last = [...ledger.matchAll(/^## (.*)$/gm)].map((m) => m[1] ?? "").slice(-3);
   const next = [...ledger.matchAll(/^- next: (.*)$/gm)].at(-1)?.[1];
   writeRun(ws, "r0001", { state: "failed", reason: "x".repeat(2 * 1024 * 1024) });
-  writeRun(ws, "r0002", { state: "failed", reason: "x".repeat(65 * 1024) });
-  writeRun(ws, "r0003", { state: "failed", reason: "x".repeat(60 * 1024) });
+  writeRun(ws, "r0002", { state: "failed", reason: "x".repeat(8 * 1024) });
+  writeRun(ws, "r0003", { state: "failed", reason: "x".repeat(6 * 1024) });
   const started = Date.now();
   const r = briefing([], { cwd: ws });
   const took = Date.now() - started;
@@ -673,4 +675,32 @@ test("--workspace=<dir> is --workspace <dir>", (t) => {
   const a = workspace(t);
   const b = workspace(t);
   assert.equal(briefing([`--workspace=${b}`], { cwd: a }).stdout.split("\n")[0], `Factory workspace: ${b}`);
+});
+
+test("a run.json of 8,192 bytes is read, and one of 8,193 is unreadable", (t) => {
+  const ws = workspace(t);
+  for (const [id, size] of [
+    ["r0001", 8192],
+    ["r0002", 8193],
+  ] as const) {
+    writeRun(ws, id, { state: "failed", reason: "" });
+    const file = join(ws, "runs", id, "run.json");
+    const pad = size - readFileSync(file).length;
+    writeRun(ws, id, { state: "failed", reason: "x".repeat(pad) });
+    assert.equal(readFileSync(file).length, size);
+  }
+  assert.equal(
+    briefing([], { cwd: ws }).stdout,
+    lines(
+      `Factory workspace: ${ws}`,
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  r0001 builder: failed",
+      "  r0002 ?: unreadable",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
 });

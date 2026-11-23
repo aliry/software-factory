@@ -165,6 +165,18 @@ test("init registers the workspace: appended to the list, as the file system spe
   assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o600, "the list is made the owner's alone");
 });
 
+test("register makes the list 0600 even when it already holds the line", async (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const ws = join(e.home, "factories/demo");
+  mkdirSync(l.configRoot, { recursive: true });
+  writeFileSync(l.workspacesFile, `/elsewhere/one\n${ws}\n`);
+  chmodSync(l.workspacesFile, 0o664);
+  await applyInit([{ kind: "register", path: l.workspacesFile, detail: ws }], e.env);
+  assert.equal(readFileSync(l.workspacesFile, "utf8"), `/elsewhere/one\n${ws}\n`);
+  assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o600);
+});
+
 test("an init that fails or is undone leaves no line in the list of workspaces", async (t) => {
   const e = setup(t);
   const l = layout({ HOME: e.home });
