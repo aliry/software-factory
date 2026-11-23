@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { RUN_ID_FORM } from "./args.ts";
@@ -86,15 +86,28 @@ function runFolders(runsDir: string): string[] {
     .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
 }
 
+const runIdOf = (n: number): string => `r${String(n).padStart(4, "0")}`;
+
+/** The number after the highest run folder's, 1 when there is none (or no `runsDir`). */
+function nextNumber(runsDir: string): number {
+  if (!existsSync(runsDir)) return 1;
+  return Math.max(0, ...runFolders(runsDir).map((name) => Number(name.slice(1)))) + 1;
+}
+
+/** The id `allocateRunId` would try first, without making anything (for a dry run). */
+export function nextRunId(runsDir: string): string {
+  return runIdOf(nextNumber(runsDir));
+}
+
 /**
  * Makes `runsDir/<id>` for the next run id (R8: `r0001`, `r0002`, …) and returns the id. The
  * `mkdir` is the claim: a runner that loses the race to an id gets `EEXIST` and takes the next.
  */
 export function allocateRunId(runsDir: string): string {
   mkdirSync(runsDir, { recursive: true });
-  let n = Math.max(0, ...runFolders(runsDir).map((name) => Number(name.slice(1)))) + 1;
+  let n = nextNumber(runsDir);
   for (;;) {
-    const id = `r${String(n).padStart(4, "0")}`;
+    const id = runIdOf(n);
     try {
       mkdirSync(join(runsDir, id));
       return id;
