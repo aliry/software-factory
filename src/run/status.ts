@@ -37,8 +37,10 @@ export interface RunRecord {
   costUsd?: number;
   fetched: boolean;
   /**
-   * What changed outside the run while it ran (`compare`): `main-checkout-changed`,
-   * `workspace-changed:<path>` (control files only), or `integrity-unchecked`. Any entry makes it exit 2.
+   * What changed outside the run while it ran (`compare`): `main-checkout-changed` (HEAD, its
+   * ref or the status), `main-checkout-changed:.git/<path>` (`config`, `hooks/…`),
+   * `workspace-changed:<path>` (control files only), or `integrity-unchecked`. Any entry makes it
+   * exit 2, above 3 and 4: the state stays in the record.
    */
   integrity: string[];
   /** The code of a step after the worker (or of its reap) that failed, when one did. */

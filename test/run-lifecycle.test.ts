@@ -1,17 +1,18 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { compare, snapshot } from "../src/run/integrity.ts";
+import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
 import { liveRuns } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
-import { alive, factory, fakeRecord, hasRef, record, runDir, runIn, until } from "./helpers/factory.ts";
+import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, until } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
@@ -82,6 +83,47 @@ function killGroupAfter(t: TestContext, pgid: number): void {
     } catch {}
   });
 }
+
+
+/** The real git, found before any test puts a wrapper first on PATH. */
+const REAL_GIT = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+
+/**
+ * A `git` put first on `f`'s PATH (the runner's, and the sandboxed steps'), which sleeps before
+ * running when `<ctl>/slow-<arg>` exists for one of its arguments (its text: seconds), and first
+ * makes `<ctl>/at-<arg>` (where it may write). `slow(arg, s)` and `fast(arg)` set and clear it.
+ */
+interface SlowGit {
+  slow: (arg: string, seconds: number) => void;
+  fast: (arg: string) => void;
+  at: (arg: string) => boolean;
+}
+
+function slowGit(t: TestContext, f: Factory): SlowGit {
+  const bin = tempDir(t);
+  const ctl = tempDir(t);
+  const script = [
+    "#!/bin/sh",
+    'for a in "$@"; do',
+    `  if [ -f "${ctl}/slow-$a" ]; then`,
+    // A failed redirection would end sh (in the sandbox, say), so the mark is made with touch.
+    `    touch "${ctl}/at-$a" 2>/dev/null || true; sleep "$(cat "${ctl}/slow-$a")"; break`,
+    "  fi",
+    "done",
+    `exec "${REAL_GIT}" "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(join(bin, "git"), script);
+  chmodSync(join(bin, "git"), 0o755);
+  f.env.PATH = `${bin}:${f.env.PATH ?? ""}`;
+  return {
+    slow: (arg, sec) => writeFileSync(join(ctl, `slow-${arg}`), String(sec)),
+    fast: (arg) => rmSync(join(ctl, `slow-${arg}`), { force: true }),
+    at: (arg) => existsSync(join(ctl, `at-${arg}`)),
+  };
+}
+
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 describe("factory-run when interrupted", { skip: process.platform !== "darwin" }, () => {
   test("SIGTERM mid-run → exit 4 within 15 s, stopped, the worker gone, its commit brought back", async (t) => {
@@ -167,6 +209,127 @@ describe("factory-run when interrupted", { skip: process.platform !== "darwin" }
     const r = await runIn(f, "builder", ["--simulate-limit-after", "30"]);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(record(f, "r0001").state, "done");
+  });
+});
+
+describe("factory-run when interrupted at other moments", { skip: process.platform !== "darwin" }, () => {
+  test("a signal while the run is prepared → exit 4, and nothing is made", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const git = slowGit(t, f);
+    git.slow("rev-parse", 2);
+    const runner = startBin(f, "builder");
+    await until(() => git.at("rev-parse"));
+    git.fast("rev-parse");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    assert.match(r.stderr, /stopped \(SIGTERM\) before the run started; nothing was made/);
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+    assert.equal(existsSync(f.worktreesRoot), false);
+  });
+
+  test("a signal during the setup (the clone's git init) → stopped, no worker started, places removed", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const git = slowGit(t, f);
+    git.slow("init", 2);
+    const runner = startBin(f, "builder");
+    await until(() => git.at("init"));
+    git.fast("init");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.workerStatus], ["stopped", "SIGTERM", "missing"]);
+    assert.equal(existsSync(join(runDir(f, "r0001"), "log.jsonl")), false, "no worker was started");
+    assert.deepEqual(readdirSync(join(f.worktreesRoot, PROJECT)), []);
+    assert.equal(rec.kept, undefined);
+    assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
+  });
+
+  test("a signal during the collection (the fetch) → the outcome stands, and the late signal is said", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const git = slowGit(t, f);
+    git.slow("fetch", 2);
+    const runner = startBin(f, "builder");
+    await until(() => git.at("fetch"));
+    git.fast("fetch");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /r0001: SIGTERM came after the worker had ended: the run finishes as it was/);
+    assert.equal(record(f, "r0001").state, "done");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("a second signal hurries a worker that ignores SIGTERM: SIGKILL at once, not after 10 s", async (t) => {
+    const { f } = gated(t, { ignoreTerm: true });
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    process.kill(runner.pid, "SIGTERM");
+    await sleepMs(500);
+    assert.ok(alive(fake.pid), "the worker ignores SIGTERM");
+    const second = Date.now();
+    process.kill(runner.pid, "SIGINT");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.at - second < 4000, `took ${r.at - second} ms after the second signal`);
+    assert.deepEqual([record(f, "r0001").state, record(f, "r0001").reason], ["stopped", "SIGTERM"]);
+    assert.equal(alive(fake.pid), false);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("after a second signal, a slow step of the collection gets a short timeout", async (t) => {
+    const { f } = gated(t, { ignoreTerm: true });
+    const git = slowGit(t, f);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    git.slow("bundle", 60);
+    process.kill(runner.pid, "SIGTERM");
+    await sleepMs(200);
+    const second = Date.now();
+    process.kill(runner.pid, "SIGHUP");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    const took = r.at - second;
+    assert.ok(took > 4000 && took < 12_000, `took ${took} ms after the second signal`);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.failure], ["stopped", "command-failed"]);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "failure.log"), "utf8"), / bundle create .*ETIMEDOUT/);
+    assert.equal(rec.fetched, false);
+    assert.ok(rec.kept && rec.kept.length > 0, "the worker's work is kept");
+  });
+
+  test("two signals during a reap that can't finish → worker-alive at once, not after 10 s", async (t) => {
+    // As in run.test.ts: a zombie in the worker's group, whose parent left it, so the group can't be emptied.
+    const perl =
+      'use POSIX; my $p = fork(); if ($p == 0) { sleep 300; exit 0 } POSIX::setsid(); ' +
+      'open(F, ">", "pids.tmp"); print F "$$ $p"; close F; rename("pids.tmp", "pids"); sleep 30;';
+    const shell = `perl -e '${perl}' >/dev/null 2>&1 &\nwhile [ ! -s pids ]; do sleep 0.1; done`;
+    const f = factory(t, { commit: COMMIT, shell });
+    const runner = startBin(f, "builder");
+    const pids = join(f.clone("r0001"), "pids");
+    await until(() => existsSync(pids));
+    const listedPids = readFileSync(pids, "utf8").split(/\s+/).filter(Boolean).map(Number);
+    t.after(() => {
+      for (const pid of listedPids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    });
+    await sleepMs(1000); // the worker has ended, and the reap waits for its group
+    process.kill(runner.pid, "SIGTERM");
+    await sleepMs(200);
+    const second = Date.now();
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.ok(r.at - second < 3000, `took ${r.at - second} ms after the second signal`);
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.failure], ["failed", "worker-alive"]);
+    assert.match(r.stderr, /SIGTERM came after the worker had ended/);
   });
 });
 
@@ -297,20 +460,22 @@ describe("withLock", () => {
   });
 });
 
+/** A workspace holding control files (one a link), and the ledger. */
+function workspaceWithControls(t: TestContext): string {
+  const ws = tempDir(t);
+  mkdirSync(join(ws, "roles/sub"), { recursive: true });
+  mkdirSync(join(ws, ".claude"));
+  mkdirSync(join(ws, "ledger"));
+  writeFileSync(join(ws, "factory.md"), "# F\n");
+  writeFileSync(join(ws, "roles/builder.md"), "b\n");
+  writeFileSync(join(ws, "roles/sub/x.md"), "x\n");
+  writeFileSync(join(ws, ".claude/settings.json"), "{}\n");
+  writeFileSync(join(ws, "ledger/progress.md"), "# P\n");
+  symlinkSync("builder.md", join(ws, "roles/link.md"));
+  return ws;
+}
+
 describe("the integrity check", () => {
-  function workspaceWithControls(t: TestContext): string {
-    const ws = tempDir(t);
-    mkdirSync(join(ws, "roles/sub"), { recursive: true });
-    mkdirSync(join(ws, ".claude"));
-    mkdirSync(join(ws, "ledger"));
-    writeFileSync(join(ws, "factory.md"), "# F\n");
-    writeFileSync(join(ws, "roles/builder.md"), "b\n");
-    writeFileSync(join(ws, "roles/sub/x.md"), "x\n");
-    writeFileSync(join(ws, ".claude/settings.json"), "{}\n");
-    writeFileSync(join(ws, "ledger/progress.md"), "# P\n");
-    symlinkSync("builder.md", join(ws, "roles/link.md"));
-    return ws;
-  }
 
   test("snapshot and compare: control files, and only those", (t) => {
     const home = tempHome(t);
@@ -319,10 +484,13 @@ describe("the integrity check", () => {
     const env = gitEnv(home);
     const before = snapshot(repo, ws, env);
     assert.deepEqual(Object.keys(before.files).sort(), [
+      ".claude",
       ".claude/settings.json",
       "factory.md",
+      "roles",
       "roles/builder.md",
       "roles/link.md",
+      "roles/sub",
       "roles/sub/x.md",
     ]);
     assert.equal(before.symbolicRef, "refs/heads/main");
@@ -366,6 +534,86 @@ describe("the integrity check", () => {
   });
 });
 
+describe("the integrity check's reach", () => {
+  function setUp(t: TestContext): { repo: string; ws: string; env: NodeJS.ProcessEnv; outside: string } {
+    const home = tempHome(t);
+    return { repo: tempRepo(t, home), ws: workspaceWithControls(t), env: gitEnv(home), outside: tempDir(t) };
+  }
+  const changes = (o: ReturnType<typeof setUp>, before: Snapshot): string[] =>
+    compare(before, snapshot(o.repo, o.ws, o.env));
+
+  test("what the coordinator and Claude Code write during runs is off the list; steering files are on it", (t) => {
+    const o = setUp(t);
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(o.ws, ".claude/settings.local.json"), "{}\n");
+    writeFileSync(join(o.ws, "factory-changes.md"), "x\n");
+    writeFileSync(join(o.ws, "preferences.md"), "x\n");
+    assert.deepEqual(changes(o, before), []);
+    writeFileSync(join(o.ws, "CLAUDE.local.md"), "steer\n");
+    writeFileSync(join(o.ws, ".mcp.json"), "{}\n");
+    assert.deepEqual(changes(o, before), ["workspace-changed:.mcp.json", "workspace-changed:CLAUDE.local.md"]);
+  });
+
+  test("a linked role counts by what it resolves to, too", (t) => {
+    const o = setUp(t);
+    writeFileSync(join(o.outside, "shared.md"), "shared\n");
+    symlinkSync(join(o.outside, "shared.md"), join(o.ws, "roles/verifier.md"));
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(o.outside, "shared.md"), "changed\n");
+    assert.deepEqual(changes(o, before), ["workspace-changed:roles/verifier.md"]);
+  });
+
+  test("a linked folder is walked: a file edited or added under it counts", (t) => {
+    const o = setUp(t);
+    mkdirSync(join(o.outside, "skills"));
+    writeFileSync(join(o.outside, "skills/a.md"), "a\n");
+    symlinkSync(join(o.outside, "skills"), join(o.ws, ".claude/skills"));
+    symlinkSync("..", join(o.ws, ".claude/loop")); // a loop of links still ends
+    const before = snapshot(o.repo, o.ws, o.env);
+    assert.ok(before.files[".claude/skills/a.md"]);
+    writeFileSync(join(o.outside, "skills/a.md"), "changed\n");
+    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/skills/a.md"]);
+    writeFileSync(join(o.outside, "skills/a.md"), "a\n");
+    writeFileSync(join(o.outside, "skills/b.md"), "b\n");
+    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/skills/b.md"]);
+  });
+
+  test("a control file's mode counts", (t) => {
+    const o = setUp(t);
+    const before = snapshot(o.repo, o.ws, o.env);
+    chmodSync(join(o.ws, ".claude/settings.json"), 0o755);
+    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.json"]);
+  });
+
+  test("a control file that can't be read is refused (control-file-unreadable, 65)", (t) => {
+    const o = setUp(t);
+    const file = join(o.ws, "roles/other.md");
+    writeFileSync(file, "x\n");
+    chmodSync(file, 0o000);
+    assert.throws(
+      () => snapshot(o.repo, o.ws, o.env),
+      (e: unknown) => e instanceof FactoryError && e.code === "control-file-unreadable" && e.exitCode === 65,
+    );
+  });
+
+  test("the main checkout's .git/config and hooks count; its working tree's content doesn't", (t) => {
+    const o = setUp(t);
+    writeFileSync(join(o.repo, "README.md"), "dirty before the run\n");
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(o.repo, "README.md"), "dirty, and edited again\n");
+    assert.deepEqual(changes(o, before), [], "an already-edited file edited again: the owner's");
+    const hook = join(o.repo, ".git/hooks/pre-commit");
+    writeFileSync(hook, "#!/bin/sh\nexit 0\n");
+    assert.deepEqual(changes(o, before), ["main-checkout-changed:.git/hooks/pre-commit"]);
+    const withHook = snapshot(o.repo, o.ws, o.env);
+    chmodSync(hook, 0o755);
+    assert.deepEqual(compare(withHook, snapshot(o.repo, o.ws, o.env)), ["main-checkout-changed:.git/hooks/pre-commit"]);
+    rmSync(hook);
+    spawnSync("git", ["-C", o.repo, "config", "core.fsmonitor", "/tmp/x"], { env: o.env });
+    assert.deepEqual(changes(o, before), ["main-checkout-changed:.git/config"]);
+  });
+});
+
 describe("factory-run's integrity check", { skip: process.platform !== "darwin" }, () => {
   /** Runs a builder, doing `edit` while its worker waits. */
   async function runWhile(t: TestContext, edit: (f: Factory) => void): Promise<{ f: Factory; code: number }> {
@@ -393,6 +641,46 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     assert.equal(code, 2);
     assert.deepEqual(record(f, "r0001").integrity, ["workspace-changed:factory.md"]);
     assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("a stop plus a change outside → exit 2, state stopped (2 ranks above 3 and 4)", async (t) => {
+    const { f } = gated(t);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    writeFileSync(join(f.repo, "README.md"), "edited\n");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 2, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["stopped", "SIGTERM", 2]);
+    assert.deepEqual(rec.integrity, ["main-checkout-changed"]);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), /^stopped builder /);
+  });
+
+  test("a simulated limit plus a change outside → exit 2, state stopped-limit", async (t) => {
+    const { f } = gated(t);
+    const running = runIn(f, "builder", ["--simulate-limit-after", "2"]);
+    await fakeStarted(f, "r0001");
+    appendFileSync(join(f.workspace, "factory.md"), "\nA note.\n");
+    const r = await running;
+    assert.equal(r.code, 2, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason], ["stopped-limit", "simulated-limit"]);
+    assert.deepEqual(rec.integrity, ["workspace-changed:factory.md"]);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), /^stopped-limit builder /);
+  });
+
+  test("a control file the runner can't read → 65 control-file-unreadable, and nothing is made", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    writeFileSync(join(f.workspace, "roles/other.md"), "x\n");
+    chmodSync(join(f.workspace, "roles/other.md"), 0o000);
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /control-file-unreadable: roles\/other\.md can't be read \(EACCES\)/);
+    assert.doesNotMatch(r.stderr, /internal-error|\n\s+at /);
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+    assert.equal(existsSync(f.worktreesRoot), false);
   });
 
   test("ledger/progress.md edited during the run → no entry", async (t) => {
@@ -437,6 +725,21 @@ describe("Stopper", () => {
     assert.equal(stopper.stop, undefined);
     assert.equal(stopper.late, "SIGHUP");
     assert.ok(alive(pgid));
+  });
+
+  test("a second signal sends SIGKILL at once and hurries the run", async (t) => {
+    const pgid = stubborn(t);
+    await new Promise((r) => setTimeout(r, 200));
+    const stopper = new Stopper({ graceMs: 60_000 });
+    stopper.listen();
+    t.after(() => stopper.close());
+    stopper.started(pgid);
+    process.emit("SIGTERM", "SIGTERM");
+    assert.equal(stopper.hurried, false);
+    process.emit("SIGINT", "SIGINT");
+    assert.equal(stopper.hurried, true);
+    assert.deepEqual(stopper.stop, { state: "stopped", reason: "SIGTERM" }, "the first signal names the stop");
+    await until(() => !alive(pgid) || isZombie(pgid), 3000);
   });
 
   test("close stops listening", () => {
