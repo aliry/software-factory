@@ -40,7 +40,10 @@ function byKey(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Runs one command and returns its exit code. `check` reports a settings file it can't read as a problem. */
+/**
+ * Runs one command and returns its exit code. `check` reports a settings file it can't load (bad
+ * syntax, a duplicate, a key outside its layer) as one problem, and says on stderr that it stopped there.
+ */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
   try {
@@ -78,6 +81,9 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     if (!(e instanceof FactoryError)) throw e;
     if (args.command === "check" && e.exitCode !== 64) {
       process.stdout.write(`${e.code}: ${e.message}\n`);
+      process.stderr.write(
+        "factory-config: check stops at the first problem of this kind; fix it and run check again\n",
+      );
       return 1;
     }
     process.stderr.write(`factory-config: ${e.code}: ${e.message}\n`);
