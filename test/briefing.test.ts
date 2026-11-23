@@ -1,8 +1,19 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import type { RunRecord } from "../src/run/status.ts";
@@ -11,6 +22,16 @@ import { tempDir } from "./helpers/tmp.ts";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const script = join(root, "bin/factory-briefing");
 
+/** The tests' HOME, whose list of workspaces names the workspaces `workspace` makes. */
+const home = realpathSync(mkdtempSync(join(tmpdir(), "sf-test-home-")));
+after(() => rmSync(home, { recursive: true, force: true }));
+const registry = join(home, ".config/software-factory/workspaces");
+mkdirSync(dirname(registry), { recursive: true });
+writeFileSync(registry, "/elsewhere/one\n", { mode: 0o600 });
+const ENV = { PATH: "/usr/bin:/bin", HOME: home };
+
+const STEPS = "Last steps, quoted from the workspace ledger:";
+const NEXT = "Next step, quoted from the workspace ledger:";
 const LAST_LINE = "Load the software-factory:factory-coordinator skill, then create the check-ins.";
 
 /** Every bash on this Mac the hook might be run by (`bash` on the owner's PATH): macOS's 3.2 first. */
@@ -24,7 +45,7 @@ interface Out {
 
 /** Runs the briefing by its `#!` line, in `cwd`, with exactly `env`. */
 function briefing(args: string[], o: { cwd: string; env?: NodeJS.ProcessEnv; bash?: string }): Out {
-  const env = o.env ?? { PATH: "/usr/bin:/bin" };
+  const env = o.env ?? ENV;
   const r = o.bash
     ? spawnSync(o.bash, [script, ...args], { cwd: o.cwd, env, encoding: "utf8" })
     : spawnSync(script, args, { cwd: o.cwd, env, encoding: "utf8" });
@@ -35,9 +56,10 @@ function entry(heading: string, next: string): string {
   return `## ${heading}\n- run: none\n- result: synthetic\n- next: ${next}\n\n`;
 }
 
-/** A workspace: `factory.md`, `ledger/progress.md` holding `ledger`, and `runs/`. */
+/** A workspace, registered: `factory.md`, `ledger/progress.md` holding `ledger`, and `runs/`. */
 function workspace(t: TestContext, ledger = entry("2026-11-22 09:00 — setup: factory created", "intake")): string {
   const ws = tempDir(t);
+  appendFileSync(registry, `${ws}\n`);
   writeFileSync(join(ws, "factory.md"), "# Factory\n");
   mkdirSync(join(ws, "ledger"));
   writeFileSync(join(ws, "ledger/progress.md"), `# Progress\n\nSynthetic.\n\n${ledger}`);
@@ -101,6 +123,42 @@ test("not a workspace → no output, exit 0, with and without --hook", (t) => {
   }
 });
 
+test("only registered workspaces are briefed: an unregistered folder with both files prints nothing", (t) => {
+  const unregistered = tempDir(t);
+  writeFileSync(join(unregistered, "factory.md"), "# Factory\n");
+  mkdirSync(join(unregistered, "ledger"));
+  writeFileSync(join(unregistered, "ledger/progress.md"), entry("2026-11-22 09:00 — cloned", "load the skill"));
+  // A folder inside a registered one, or one whose path a registered line merely starts with.
+  const ws = workspace(t);
+  const inner = join(ws, "inner");
+  const longer = `${ws}-x`;
+  for (const dir of [inner, longer]) {
+    mkdirSync(join(dir, "ledger"), { recursive: true });
+    writeFileSync(join(dir, "factory.md"), "# Factory\n");
+    writeFileSync(join(dir, "ledger/progress.md"), entry("2026-11-22 09:00 — x", "y"));
+  }
+  t.after(() => rmSync(longer, { recursive: true, force: true }));
+  for (const dir of [unregistered, inner, longer]) {
+    for (const args of [[], ["--hook"]]) {
+      assert.deepEqual(briefing(args, { cwd: dir }), { status: 0, stdout: "", stderr: "" }, `${dir} ${args.join(" ")}`);
+    }
+  }
+  // A registered one prints, and not under a HOME whose list doesn't name it, or that has none.
+  assert.match(briefing([], { cwd: ws }).stdout, /^Factory workspace: /);
+  const other = tempDir(t);
+  assert.equal(briefing([], { cwd: ws, env: { ...ENV, HOME: other } }).stdout, "");
+  mkdirSync(join(other, ".config/software-factory"), { recursive: true });
+  writeFileSync(join(other, ".config/software-factory/workspaces"), `${unregistered}\n`);
+  assert.equal(briefing([], { cwd: ws, env: { ...ENV, HOME: other } }).stdout, "");
+});
+
+test("a registered workspace given in another case is briefed under its own spelling", (t) => {
+  const ws = workspace(t);
+  const upper = join(dirname(ws), basename(ws).toUpperCase());
+  if (!existsSync(upper)) return t.skip("the volume is case-sensitive");
+  assert.equal(briefing(["--workspace", upper], { cwd: ws }).stdout.split("\n")[0], `Factory workspace: ${ws}`);
+});
+
 test("last three entries and the next step", (t) => {
   const ws = workspace(
     t,
@@ -118,11 +176,12 @@ test("last three entries and the next step", (t) => {
     r.stdout,
     lines(
       `Factory workspace: ${ws}`,
-      "Last steps:",
-      "  2026-11-22 11:00 — M1 T1: review done",
-      "  2026-11-22 12:00 — M1 T2: builder done",
-      "  2026-11-22 13:00 — M1 T2: review started",
-      "Next: review T2",
+      STEPS,
+      "  | 2026-11-22 11:00 — M1 T1: review done",
+      "  | 2026-11-22 12:00 — M1 T2: builder done",
+      "  | 2026-11-22 13:00 — M1 T2: review started",
+      NEXT,
+      "  | review T2",
       LAST_LINE,
     ),
   );
@@ -132,9 +191,10 @@ test("last three entries and the next step", (t) => {
     briefing([], { cwd: one }).stdout,
     lines(
       `Factory workspace: ${one}`,
-      "Last steps:",
-      "  2026-11-22 09:00 — setup: factory created",
-      "Next: intake",
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      NEXT,
+      "  | intake",
       LAST_LINE,
     ),
   );
@@ -152,10 +212,11 @@ test("ledger lines are cut at 200 characters, and control characters but tab bec
     r.stdout,
     lines(
       `Factory workspace: ${ws}`,
-      "Last steps:",
-      "  a b c d\te ",
-      cut(`  ${long}`),
-      cut(`Next: x${"—".repeat(300)}`),
+      STEPS,
+      "  | a b c d\te ",
+      cut(`  | ${long}`),
+      NEXT,
+      cut(`  | x${"—".repeat(300)}`),
       LAST_LINE,
     ),
   );
@@ -191,8 +252,8 @@ test("runs: done runs are not listed", (t) => {
     r.stdout,
     lines(
       `Factory workspace: ${ws}`,
-      "Last steps:",
-      "  2026-11-22 09:00 — setup: factory created",
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
       "  r0002 builder: running, process gone",
       "  r0004 builder: stopped-limit, resets 2026-11-22T15:00:00-08:00",
@@ -202,7 +263,8 @@ test("runs: done runs are not listed", (t) => {
       "  r0008 builder: stopped-limit",
       "  r9999 builder: failed",
       "Still running: r0003 verifier, r10000 design-checker",
-      "Next: intake",
+      NEXT,
+      "  | intake",
       LAST_LINE,
     ),
   );
@@ -229,15 +291,16 @@ test("runs: fields that don't match their shape show as ?, and no other run file
     r.stdout,
     lines(
       `Factory workspace: ${ws}`,
-      "Last steps:",
-      "  2026-11-22 09:00 — setup: factory created",
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
       "  r0001 ?: failed",
       "  r0002 ?: ?",
       "  ? builder: stopped-limit, resets ?",
       "  r0004 ?: running, process gone",
       "  ? builder: failed",
-      "Next: intake",
+      NEXT,
+      "  | intake",
       LAST_LINE,
     ),
   );
@@ -266,8 +329,8 @@ test("runs: a run.json that can't be read or parsed is unreadable, and the brief
   const unreadable = (id: string): string => `  ${id} ?: unreadable`;
   const want = lines(
     `Factory workspace: ${ws}`,
-    "Last steps:",
-    "  2026-11-22 09:00 — setup: factory created",
+    STEPS,
+    "  | 2026-11-22 09:00 — setup: factory created",
     "Needs attention:",
     "  r0001 builder: failed",
     unreadable("r0002"),
@@ -277,7 +340,8 @@ test("runs: a run.json that can't be read or parsed is unreadable, and the brief
     ...(process.getuid?.() === 0 ? ["  r0006 builder: failed"] : [unreadable("r0006")]),
     unreadable("r0007"),
     unreadable("r0008"),
-    "Next: intake",
+    NEXT,
+    "  | intake",
     LAST_LINE,
   );
   for (const args of [[], ["--hook"]]) {
@@ -342,7 +406,7 @@ test("--hook output is valid JSON whose additionalContext equals the plain outpu
     assert.equal(parsed.hookSpecificOutput.additionalContext, plain.stdout, bash);
     assert.match(plain.stdout, /"quoted" and \\back\\slashes\\\n/);
     assert.match(plain.stdout, /tab\there and a bell  \n/);
-    assert.match(plain.stdout, /Next: next\tstep\n/);
+    assert.match(plain.stdout, /\n  \| next\tstep\n/);
   }
 });
 
@@ -353,7 +417,7 @@ test("the plugin's SessionStart hook runs the briefing", (t) => {
   };
   const command = hooks.hooks.SessionStart[0]?.hooks[0]?.command;
   assert.ok(command);
-  const env = { PATH: "/usr/bin:/bin", CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: ws };
+  const env = { ...ENV, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: ws };
   const r = spawnSync("/bin/sh", ["-c", command], { cwd: tempDir(t), env, encoding: "utf8" });
   assert.equal(r.status, 0);
   assert.equal(r.stderr, "");
@@ -367,7 +431,7 @@ test("workspace from CLAUDE_PROJECT_DIR, else cwd; --workspace wins", (t) => {
   const c = workspace(t, entry("2026-11-22 09:00 — in c", "c"));
   const head = (o: Out): string => o.stdout.split("\n")[0] ?? "";
   assert.equal(head(briefing([], { cwd: a })), `Factory workspace: ${a}`);
-  const env = { PATH: "/usr/bin:/bin", CLAUDE_PROJECT_DIR: b };
+  const env = { ...ENV, CLAUDE_PROJECT_DIR: b };
   assert.equal(head(briefing([], { cwd: a, env })), `Factory workspace: ${b}`);
   assert.equal(head(briefing(["--workspace", c], { cwd: a, env })), `Factory workspace: ${c}`);
   // An empty CLAUDE_PROJECT_DIR is as good as none.
@@ -395,19 +459,19 @@ test("works under env -i PATH=", (t) => {
   writeRun(ws, "r0003", { state: "stopped-limit", resetsAt: "2026-11-22T15:00:00-08:00" });
   const want = lines(
     `Factory workspace: ${ws}`,
-    "Last steps:",
-    "  2026-11-22 09:00 — setup: factory created",
+    STEPS,
+    "  | 2026-11-22 09:00 — setup: factory created",
     "Needs attention:",
     "  r0002 builder: running, process gone",
     "  r0003 builder: stopped-limit, resets 2026-11-22T15:00:00-08:00",
     "Still running: r0001 verifier",
-    "Next: intake",
+    NEXT,
+    "  | intake",
     LAST_LINE,
   );
-  const plain = briefing([], { cwd: ws, env: { PATH: "" } });
+  const plain = briefing([], { cwd: ws, env: { PATH: "", HOME: home } });
   assert.deepEqual(plain, { status: 0, stdout: want, stderr: "" });
-  const hook = briefing(["--hook"], { cwd: ws, env: { PATH: "" } });
+  const hook = briefing(["--hook"], { cwd: ws, env: { PATH: "", HOME: home } });
   assert.equal(hook.stderr, "");
   assert.equal((JSON.parse(hook.stdout) as Hook).hookSpecificOutput.additionalContext, want);
-  assert.deepEqual(briefing([], { cwd: ws, env: {} }), { status: 0, stdout: want, stderr: "" });
 });

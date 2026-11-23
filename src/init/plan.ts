@@ -5,15 +5,18 @@ import { parseFactoryBlock } from "../config/parse.ts";
 import { knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { isWithin, realpathLoose } from "../lib/paths.ts";
+import { canonicalLoose, isWithin, realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 
-/** One step of `factory-init`: a folder to make, a file to write (`detail` is its text), or git's. */
+/**
+ * One step of `factory-init`: a folder to make, a file to write (`detail` is its text), git's, or
+ * the workspace's line to add to the list of workspaces (`path` is the list's file).
+ */
 export interface Action {
-  kind: "mkdir" | "write" | "git-init" | "git-commit";
+  kind: "mkdir" | "write" | "git-init" | "git-commit" | "register";
   path: string;
-  /** A write's text; a git-init's branch; a git-commit's message. */
+  /** A write's text; a git-init's branch; a git-commit's message; the workspace a register adds. */
   detail?: string;
 }
 
@@ -174,8 +177,9 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
  * The actions that set up `o.project` (design §9, R28), in order: the owner's profile from
  * `templates/profile.md` when there is none; the workspace from `templates/workspace/` with its
  * first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
- * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`). Nothing is
- * changed here. Refuses (65):
+ * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`); last, the
+ * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
+ * the folders `factory-briefing` briefs. Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
  * - a repo `inspectRepo` refuses
  * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't read
@@ -235,5 +239,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
     actions.push({ kind: "write", path: join(repo, "CLAUDE.md"), detail: text });
     actions.push({ kind: "git-commit", path: repo, detail: REPO_COMMIT });
   }
+  // Last, so the briefing never names a workspace an undone run removed.
+  actions.push({ kind: "register", path: l.workspacesFile, detail: canonicalLoose(workspace) });
   return actions;
 }

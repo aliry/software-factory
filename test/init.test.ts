@@ -1,7 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  lstatSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -12,6 +23,8 @@ import { runOk } from "../src/lib/proc.ts";
 import { HIDDEN_PHRASES, tokens } from "../src/guard/text.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
 import { planInit } from "../src/init/plan.ts";
+import type { Action } from "../src/init/plan.ts";
+import { applyInit } from "../src/init/apply.ts";
 import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
@@ -130,6 +143,68 @@ test("new project: every workspace path exists; the workspace is a git repo with
   assert.match(r.stdout, /^check worker-login: missing$/m);
   assert.match(r.stdout, /^check code-root: ok$/m);
   assert.match(r.stdout, new RegExp(`^git-commit ${ws}$`, "m"));
+
+  const l = layout({ HOME: e.home });
+  assert.equal(readFileSync(l.workspacesFile, "utf8"), `${ws}\n`);
+  assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o600);
+  assert.match(r.stdout, new RegExp(`^register ${l.workspacesFile}$`, "m"));
+});
+
+test("init registers the workspace: appended to the list, as the file system spells it, once", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  mkdirSync(l.configRoot, { recursive: true });
+  writeFileSync(l.workspacesFile, "/elsewhere/one", { mode: 0o644 });
+  const ws = join(e.home, "Spaces/demo");
+  mkdirSync(ws, { recursive: true });
+  // Given in another case on a case-insensitive volume, the line still has the folder's own spelling.
+  const given = existsSync(join(e.home, "SPACES")) ? join(e.home, "SPACES/demo") : ws;
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo"), "--workspace", given]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(l.workspacesFile, "utf8"), `/elsewhere/one\n${ws}\n`);
+  assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o644, "an existing list keeps its mode");
+});
+
+test("an init that fails or is undone leaves no line in the list of workspaces", async (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  // A failure before the register step: the list is as it was.
+  mkdirSync(l.configRoot, { recursive: true });
+  writeFileSync(l.workspacesFile, "/elsewhere/one\n");
+  const hooks = join(e.home, "hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const config = join(e.home, ".gitconfig");
+  const plain = readFileSync(config, "utf8");
+  writeFileSync(config, `${plain}[core]\n\thooksPath = ${hooks}\n`);
+  const repo = join(e.home, "repos/demo");
+  assert.equal(init(e, ["demo", "--repo", repo]).status, 1);
+  assert.equal(readFileSync(l.workspacesFile, "utf8"), "/elsewhere/one\n");
+  writeFileSync(config, plain);
+
+  // The register step itself fails (the list is a folder): the workspace and repo are removed.
+  rmSync(l.workspacesFile);
+  mkdirSync(l.workspacesFile);
+  const failed = init(e, ["demo", "--repo", repo]);
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /register-failed/);
+  assert.equal(existsSync(join(e.home, "factories/demo")), false);
+  assert.equal(existsSync(repo), false);
+  rmdirSync(l.workspacesFile);
+
+  // A step after the register fails: the undo takes the line out, and the file when it made it.
+  const ws = join(e.home, "factories/x");
+  const taken = join(e.home, "taken");
+  writeFileSync(taken, "");
+  const after = (): Action[] => [
+    { kind: "register", path: l.workspacesFile, detail: ws },
+    { kind: "write", path: taken, detail: "" },
+  ];
+  await assert.rejects(applyInit(after(), e.env), /write/);
+  assert.equal(existsSync(l.workspacesFile), false);
+  writeFileSync(l.workspacesFile, "/elsewhere/one\n");
+  await assert.rejects(applyInit(after(), e.env), /write/);
+  assert.equal(readFileSync(l.workspacesFile, "utf8"), "/elsewhere/one\n");
 });
 
 test("no {{ placeholders are left anywhere", (t) => {
@@ -318,7 +393,10 @@ test("a failure after the workspace is in place removes it, and the profile writ
     '#!/bin/sh\ncase "$(git rev-parse --show-toplevel)" in */repos/.demo.init-*) exit 1 ;; esac\nexit 0\n',
     { mode: 0o755 },
   );
-  writeFileSync(join(e.home, ".gitconfig"), `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\thooksPath = ${hooks}\n`);
+  writeFileSync(
+    join(e.home, ".gitconfig"),
+    `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\thooksPath = ${hooks}\n`,
+  );
   const r = init(e, ["demo", "--repo", repo]);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.ok(r.stderr.includes(repo), r.stderr);
@@ -426,7 +504,10 @@ test("the workspace's first commit holds every written file, whatever the owner'
   const e = setup(t);
   const ignore = join(e.home, "ignore");
   writeFileSync(ignore, ".claude/\nmetrics.md\n");
-  writeFileSync(join(e.home, ".gitconfig"), `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\texcludesFile = ${ignore}\n`);
+  writeFileSync(
+    join(e.home, ".gitconfig"),
+    `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\texcludesFile = ${ignore}\n`,
+  );
   const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
   assert.equal(r.status, 0, r.stderr);
   const ws = join(e.home, "factories/demo");
@@ -509,6 +590,7 @@ test("dry run lists the actions and creates nothing", (t) => {
     `write ${join(repo, "CLAUDE.md")}`,
     `git-commit ${repo}`,
     `write ${l.profileFile}`,
+    `register ${l.workspacesFile}`,
     "repo: created",
     "check worker-login: missing",
   ]) {
@@ -519,7 +601,7 @@ test("dry run lists the actions and creates nothing", (t) => {
   const plan = planInit({ project: "demo", repo, dryRun: true }, l, e.env);
   assert.deepEqual(
     plan.map((a) => `${a.kind} ${a.path}`),
-    r.stdout.split("\n").filter((line) => /^(mkdir|write|git-init|git-commit) /.test(line)),
+    r.stdout.split("\n").filter((line) => /^(mkdir|write|git-init|git-commit|register) /.test(line)),
   );
   assert.deepEqual(listing(e.home), before);
 });
@@ -568,7 +650,10 @@ test("checks: worker-login ok or missing, with the login command printed; never 
   const m = init(out, args);
   assert.match(m.stdout, /^check worker-login: missing$/m);
   const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
-  assert.ok(m.stdout.split("\n").some((line) => line.trim() === command), m.stdout);
+  assert.ok(
+    m.stdout.split("\n").some((line) => line.trim() === command),
+    m.stdout,
+  );
 
   // The workers' environment only: none of the owner's other variables, credentials least of all.
   const envFile = join(home, "seen-env.json");
@@ -582,7 +667,10 @@ test("checks: worker-login ok or missing, with the login command printed; never 
   assert.equal(got.HOME, home);
   assert.ok(got.USER);
   const allowed = new Set(["HOME", "PATH", "LANG", "TERM", "USER", "CLAUDE_CONFIG_DIR", ...ADDED_BELOW_RUNNER]);
-  assert.deepEqual(Object.keys(got).filter((k) => !allowed.has(k)), []);
+  assert.deepEqual(
+    Object.keys(got).filter((k) => !allowed.has(k)),
+    [],
+  );
 
   const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
   assert.equal(workerLoggedIn(l, odd.env), "unknown");

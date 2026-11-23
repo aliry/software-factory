@@ -1,6 +1,18 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { ownerGitEnv } from "../run/clone.ts";
@@ -19,10 +31,23 @@ export class InitFailed extends FactoryError {
 
 /** Something this run made, to remove if a later step fails. */
 interface Made {
-  kind: "dir" | "file" | "tree";
+  kind: "dir" | "file" | "tree" | "line";
   path: string;
   /** A tree renamed over an empty folder: the folder is made again once the tree is gone. */
   wasEmptyFolder?: boolean;
+  /** A line this run added to the file `path` (which it created, if `created`). */
+  line?: string;
+  created?: boolean;
+}
+
+/** Removes the last line of `m.path` that is `m.line`; the file too when this run created it and nothing else is left. */
+function removeLine(m: Made): void {
+  const lines = readFileSync(m.path, "utf8").split("\n");
+  const at = lines.lastIndexOf(m.line ?? "");
+  if (at >= 0) lines.splice(at, 1);
+  const text = lines.join("\n");
+  if (m.created && text.trim() === "") unlinkSync(m.path);
+  else writeFileSync(m.path, text);
 }
 
 /** The exit code of a run stopped by `signal`: 128 plus its number. */
@@ -54,6 +79,7 @@ function undo(made: Made[]): string[] {
         rmSync(m.path, { recursive: true, force: true });
         if (m.wasEmptyFolder) mkdirSync(m.path);
       } else if (m.kind === "file") unlinkSync(m.path);
+      else if (m.kind === "line") removeLine(m);
       else rmdirSync(m.path);
     } catch (e) {
       left.push(`${m.path} (${errnoCode(e)})`);
@@ -70,6 +96,8 @@ function undo(made: Made[]): string[] {
  * - That commit adds exactly the files written there, with `git add -f`, so the owner's global
  *   excludes can't drop one.
  * - A write never replaces a file (`wx`).
+ * - A register appends the workspace's line to the list of workspaces, creating the file with
+ *   mode 0600, unless the line is there already; an undo takes the line out again.
  * - On any failure, everything this run made is removed (a folder made above those, such as
  *   `~/factories`, only when empty), and `InitFailed` names the failing step's final path and
  *   what couldn't be removed. Git's own stderr (a hook's words, say) goes to stderr as it is.
@@ -150,6 +178,19 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
           const rel = relative(root, a.path);
           fsStep("write", a.path, () => writeFileSync(join(stageOf(root), rel), text, { flag: "wx" }));
           written.get(root)?.push(rel);
+        }
+      } else if (a.kind === "register") {
+        const line = a.detail;
+        if (line === undefined || line.includes("\n")) {
+          throw new FactoryError("internal-error", `no workspace, or not one line, to register in ${a.path}`);
+        }
+        mkdirs(dirname(a.path));
+        const created = !existsSync(a.path);
+        const text = created ? "" : fsStep("register", a.path, () => readFileSync(a.path, "utf8"));
+        if (!text.split("\n").includes(line)) {
+          const add = `${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`;
+          fsStep("register", a.path, () => appendFileSync(a.path, add, { mode: 0o600 }));
+          made.push({ kind: "line", path: a.path, line, created });
         }
       } else if (a.kind === "git-init") {
         await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);

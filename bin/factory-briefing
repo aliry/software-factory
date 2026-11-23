@@ -7,20 +7,23 @@
 # check-ins run it plain.
 #
 # The workspace is --workspace, else $CLAUDE_PROJECT_DIR, else the current folder. Outside a
-# workspace (no factory.md or no ledger/progress.md) it prints nothing and exits 0. It must never
+# workspace (no factory.md or no ledger/progress.md) it prints nothing and exits 0, and so it does
+# for a workspace factory-init did not make: one whose real path is not a line of
+# ~/.config/software-factory/workspaces (a cloned repo that holds those two files, say). It must never
 # fail a session start: once its arguments are read, anything that goes wrong prints nothing and
 # exits 0. A usage error prints the usage on stderr and exits 64.
 #
 # It is bash 3.2 (macOS's /bin/bash), and uses only builtins and programs named by their paths
-# (/bin/ps, /bin/date), since a session-start hook can run with an empty PATH.
+# (/bin/ps, /bin/date, /bin/pwd), since a session-start hook can run with an empty PATH.
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
 # role, state, pid, startedAt and resetsAt; each is printed only when it has its expected shape,
 # else as "?", and a run.json that is not the runner's JSON is "unreadable". It never reads a
 # run's report, logs or output. The ledger is the coordinator's own, so its headings and next step
-# are printed as they are, but every printed line is cut at 200 characters, and control
-# characters other than tab become spaces.
+# are printed as they are, but as data: under a label that says they are quoted from the ledger,
+# each line indented and prefixed with "| ". Every printed line is cut at 200 characters, and
+# control characters other than tab become spaces.
 
 usage='usage: factory-briefing [--hook] [--workspace <dir>]'
 hook=0
@@ -216,12 +219,26 @@ run_name() {
   name="$id $role"
 }
 
+# True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init made.
+registered() {
+  local list entry
+  [ -n "${HOME:-}" ] || return 1
+  list=$HOME/.config/software-factory/workspaces
+  [ -f "$list" ] && [ -r "$list" ] || return 1
+  while IFS= read -r entry || [ -n "$entry" ]; do
+    [ "$entry" != "$1" ] || return 0
+  done <"$list"
+  return 1
+}
+
 briefing() {
   set -u
   local h1='' h2='' h3='' n=0 next='' raw folders='' sorted='' len min=100000 max=0 f name state attention='' running=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
-  workspace=$PWD
+  # As the file system spells it (getcwd), as factory-init registered it.
+  workspace=$(/bin/pwd -P) || return 0
+  registered "$workspace" || return 0
 
   : <ledger/progress.md || return 1
   while IFS= read -r raw || [ -n "$raw" ]; do
@@ -296,10 +313,10 @@ briefing() {
   text=''
   emit "Factory workspace: $workspace"
   if [ $n -gt 0 ]; then
-    emit 'Last steps:'
-    [ $n -lt 3 ] || emit "  $h1"
-    [ $n -lt 2 ] || emit "  $h2"
-    emit "  $h3"
+    emit 'Last steps, quoted from the workspace ledger:'
+    [ $n -lt 3 ] || emit "  | $h1"
+    [ $n -lt 2 ] || emit "  | $h2"
+    emit "  | $h3"
   fi
   if [ -n "$attention" ]; then
     emit 'Needs attention:'
@@ -309,7 +326,10 @@ briefing() {
     done
   fi
   [ -z "$running" ] || emit "Still running: ${running#, }"
-  [ -z "$next" ] || emit "Next: $next"
+  if [ -n "$next" ]; then
+    emit 'Next step, quoted from the workspace ledger:'
+    emit "  | $next"
+  fi
   emit 'Load the software-factory:factory-coordinator skill, then create the check-ins.'
   # A sentinel keeps the last newline through the command substitution.
   printf '%s.' "$text"

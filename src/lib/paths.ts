@@ -9,6 +9,8 @@ export interface Layout {
   pluginRoot: string;
   configRoot: string;
   profileFile: string;
+  /** The workspaces `factory-init` made, one real path per line: the only folders `factory-briefing` briefs. */
+  workspacesFile: string;
   workerClaudeDir: string;
   factoriesRoot: string;
   worktreesRoot: string;
@@ -26,7 +28,7 @@ export function realpathLoose(p: string): string {
  * `p` realpathed loosely, as the file system spells it (`realpath(3)`, so in its on-disk case): on a
  * case-insensitive volume `/USERS/x` and `/Users/x` are one folder, and compare equal only this way.
  */
-function canonicalLoose(p: string): string {
+export function canonicalLoose(p: string): string {
   if (existsSync(p)) return realpathSync.native(p);
   const parent = dirname(p);
   if (parent === p) return p;
@@ -75,6 +77,7 @@ export function layout(env: NodeJS.ProcessEnv = process.env): Layout {
     pluginRoot: realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../..")),
     configRoot,
     profileFile: realpathLoose(join(configRoot, "profile.md")),
+    workspacesFile: realpathLoose(join(configRoot, "workspaces")),
     workerClaudeDir: realpathLoose(join(configRoot, "claude")),
     factoriesRoot: realpathLoose(join(home, "factories")),
     worktreesRoot: realpathLoose(join(home, ".factory-worktrees")),
