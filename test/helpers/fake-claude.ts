@@ -33,6 +33,8 @@ export interface FakeBehavior {
 
 /** What the fake writes to `.factory-output/fake-record.json`. */
 export interface FakeRecord {
+  /** Its pid: the worker's, and its group's id (`sandbox-exec` and the shim exec it). */
+  pid: number;
   argv: string[];
   env: Record<string, string>;
   cwd: string;

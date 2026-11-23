@@ -36,6 +36,10 @@ export interface RunRecord {
   numTurns?: number;
   costUsd?: number;
   fetched: boolean;
+  /**
+   * What changed outside the run while it ran (`compare`): `main-checkout-changed`,
+   * `workspace-changed:<path>` (control files only), or `integrity-unchecked`. Any entry makes it exit 2.
+   */
   integrity: string[];
   /** The code of a step after the worker (or of its reap) that failed, when one did. */
   failure?: string;

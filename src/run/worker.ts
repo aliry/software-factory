@@ -61,7 +61,15 @@ function carry(src: Readable, dst: WriteStream, name: string, errors: string[]):
  */
 export async function runWorker(
   argv: string[],
-  o: { profile: string; env: Record<string, string>; cwd: string; runDir: string },
+  o: {
+    profile: string;
+    env: Record<string, string>;
+    cwd: string;
+    runDir: string;
+    /** Told the worker's pid (its group's id) once it has started, and when it has exited. */
+    onStart?: (pgid: number) => void;
+    onExit?: () => void;
+  },
 ): Promise<Worker> {
   const out = createWriteStream(join(o.runDir, "log.jsonl"), { flags: "wx" });
   const err = createWriteStream(join(o.runDir, "stderr.log"), { flags: "wx" });
@@ -87,9 +95,14 @@ export async function runWorker(
     await written;
     return cut;
   };
-  const code = await new Promise<number | null>((resolve) => {
-    child.once("error", () => resolve(null));
-    child.once("exit", (exit) => resolve(exit));
+  const code = new Promise<number | null>((resolve) => {
+    const ended = (exit: number | null): void => {
+      o.onExit?.();
+      resolve(exit);
+    };
+    child.once("error", () => ended(null));
+    child.once("exit", (exit) => ended(exit));
   });
-  return { pid: child.pid, code, drain, outputErrors };
+  if (child.pid !== undefined) o.onStart?.(child.pid);
+  return { pid: child.pid, code: await code, drain, outputErrors };
 }

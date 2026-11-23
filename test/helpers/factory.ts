@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { TestContext } from "node:test";
+import { run, runOk } from "../../src/lib/proc.ts";
+import { factoryRun } from "../../src/run/main.ts";
+import { readRun } from "../../src/run/status.ts";
+import type { RunRecord } from "../../src/run/status.ts";
+import { installFakeClaude } from "./fake-claude.ts";
+import type { FakeBehavior, FakeRecord } from "./fake-claude.ts";
+import { gitEnv, tempHome, tempRepo } from "./tmp.ts";
+
+/* A test factory: a temp HOME, a product repo and a workspace, and `factoryRun` run in this process. */
+
+/** The test factory's project, named after this process so its run markers are no other process's. */
+export const PROJECT = `demo-${process.pid}`;
+
+export const BUILDER_ROLE =
+  "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
+export const VERIFIER_ROLE =
+  "---\nname: verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou verify.\n";
+
+export interface Factory {
+  home: string;
+  repo: string;
+  workspace: string;
+  brief: string;
+  /** The environment the runner gets: the test's, a temp HOME, the fake first on PATH, and a secret. */
+  env: NodeJS.ProcessEnv;
+  git: (...args: string[]) => string;
+  /** Where run `id`'s clone goes. */
+  clone: (id: string) => string;
+  worktreesRoot: string;
+}
+
+/**
+ * A temp HOME, a product repo (on main, with one commit), and a workspace at
+ * `~/factories/demo` holding a minimal `factory.md`, the ledger, a brief, and the test roles
+ * `builder` (open, commits) and `verifier` (hidden, no commits). `lines` go in the factory block.
+ */
+export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: string[]; repo?: string } = {}): Factory {
+  const home = tempHome(t);
+  const repo = o.repo ?? tempRepo(t, home);
+  const workspace = join(home, "factories/demo");
+  mkdirSync(join(workspace, "ledger"), { recursive: true });
+  mkdirSync(join(workspace, "roles"));
+  mkdirSync(join(workspace, "briefs"));
+  const block = [`project: ${PROJECT}`, `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
+  writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
+  writeFileSync(join(workspace, "ledger/progress.md"), "# Progress\n");
+  writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
+  writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
+  const brief = join(workspace, "briefs/t1.md");
+  writeFileSync(brief, "# Task 1\n\nAdd a synthetic greeting.\n");
+  const bin = installFakeClaude(t, b);
+  const env = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, SECRET_TOKEN: "synthetic" };
+  const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env: gitEnv(home) }).stdout.trim();
+  const worktreesRoot = join(home, ".factory-worktrees");
+  const clone = (id: string): string => join(worktreesRoot, PROJECT, id);
+  return { home, repo, workspace, brief, env, git, clone, worktreesRoot };
+}
+
+export interface Ran {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export function sink(): { stream: Writable; text: () => string } {
+  const chunks: Buffer[] = [];
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, done): void {
+      chunks.push(Buffer.from(chunk));
+      done();
+    },
+  });
+  return { stream, text: () => Buffer.concat(chunks).toString("utf8") };
+}
+
+/** `factoryRun` in this process, from the workspace, with `role --brief <brief> --base main` and `extra`. */
+export async function runIn(f: Factory, role: string, extra: string[] = []): Promise<Ran> {
+  const out = sink();
+  const err = sink();
+  const argv = [role, "--brief", f.brief, "--base", "main", ...extra];
+  const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream });
+  return { code, stdout: out.text(), stderr: err.text() };
+}
+
+export const runDir = (f: Factory, id: string): string => join(f.workspace, "runs", id);
+export const record = (f: Factory, id: string): RunRecord => readRun(runDir(f, id));
+export const fakeRecord = (f: Factory, id: string): FakeRecord =>
+  JSON.parse(readFileSync(join(runDir(f, id), "output/fake-record.json"), "utf8")) as FakeRecord;
+export const hasRef = (f: Factory, ref: string): boolean =>
+  run("git", ["-C", f.repo, "show-ref", "--verify", "--quiet", ref], { env: gitEnv(f.home) }).status === 0;
+
+export function lastLine(text: string): string {
+  return text.trimEnd().split("\n").at(-1) ?? "";
+}
+
+/** Nothing of a run was made: no `runs/`, no clone folder, no branch. */
+export function assertNothingCreated(f: Factory): void {
+  assert.equal(existsSync(join(f.workspace, "runs")), false, "runs/ was made");
+  assert.equal(existsSync(f.worktreesRoot), false, "the worktrees root was made");
+  assert.equal(f.git("for-each-ref", "--format=%(refname)", "refs/heads/factory", "refs/heads/spike"), "");
+}
+
+/** Waits until `cond` holds, checking every 50 ms, for at most `ms`. */
+export async function until(cond: () => boolean, ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await sleep(50);
+  }
+}
+
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+

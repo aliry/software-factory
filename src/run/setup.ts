@@ -13,9 +13,11 @@ import { checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInput
 import { workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
+import { snapshot } from "./integrity.ts";
+import type { Snapshot } from "./integrity.ts";
 import { composePrompt, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
-import { allocateRunId } from "./status.ts";
+import { allocateRunId, liveRuns } from "./status.ts";
 
 /*
  * Steps 1-7 of a run: the settings, the role, the base, the brief and the inputs (`prepare`), and
@@ -50,7 +52,17 @@ export interface Plan {
   codeRoot: string;
   extraWritable: string[];
   extraDenyRead: string[];
+  /** The role's class under R20's caps, and the cap: `parallel.builders` or `parallel.checks`. */
+  cap: { key: CapKey; max: number };
+  /** The main checkout and the workspace's control files, before anything is made (step 5). */
+  before: Snapshot;
 }
+
+type CapKey = "parallel.builders" | "parallel.checks";
+
+/** R20: the roles `parallel.builders` caps; every other role counts under `parallel.checks`. */
+const BUILDER_ROLES: ReadonlySet<string> = new Set(["builder", "stand-in-builder"]);
+const capKey = (role: string): CapKey => (BUILDER_ROLES.has(role) ? "parallel.builders" : "parallel.checks");
 
 /** Where one run's things go. */
 export interface Placed {
@@ -129,7 +141,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     const why = "would be loaded by every worker, from a folder above its clone: move it";
     throw refuse("ancestor-claude-md", `${stray} ${why}`);
   }
-  // Step 5, the integrity snapshot, comes with Task 8.
+  // Step 5: what the run must leave as it is (the integrity check compares it after the run).
+  const before = snapshot(repo, c.workspace, io.env);
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
   const brief = readText(args.brief, "bad-brief", "the brief");
@@ -156,7 +169,22 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable: paths(c, "sandbox.writable"),
     extraDenyRead: paths(c, "sandbox.deny-read"),
+    cap: { key: capKey(args.role), max: Number(setting(c, capKey(args.role))) },
+    before,
   };
+}
+
+/**
+ * Refuses (`parallel-cap`, 75) a run whose class is at its cap: as many live runs of that class
+ * (`liveRuns`: `running`, with a live runner) as the cap allows. Called under the runs' lock, with
+ * the id's claim and first record, so two runners starting at once can't both pass it.
+ */
+export function checkCap(plan: Plan): void {
+  const live = liveRuns(plan.runsDir).filter((r) => capKey(r.role) === plan.cap.key).length;
+  if (live >= plan.cap.max) {
+    const why = `${live} live run(s) under ${plan.cap.key}: ${plan.cap.max}; start it again once one ends`;
+    throw new FactoryError("parallel-cap", why, 75);
+  }
 }
 
 export function place(plan: Plan, args: RunArgs, id: string): Placed {

@@ -66,7 +66,7 @@ const out = join(cwd, ".factory-output");
 mkdirSync(out, { recursive: true });
 const env: Record<string, string> = {};
 for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
-const record: FakeRecord = { argv, env, cwd, inputs, probes };
+const record: FakeRecord = { pid: process.pid, argv, env, cwd, inputs, probes };
 writeFileSync(join(out, "fake-record.json"), `${JSON.stringify(record, null, 2)}\n`);
 const report = b.report === undefined ? "STATUS: DONE\n\nThe fake did its work.\n" : b.report;
 if (report !== null) writeFileSync(join(out, "report.md"), report);

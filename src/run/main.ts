@@ -6,12 +6,16 @@ import type { RunArgs } from "./args.ts";
 import { noWorkerStarted, reapRun, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
+import { compare, snapshot } from "./integrity.ts";
+import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
-import { checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare, printPlan } from "./setup.ts";
+import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
+import { printPlan } from "./setup.ts";
 import { sandboxFor, workerArgv } from "./setup.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
+import { Stopper } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
@@ -35,15 +39,43 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
   };
 }
 
+/** What changed outside the run (`compare`), or `integrity-unchecked` when the check can't be made. */
+function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
+  try {
+    return compare(plan.before, snapshot(plan.repo, plan.workspace, io.env));
+  } catch (e) {
+    r.warn(toFactoryError(e));
+    return ["integrity-unchecked"];
+  }
+}
+
+/**
+ * Steps 6-11, with the stop signals heard from before the id is claimed until the record is
+ * written, so no signal leaves a run `running`.
+ */
+async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
+  const stopper = new Stopper({ simulateLimitAfterS: args.simulateLimitAfter });
+  stopper.listen();
+  try {
+    return await steps(plan, args, io, stopper);
+  } finally {
+    stopper.close();
+  }
+}
+
 /**
  * Steps 6-11, from the claimed id on. Every way out ends the run's record (`end`), with what it
  * left in the worktrees (`kept`): no run stays `running`, and nothing is left unrecorded.
  */
-async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
-  // 6. The id, then at once its status: no run folder is without one.
-  const p = place(plan, args, claimRunId(plan.runsDir, args.run));
-  const r = new RunRecorder(p.runDir, firstRecord(plan, args, p), io);
-  r.write();
+async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Promise<number> {
+  // 6. Under the runs' lock: the cap, the id, then at once its status, so no run folder is without one.
+  const { p, r } = withLock(plan.runsDir, () => {
+    checkCap(plan);
+    const p = place(plan, args, claimRunId(plan.runsDir, args.run));
+    const r = new RunRecorder(p.runDir, firstRecord(plan, args, p), io);
+    r.write();
+    return { p, r };
+  });
   io.stdout.write(`run ${p.id} ${r.rec.role}\n`);
 
   /** True once the run holds its places in the worktrees: what is there is the run's. */
@@ -91,7 +123,13 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
 
     // 8. The worker, in the sandbox, then the proof that nothing of it is left.
     try {
-      worker = await runWorker(workerArgv(plan, p), { ...sandbox, cwd: p.clone, runDir: p.runDir });
+      worker = await runWorker(workerArgv(plan, p), {
+        ...sandbox,
+        cwd: p.clone,
+        runDir: p.runDir,
+        onStart: (pgid) => stopper.started(pgid),
+        onExit: () => stopper.exited(),
+      });
     } catch (e) {
       return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`));
     }
@@ -120,21 +158,32 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
     const failure = failures[0];
     const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code);
 
-    // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one.
+    // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and
+    // a stop (a signal, or the trial's simulated limit) is one whatever the worker's log says.
     if (gone && !failure && !args.keep) cleanUp(gone);
-    const state = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
-    return r.end({
-      ...details,
-      state,
-      reason: state === "failed" && failure ? failure.code : reason,
-      ...(failure ? { failure: failure.code } : {}),
-      workerStatus: reportStatus(p.runDir),
-      ...(got.head !== undefined ? { head: got.head } : {}),
-      fetched: got.head !== undefined,
-      ...(pipesCut > 0 ? { pipesCut } : {}),
-      ...(outputErrors.length > 0 ? { outputErrors } : {}),
-      ...kept(),
-    });
+    const { stop, late } = stopper;
+    if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
+    const integrity = integrityAfter(plan, io, r);
+    if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
+    const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
+    const state = stop?.state ?? ended;
+    return r.end(
+      {
+        ...details,
+        state,
+        reason: stop?.reason ?? (state === "failed" && failure ? failure.code : reason),
+        ...(stop?.state === "stopped-limit" ? { resetsAt: stop.resetsAt } : {}),
+        ...(failure ? { failure: failure.code } : {}),
+        workerStatus: reportStatus(p.runDir),
+        ...(got.head !== undefined ? { head: got.head } : {}),
+        fetched: got.head !== undefined,
+        ...(pipesCut > 0 ? { pipesCut } : {}),
+        ...(outputErrors.length > 0 ? { outputErrors } : {}),
+        integrity,
+        ...kept(),
+      },
+      integrity.length > 0 ? 2 : undefined,
+    );
   } catch (e) {
     // Anything unforeseen: the worker's processes are still ended, and the clone is kept.
     const err = toFactoryError(e);
@@ -154,8 +203,10 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
 /**
  * `factory-run`: starts one worker in a private clone, inside the sandbox, and waits for it. Its
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
- * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 3 stopped-limit, 64 a
- * usage error, 65 refused before start. It never throws: an unforeseen error is said on stderr.
+ * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 2 finished but something
+ * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal),
+ * 64 a usage error, 65 refused before start, 75 the role's parallel cap reached (or the runs' lock
+ * held too long). It never throws: an unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   let args: RunArgs;

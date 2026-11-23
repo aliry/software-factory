@@ -1,0 +1,456 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { FactoryError } from "../src/lib/errors.ts";
+import { compare, snapshot } from "../src/run/integrity.ts";
+import { withLock } from "../src/run/lock.ts";
+import { liveRuns } from "../src/run/status.ts";
+import { Stopper } from "../src/run/stop.ts";
+import { alive, factory, fakeRecord, hasRef, record, runDir, runIn, until } from "./helpers/factory.ts";
+import type { Factory } from "./helpers/factory.ts";
+import { installFakeClaude } from "./helpers/fake-claude.ts";
+import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
+import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const COMMIT = { path: "work.txt", content: "w\n" };
+
+/** A pid that no process has now: one of a process that has exited. */
+function deadPid(): number {
+  const pid = spawnSync("/usr/bin/true").pid;
+  assert.ok(pid !== undefined && pid > 1 && !alive(pid));
+  return pid;
+}
+
+/**
+ * A factory whose fake waits for `go` (in a folder of its own, which every worker can read),
+ * after its commit and report, so a test can act while the run is under way.
+ */
+function gated(t: TestContext, b: FakeBehavior = {}, lines: string[] = []): { f: Factory; go: string } {
+  const gate = tempDir(t);
+  const go = join(gate, "go");
+  // A test that fails partway still lets its workers end.
+  t.after(() => {
+    mkdirSync(gate, { recursive: true });
+    writeFileSync(go, "");
+  });
+  const f = factory(t, {}, { lines });
+  f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, ...b, waitFor: go })}:${process.env.PATH ?? ""}`;
+  return { f, go };
+}
+
+/** The fake's record in run `id`'s clone, once the fake has written it (it has committed by then). */
+async function fakeStarted(f: Factory, id: string): Promise<FakeRecord> {
+  const file = join(f.clone(id), ".factory-output/fake-record.json");
+  await until(() => existsSync(file));
+  return JSON.parse(readFileSync(file, "utf8")) as FakeRecord;
+}
+
+interface Bin {
+  pid: number;
+  /** The runner's exit: its code (or signal), stdout and stderr, and when it came. */
+  done: Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; at: number }>;
+  stdout: NodeJS.ReadableStream;
+  stderr: NodeJS.ReadableStream;
+}
+
+/** `bin/factory-run <role> --brief <brief> --base main <extra>` as a process of its own, from the workspace. */
+function startBin(f: Factory, role: string, extra: string[] = []): Bin {
+  const args = [role, "--brief", f.brief, "--base", "main", ...extra];
+  const child = spawn(join(root, "bin/factory-run"), args, { cwd: f.workspace, env: f.env, stdio: "pipe" });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+  child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+  const done = new Promise<Awaited<Bin["done"]>>((resolveDone) =>
+    child.once("close", (code, signal) => resolveDone({ code, signal, stdout, stderr, at: Date.now() })),
+  );
+  assert.ok(child.pid !== undefined);
+  return { pid: child.pid, done, stdout: child.stdout, stderr: child.stderr };
+}
+
+/** Kills group `pgid` after the test, in case the test left it behind. */
+function killGroupAfter(t: TestContext, pgid: number): void {
+  t.after(() => {
+    try {
+      process.kill(-pgid, "SIGKILL");
+    } catch {}
+  });
+}
+
+describe("factory-run when interrupted", { skip: process.platform !== "darwin" }, () => {
+  test("SIGTERM mid-run → exit 4 within 15 s, stopped, the worker gone, its commit brought back", async (t) => {
+    const { f } = gated(t);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    const sent = Date.now();
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    assert.ok(r.at - sent < 15_000, `took ${r.at - sent} ms`);
+    assert.equal(alive(fake.pid), false, "the worker is gone");
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "stopped");
+    assert.equal(rec.reason, "SIGTERM");
+    assert.equal(rec.exitCode, 4);
+    assert.equal(rec.fetched, true);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+    assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
+    assert.equal(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), `stopped builder ${runner.pid} -\n`);
+    assert.match(r.stdout, /^run r0001: stopped, worker DONE, report runs\/r0001\/report\.md$/m);
+    assert.equal(existsSync(f.clone("r0001")), false, "the clone is removed as after any run");
+  });
+
+  test("SIGHUP after the session's pipes are gone → still stopped, with the branch back", async (t) => {
+    const { f } = gated(t);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    // The session that started the runner has ended: nothing reads its stdout or stderr any more.
+    runner.stdout.removeAllListeners("data");
+    runner.stderr.removeAllListeners("data");
+    (runner.stdout as NodeJS.ReadableStream & { destroy: () => void }).destroy();
+    (runner.stderr as NodeJS.ReadableStream & { destroy: () => void }).destroy();
+    process.kill(runner.pid, "SIGHUP");
+    const r = await runner.done;
+    assert.equal(r.code, 4);
+    assert.equal(alive(fake.pid), false);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "stopped");
+    assert.equal(rec.reason, "SIGHUP");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test('SIGKILL to the runner → status still "running" with a dead pid; liveRuns excludes it', async (t) => {
+    const { f } = gated(t);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    process.kill(runner.pid, "SIGKILL");
+    const r = await runner.done;
+    assert.equal(r.signal, "SIGKILL");
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "running");
+    assert.equal(rec.pid, runner.pid);
+    assert.equal(alive(runner.pid), false);
+    assert.deepEqual(liveRuns(join(f.workspace, "runs")), []);
+    // The worker, in its own group, outlives a runner killed outright (see the report): end it here.
+    process.kill(-fake.pid, "SIGKILL");
+    await until(() => !alive(fake.pid), 5000);
+  });
+
+  test("--simulate-limit-after 1 → exit 3, reason simulated-limit, resetsAt about 60 s ahead", async (t) => {
+    const { f } = gated(t);
+    const started = Date.now();
+    const r = await runIn(f, "builder", ["--simulate-limit-after", "1"]);
+    assert.equal(r.code, 3, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "stopped-limit");
+    assert.equal(rec.reason, "simulated-limit");
+    const ahead = Date.parse(rec.resetsAt ?? "") - Date.now();
+    assert.ok(ahead > 45_000 && ahead <= 61_000, `resetsAt is ${ahead} ms ahead`);
+    assert.ok(Date.now() - started < 15_000);
+    assert.equal(alive(fakeRecord(f, "r0001").pid), false);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the commit made before the stop is back");
+    const status = readFileSync(join(runDir(f, "r0001"), "status"), "utf8");
+    assert.match(status, /^stopped-limit builder \d+ \d{4}-\d\d-\d\dT/);
+  });
+
+  test("a worker that ends before the simulated limit keeps its own outcome", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const r = await runIn(f, "builder", ["--simulate-limit-after", "30"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+  });
+});
+
+describe("factory-run's parallel caps", { skip: process.platform !== "darwin" }, () => {
+  test("cap: a second builder exits 75, creating nothing, a verifier starts, and a builder starts after", async (t) => {
+    const { f, go } = gated(t, {}, ["parallel.builders: 1"]);
+    const first = runIn(f, "builder");
+    await fakeStarted(f, "r0001");
+
+    const second = await runIn(f, "builder");
+    assert.equal(second.code, 75, second.stderr);
+    assert.match(second.stderr, /parallel-cap/);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001"]);
+    assert.equal(existsSync(f.clone("r0002")), false);
+    assert.equal(hasRef(f, "refs/heads/factory/r0002"), false);
+
+    const verifier = runIn(f, "verifier");
+    await fakeStarted(f, "r0002");
+    writeFileSync(go, "");
+    assert.equal((await first).code, 0);
+    assert.equal((await verifier).code, 0);
+
+    const third = await runIn(f, "builder");
+    assert.equal(third.code, 0, third.stderr);
+    assert.equal(record(f, "r0003").state, "done");
+  });
+
+  test("five checks started at the same moment under parallel.checks: 2 → two run, three exit 75", async (t) => {
+    const { f, go } = gated(t, {}, ["parallel.checks: 2"]);
+    const runners = Array.from({ length: 5 }, () => startBin(f, "verifier"));
+    const ended: Awaited<Bin["done"]>[] = [];
+    for (const runner of runners) void runner.done.then((e) => ended.push(e));
+    // The refused ones end at once; the other two wait for `go`, their workers started.
+    const started = (id: string): boolean => existsSync(join(f.clone(id), ".factory-output/fake-record.json"));
+    await until(() => ended.length === 3 && started("r0001") && started("r0002"));
+    for (const e of ended) {
+      assert.equal(e.code, 75, e.stderr);
+      assert.match(e.stderr, /parallel-cap/);
+    }
+    const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+    assert.deepEqual(runs.sort(), ["r0001", "r0002"]);
+    writeFileSync(go, "");
+    const all = await Promise.all(runners.map((runner) => runner.done));
+    assert.equal(all.filter((e) => e.code === 0).length, 2);
+    assert.equal(existsSync(join(f.workspace, "runs/.lock")), false);
+  });
+
+  test("a stale lock with a dead pid is taken over", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    mkdirSync(join(f.workspace, "runs"));
+    writeFileSync(join(f.workspace, "runs/.lock"), `${deadPid()}\n`);
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    assert.equal(existsSync(join(f.workspace, "runs/.lock")), false);
+  });
+});
+
+/** A script that enters `withLock` once and counts, noting any overlap with another holder. */
+const COUNTER = `
+import { openSync, closeSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
+import { withLock } from ${JSON.stringify(join(root, "src/run/lock.ts"))};
+const [runsDir] = process.argv.slice(2);
+withLock(runsDir, () => {
+  const inside = join(runsDir, "inside");
+  try { closeSync(openSync(inside, "wx")); } catch { appendFileSync(join(runsDir, "overlap"), "x"); }
+  const n = Number(readFileSync(join(runsDir, "count"), "utf8"));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  writeFileSync(join(runsDir, "count"), String(n + 1));
+  rmSync(inside, { force: true });
+});
+`;
+
+describe("withLock", () => {
+  async function race(t: TestContext, runsDir: string, n: number): Promise<void> {
+    const script = join(tempDir(t), "counter.ts");
+    writeFileSync(script, COUNTER);
+    writeFileSync(join(runsDir, "count"), "0");
+    const codes = await Promise.all(
+      Array.from(
+        { length: n },
+        () =>
+          new Promise<number | null>((done) =>
+            spawn(process.execPath, [script, runsDir], { stdio: "inherit" }).once("close", (code) => done(code)),
+          ),
+      ),
+    );
+    assert.deepEqual(codes, Array.from({ length: n }, () => 0));
+    assert.equal(readFileSync(join(runsDir, "count"), "utf8"), String(n));
+    assert.equal(existsSync(join(runsDir, "overlap")), false, "two holders at once");
+    assert.equal(existsSync(join(runsDir, ".lock")), false);
+    assert.deepEqual(
+      readdirSync(runsDir).filter((name) => name.startsWith(".lock")),
+      [],
+      "no temp file or takeover folder left",
+    );
+  }
+
+  test("20 processes at the same moment hold it one at a time", async (t) => {
+    await race(t, tempDir(t), 20);
+  });
+
+  test("20 processes at the same moment take over a dead pid's lock, one at a time", async (t) => {
+    const runsDir = tempDir(t);
+    writeFileSync(join(runsDir, ".lock"), `${deadPid()}\n`);
+    await race(t, runsDir, 20);
+  });
+
+  test("a live holder is waited for, then refused (lock-busy, 75); its lock is left alone", (t) => {
+    const runsDir = tempDir(t);
+    writeFileSync(join(runsDir, ".lock"), `${process.ppid}\n`);
+    assert.throws(
+      () => withLock(runsDir, () => assert.fail("entered"), 200),
+      (e: unknown) => e instanceof FactoryError && e.code === "lock-busy" && e.exitCode === 75,
+    );
+    assert.equal(readFileSync(join(runsDir, ".lock"), "utf8"), `${process.ppid}\n`);
+  });
+
+  test("returns fn's value and lets go, even when fn throws", (t) => {
+    const runsDir = join(tempDir(t), "runs");
+    assert.equal(
+      withLock(runsDir, () => 7),
+      7,
+    );
+    assert.throws(() => withLock(runsDir, () => assert.fail("inner")), /inner/);
+    assert.deepEqual(readdirSync(runsDir), []);
+  });
+});
+
+describe("the integrity check", () => {
+  function workspaceWithControls(t: TestContext): string {
+    const ws = tempDir(t);
+    mkdirSync(join(ws, "roles/sub"), { recursive: true });
+    mkdirSync(join(ws, ".claude"));
+    mkdirSync(join(ws, "ledger"));
+    writeFileSync(join(ws, "factory.md"), "# F\n");
+    writeFileSync(join(ws, "roles/builder.md"), "b\n");
+    writeFileSync(join(ws, "roles/sub/x.md"), "x\n");
+    writeFileSync(join(ws, ".claude/settings.json"), "{}\n");
+    writeFileSync(join(ws, "ledger/progress.md"), "# P\n");
+    symlinkSync("builder.md", join(ws, "roles/link.md"));
+    return ws;
+  }
+
+  test("snapshot and compare: control files, and only those", (t) => {
+    const home = tempHome(t);
+    const repo = tempRepo(t, home);
+    const ws = workspaceWithControls(t);
+    const env = gitEnv(home);
+    const before = snapshot(repo, ws, env);
+    assert.deepEqual(Object.keys(before.files).sort(), [
+      ".claude/settings.json",
+      "factory.md",
+      "roles/builder.md",
+      "roles/link.md",
+      "roles/sub/x.md",
+    ]);
+    assert.equal(before.symbolicRef, "refs/heads/main");
+    assert.deepEqual(compare(before, snapshot(repo, ws, env)), []);
+
+    appendFileSync(join(ws, "ledger/progress.md"), "more\n");
+    mkdirSync(join(ws, "runs/r0001"), { recursive: true });
+    writeFileSync(join(ws, "runs/r0001/status"), "running\n");
+    assert.deepEqual(compare(before, snapshot(repo, ws, env)), [], "the coordinator's own files never count");
+
+    writeFileSync(join(ws, "roles/sub/x.md"), "changed\n");
+    rmSync(join(ws, ".claude/settings.json"));
+    writeFileSync(join(ws, "CLAUDE.md"), "new\n");
+    rmSync(join(ws, "roles/link.md"));
+    symlinkSync("sub/x.md", join(ws, "roles/link.md"));
+    assert.deepEqual(compare(before, snapshot(repo, ws, env)), [
+      "workspace-changed:.claude/settings.json",
+      "workspace-changed:CLAUDE.md",
+      "workspace-changed:roles/link.md",
+      "workspace-changed:roles/sub/x.md",
+    ]);
+  });
+
+  test("the main checkout: an edit, an untracked file, or another HEAD each count once", (t) => {
+    const home = tempHome(t);
+    const repo = tempRepo(t, home);
+    const ws = workspaceWithControls(t);
+    const env = gitEnv(home);
+    const git = (...args: string[]): void => void spawnSync("git", ["-C", repo, ...args], { env });
+    const before = snapshot(repo, ws, env);
+    writeFileSync(join(repo, "README.md"), "edited\n");
+    writeFileSync(join(repo, "new.txt"), "n\n");
+    assert.deepEqual(compare(before, snapshot(repo, ws, env)), ["main-checkout-changed"]);
+    git("checkout", "-q", "--", "README.md");
+    rmSync(join(repo, "new.txt"));
+    assert.deepEqual(compare(before, snapshot(repo, ws, env)), []);
+    git("checkout", "-q", "--detach");
+    const detached = snapshot(repo, ws, env);
+    assert.equal(detached.symbolicRef, "");
+    assert.deepEqual(compare(before, detached), ["main-checkout-changed"]);
+  });
+});
+
+describe("factory-run's integrity check", { skip: process.platform !== "darwin" }, () => {
+  /** Runs a builder, doing `edit` while its worker waits. */
+  async function runWhile(t: TestContext, edit: (f: Factory) => void): Promise<{ f: Factory; code: number }> {
+    const { f, go } = gated(t);
+    const running = runIn(f, "builder");
+    await fakeStarted(f, "r0001");
+    edit(f);
+    writeFileSync(go, "");
+    const r = await running;
+    return { f, code: r.code };
+  }
+
+  test("a file edited in the main checkout during the run → exit 2, main-checkout-changed, state done", async (t) => {
+    const { f, code } = await runWhile(t, (f) => writeFileSync(join(f.repo, "README.md"), "edited\n"));
+    assert.equal(code, 2);
+    const rec = record(f, "r0001");
+    assert.deepEqual(rec.integrity, ["main-checkout-changed"]);
+    assert.equal(rec.state, "done");
+    assert.equal(rec.exitCode, 2);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("factory.md edited during the run → workspace-changed:factory.md", async (t) => {
+    const { f, code } = await runWhile(t, (f) => appendFileSync(join(f.workspace, "factory.md"), "\nA note.\n"));
+    assert.equal(code, 2);
+    assert.deepEqual(record(f, "r0001").integrity, ["workspace-changed:factory.md"]);
+    assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("ledger/progress.md edited during the run → no entry", async (t) => {
+    const { f, code } = await runWhile(t, (f) => appendFileSync(join(f.workspace, "ledger/progress.md"), "## x\n"));
+    assert.equal(code, 0);
+    assert.deepEqual(record(f, "r0001").integrity, []);
+  });
+});
+
+describe("Stopper", () => {
+  /** A process in a group of its own that ignores SIGTERM, as a stubborn worker would. */
+  function stubborn(t: TestContext): number {
+    const script = '$SIG{TERM} = "IGNORE"; sleep 30';
+    const child = spawn("/usr/bin/perl", ["-e", script], { detached: true, stdio: "ignore" });
+    assert.ok(child.pid !== undefined);
+    killGroupAfter(t, child.pid);
+    return child.pid;
+  }
+
+  test("a signal sends SIGTERM to the group, then SIGKILL once the grace has passed", async (t) => {
+    const pgid = stubborn(t);
+    await new Promise((r) => setTimeout(r, 200)); // perl has set its handler
+    const stopper = new Stopper({ graceMs: 300 });
+    stopper.listen();
+    t.after(() => stopper.close());
+    stopper.started(pgid);
+    process.emit("SIGTERM", "SIGTERM");
+    assert.deepEqual(stopper.stop, { state: "stopped", reason: "SIGTERM" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(alive(pgid) && !isZombie(pgid), true, "SIGTERM alone doesn't end it");
+    await until(() => !alive(pgid) || isZombie(pgid), 3000);
+  });
+
+  test("after the worker's exit, a signal is late: no stop, and the group is never signalled", (t) => {
+    const pgid = stubborn(t);
+    const stopper = new Stopper({ graceMs: 10 });
+    stopper.listen();
+    t.after(() => stopper.close());
+    stopper.started(pgid);
+    stopper.exited();
+    process.emit("SIGHUP", "SIGHUP");
+    assert.equal(stopper.stop, undefined);
+    assert.equal(stopper.late, "SIGHUP");
+    assert.ok(alive(pgid));
+  });
+
+  test("close stops listening", () => {
+    const before = process.listenerCount("SIGINT");
+    const stopper = new Stopper();
+    stopper.listen();
+    assert.equal(process.listenerCount("SIGINT"), before + 1);
+    stopper.close();
+    assert.equal(process.listenerCount("SIGINT"), before);
+  });
+});
+
+/** True when `pid` is a zombie, ended but not yet reaped by its parent (this test process). */
+function isZombie(pid: number): boolean {
+  const r = spawnSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  return r.stdout.trim().startsWith("Z");
+}
