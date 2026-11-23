@@ -63,10 +63,10 @@ When init printed `check code-root: outside <root>`, the product repo isn't unde
 
 1. Say why it matters, in one line: workers can't read the repos under the code root other than their own project's, so it should be the folder that holds this repo and the owner's others.
 2. Ask which folder holds their repos. It must hold the product repo and sit below the home folder: not the repo itself, and not the home folder.
-3. Confirm that the repo is really inside that folder, by their real paths (`<folder>` as the owner named it, quoted):
+3. Confirm that the repo is really inside that folder, by their real paths. Write `<repo>` and `<folder>` inside the double quotes. If the owner's answer starts with `~` or `~/`, write that part as `$HOME`, since a `~` inside quotes isn't expanded: `~/code` becomes `"$HOME/code"`.
 
 ```sh
-r=$(cd <repo> && pwd -P) && c=$(cd <folder> && pwd -P) && case "$r" in "$c"/?*) echo inside ;; *) echo "not inside" ;; esac
+r=$(cd "<repo>" && pwd -P) && c=$(cd "<folder>" && pwd -P) && case "$r" in "$c"/?*) echo inside ;; *) echo "not inside" ;; esac
 ```
 
 On `not inside`, or an error, say so and ask again.

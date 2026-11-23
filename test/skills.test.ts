@@ -106,12 +106,14 @@ function fencedLines(text: string): { line: string; n: number }[] {
 }
 
 /**
- * A shell line's simple commands, each as its words: quotes and backslashes are undone, the line
- * is split at `&&`, `||`, `|`, `;` and `&`, redirections and their targets are dropped, and a `#`
- * that starts a word ends the line.
+ * A shell line's simple commands, each as its words and its own text: quotes and backslashes are
+ * undone, the line is split at `&&`, `||`, `|`, `;` and `&`, redirections and their targets are
+ * dropped, and a `#` that starts a word ends the line.
  */
-function shellCommands(line: string): string[][] {
-  const commands: string[][] = [];
+function shellCommands(line: string): { words: string[]; text: string }[] {
+  const commands: { words: string[]; text: string }[] = [];
+  let start = 0;
+  let stop = line.length;
   let words: string[] = [];
   let word = "";
   let inWord = false;
@@ -124,9 +126,9 @@ function shellCommands(line: string): string[][] {
     word = "";
     inWord = false;
   };
-  const endCommand = (): void => {
+  const endCommand = (end: number): void => {
     endWord();
-    if (words.length > 0) commands.push(words);
+    if (words.length > 0) commands.push({ words, text: line.slice(start, end) });
     words = [];
   };
   for (let i = 0; i < line.length; i++) {
@@ -151,6 +153,7 @@ function shellCommands(line: string): string[][] {
     } else if (/\s/.test(c)) {
       endWord();
     } else if (c === "#" && !inWord) {
+      stop = i;
       break;
     } else if (c === "&" || c === "|" || c === ";") {
       if (c === "&" && line[i + 1] === ">") {
@@ -160,8 +163,9 @@ function shellCommands(line: string): string[][] {
         skipNext = true;
         continue;
       }
-      endCommand();
+      endCommand(i);
       if ((c === "&" || c === "|") && line[i + 1] === c) i++;
+      start = i + 1;
     } else if (c === "<" && /^<[^<>\s]+>/.test(line.slice(i))) {
       // A `<name>` placeholder, kept whole in its word.
       const end = line.indexOf(">", i);
@@ -185,7 +189,7 @@ function shellCommands(line: string): string[][] {
       inWord = true;
     }
   }
-  endCommand();
+  endCommand(stop);
   return commands;
 }
 
@@ -216,7 +220,7 @@ function checkCommandLines(files: string[]): { checked: number; failures: string
       let line = first.line;
       // A trailing backslash continues the command on the next line.
       while (line.endsWith("\\") && k + 1 < lines.length) line = `${line.slice(0, -1)} ${lines[++k]?.line ?? ""}`;
-      for (const words of shellCommands(line)) {
+      for (const { words, text } of shellCommands(line)) {
         const head = words[0] ?? "";
         const tool = toolOf(head);
         if (tool === undefined) continue;
@@ -227,7 +231,7 @@ function checkCommandLines(files: string[]): { checked: number; failures: string
           continue;
         }
         // A placeholder holds no space: the shell would split it, and the check would read a redirect.
-        const spaced = /<[^<>\s]*\s[^<>]*>/.exec(line)?.[0];
+        const spaced = /<[^<>\s]*\s[^<>]*>/.exec(text)?.[0];
         if (spaced !== undefined) {
           failures.push(`${where}:${n}: a placeholder with a space: ${spaced}`);
           continue;
@@ -289,12 +293,13 @@ test("the command check catches a bad flag or value, an unknown tool and a bad p
       "  --repo <repo> --dry-run --force",
       "factory-changes.md",
       "factory-run <role> --brief <brief file> --base <base>",
+      'echo "<not a placeholder>" && factory-config check --workspace <workspace>',
       "```",
       "",
     ].join("\n"),
   );
   const { checked, failures } = checkCommandLines([file]);
-  assert.equal(checked, 8);
+  assert.equal(checked, 9);
   const rel = relative(root, file);
   assert.equal(failures.length, 6, failures.join("\n"));
   const first = failures[0] ?? "";
@@ -349,7 +354,8 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "profile: created",
     "cd <workspace> && claude",
     "factory-init --check-login",
-    "pwd -P",
+    'r=$(cd "<repo>" && pwd -P) && c=$(cd "<folder>" && pwd -P)',
+    "`$HOME`",
     "130",
     "143",
   ]) {
