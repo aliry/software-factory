@@ -352,3 +352,15 @@ A builder check found four places a builder would have guessed. The owner's deci
 - **Where the owner's profile lives** (9).
 
 It also fixed the worktree location, which had been under the workspace (10).
+
+## 15. Changes made while planning (2026-11-22)
+
+Planning against Claude Code and git as they actually behave found six places where the text above can't be built as written, plus one residual risk. The plan (`docs/superpowers/plans/2026-11-22-software-factory.md`, Rulings R1–R31) builds these versions, and they replace the text above where the two differ.
+
+1. **Clones, not worktrees (section 10).** A git worktree shares the main repo's config, so its remotes can't be removed per worktree. A worker's commits would also need writes into the main repo's `.git`. So each worker gets a local clone, with no remote, at the base commit. Its branch comes back to the coordinator as a git bundle.
+2. **A separate Claude config for workers (section 10).** Letting workers into `~/.claude` would expose the coordinator's transcripts, history and the plugin's hidden role prompts. So workers use their own Claude config folder. The cost is one sign-in by the owner, done once, during setup.
+3. **The start-up hook ships in the plugin (section 11).** A workspace's settings can't point into the versioned plugin cache, so the hook lives in the plugin and acts only in folders that hold a `factory.md`.
+4. **The "workspace unchanged" check covers the control files only (section 10).** A check of the whole workspace would fire on the coordinator's own ledger writes.
+5. **The coordinator creates the check-ins at the start of each session (section 11),** not once at setup. They end with the session that made them.
+6. **The trial simulates a usage limit (section 12).** A real one can't be triggered on demand, so the trial uses a runner option that stops a worker partway.
+7. **Residual risk, accepted:** a worker could still read another app's token from the Keychain and push with it. Removing remotes, refusing pushes in a hook, and denying git's credential helpers cover the ordinary paths. Closing the rest would need a separate macOS user per worker, which is out of proportion here.
