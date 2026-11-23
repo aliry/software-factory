@@ -60,10 +60,19 @@ interface Bin {
   stderr: NodeJS.ReadableStream;
 }
 
-/** `bin/factory-run <role> --brief <brief> --base main <extra>` as a process of its own, from the workspace. */
-function startBin(f: Factory, role: string, extra: string[] = []): Bin {
+/**
+ * `bin/factory-run <role> --brief <brief> --base main <extra>` as a process of its own, from the
+ * workspace; with `group`, in a process group of its own (whose id is its pid), as a terminal's
+ * foreground job is, so a test can signal the whole group as Ctrl-C does.
+ */
+function startBin(f: Factory, role: string, extra: string[] = [], group = false): Bin {
   const args = [role, "--brief", f.brief, "--base", "main", ...extra];
-  const child = spawn(join(root, "bin/factory-run"), args, { cwd: f.workspace, env: f.env, stdio: "pipe" });
+  const child = spawn(join(root, "bin/factory-run"), args, {
+    cwd: f.workspace,
+    env: f.env,
+    stdio: "pipe",
+    detached: group,
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
@@ -309,6 +318,7 @@ describe("factory-run when interrupted at other moments", { skip: process.platfo
     const shell = `perl -e '${perl}' >/dev/null 2>&1 &\nwhile [ ! -s pids ]; do sleep 0.1; done`;
     const f = factory(t, { commit: COMMIT, shell });
     const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
     const pids = join(f.clone("r0001"), "pids");
     await until(() => existsSync(pids));
     const listedPids = readFileSync(pids, "utf8").split(/\s+/).filter(Boolean).map(Number);
@@ -319,7 +329,8 @@ describe("factory-run when interrupted at other moments", { skip: process.platfo
         } catch {}
       }
     });
-    await sleepMs(1000); // the worker has ended, and the reap waits for its group
+    await until(() => !alive(fake.pid)); // the worker has ended, and the reap waits for its group
+    await sleepMs(100);
     process.kill(runner.pid, "SIGTERM");
     await sleepMs(200);
     const second = Date.now();
@@ -330,6 +341,90 @@ describe("factory-run when interrupted at other moments", { skip: process.platfo
     const rec = record(f, "r0001");
     assert.deepEqual([rec.state, rec.failure], ["failed", "worker-alive"]);
     assert.match(r.stderr, /SIGTERM came after the worker had ended/);
+  });
+});
+
+describe("factory-run when interrupted: fix round 2", { skip: process.platform !== "darwin" }, () => {
+  test("Ctrl-C (SIGINT to the runner's group) during prepare → exit 4, nothing made, no false refusal", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const git = slowGit(t, f);
+    git.slow("rev-parse", 2);
+    const runner = startBin(f, "builder", [], true);
+    killGroupAfter(t, runner.pid);
+    await until(() => git.at("rev-parse"));
+    git.fast("rev-parse");
+    process.kill(-runner.pid, "SIGINT");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    assert.match(r.stderr, /stopped \(SIGINT\) before the run started; nothing was made/);
+    assert.doesNotMatch(r.stderr, /bad-repo|command-failed/);
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+    assert.equal(existsSync(f.worktreesRoot), false);
+  });
+
+  test("a signal during the after-run snapshot (git status) → the late signal is said", async (t) => {
+    const { f, go } = gated(t);
+    const git = slowGit(t, f);
+    const runner = startBin(f, "builder");
+    await fakeStarted(f, "r0001");
+    git.slow("status", 2); // prepare's snapshot is done: this is the one after the run
+    writeFileSync(go, "");
+    await until(() => git.at("status"));
+    git.fast("status");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /r0001: SIGTERM came after the worker had ended: the run finishes as it was/);
+    assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("two signals during the collection → the note says nothing was left to cut short", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const git = slowGit(t, f);
+    git.slow("fetch", 2);
+    const runner = startBin(f, "builder");
+    await until(() => git.at("fetch"));
+    git.fast("fetch");
+    process.kill(runner.pid, "SIGTERM");
+    await sleepMs(100);
+    process.kill(runner.pid, "SIGHUP");
+    const r = await runner.done;
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /a second signal came: nothing was left to cut short/);
+    assert.doesNotMatch(r.stderr, /short steps|short reap|no grace/);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("the first real signal after a simulated limit is not a second one: the worker keeps its grace", async (t) => {
+    const { f } = gated(t, { ignoreTerm: true });
+    const runner = startBin(f, "builder", ["--simulate-limit-after", "1"]);
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    await sleepMs(1500); // the simulated limit has sent SIGTERM, which the worker ignores
+    process.kill(runner.pid, "SIGTERM");
+    await sleepMs(1500);
+    assert.ok(alive(fake.pid), "one real signal didn't cut the grace short");
+    const r = await runner.done; // the grace (10 s from the limit) ends it
+    assert.equal(r.code, 3, r.stderr);
+    assert.deepEqual([record(f, "r0001").state, record(f, "r0001").reason], ["stopped-limit", "simulated-limit"]);
+    assert.doesNotMatch(r.stderr, /a second signal/);
+  });
+
+  test("ten builders at once under parallel.builders: 3 → three run and seven exit 75, three rounds", async (t) => {
+    for (let round = 0; round < 3; round++) {
+      const { f, go } = gated(t, {}, ["parallel.builders: 3"]);
+      const runners = Array.from({ length: 10 }, () => startBin(f, "builder"));
+      const ended: Awaited<Bin["done"]>[] = [];
+      for (const runner of runners) void runner.done.then((e) => ended.push(e));
+      const started = (id: string): boolean => existsSync(join(f.clone(id), ".factory-output/fake-record.json"));
+      await until(() => ended.length === 7 && ["r0001", "r0002", "r0003"].every(started));
+      for (const e of ended) assert.equal(e.code, 75, `round ${round}: ${e.stderr}`);
+      writeFileSync(go, "");
+      const all = await Promise.all(runners.map((runner) => runner.done));
+      assert.equal(all.filter((e) => e.code === 0).length, 3, `round ${round}`);
+      const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+      assert.deepEqual(runs.sort(), ["r0001", "r0002", "r0003"]);
+    }
   });
 });
 
@@ -486,6 +581,7 @@ describe("the integrity check", () => {
     assert.deepEqual(Object.keys(before.files).sort(), [
       ".claude",
       ".claude/settings.json",
+      ".claude/settings.local.json", // always: an absent one holds no security-relevant key
       "factory.md",
       "roles",
       "roles/builder.md",
@@ -542,16 +638,79 @@ describe("the integrity check's reach", () => {
   const changes = (o: ReturnType<typeof setUp>, before: Snapshot): string[] =>
     compare(before, snapshot(o.repo, o.ws, o.env));
 
-  test("what the coordinator and Claude Code write during runs is off the list; steering files are on it", (t) => {
+  test("what the coordinator writes during runs is off the list; steering files are on it", (t) => {
     const o = setUp(t);
     const before = snapshot(o.repo, o.ws, o.env);
-    writeFileSync(join(o.ws, ".claude/settings.local.json"), "{}\n");
+    writeFileSync(join(o.ws, ".claude/settings.local.json"), '{"model": "opus"}\n');
     writeFileSync(join(o.ws, "factory-changes.md"), "x\n");
     writeFileSync(join(o.ws, "preferences.md"), "x\n");
     assert.deepEqual(changes(o, before), []);
     writeFileSync(join(o.ws, "CLAUDE.local.md"), "steer\n");
     writeFileSync(join(o.ws, ".mcp.json"), "{}\n");
     assert.deepEqual(changes(o, before), ["workspace-changed:.mcp.json", "workspace-changed:CLAUDE.local.md"]);
+  });
+
+  test("settings.local.json counts by its security-relevant keys only", (t) => {
+    const o = setUp(t);
+    const file = join(o.ws, ".claude/settings.local.json");
+    writeFileSync(file, '{"model": "opus", "permissions": {"allow": ["Bash(ls:*)"]}}\n');
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(file, '{"model": "fable", "permissions": {"allow": ["Bash(ls:*)"]}, "theme": "dark"}\n');
+    assert.deepEqual(changes(o, before), [], "other keys don't count");
+    for (const [key, value] of [
+      ["permissions", { allow: ["Bash(ls:*)", "Bash(curl:*)"] }],
+      ["hooks", { PreToolUse: [] }],
+      ["env", { A: "1" }],
+      ["mcpServers", {}],
+      ["enabledMcpjsonServers", ["x"]],
+      ["apiKeyHelper", "/bin/echo"],
+      ["statusLine", { type: "command", command: "x" }],
+      ["outputStyle", "x"],
+    ] as const) {
+      writeFileSync(file, JSON.stringify({ model: "opus", permissions: { allow: ["Bash(ls:*)"] }, [key]: value }));
+      assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.local.json"], key);
+    }
+    writeFileSync(file, "not json");
+    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.local.json"], "unparsed");
+    rmSync(file);
+    const changedSettings = ["workspace-changed:.claude/settings.local.json"];
+    assert.deepEqual(changes(o, before), changedSettings, "removed, with a permission");
+  });
+
+  test("a hook planted where core.hooksPath points, and .git/config.worktree, count", (t) => {
+    const o = setUp(t);
+    const hooks = join(o.outside, "hooks");
+    mkdirSync(hooks);
+    spawnSync("git", ["-C", o.repo, "config", "core.hooksPath", hooks], { env: o.env });
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\n");
+    assert.deepEqual(changes(o, before), ["main-checkout-changed:core.hooksPath/pre-commit"]);
+    rmSync(join(hooks, "pre-commit"));
+    writeFileSync(join(o.repo, ".git/config.worktree"), "[core]\n\thooksPath = /tmp\n");
+    assert.deepEqual(changes(o, before), ["main-checkout-changed:.git/config.worktree"]);
+  });
+
+  test("a relative core.hooksPath is followed from the checkout's top folder", (t) => {
+    const o = setUp(t);
+    spawnSync("git", ["-C", o.repo, "config", "core.hooksPath", "githooks"], { env: o.env });
+    mkdirSync(join(o.repo, "githooks"));
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(o.repo, "githooks/pre-push"), "#!/bin/sh\n");
+    assert.ok(changes(o, before).includes("main-checkout-changed:core.hooksPath/pre-push"));
+  });
+
+  test("an unreadable hook is named as .git/hooks/<name>", (t) => {
+    const o = setUp(t);
+    const hook = join(o.repo, ".git/hooks/pre-push");
+    writeFileSync(hook, "#!/bin/sh\n");
+    chmodSync(hook, 0o000);
+    assert.throws(
+      () => snapshot(o.repo, o.ws, o.env),
+      (e: unknown) =>
+        e instanceof FactoryError &&
+        e.code === "control-file-unreadable" &&
+        /^\.git\/hooks\/pre-push can't be read/.test(e.message),
+    );
   });
 
   test("a linked role counts by what it resolves to, too", (t) => {

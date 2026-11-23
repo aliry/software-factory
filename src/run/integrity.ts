@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "./clone.ts";
@@ -10,23 +10,40 @@ import { ownerGitEnv } from "./clone.ts";
  * The integrity check (design §10 step 5, narrowed by §15 item 4): the main checkout and the
  * workspace's control files, before the run and after it. The coordinator's own writes (the
  * ledger, briefs, reviews, runs/) are not control files, so they never trip it; nor do the files
- * the coordinator or Claude Code write during runs (`preferences.md`, `factory-changes.md`,
- * `.claude/settings.local.json`). The main checkout's working tree is never hashed: the sandbox
- * keeps workers out of it, and the owner's own edits there are theirs. Its `.git/config` and
- * `.git/hooks` are, since a change there would run code on the owner's next git command.
+ * the coordinator writes during runs (`preferences.md`, `factory-changes.md`), nor the keys of
+ * `.claude/settings.local.json` that can't run code. The main checkout's working tree is never
+ * hashed: the sandbox keeps workers out of it, and the owner's own edits there are theirs. Its git
+ * config and hooks are, since a change there would run code on the owner's next git command.
  */
 
 /** The workspace's control files: these files, and everything under these folders. */
 const CONTROL = ["CLAUDE.md", "CLAUDE.local.md", "factory.md", ".mcp.json", "roles", ".claude"];
-/** What the coordinator and Claude Code write in the control folders during runs. */
-const NOT_CONTROL: ReadonlySet<string> = new Set([".claude/settings.local.json"]);
+/**
+ * Claude Code writes `.claude/settings.local.json` when the owner approves a permission during a
+ * run, so only its keys that can run code or widen what a session may do count.
+ */
+const LOCAL_SETTINGS = ".claude/settings.local.json";
+const LOCAL_SETTINGS_KEYS = [
+  "hooks",
+  "permissions",
+  "env",
+  "mcpServers",
+  "enabledMcpjsonServers",
+  "apiKeyHelper",
+  "statusLine",
+  "outputStyle",
+] as const;
 
 export interface Snapshot {
   /** The main checkout's HEAD commit, its symbolic ref ("" when detached), and its porcelain status. */
   head: string;
   symbolicRef: string;
   status: string;
-  /** The main checkout's `.git/config` and everything under `.git/hooks`, by `.git/<path>`. */
+  /**
+   * The main checkout's git config and hooks: `.git/config`, `.git/config.worktree` and
+   * `.git/hooks/…` (of the common git folder), and, when `core.hooksPath` points elsewhere,
+   * `core.hooksPath/…`.
+   */
   git: Record<string, string>;
   /** Each control file's entry, by its path relative to the workspace (`roles/builder.md`). */
   files: Record<string, string>;
@@ -34,50 +51,77 @@ export interface Snapshot {
 
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
 
-function unreadable(rel: string, e: unknown): FactoryError {
+/** One walk: where it reads, the key (and name in messages) of each path, and what it found. */
+interface Walk {
+  root: string;
+  key: (rel: string) => string;
+  out: Record<string, string>;
+  seen: Set<string>;
+}
+
+function unreadable(name: string, e: unknown): FactoryError {
   const code = (e as NodeJS.ErrnoException).code ?? "error";
-  const why = `${rel} can't be read (${code}): the integrity check needs it`;
+  const why = `${name} can't be read (${code}): the integrity check needs it`;
   return new FactoryError("control-file-unreadable", why, 65);
 }
 
 /**
- * Adds `rel` (under `root`) to `out`, if it exists, and what is under it. A file counts by its
- * mode and sha256, a folder by its mode, and anything else by its kind. A link counts by its
- * target text, and also by what it resolves to: a file's mode and bytes, or a folder's entries,
- * walked under the link's own path. A folder already walked (by its real path) isn't walked
- * again, so a loop of links ends. Anything that can't be read throws `control-file-unreadable` (65).
+ * Adds `rel` (under the walk's root) to its `out`, if it exists, and what is under it. A file
+ * counts by its mode and sha256, a folder by its mode, and anything else by its kind. A link
+ * counts by its target text, and also by what it resolves to: a file's mode and bytes, or a
+ * folder's entries, walked under the link's own path. A folder already walked (by its real path)
+ * isn't walked again, so a loop of links ends. Anything that can't be read throws
+ * `control-file-unreadable` (65), naming it by its key.
  */
-function add(root: string, rel: string, out: Record<string, string>, seen: Set<string>): void {
-  if (NOT_CONTROL.has(rel)) return;
-  const path = join(root, rel);
+function add(w: Walk, rel: string): void {
+  const path = join(w.root, rel);
+  const key = w.key(rel);
   let st: Stats;
   try {
     st = lstatSync(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw unreadable(rel, e);
+    throw unreadable(key, e);
   }
   try {
+    if (key === LOCAL_SETTINGS && st.isFile()) {
+      w.out[key] = localSettings(path);
+      return;
+    }
     if (st.isSymbolicLink()) {
       const link = `link:${sha256(readlinkSync(path))}`;
       let target: Stats;
       try {
         target = statSync(path);
       } catch {
-        out[rel] = `${link}:dangling`;
+        w.out[key] = `${link}:dangling`;
         return;
       }
-      if (target.isDirectory()) {
-        out[rel] = `${link}:${folder(root, rel, target, out, seen)}`;
-      } else {
-        out[rel] = `${link}:${entry(path, target)}`;
-      }
+      w.out[key] = `${link}:${target.isDirectory() ? folder(w, rel, target) : entry(path, target)}`;
       return;
     }
-    out[rel] = st.isDirectory() ? folder(root, rel, st, out, seen) : entry(path, st);
+    w.out[key] = st.isDirectory() ? folder(w, rel, st) : entry(path, st);
   } catch (e) {
-    throw e instanceof FactoryError ? e : unreadable(rel, e);
+    throw e instanceof FactoryError ? e : unreadable(key, e);
   }
+}
+
+/** `settings.local.json`'s entry: its security-relevant keys only, or all its bytes when it isn't a JSON object. */
+function localSettings(path: string): string {
+  const text = readFileSync(path, "utf8");
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return `settings-unparsed:${sha256(text)}`;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return `settings-unparsed:${sha256(text)}`;
+  return securityKeys(v as Record<string, unknown>);
+}
+
+/** The entry of settings whose security-relevant keys are those of `o` (none, for an absent file). */
+function securityKeys(o: Record<string, unknown>): string {
+  return `settings:${sha256(JSON.stringify(LOCAL_SETTINGS_KEYS.map((k) => [k, o[k] ?? null])))}`;
 }
 
 /** A file's entry, by its mode and sha256; anything else that isn't a folder, by its kind and mode. */
@@ -86,27 +130,48 @@ function entry(path: string, st: Stats): string {
   return st.isFile() ? `file:${mode}:${sha256(readFileSync(path))}` : `special:${mode}`;
 }
 
-/** A folder's entry (its mode), with its entries added to `out`, unless its real path was walked already. */
-function folder(root: string, rel: string, st: Stats, out: Record<string, string>, seen: Set<string>): string {
-  const real = realpathSync(join(root, rel));
-  if (seen.has(real)) return "loop";
-  seen.add(real);
-  for (const name of readdirSync(join(root, rel)).sort()) add(root, join(rel, name), out, seen);
+/** A folder's entry (its mode), with its entries added, unless its real path was walked already. */
+function folder(w: Walk, rel: string, st: Stats): string {
+  const real = realpathSync(join(w.root, rel));
+  if (w.seen.has(real)) return "loop";
+  w.seen.add(real);
+  for (const name of readdirSync(join(w.root, rel)).sort()) add(w, join(rel, name));
   return `dir:${(st.mode & 0o7777).toString(8)}`;
 }
 
-/** The entries of `names` under `root`, and of everything under them. */
-function entries(root: string, names: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  const seen = new Set<string>();
-  for (const name of names) add(root, name, out, seen);
+/** The entries of `names` under `root`, and of everything under them, keyed by `key`. */
+function entries(
+  root: string,
+  names: string[],
+  key: (rel: string) => string = (rel) => rel,
+): Record<string, string> {
+  const w: Walk = { root, key, out: {}, seen: new Set() };
+  for (const name of names) add(w, name);
+  return w.out;
+}
+
+/**
+ * The main checkout's git config and hooks (`Snapshot.git`): the common git folder's `config`
+ * and `hooks`, the checkout's own `config.worktree`, and the folder `core.hooksPath` names, when
+ * it is another (git's `--git-path hooks` resolves it, from any config level).
+ */
+function gitEntries(repo: string, git: (...args: string[]) => string): Record<string, string> {
+  const common = resolve(repo, git("rev-parse", "--git-common-dir").trim());
+  const own = git("rev-parse", "--absolute-git-dir").trim();
+  const hooks = resolve(repo, git("rev-parse", "--git-path", "hooks").trim());
+  const dotGit = (rel: string): string => `.git/${rel}`;
+  const out = { ...entries(common, ["config", "hooks"], dotGit), ...entries(own, ["config.worktree"], dotGit) };
+  if (hooks !== join(common, "hooks")) {
+    const named = (rel: string): string => `core.hooksPath${rel.slice(basename(hooks).length)}`;
+    Object.assign(out, entries(dirname(hooks), [basename(hooks)], named));
+  }
   return out;
 }
 
 /**
  * The main checkout's HEAD, symbolic ref and porcelain status (git run with `--no-optional-locks`,
- * so reading never rewrites the index), its `.git/config` and `.git/hooks`, and the entries of
- * the workspace's control files. Throws `control-file-unreadable` (65) for one it can't read.
+ * so reading never rewrites the index), its git config and hooks (`gitEntries`), and the entries
+ * of the workspace's control files. Throws `control-file-unreadable` (65) for one it can't read.
  */
 export function snapshot(repo: string, workspace: string, env: NodeJS.ProcessEnv = process.env): Snapshot {
   const gitEnv = ownerGitEnv(env);
@@ -121,17 +186,19 @@ export function snapshot(repo: string, workspace: string, env: NodeJS.ProcessEnv
   }
   const symbolic = ref.status === 0 ? ref.stdout.trim() : "";
   const status = git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none");
-  const gitDir = git("rev-parse", "--absolute-git-dir").trim();
-  const inGit = entries(gitDir, ["config", "hooks"]);
-  const gitFiles = Object.fromEntries(Object.entries(inGit).map(([rel, value]) => [`.git/${rel}`, value]));
-  return { head, symbolicRef: symbolic, status, git: gitFiles, files: entries(workspace, CONTROL) };
+  const files = entries(workspace, CONTROL);
+  // An absent settings.local.json holds no security-relevant key: Claude Code making one with
+  // others (a model, say) changes nothing that counts.
+  files[LOCAL_SETTINGS] ??= securityKeys({});
+  return { head, symbolicRef: symbolic, status, git: gitEntries(repo, git), files };
 }
 
 /**
  * What changed from `a` to `b`: `main-checkout-changed` once, when the checkout's HEAD, symbolic
- * ref or status differs; `main-checkout-changed:.git/<path>` for each change under `.git/config`
- * or `.git/hooks`; then `workspace-changed:<relative path>` for each control file changed, added
- * or removed. Each group is in path order.
+ * ref or status differs; `main-checkout-changed:<key>` for each change in its git config or
+ * hooks (`.git/config`, `.git/hooks/pre-commit`, `core.hooksPath/pre-commit`); then
+ * `workspace-changed:<relative path>` for each control file changed, added or removed. Each
+ * group is in path order.
  */
 export function compare(a: Snapshot, b: Snapshot): string[] {
   const out: string[] = [];
