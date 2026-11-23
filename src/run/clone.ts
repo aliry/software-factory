@@ -1,16 +1,12 @@
 import {
   appendFileSync,
   chmodSync,
-  closeSync,
-  constants,
   copyFileSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -22,7 +18,7 @@ import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
-import { run, runOk } from "../lib/proc.ts";
+import { run, runBytes, runOk } from "../lib/proc.ts";
 import { RUN_ID, RUN_MARKER } from "./profile.ts";
 
 /*
@@ -36,8 +32,8 @@ import { RUN_ID, RUN_MARKER } from "./profile.ts";
  *   the sandbox denies (it is under the worktrees root, and not under the clone), and works only
  *   on that moved copy (`TakenClone`)
  * - never again runs git there outside the sandbox: the branch leaves as a bundle that git, under
- *   the sandbox, writes to its stdout, straight into the runner's own file, which is checked and
- *   then fetched
+ *   the sandbox, writes to a pipe the runner reads; once that step is proven gone, the runner
+ *   checks the bundle, writes it into its own file, and fetches from that
  * - renames what it takes (the output folder) into the runner-only folder too, and walks it with
  *   lstat, following no symlink.
  */
@@ -310,8 +306,13 @@ function moveFile(from: string, to: string, st: Stats): number {
   return 0;
 }
 
-/** Never brought into the workspace, at any depth: they would act there (a repo, Claude's settings or instructions). */
-const NEVER_COLLECTED = new Set([".git", ".claude", "CLAUDE.md", "AGENTS.md"]);
+/**
+ * Never brought into the workspace, at any depth: they would act there (a repo, Claude's settings,
+ * instructions or MCP servers). Compared after NFC normalization and lower-casing, since the
+ * macOS file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there).
+ */
+const NEVER_COLLECTED = new Set([".git", ".claude", "claude.md", "claude.local.md", "agents.md", ".mcp.json"]);
+const neverCollected = (name: string): boolean => NEVER_COLLECTED.has(name.normalize("NFC").toLowerCase());
 
 /**
  * Moves the regular files under `from` (a real folder in the runner-only folder) to the same
@@ -322,7 +323,7 @@ function moveTree(from: string, to: string, skip: Set<string> = new Set()): numb
   unlock(from);
   for (const name of readdirSync(from)) {
     if (skip.has(name)) continue;
-    if (NEVER_COLLECTED.has(name)) {
+    if (neverCollected(name)) {
       skipped++;
       continue;
     }
@@ -335,10 +336,11 @@ function moveTree(from: string, to: string, skip: Set<string> = new Set()): numb
 
 /**
  * Moves the taken clone's `.factory-output/report.md` to `runDir/report.md`, and everything else
- * to `runDir/output/`, but `.git`, `.claude`, `CLAUDE.md` and `AGENTS.md` at any depth. The folder
- * is first renamed, whatever it is, into the runner-only folder, and only that copy is walked.
- * Returns how many entries were left behind (those names, links and other non-regular files). A
- * mode or flag of the worker's that still stops it throws `collect-failed`.
+ * to `runDir/output/`, but `.git`, `.claude`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and
+ * `.mcp.json`, in any case, at any depth. The folder is first renamed, whatever it is, into the
+ * runner-only folder, and only that copy is walked. Returns how many entries were left behind
+ * (those names, links and other non-regular files). A mode or flag of the worker's that still
+ * stops it throws `collect-failed`.
  */
 export function collectOutputs(clone: TakenClone, runDir: string): { skipped: number } {
   checkTaken(clone);
@@ -360,37 +362,42 @@ export function collectOutputs(clone: TakenClone, runDir: string): { skipped: nu
   }
 }
 
-const BUNDLE_HEADERS = ["# v2 git bundle\n", "# v3 git bundle\n"];
+const BUNDLE_HEADERS = ["# v2 git bundle", "# v3 git bundle"];
+const BUNDLE_HEADER_MAX = 64 * 1024;
 
 /**
- * Checks the runner's own bundle file: a git bundle header, and no `@filter` capability (a
- * partial bundle, whose missing objects git would go looking for). Anything else throws `bad-bundle`.
+ * Checks a bundle's header as git reads it, up to the blank line that ends it: the signature, then
+ * (v3 only) `@object-format=` capabilities and no other (a `@filter` one makes a partial bundle,
+ * whose missing objects git would go looking for), then prerequisite and ref lines. A header
+ * longer than 64 KiB, or anything else, throws `bad-bundle`.
  */
-function checkBundle(file: string): void {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const head = Buffer.alloc(64 * 1024);
-    const n = readSync(fd, head, 0, head.length, 0);
-    const text = head.subarray(0, n).toString("latin1");
-    if (!BUNDLE_HEADERS.some((h) => text.startsWith(h))) {
-      throw new FactoryError("bad-bundle", "the bundle has no git bundle header");
+function checkBundleHeader(bundle: Buffer): void {
+  const head = bundle.subarray(0, BUNDLE_HEADER_MAX).toString("latin1");
+  const end = head.indexOf("\n\n");
+  if (end < 0) throw new FactoryError("bad-bundle", "the bundle's header doesn't end within 64 KiB");
+  const [signature = "", ...lines] = head.slice(0, end).split("\n");
+  if (!BUNDLE_HEADERS.includes(signature)) throw new FactoryError("bad-bundle", "the bundle has no git bundle header");
+  for (const line of lines) {
+    if (line.startsWith("@")) {
+      if (signature.includes("v3") && /^@object-format=[a-z0-9]+$/.test(line)) continue;
+      const name = line.split("=")[0];
+      throw new FactoryError("bad-bundle", `the bundle has a capability other than @object-format: ${name}`);
     }
-    for (const line of text.split("\n").slice(1)) {
-      if (!line.startsWith("@")) break;
-      if (line.startsWith("@filter")) throw new FactoryError("bad-bundle", "the bundle is a partial (@filter) bundle");
+    if (!/^-?[0-9a-f]{40}([0-9a-f]{24})?( .*)?$/.test(line)) {
+      throw new FactoryError("bad-bundle", "the bundle's header has a line that is neither a prerequisite nor a ref");
     }
-  } finally {
-    closeSync(fd);
   }
 }
 
 /**
  * Brings the taken clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git
  * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
- * `clone.path` as the clone and `clone.tmp` as the run's temp folder. The sandboxed `bundle create`
- * writes the bundle to its stdout, which goes straight into the runner's own file in the
- * runner-only folder, so no bundle ever sits where a worker could write. After each sandboxed step
- * the taken clone is checked again (`bad-clone`). On the owner's side, git runs with
+ * `clone.path` as the clone and `clone.tmp` as the run's temp folder. Each sandboxed step runs in a
+ * process group of its own and must leave no process behind, in the group or with the run's marker
+ * (`runId`; `worker-alive` otherwise), and the taken clone is checked again after it (`bad-clone`).
+ * The sandboxed `bundle create` writes the bundle to a pipe the runner reads, and the runner writes
+ * it into its own file in the runner-only folder, so no bundle ever sits where a worker could write
+ * and the step holds no file of the runner's. On the owner's side, git runs with
  * `ownerGitEnv(repoEnv)` on that file only: its header checked, verified, fetched with object
  * checks and without tags, FETCH_HEAD, submodules or maintenance, and kept only if the new head
  * descends from `base`. Any failure once the fetch has started removes the ref again. Returns the
@@ -406,30 +413,30 @@ export function bringBranchBack(
     sandboxPrefix: string[];
     env: NodeJS.ProcessEnv;
     repoEnv: NodeJS.ProcessEnv;
+    runId: string;
+    /** How long a sandboxed step may take; ten minutes by default. */
+    stepTimeoutMs?: number;
   },
 ): { head: string } | null {
   const ref = `refs/heads/${o.branch}`;
   const repoEnv = ownerGitEnv(o.repoEnv);
-  const inClone = (args: string[], stdoutFd?: number): string => {
+  const inClone = (...args: string[]): Buffer => {
     const argv = [...o.sandboxPrefix, "git", "-C", clone.path, ...args];
-    const out = runOk(argv[0]!, argv.slice(1), { env: o.env, stdoutFd }).stdout.trim();
+    const step = runBytes(argv[0]!, argv.slice(1), { env: o.env, timeoutMs: o.stepTimeoutMs ?? 10 * 60 * 1000 });
+    workerGone(step.pid, o.runId);
     checkTaken(clone);
-    return out;
+    return step.stdout;
   };
   const inRepo = (...args: string[]): string => runOk("git", ["-C", o.repo, ...args], { env: repoEnv }).stdout.trim();
   const hasRef = (): boolean =>
     run("git", ["-C", o.repo, "show-ref", "--verify", "--quiet", ref], { env: repoEnv }).status === 0;
   if (hasRef()) throw new FactoryError("branch-exists", `the repo already has ${ref}`);
-  if (!(Number(inClone(["rev-list", "--count", `${o.base}..${ref}`])) > 0)) return null;
+  if (!(Number(inClone("rev-list", "--count", `${o.base}..${ref}`).toString("utf8").trim()) > 0)) return null;
+  const bundle = inClone("bundle", "create", "-q", "-", ref, `^${o.base}`);
+  checkBundleHeader(bundle);
   const file = join(ensureRunnerDir(clone.origin), "branch.bundle");
   rmSync(file, { force: true });
-  const fd = openSync(file, "wx", 0o600);
-  try {
-    inClone(["bundle", "create", "-q", "-", ref, `^${o.base}`], fd);
-  } finally {
-    closeSync(fd);
-  }
-  checkBundle(file);
+  writeFileSync(file, bundle, { flag: "wx", mode: 0o600 });
   inRepo("bundle", "verify", "-q", file);
   try {
     // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are

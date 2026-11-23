@@ -74,6 +74,7 @@ function back(s: Setup, o: BackOptions = {}): { head: string } | null {
     sandboxPrefix: o.sandboxPrefix ?? [],
     env: o.env ?? s.env,
     repoEnv: o.repoEnv ?? s.env,
+    runId: "r0001",
   });
 }
 
@@ -355,17 +356,20 @@ describe("the worker clone", () => {
     assertCode(() => collectOutputs(take(s2), join(locked, "run")), "collect-failed");
   });
 
-  test("outputs: .git, .claude, CLAUDE.md and AGENTS.md are never collected, at any depth", (t) => {
+  test("outputs: .git, .claude, CLAUDE.md, CLAUDE.local.md, AGENTS.md and .mcp.json are never collected, in any case, at any depth", (t) => {
     const s = cloned(t);
     const out = join(s.dir, ".factory-output");
-    for (const file of [".git/config", ".claude/settings.json", "CLAUDE.md", "AGENTS.md", "deep/CLAUDE.md"]) {
+    // One spelling per folder: the macOS file system would make two spellings one file.
+    const files = [".git/config", ".Claude/settings.json", "Claude.MD", "agents.MD", ".MCP.json"];
+    files.push("deep/claude.md", "deep/CLAUDE.local.MD", "deep/AGENTS.md");
+    for (const file of files) {
       mkdirSync(dirname(join(out, file)), { recursive: true });
       writeFileSync(join(out, file), "synthetic\n");
     }
     writeFileSync(join(out, "deep/notes.md"), "synthetic\n");
     const runDir = join(tempDir(t), "runs/r0001");
     mkdirSync(runDir, { recursive: true });
-    assert.deepEqual(collectOutputs(take(s), runDir), { skipped: 5 });
+    assert.deepEqual(collectOutputs(take(s), runDir), { skipped: 8 });
     assert.deepEqual(tree(runDir), ["output/", "output/deep/", "output/deep/notes.md"]);
   });
 
@@ -417,6 +421,9 @@ describe("the worker clone", () => {
 
   const BAD_STDOUT: [string, string][] = [
     ["no bundle header", 'echo "synthetic"'],
+    ["a capability other than @object-format", '"$@" | sed "1s/.*/# v3 git bundle\\n@unknown=1/"'],
+    ["a header that doesn't end within 64 KiB", "printf '# v2 git bundle\\n'; head -c 70000 /dev/zero | tr '\\0' a"],
+    ["a header line that is neither a prerequisite nor a ref", '"$@" | sed "1s/.*/# v2 git bundle\\nnot a ref line/"'],
     ["a partial (@filter) bundle", 'git -C "$SF_CLONE" bundle create -q - --filter=blob:none "$SF_REF" "^$SF_BASE"'],
   ];
   for (const [what, script] of BAD_STDOUT) {
@@ -430,6 +437,41 @@ describe("the worker clone", () => {
       assert.equal(s.git(s.repo, "for-each-ref"), before);
     });
   }
+
+  test("a v3 bundle with its @object-format capability is accepted", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    const head = s.git(s.dir, "rev-parse", "HEAD");
+    const v3 = 'git -C "$SF_CLONE" bundle create -q --version=3 - "$SF_REF" "^$SF_BASE"';
+    const o = tamper(s, v3);
+    o.env = { ...o.env, SF_REF: `refs/heads/${BRANCH}`, SF_BASE: s.base };
+    assert.deepEqual(back(s, o), { head });
+    assert.match(readFileSync(takenBundle(s), "latin1"), /^# v3 git bundle\n@object-format=sha1\n/);
+  });
+
+  test("the bundle step's stdout is a pipe the runner reads (Node's is a socket pair), never a file", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    const check = '{ [ -S /dev/stdout ] || [ -p /dev/stdout ]; } && [ ! -f /dev/stdout ] || { echo "not a pipe" >&2; exit 1; }';
+    assert.ok(back(s, tamper(s, `${check}; exec "$@"`)));
+  });
+
+  test("a bundle step that leaves a process behind in its group → worker-alive, no ref", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    const pidFile = join(tempDir(t), "pid");
+    t.after(() => {
+      try {
+        process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+      } catch {}
+    });
+    const before = s.git(s.repo, "for-each-ref");
+    const o = tamper(s, '"$@"; /bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$SF_PID"');
+    o.env = { ...o.env, SF_PID: pidFile };
+    assertCode(() => back(s, o), "worker-alive");
+    assert.equal(s.git(s.repo, "for-each-ref"), before);
+    assert.equal(existsSync(takenBundle(s)), false, "nothing written before the step is proven gone");
+  });
 
   test("the taken clone swapped for a link during a sandboxed step → bad-clone, no ref", (t) => {
     const s = cloned(t);
@@ -736,6 +778,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       sandboxPrefix: stepPrefix,
       env: stepEnv,
       repoEnv: s.env,
+      runId: "r0001",
     });
     assert.deepEqual(got, { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);

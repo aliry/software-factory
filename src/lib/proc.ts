@@ -12,8 +12,6 @@ export interface RunOptions {
   /** The child's whole environment; the parent's when left out. */
   env?: NodeJS.ProcessEnv;
   input?: string;
-  /** An open file descriptor the child's stdout goes to, byte for byte; `stdout` then comes back empty. */
-  stdoutFd?: number;
 }
 
 /** Runs `cmd` with `args` (no shell) and waits. A command that can't start, or is killed by a signal, has status null. */
@@ -22,7 +20,6 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): RunResult 
     cwd: o.cwd,
     env: o.env ?? process.env,
     input: o.input,
-    stdio: ["pipe", o.stdoutFd ?? "pipe", "pipe"],
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -44,4 +41,33 @@ export function runOk(cmd: string, args: string[], o: RunOptions = {}): RunResul
     throw new FactoryError("command-failed", `${describe(cmd, args)} ${how}: ${tail}`);
   }
   return r;
+}
+
+/** Starts a new session (so a new process group, whose id is its pid), then execs its arguments. */
+const NEW_GROUP = 'use POSIX (); POSIX::setsid() or die "setsid: $!\\n"; exec { $ARGV[0] } @ARGV or die "exec: $!\\n"';
+
+/**
+ * Runs `cmd` in a process group of its own, whose id is the returned pid (spawnSync has no
+ * `detached`, so Apple's perl calls setsid and execs it), with no stdin; reads its stdout through
+ * a pipe as bytes, and waits for it, at most `timeoutMs`. A non-zero exit, a signal or a timeout
+ * throws `command-failed`.
+ */
+export function runBytes(
+  cmd: string,
+  args: string[],
+  o: { env: NodeJS.ProcessEnv; timeoutMs: number },
+): { pid: number; stdout: Buffer } {
+  const r = spawnSync("/usr/bin/perl", ["-e", NEW_GROUP, cmd, ...args], {
+    env: o.env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: o.timeoutMs,
+    killSignal: "SIGKILL",
+    maxBuffer: 2 * 1024 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0 || r.pid === undefined) {
+    const tail = (r.stderr?.toString("utf8") ?? "").trim().split("\n").slice(-5).join("\n");
+    const how = r.error ? r.error.message : `exited ${r.status ?? r.signal}`;
+    throw new FactoryError("command-failed", `${describe(cmd, args)} ${how}: ${tail}`);
+  }
+  return { pid: r.pid, stdout: r.stdout };
 }
