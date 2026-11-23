@@ -35,8 +35,9 @@ import { RUN_ID, RUN_MARKER } from "./profile.ts";
  * - first checks the clone folder and moves it into a runner-only folder, `<clone>.runner`, which
  *   the sandbox denies (it is under the worktrees root, and not under the clone), and works only
  *   on that moved copy (`TakenClone`)
- * - never again runs git there outside the sandbox: the branch leaves as a bundle made under the
- *   sandbox in a runner-made folder, and is fetched only from a checked copy of that bundle
+ * - never again runs git there outside the sandbox: the branch leaves as a bundle that git, under
+ *   the sandbox, writes to its stdout, straight into the runner's own file, which is checked and
+ *   then fetched
  * - renames what it takes (the output folder) into the runner-only folder too, and walks it with
  *   lstat, following no symlink.
  */
