@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { FINDING_ID, HIDDEN_PHRASES, SCENARIO_ID, parseScenarios, shingles, tokens } from "./text.ts";
+import { FINDING_ID, HIDDEN_PHRASES, SCENARIO_ID, parseScenarios, readScenarios, shingles, tokens } from "./text.ts";
 
 /*
  * What the guard looks for (R17), loaded from the workspace and the plugin's role prompts.
@@ -124,17 +124,19 @@ function pathForms(workspace: string, c: Effective): string[] {
 }
 
 /**
- * Refuses a scenario file the parser can't fully read (R16): one that holds a scenario id but no
- * `## SC-…` section, or a section without Who, Does, Sees or a Guard value. Otherwise its guard
- * values and story text would drop out of the guard without a word. The message names the file
- * and counts, never the text.
+ * Refuses a scenario file the parser can't fully read (R16): one with no `## SC-…` section (its
+ * ids in another form, say), a field line outside every section, or a section without Who, Does,
+ * Sees or a Guard value. Otherwise its guard values and story text would drop out of the guard
+ * without a word. The message names the file and counts, never the text.
  */
 function checkScenarioFormat(file: string, text: string): void {
-  if (allMatches(SCENARIO_ID, text).length === 0) return;
-  const scenarios = parseScenarios(text);
+  const { scenarios, stray } = readScenarios(text);
   const name = `scenarios/${basename(file)}`;
   if (scenarios.length === 0) {
-    throw new FactoryError("scenario-format", `${name} holds scenario ids but no "## SC-…" section`, 65);
+    throw new FactoryError("scenario-format", `${name} has no "## SC-…" section`, 65);
+  }
+  if (stray > 0) {
+    throw new FactoryError("scenario-format", `${name}: ${stray} field line(s) outside a "## SC-…" section`, 65);
   }
   const short = scenarios.filter((s) => s.who === "" || s.does === "" || s.sees === "" || s.guard.length === 0);
   if (short.length > 0) {

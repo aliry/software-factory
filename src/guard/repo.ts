@@ -64,7 +64,8 @@ function badRange(range: string, why: string): FactoryError {
  * The commits of `range` (oldest first), and its bases: the commits it excludes (`A` of `A..B`, the
  * merge base of `A...B`), none for a single revision. Every revision must name a commit (a tag is
  * peeled to its commit). Throws `bad-range` (exit 64) when git can't read the range as revisions of
- * the repo, when one names a tree or a blob, or when the range holds no commit.
+ * the repo, when one names a tree or a blob, or when the range holds no commit; `git-failed`
+ * (exit 70) when git can't be run at all.
  */
 export function resolveRange(
   repo: string,
@@ -73,8 +74,14 @@ export function resolveRange(
 ): { commits: string[]; bases: string[] } {
   const e = ownerGitEnv(env);
   const pre = ["--no-replace-objects", "--no-optional-locks", "-C", repo];
-  const git = (args: string[]) =>
-    spawnSync("git", [...pre, ...args], { env: e, encoding: "utf8", maxBuffer: MAX_OUTPUT });
+  const git = (args: string[]): { status: number | null; stdout: string } => {
+    const r = spawnSync("git", [...pre, ...args], { env: e, encoding: "utf8", maxBuffer: MAX_OUTPUT });
+    if (r.error || r.status === null) {
+      const how = (r.error as NodeJS.ErrnoException | undefined)?.code ?? r.signal ?? "error";
+      throw new FactoryError("git-failed", `git ${args[0] ?? ""} did not run (${how})`, 70);
+    }
+    return r;
+  };
   const parsed = git(["rev-parse", "--revs-only", "--end-of-options", range]);
   if (parsed.status !== 0) throw badRange(range, "not a range of commits in the repo");
   const revs = parsed.stdout.split("\n").filter((l) => l !== "");

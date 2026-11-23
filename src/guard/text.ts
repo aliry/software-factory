@@ -98,7 +98,13 @@ function guardValues(text: string): string[] {
  * steps) are skipped, and any other heading ends a section.
  */
 export function parseScenarios(text: string): Scenario[] {
+  return readScenarios(text).scenarios;
+}
+
+/** `parseScenarios`, plus `stray`: the field lines outside every `## SC-…` section (not in a fence). */
+export function readScenarios(text: string): { scenarios: Scenario[]; stray: number } {
   const out: Scenario[] = [];
+  let stray = 0;
   let current: Scenario | undefined;
   let field: Field | undefined;
   let inFence = false;
@@ -116,8 +122,11 @@ export function parseScenarios(text: string): Scenario[] {
       field = undefined;
       continue;
     }
-    if (!current) continue;
     const m = FIELD.exec(line);
+    if (!current) {
+      if (m) stray += 1;
+      continue;
+    }
     if (m) {
       field = FIELD_NAMES.get((m[1] ?? "").toLowerCase());
       if (field === undefined) continue;
@@ -134,5 +143,5 @@ export function parseScenarios(text: string): Scenario[] {
     if (field === "guard") current.guard.push(...guardValues(more));
     else current[field] = `${current[field]} ${more}`.trim();
   }
-  return out;
+  return { scenarios: out, stray };
 }

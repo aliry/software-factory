@@ -75,23 +75,19 @@ export function parseRaw(z: string): RawEntry[] {
   return out;
 }
 
-/** The headers git writes in a commit object; any other is a worker's own (`unknown-header`). */
-const KNOWN_HEADERS = new Set([
-  "tree",
-  "parent",
-  "author",
-  "committer",
-  "encoding",
-  "gpgsig",
-  "gpgsig-sha256",
-  "mergetag",
-]);
+/** The headers git writes in a commit object after its tree and parents; any other is a worker's own. */
+const KNOWN_HEADERS = new Set(["author", "committer", "encoding", "gpgsig", "gpgsig-sha256", "mergetag"]);
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export interface CommitObject {
-  /** Every header line but `tree` and `parent`, continuation lines included (their leading space dropped). */
+  /**
+   * Every header line but the first `tree <oid>` and the `parent <oid>` lines right after it,
+   * continuation lines included (their leading space dropped).
+   */
   headerLines: Line[];
-  /** True when every header's bytes are valid UTF-8. */
-  headersUtf8: boolean;
+  /** True when the headers' bytes are valid UTF-8 and hold no NUL. */
+  headersClean: boolean;
+  /** Header lines git doesn't write: a key it doesn't know, or a tree or parent line out of place. */
   unknownHeaders: number;
   /** The `encoding` header's value, if any. */
   encoding?: string;
@@ -108,7 +104,12 @@ export function isUtf8(bytes: Buffer): boolean {
   }
 }
 
-/** A raw commit object (`git cat-file commit`): its headers and its message's bytes. */
+/**
+ * A raw commit object (`git cat-file commit`): its headers and its message's bytes. Only the
+ * first line, if it is `tree <oid>`, and the `parent <oid>` lines right after it are left out of
+ * `headerLines`. A later tree or parent line, one whose value isn't an object id, or a continuation
+ * line under them, counts as an unknown header, and is scanned like any other.
+ */
 export function parseCommitObject(raw: Buffer): CommitObject {
   const split = raw.indexOf("\n\n");
   const head = split < 0 ? raw : raw.subarray(0, split);
@@ -116,18 +117,24 @@ export function parseCommitObject(raw: Buffer): CommitObject {
   const headerLines: Line[] = [];
   let unknownHeaders = 0;
   let encoding: string | undefined;
-  let key = "";
+  let inTreeAndParents = true;
+  let known = true;
   for (const [i, line] of head.toString("utf8").split("\n").entries()) {
-    if (!line.startsWith(" ")) {
-      key = line.split(" ", 1)[0] ?? "";
-      if (!KNOWN_HEADERS.has(key)) unknownHeaders += 1;
-      if (key === "encoding") encoding = line.slice("encoding ".length).trim();
+    const [key = "", value = ""] = line.split(/ (.*)/s);
+    const skipped = i === 0 ? key === "tree" && OID.test(value) : key === "parent" && OID.test(value);
+    if (inTreeAndParents && skipped) continue;
+    inTreeAndParents = false;
+    if (line.startsWith(" ")) {
+      if (!known) unknownHeaders += 1;
+    } else {
+      known = KNOWN_HEADERS.has(key);
+      if (!known) unknownHeaders += 1;
+      if (key === "encoding") encoding = value.trim();
     }
-    if (key === "tree" || key === "parent") continue;
     headerLines.push({ text: line.startsWith(" ") ? line.slice(1) : line, line: i + 1 });
   }
   const declared = encoding !== undefined ? { encoding } : {};
-  return { headerLines, headersUtf8: isUtf8(head), unknownHeaders, ...declared, body };
+  return { headerLines, headersClean: isUtf8(head) && !head.includes(0), unknownHeaders, ...declared, body };
 }
 
 /** A run of at least this many printable characters is a string of a binary blob. */

@@ -39,7 +39,7 @@ export type HitKind =
  *
  * A path that itself hits, holds a space or a control or format character, or is over 120
  * characters long, is shown as `file#<n>`: the n-th line of
- * `git diff-tree -r --root -M --diff-merges=first-parent --no-commit-id --name-only <sha>`.
+ * `git diff-tree -r --root -M --diff-merges=first-parent --ignore-submodules=none --no-commit-id --name-only <sha>`.
  */
 export interface Hit {
   kind: HitKind;
@@ -186,19 +186,26 @@ export function scanText(text: string, where: string, set: PatternSet): Hit[] {
 }
 
 const UTF8_NAMES = new Set(["utf-8", "utf8"]);
+/**
+ * Encodings that keep ASCII as ASCII, so a message in one reads the same to git, to a person and
+ * to the guard. Any other declared encoding (UTF-7, UTF-16, EBCDIC…) is `bad-encoding`.
+ */
+const ASCII_SUPERSETS =
+  /^(?:utf-?8|us-ascii|ascii|iso[-_ ]?8859[-_ ]?\d{1,2}|latin-?\d{1,2}|l\d|(?:windows|cp)-?125\d)$/i;
 
 /**
- * A commit's headers (all but tree and parent) and its message. The message is read twice: as git
- * shows it, re-encoded to UTF-8 from its `encoding` header, and as its raw bytes (which hold any
- * text git would hide after a NUL). Headers or a message that aren't UTF-8 once git has re-encoded
- * them, or an `encoding` git left unconverted, are `bad-encoding`; a header git doesn't write is
- * `unknown-header`.
+ * A commit's headers (all but its tree and parents) and its message. The message is read three
+ * ways: as git shows it, re-encoded to UTF-8 from its `encoding` header; as its raw bytes (which
+ * hold any text git would hide after a NUL); and as their printable strings (UTF-16 text). It is
+ * `bad-encoding` when it holds a NUL, isn't UTF-8 once git has re-encoded it, declares an encoding
+ * that isn't an ASCII superset, or one git left unconverted; the headers are when they hold a NUL
+ * or aren't UTF-8. A header git doesn't write is `unknown-header`.
  */
 function scanCommit(git: Git, sha: string, s: PatternSet, hits: Hits): void {
   const short = sha.slice(0, 7);
   const obj = parseCommitObject(git.bytes(["cat-file", "commit", sha]));
   if (obj.unknownHeaders > 0) hits.add("unknown-header", `${short} header`);
-  if (!obj.headersUtf8) hits.add("bad-encoding", `${short} header`);
+  if (!obj.headersClean) hits.add("bad-encoding", `${short} header`);
   hits.addFound(scanBlock(obj.headerLines, s), () => `${short} header`);
   const shown = git.bytes([
     "-c",
@@ -214,9 +221,12 @@ function scanCommit(git: Git, sha: string, s: PatternSet, hits: Hits): void {
   const nonAscii = obj.body.some((b) => b >= 0x80);
   const declared = obj.encoding !== undefined && !UTF8_NAMES.has(obj.encoding.toLowerCase());
   const unconverted = declared && nonAscii && shown.subarray(0, obj.body.length).equals(obj.body);
-  if (!isUtf8(shown) || unconverted) hits.add("bad-encoding", `${short} message`);
-  hits.addFound(scanBlock(linesOf(shown.toString("utf8")), s), () => `${short} message`);
-  hits.addFound(scanBlock(linesOf(obj.body.toString("utf8")), s), () => `${short} message`);
+  const oddEncoding = obj.encoding !== undefined && !ASCII_SUPERSETS.test(obj.encoding);
+  const at = (): string => `${short} message`;
+  if (obj.body.includes(0) || !isUtf8(shown) || unconverted || oddEncoding) hits.add("bad-encoding", at());
+  hits.addFound(scanBlock(linesOf(shown.toString("utf8")), s), at);
+  hits.addFound(scanBlock(linesOf(obj.body.toString("utf8")), s), at);
+  hits.addFound(scanBlock(printableStrings(obj.body), s), at);
 }
 
 const RAW_OPTS = ["-r", "--root", "-M", "--diff-merges=first-parent", "--no-commit-id", "--ignore-submodules=none"];
@@ -244,7 +254,8 @@ function isNew(e: RawEntry): boolean {
  * change (a pure rename). A text file's added lines are found by diffing its blobs as text, so
  * neither attributes nor a binary parent can hide them. A binary file (a NUL in its first 8000
  * bytes, git's test) is read whole and its printable strings scanned; one over `BLOB_CAP` is
- * `binary-too-large`.
+ * `binary-too-large`. A text file whose added lines hold a NUL has their printable strings
+ * scanned too (UTF-16 text after a late NUL).
  */
 function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet, hits: Hits): void {
   const nameHits = scanBlock([{ text: `/${e.path}`, line: 0 }], s);
@@ -264,6 +275,10 @@ function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet
     ? [linesOf(blob.whole ? blob.bytes.toString("utf8") : git.text(["cat-file", "blob", e.dstOid]))]
     : parsePatch(git.text(["diff", ...BLOB_DIFF_OPTS, "--end-of-options", e.srcOid, e.dstOid]));
   for (const block of blocks) hits.addFound(scanBlock(block, s), (line) => `${shown}:${line}`);
+  const added = blocks.flat().map((l) => l.text);
+  if (added.some((text) => text.includes("\0"))) {
+    hits.addFound(scanBlock(printableStrings(Buffer.from(added.join("\n"), "utf8")), s), () => `${shown}:binary`);
+  }
 }
 
 /**

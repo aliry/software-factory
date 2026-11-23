@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,6 +248,13 @@ test("a finding id in a comment hits", (t) => {
   assert.deepEqual(g.scan(), [{ kind: "finding-id", where: `${sha7(sha)} src/a.ts:1` }]);
 });
 
+test("a text file with a NUL past its first 8000 bytes also has its printable strings scanned", (t) => {
+  const g = setup(t);
+  const late = Buffer.concat([Buffer.alloc(9000, "x"), Buffer.from("\n\0"), Buffer.from("holdout notes\n", "utf16le")]);
+  const sha = g.commit({ "late.dat": late });
+  assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(sha)} late.dat:binary` }]);
+});
+
 test("removed lines never hit", (t) => {
   const g = setup(t, {
     base: (b) => b.commit({ "old.md": "keep\nSC-M1-01 was here\n" }),
@@ -376,6 +383,47 @@ test("every commit header but tree and parent is scanned; an unknown header hits
   ]);
 });
 
+test("only the first tree line and the parent lines right after it are skipped", (t) => {
+  const g = setup(t);
+  const plain = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const main = g.git("rev-parse", "main");
+  for (const extra of [[`parent ${main}`, "tree holdout"], [`parent ${main}`, " holdout"], ["tree 1234 holdout"]]) {
+    const c = rawCommit(g, "plain\n", [...plain, ...extra]);
+    assert.deepEqual(g.scan(), [
+      { kind: "unknown-header", where: `${sha7(c)} header` },
+      { kind: "phrase", where: `${sha7(c)} header` },
+    ], extra.join(" | "));
+  }
+});
+
+test("a NUL in a message or the headers is bad-encoding, and a message's UTF-16 strings are scanned", (t) => {
+  const g = setup(t);
+  const people = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const u16 = rawCommit(g, Buffer.from("fix\n\nholdout SC-M1-01\n", "utf16le"));
+  assert.deepEqual(g.scan(), [
+    { kind: "bad-encoding", where: `${sha7(u16)} message` },
+    { kind: "phrase", where: `${sha7(u16)} message` },
+    { kind: "scenario-id", where: `${sha7(u16)} message` },
+  ]);
+  const nul = rawCommit(g, Buffer.from("fix\0 notes\n"));
+  assert.deepEqual(g.scan(), [{ kind: "bad-encoding", where: `${sha7(nul)} message` }]);
+  const head = rawCommit(g, "plain\n", ["author A\0 <a@example.invalid> 1 +0000", ...people.slice(1)]);
+  assert.deepEqual(g.scan(), [{ kind: "bad-encoding", where: `${sha7(head)} header` }]);
+});
+
+test("an encoding outside the ASCII supersets is bad-encoding, whatever the message holds", (t) => {
+  const g = setup(t);
+  const people = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  for (const encoding of ["UTF-7", "UTF-16LE", "EBCDIC-US"]) {
+    const c = rawCommit(g, "plain words\n", [...people, `encoding ${encoding}`]);
+    assert.deepEqual(g.scan(), [{ kind: "bad-encoding", where: `${sha7(c)} message` }], encoding);
+  }
+  for (const encoding of ["UTF-8", "us-ascii", "ISO-8859-15", "latin1", "windows-1252", "cp1252"]) {
+    rawCommit(g, "plain words\n", [...people, `encoding ${encoding}`]);
+    assert.deepEqual(g.scan(), [], encoding);
+  }
+});
+
 test("a message is read as git re-encodes it; bytes that aren't UTF-8, or an encoding git can't convert, hit", (t) => {
   const g = setup(t);
   const people = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
@@ -415,6 +463,12 @@ test("a scenario file the guard can't fully read is refused, by counts", (t) => 
     [fixture.replace(/^Guard: Pellam.*$/m, ""), /1 of 2 scenario\(s\) lack/],
     [fixture.replace(/^Sees: the new.*$/m, "Seen: the new note"), /1 of 2 scenario\(s\) lack/],
     [fixture.replace(/^## SC-/gm, "## Scenario SC-"), /no "## SC-…" section/],
+    [fixture.replace(/SC-M1-0(\d)/g, "SC-M1-$1"), /no "## SC-…" section/],
+    [fixture.replace(/SC-M1-/g, "SC-"), /no "## SC-…" section/],
+    [fixture.replace(/^## SC-M1-0(\d)/gm, "## Scenario $1"), /no "## SC-…" section/],
+    [fixture.replace(/SC-M1/g, "sc-m1"), /no "## SC-…" section/],
+    [fixture.replace("## SC-M1-02", "## Scenario 2"), /4 field line\(s\) outside a "## SC-…" section/],
+    ["# M1\n\nNo scenarios yet.\n", /no "## SC-…" section/],
   ];
   for (const [scenarios, message] of forms) {
     const g = setup(t, { scenarios });
@@ -477,7 +531,8 @@ test("a path that carries hidden text is never printed", (t) => {
     { kind: "scenario-id", where: `${sha7(sha)} file#3:2` },
   ]);
   // The documented way to find file #3.
-  const list = ["diff-tree", "-r", "--root", "-M", "--diff-merges=first-parent", "--no-commit-id", "--name-only"];
+  const list = ["diff-tree", "-r", "--root", "-M", "--diff-merges=first-parent", "--ignore-submodules=none"];
+  list.push("--no-commit-id", "--name-only");
   const names = g.git(...list, sha);
   assert.equal(names.split("\n")[2], "test/quenby-oat-milk.txt");
 });
@@ -507,6 +562,17 @@ test("parseGuardArgs takes one range and an optional workspace", () => {
   for (const argv of [[], ["a", "b"], ["--nope", "x"], ["--workspace"]]) {
     assert.throws(() => parseGuardArgs(argv), { code: "usage", exitCode: 64 });
   }
+});
+
+test("CLI: a git that can't start exits 70", (t) => {
+  const g = setup(t);
+  g.commit({ "a.md": "plain\n" });
+  const cli = join(root, "src/guard/cli.ts");
+  const env = { ...g.env, PATH: "/nonexistent" };
+  const r = spawnSync(process.execPath, [cli, "main..work", "--workspace", g.workspace], { env, encoding: "utf8" });
+  assert.equal(r.status, 70, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /^factory-guard: git-failed: /);
 });
 
 test("CLI: a git failure exits 70, never 0 or 1", (t) => {
