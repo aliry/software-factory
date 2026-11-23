@@ -1,17 +1,22 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
-import { bringBranchBack, collectOutputs, createClone, removeClone, stageInputs } from "../src/run/clone.ts";
+import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, removeClone } from "../src/run/clone.ts";
+import { runnerDir, stageInputs, workerGone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const BRANCH = "factory/r0001";
+/** No test here starts a worker process. */
+const GONE = noWorkerStarted();
 
 interface Setup {
   home: string;
@@ -19,6 +24,7 @@ interface Setup {
   base: string;
   dir: string;
   tmp: string;
+  root: string;
   env: NodeJS.ProcessEnv;
   git: (cwd: string, ...args: string[]) => string;
 }
@@ -29,8 +35,9 @@ function setup(t: TestContext): Setup {
   const repo = tempRepo(t, home);
   const env = gitEnv(home);
   const git = (cwd: string, ...args: string[]): string => runOk("git", ["-C", cwd, ...args], { env }).stdout.trim();
-  const dir = join(home, ".factory-worktrees/demo/r0001");
-  return { home, repo, base: git(repo, "rev-parse", "HEAD"), dir, tmp: `${dir}.tmp`, env, git };
+  const root = join(home, ".factory-worktrees");
+  const dir = join(root, "demo/r0001");
+  return { home, repo, base: git(repo, "rev-parse", "HEAD"), dir, tmp: `${dir}.tmp`, root, env, git };
 }
 
 /** `setup`, with the clone made at the repo's head. */
@@ -46,17 +53,36 @@ function commitIn(s: Setup, cwd: string, file: string): void {
   s.git(cwd, "commit", "-q", "-m", `add ${file}`);
 }
 
+interface BackOptions {
+  sandboxPrefix?: string[];
+  env?: NodeJS.ProcessEnv;
+  repoEnv?: NodeJS.ProcessEnv;
+}
+
 /** Brings run r0001's branch back from `s`'s clone, through a bundle in its temp folder. */
-function back(s: Setup, o: { sandboxPrefix?: string[]; env?: NodeJS.ProcessEnv } = {}): { head: string } | null {
-  return bringBranchBack({
+function back(s: Setup, o: BackOptions = {}): { head: string } | null {
+  return bringBranchBack(GONE, {
     repo: s.repo,
     clone: s.dir,
     branch: BRANCH,
     base: s.base,
     sandboxPrefix: o.sandboxPrefix ?? [],
     env: o.env ?? s.env,
+    repoEnv: o.repoEnv ?? s.env,
     bundlePath: join(s.tmp, "branch.bundle"),
   });
+}
+
+/**
+ * A sandbox prefix that stands in for a worker who controls the sandboxed step: it runs the
+ * command, then, after `bundle create`, runs `script` (with $SF_CLONE and $SF_BUNDLE set).
+ */
+function tamper(s: Setup, script: string): BackOptions {
+  const swap = `"$@" || exit; case "$*" in *"bundle create"*) ${script};; esac`;
+  return {
+    sandboxPrefix: ["/bin/sh", "-c", swap, "sh"],
+    env: { ...s.env, SF_CLONE: s.dir, SF_BUNDLE: join(s.tmp, "branch.bundle") },
+  };
 }
 
 /** Asserts `fn` throws a FactoryError with `code`. */
@@ -104,6 +130,16 @@ describe("the worker clone", () => {
     mkdirSync(s.dir, { recursive: true });
     const make = (): void => createClone({ repo: s.repo, dir: s.dir, branch: BRANCH, base: s.base, env: s.env });
     assertCode(make, "clone-exists");
+  });
+
+  test("a bad repo or base is refused before anything is made", (t) => {
+    const s = setup(t);
+    const notRepo = tempDir(t);
+    assertCode(() => createClone({ repo: notRepo, dir: s.dir, branch: BRANCH, base: s.base, env: s.env }), "bad-repo");
+    assert.equal(existsSync(s.dir), false);
+    const missing = "0".repeat(40);
+    assertCode(() => createClone({ repo: s.repo, dir: s.dir, branch: BRANCH, base: missing, env: s.env }), "bad-base");
+    assert.equal(existsSync(s.dir), false);
   });
 
   test("clone config resets credential helpers and refuses push", (t) => {
@@ -188,21 +224,21 @@ describe("the worker clone", () => {
     writeFileSync(join(out, "notes/a.md"), "synthetic note\n");
     const runDir = join(tempDir(t), "runs/r0001");
     mkdirSync(runDir, { recursive: true });
-    collectOutputs(s.dir, runDir);
+    assert.deepEqual(collectOutputs(GONE, s.dir, runDir), { skipped: 0 });
     assert.equal(readFileSync(join(runDir, "report.md"), "utf8"), "STATUS: DONE\n");
     assert.equal(readFileSync(join(runDir, "output/design.md"), "utf8"), "synthetic design\n");
     assert.equal(readFileSync(join(runDir, "output/notes/a.md"), "utf8"), "synthetic note\n");
     assert.equal(existsSync(join(runDir, "output/report.md")), false);
-    assert.equal(existsSync(join(out, "report.md")), false);
+    assert.equal(existsSync(out), false);
 
     const empty = cloned(t);
     const runDir2 = join(tempDir(t), "runs/r0002");
     mkdirSync(runDir2, { recursive: true });
-    collectOutputs(empty.dir, runDir2);
+    assert.deepEqual(collectOutputs(GONE, empty.dir, runDir2), { skipped: 0 });
     assert.deepEqual(readdirSync(runDir2), []);
   });
 
-  test("outputs: symlinks and hard links are left behind, never followed", (t) => {
+  test("outputs: the folder is renamed out first; symlinks and hard links are left behind, never followed", (t) => {
     const s = cloned(t);
     const outside = tempDir(t);
     writeFileSync(join(outside, "secret.txt"), "synthetic secret\n");
@@ -212,11 +248,13 @@ describe("the worker clone", () => {
     symlinkSync(join(outside, "secret.txt"), join(out, "report.md"));
     symlinkSync(outside, join(out, "linked-dir"));
     writeFileSync(join(s.dir, "tracked.txt"), "synthetic\n");
-    run("/bin/ln", [join(s.dir, "tracked.txt"), join(out, "hard.txt")]);
+    runOk("/bin/ln", [join(s.dir, "tracked.txt"), join(out, "hard.txt")]);
     const runDir = join(tempDir(t), "runs/r0001");
     mkdirSync(runDir, { recursive: true });
-    collectOutputs(s.dir, runDir);
+    assert.deepEqual(collectOutputs(GONE, s.dir, runDir), { skipped: 3 });
     assert.deepEqual(readdirSync(runDir), []);
+    assert.equal(existsSync(out), false);
+    assert.equal(statSync(runnerDir(s.dir)).mode & 0o777, 0o700);
     assert.deepEqual(readdirSync(outside).sort(), ["report.md", "secret.txt"]);
 
     // The output folder itself a symlink to a folder outside: nothing is taken from there.
@@ -224,7 +262,7 @@ describe("the worker clone", () => {
     symlinkSync(outside, join(s2.dir, ".factory-output"));
     const runDir2 = join(tempDir(t), "runs/r0002");
     mkdirSync(runDir2, { recursive: true });
-    collectOutputs(s2.dir, runDir2);
+    assert.deepEqual(collectOutputs(GONE, s2.dir, runDir2), { skipped: 1 });
     assert.deepEqual(readdirSync(runDir2), []);
     assert.deepEqual(readdirSync(outside).sort(), ["report.md", "secret.txt"]);
   });
@@ -239,6 +277,7 @@ describe("the worker clone", () => {
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);
     assert.equal(s.git(s.repo, "remote"), "");
     assert.equal(s.git(s.repo, "branch", "--show-current"), "main");
+    assert.equal(existsSync(join(s.repo, ".git/FETCH_HEAD")), false);
   });
 
   test("a tag smuggled into the bundle is not fetched", (t) => {
@@ -247,14 +286,8 @@ describe("the worker clone", () => {
     s.git(s.dir, "tag", "v9.9.9");
     mkdirSync(s.tmp);
     const bundle = join(s.tmp, "branch.bundle");
-    // Stands in for a worker who controls the sandboxed step: after `bundle create`, the bundle
-    // is rewritten with a tag ref beside the branch.
-    const swap = [
-      '"$@" || exit',
-      `case "$*" in *"bundle create"*) git -C "$SF_CLONE" bundle create -q "$SF_BUNDLE" ${BRANCH} v9.9.9 ^${s.base};; esac`,
-    ].join("; ");
-    const env = { ...s.env, SF_CLONE: s.dir, SF_BUNDLE: bundle };
-    assert.ok(back(s, { sandboxPrefix: ["/bin/sh", "-c", swap, "sh"], env }));
+    // The bundle is rewritten with a tag ref beside the branch.
+    assert.ok(back(s, tamper(s, `git -C "$SF_CLONE" bundle create -q "$SF_BUNDLE" ${BRANCH} v9.9.9 ^${s.base}`)));
     assert.match(s.git(s.dir, "bundle", "list-heads", bundle), /refs\/tags\/v9\.9\.9/);
     assert.equal(s.git(s.repo, "tag", "--list"), "");
   });
@@ -268,21 +301,130 @@ describe("the worker clone", () => {
     assert.equal(existsSync(join(s.tmp, "branch.bundle")), false);
   });
 
+  const SWAPS: [string, string][] = [
+    ["a symlink to the real bundle", 'mv "$SF_BUNDLE" "$SF_BUNDLE.real" && ln -s "$SF_BUNDLE.real" "$SF_BUNDLE"'],
+    ["a bare repo", 'rm "$SF_BUNDLE" && git init -q --bare "$SF_BUNDLE"'],
+    ["a second hard link", 'ln "$SF_BUNDLE" "$SF_BUNDLE.2"'],
+    ["a FIFO", 'rm "$SF_BUNDLE" && mkfifo "$SF_BUNDLE"'],
+    ["a file with no bundle header", 'echo "synthetic" > "$SF_BUNDLE"'],
+  ];
+  for (const [what, script] of SWAPS) {
+    test(`the bundle path swapped for ${what} → bad-bundle, no ref`, (t) => {
+      const s = cloned(t);
+      commitIn(s, s.dir, "one.txt");
+      mkdirSync(s.tmp);
+      const before = s.git(s.repo, "for-each-ref");
+      assertCode(() => back(s, tamper(s, script)), "bad-bundle");
+      assert.equal(s.git(s.repo, "for-each-ref"), before);
+    });
+  }
+
+  test("a malformed object in the bundle fails the fetch's object check, no ref", (t) => {
+    const s = cloned(t);
+    const tree = s.git(s.dir, "rev-parse", "HEAD^{tree}");
+    const body = `tree ${tree}\nparent ${s.base}\nauthor A a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\nmsg\n`;
+    const bad = runOk("git", ["-C", s.dir, "hash-object", "-t", "commit", "--literally", "-w", "--stdin"], {
+      env: s.env,
+      input: body,
+    }).stdout.trim();
+    s.git(s.dir, "update-ref", `refs/heads/${BRANCH}`, bad);
+    mkdirSync(s.tmp);
+    const before = s.git(s.repo, "for-each-ref");
+    assertCode(() => back(s), "command-failed");
+    assert.equal(s.git(s.repo, "for-each-ref"), before);
+  });
+
+  test("the owner's git gets neither the worker's environment nor GIT_* or XDG_* variables", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    mkdirSync(s.tmp);
+    const trace = join(s.tmp, "trace.log");
+    const decoy = join(tempDir(t), "decoy.git");
+    s.git(s.home, "init", "-q", "--bare", decoy);
+    const got = back(s, {
+      env: { ...s.env, GIT_TRACE: trace },
+      repoEnv: { ...s.env, GIT_DIR: decoy, XDG_CONFIG_HOME: join(s.home, "nowhere") },
+    });
+    assert.ok(got);
+    assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), got.head);
+    assert.equal(s.git(decoy, "for-each-ref"), "");
+    const traced = readFileSync(trace, "utf8");
+    assert.match(traced, /bundle.*create/);
+    assert.doesNotMatch(traced, /fetch|verify/);
+  });
+
+  test("a branch the repo already has → branch-exists, unchanged", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    mkdirSync(s.tmp);
+    s.git(s.repo, "branch", BRANCH);
+    assertCode(() => back(s), "branch-exists");
+    assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), s.base);
+  });
+
+  test("a branch that doesn't descend from the base → not-descendant, no ref", (t) => {
+    const s = cloned(t);
+    s.git(s.dir, "checkout", "-q", "--orphan", "rewritten");
+    s.git(s.dir, "commit", "-q", "-m", "a new root");
+    s.git(s.dir, "branch", "-f", BRANCH, "rewritten");
+    mkdirSync(s.tmp);
+    const before = s.git(s.repo, "for-each-ref");
+    assertCode(() => back(s), "not-descendant");
+    assert.equal(s.git(s.repo, "for-each-ref"), before);
+  });
+
   test("removeClone removes both folders and is idempotent", (t) => {
     const s = cloned(t);
     mkdirSync(join(s.tmp, "cache/locked"), { recursive: true });
     writeFileSync(join(s.tmp, "cache/locked/x"), "synthetic\n");
     chmodSync(join(s.tmp, "cache/locked"), 0o555);
     chmodSync(join(s.dir, ".git"), 0o555);
-    removeClone(s.dir, s.tmp);
+    removeClone(GONE, s.dir, s.tmp, s.root);
     assert.equal(existsSync(s.dir), false);
     assert.equal(existsSync(s.tmp), false);
+    assert.equal(existsSync(runnerDir(s.dir)), false);
     assert.ok(existsSync(join(s.repo, ".git/objects")));
-    removeClone(s.dir, s.tmp);
+    removeClone(GONE, s.dir, s.tmp, s.root);
   });
 
-  test("removeClone refuses a relative path", () => {
-    assertCode(() => removeClone("r0001", "/tmp/x"), "bad-path");
+  test("removeClone never changes or walks a folder outside through a symlink", (t) => {
+    const s = cloned(t);
+    const outside = tempDir(t);
+    mkdirSync(join(outside, "kept"));
+    writeFileSync(join(outside, "kept/x"), "synthetic\n");
+    chmodSync(join(outside, "kept"), 0o555);
+    mkdirSync(join(s.dir, "locked"));
+    symlinkSync(join(outside, "kept"), join(s.dir, "locked/link"));
+    chmodSync(join(s.dir, "locked"), 0o555);
+    removeClone(GONE, s.dir, s.tmp, s.root);
+    assert.equal(existsSync(s.dir), false);
+    assert.equal(statSync(join(outside, "kept")).mode & 0o777, 0o555);
+    assert.equal(readFileSync(join(outside, "kept/x"), "utf8"), "synthetic\n");
+    chmodSync(join(outside, "kept"), 0o755);
+  });
+
+  test("removeClone refuses a relative path or one outside the worktrees root", (t) => {
+    const s = cloned(t);
+    assertCode(() => removeClone(GONE, "r0001", s.tmp, s.root), "bad-path");
+    const elsewhere = tempDir(t);
+    assertCode(() => removeClone(GONE, elsewhere, s.tmp, s.root), "bad-path");
+    assertCode(() => removeClone(GONE, s.dir, join(s.root, "../outside.tmp"), s.root), "bad-path");
+    assertCode(() => removeClone(GONE, s.root, s.tmp, s.root), "bad-path");
+    assert.ok(existsSync(elsewhere));
+    assert.ok(existsSync(s.dir));
+  });
+
+  test("workerGone: refused while the run's process group lives, given once it is gone", async (t) => {
+    const child = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+    t.after(() => child.kill("SIGKILL"));
+    await once(child, "spawn");
+    const pgid = child.pid!;
+    assertCode(() => workerGone(pgid), "worker-alive");
+    process.kill(-pgid, "SIGKILL");
+    await once(child, "exit");
+    assert.ok(workerGone(pgid));
+    assertCode(() => workerGone(1), "bad-pgid");
+    assertCode(() => workerGone(0), "bad-pgid");
   });
 });
 
@@ -316,6 +458,11 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     const head = commit.stdout.trim();
     const denied = run(prefix[0]!, [...prefix.slice(1), "/bin/sh", "-c", 'echo x > "$1/x.txt"', "sh", s.repo], { env });
     assert.match(denied.stderr, /Operation not permitted/);
+    // The runner-only folder beside the clone is out of the worker's reach.
+    mkdirSync(runnerDir(s.dir), { mode: 0o700 });
+    const write = ["/bin/sh", "-c", 'echo x > "$1/x"', "sh", runnerDir(s.dir)];
+    const runner = run(prefix[0]!, [...prefix.slice(1), ...write], { env });
+    assert.match(runner.stderr, /Operation not permitted/);
 
     assert.deepEqual(back(s, { sandboxPrefix: prefix, env }), { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);
