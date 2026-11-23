@@ -118,9 +118,20 @@ export function createClone(o: {
   const git = (...args: string[]): string => runOk("git", args, { env }).stdout.trim();
   // A folder already there could hold a previous worker's hooks, which `checkout` would run.
   if (lstatOrNone(o.dir)) throw new FactoryError("clone-exists", `the clone's folder already exists: ${o.dir}`, 65);
-  const common = run("git", ["-C", o.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { env });
-  if (common.status !== 0) throw new FactoryError("bad-repo", `not a git repository: ${o.repo}`, 65);
-  const objects = realpathSync(join(common.stdout.trim(), "objects"));
+  const revParse = ["-C", o.repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
+  const dirs = run("git", revParse, { env });
+  if (dirs.status !== 0) throw new FactoryError("bad-repo", `not a git repository: ${o.repo}`, 65);
+  const [gitDirOfRepo = "", common = ""] = dirs.stdout.trim().split("\n");
+  // A linked worktree's objects live in its main worktree's .git, outside the repo, where the
+  // sandbox denies reading them (under the code root, say), so the clone's alternates would break.
+  if (realpathSync(gitDirOfRepo) !== realpathSync(common)) {
+    throw new FactoryError(
+      "repo-is-worktree",
+      `the repo is a linked worktree, whose objects live in ${common}: set repo to its main worktree`,
+      65,
+    );
+  }
+  const objects = realpathSync(join(common, "objects"));
   const base = run("git", ["-C", o.repo, "rev-parse", "--verify", "--quiet", `${o.base}^{commit}`], { env });
   if (base.status !== 0) throw new FactoryError("bad-base", `not a commit in the repo: ${o.base}`, 65);
 

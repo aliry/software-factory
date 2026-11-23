@@ -142,6 +142,20 @@ describe("the worker clone", () => {
     assert.equal(existsSync(s.dir), false);
   });
 
+  test("a product repo that is a linked worktree → repo-is-worktree, nothing made", (t) => {
+    const s = setup(t);
+    const linked = join(tempDir(t), "linked");
+    s.git(s.repo, "worktree", "add", "-q", "-b", "side", linked);
+    const make = (): void => createClone({ repo: linked, dir: s.dir, branch: BRANCH, base: s.base, env: s.env });
+    assertCode(make, "repo-is-worktree");
+    assert.throws(make, /linked worktree/);
+    assert.equal(existsSync(s.dir), false);
+    // A folder inside the main worktree is still the main worktree.
+    mkdirSync(join(s.repo, "sub"));
+    createClone({ repo: join(s.repo, "sub"), dir: s.dir, branch: BRANCH, base: s.base, env: s.env });
+    assert.equal(s.git(s.dir, "rev-parse", "HEAD"), s.base);
+  });
+
   test("clone config resets credential helpers and refuses push", (t) => {
     const s = setup(t);
     writeFileSync(join(s.home, ".gitconfig"), '[credential]\n\thelper = "!echo password=sf-leaked"\n', { flag: "a" });

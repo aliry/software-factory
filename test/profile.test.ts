@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeCacheRoot, claudeWritable, sandboxProfile, sbplString } from "../src/run/profile.ts";
+import { claudeCacheRoot, claudeLogFolder, claudeWritable, sandboxProfile, sbplString } from "../src/run/profile.ts";
 import { workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -65,8 +65,8 @@ test("rule order", (t) => {
     /^\(deny file-write\*\)$/m,
     /^\(allow file-write\*$/m,
     /^\(deny file-read\* \(subpath "[^"]*\/repos"\)\)$/m,
-    /^\(allow file-read\* \(subpath "[^"]*\/repos\/demo"\)\)$/m,
     /^\(deny file-read\* file-write\*$/m,
+    /^\(allow file-read\* \(subpath "[^"]*\/repos\/demo"\)\)$/m,
     /^\(allow file-read\* file-write\*$/m,
     /^\(allow file-read-metadata$/m,
     /^\(deny file-write\* \(subpath /m,
@@ -160,28 +160,46 @@ test("each block holds its paths", (t) => {
   assert.ok(deny.includes(`(prefix ${sbplString(join(home, ".claude.json"))})`), deny);
 });
 
-test("the code root is read-denied, and only the product repo read back", (t) => {
+test("the code root is read-denied, and the product repo read back after every deny-read", (t) => {
   const home = tempDir(t);
-  const p = paths(home);
+  const p = { ...paths(home), extraDenyRead: [join(home, "repos")] };
   const profile = sandboxProfile(p);
   const deny = `(deny file-read* (subpath ${sbplString(p.codeRoot)}))`;
   const back = `(allow file-read* (subpath ${sbplString(p.repo)}))`;
-  const main = profile.indexOf("\n(deny file-read* file-write*\n");
-  assert.ok(profile.indexOf(deny) >= 0 && profile.indexOf(deny) < profile.indexOf(back), profile);
-  assert.ok(profile.indexOf(back) < main, "the private places stay denied even inside the repo");
+  const main = block(profile, "(deny file-read* file-write*");
+  assert.ok(main.includes(`(subpath ${sbplString(join(home, "repos"))})`), main);
+  assert.ok(profile.indexOf(deny) >= 0 && profile.indexOf(deny) < profile.indexOf(main), profile);
+  assert.ok(profile.indexOf(main) + main.length <= profile.indexOf(back), "the repo is read back after the deny-reads");
+  assert.equal(profile.split(back).length, 2, "read back once");
 });
 
-test("the worker's own log folder is allowed back: a subpath, or a prefix for a long clone path", (t) => {
+test("the worker's own log folder is allowed back by its exact name, a long one included", (t) => {
   const home = tempDir(t);
   const p = paths(home);
   const allow = block(sandboxProfile(p), "(allow file-read* file-write*");
   const name = p.clone.replace(/[^a-zA-Z0-9]/g, "-");
+  assert.equal(claudeLogFolder(home, p.clone), join(claudeCacheRoot(home), name));
   assert.ok(allow.includes(`(subpath ${sbplString(join(claudeCacheRoot(home), name))})`), allow);
-  const long = join(home, ".factory-worktrees", "x".repeat(220), "r0001");
-  const longName = long.replace(/[^a-zA-Z0-9]/g, "-");
+  // Past 200 characters, Claude Code cuts the name and adds `-<hash>`: the absolute value of
+  // Java's String.hashCode of the working folder, in base 36 (from the binary, verified Q14). The
+  // value here was worked out with that formula, checked on "hello" (99162322).
+  const long = `/nowhere-sf/${"x".repeat(220)}/r0001`;
+  const want = join(claudeCacheRoot(home), `${long.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200)}-hypz92`);
+  assert.equal(claudeLogFolder(home, long), want);
   const longAllow = block(sandboxProfile({ ...p, clone: long }), "(allow file-read* file-write*");
-  const want = `(prefix ${sbplString(`${join(claudeCacheRoot(home), longName.slice(0, 200))}-`)})`;
-  assert.ok(longAllow.includes(want), longAllow);
+  assert.ok(longAllow.includes(`(subpath ${sbplString(want)})`), longAllow);
+  assert.equal(block(sandboxProfile({ ...p, clone: long }), "(allow file-read* file-write*").match(/\(prefix /g), null);
+});
+
+test("~/.claude.json's prefix comes from the realpathed home, and a symlinked file's target is denied too", (t) => {
+  const home = tempDir(t);
+  mkdirSync(join(home, "dotfiles"));
+  writeFileSync(join(home, "dotfiles/claude.json"), "{}\n");
+  symlinkSync(join(home, "dotfiles/claude.json"), join(home, ".claude.json"));
+  const deny = block(sandboxProfile(paths(home.replace(/^\/private\/var\//, "/var/"))), "(deny file-read* file-write*");
+  assert.ok(deny.includes(`(prefix ${sbplString(join(home, ".claude.json"))})`), deny);
+  assert.ok(deny.includes(`(literal ${sbplString(join(home, "dotfiles/claude.json"))})`), deny);
+  assert.ok(!deny.includes(`(prefix ${sbplString(join(home, "dotfiles/claude.json"))})`), deny);
 });
 
 test("background jobs, opening apps and Apple events are denied", (t) => {
@@ -235,7 +253,7 @@ test("workerEnv: temp and caches in the run's temp folder, no git credential hel
   assert.deepEqual(WORKER_IDENTITY, { name: "factory worker", email: "worker@factory.invalid" });
 });
 
-test("the exec deny: credential programs and gh, not /usr/bin/security or git", (t) => {
+test("the exec deny: credential programs and gh wherever they are, not /usr/bin/security or git", (t) => {
   const profile = sandboxProfile(paths(tempDir(t)));
   const rules = block(profile, "(deny process-exec").matchAll(/\(regex #"(.*)"\)/g);
   const regexes = [...rules].map((m) => new RegExp(m[1]!));
@@ -245,10 +263,14 @@ test("the exec deny: credential programs and gh, not /usr/bin/security or git", 
     "/usr/local/bin/docker-credential-desktop",
     "/opt/homebrew/Cellar/gh/2.94.0/bin/gh",
     "/usr/local/bin/gh",
+    "/Users/someone/go/bin/gh",
+    "/Users/someone/.local/bin/gh",
+    "/Users/someone/.factory-worktrees/demo/r0001/node_modules/.bin/docker-credential-x",
   ]) {
     assert.ok(denied(path), path);
   }
   const allowed = ["/usr/bin/security", "/Library/Developer/CommandLineTools/usr/bin/git", "/opt/homebrew/bin/ghc"];
+  allowed.push("/opt/homebrew/bin/ghq", "/Users/someone/bin/agh", "/Users/someone/gh/tool");
   for (const path of allowed) {
     assert.ok(!denied(path), path);
   }

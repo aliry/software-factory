@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlin
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { claudeCacheRoot, sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
+import { claudeCacheRoot, claudeLogFolder, sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import { createClone } from "../src/run/clone.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { gitEnv, tempDir } from "./helpers/tmp.ts";
@@ -205,6 +205,17 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertDenied(probe(profile, home, 'ls "$1"', join(home, ".config/software-factory")), "listing the config root");
   });
 
+  test("git under the profile needs workerEnv: without it, the owner's denied config stops it", (t) => {
+    const { home, p, profile } = world(t);
+    put(join(home, ".gitconfig"), "[user]\n\tname = Owner\n");
+    put(join(home, ".config/git/config"), "[user]\n\tname = Owner\n");
+    const init = 'cd "$1" && git init -q -b main && git status --porcelain';
+    const bare = probe(profile, home, init, p.clone);
+    assert.notEqual(bare.status, 0);
+    assert.match(bare.stderr, /unable to access .*Operation not permitted/, bare.stderr);
+    assertAllowed(probeEnv(profile, { ...baseEnv(home), ...workerEnv(p) }, init, p.clone), "git with workerEnv");
+  });
+
   test("another run's clone under the worktrees root: read denied", (t) => {
     const { home, p, profile } = world(t);
     assertDenied(read(profile, home, join(p.worktreesRoot, "demo/r0002/README.md")), "reading another run's clone");
@@ -314,14 +325,23 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assert.equal(c.stdout.trim(), `${who}|${who}`);
   });
 
-  test("docker-credential-* and gh: exec denied", (t) => {
-    const { home, profile } = world(t);
+  test("docker-credential-* and gh: exec denied wherever they are", (t) => {
+    const { home, p, profile } = world(t);
     put(join(home, "bin/docker-credential-fake"), "#!/bin/sh\necho ran\n");
     chmodSync(join(home, "bin/docker-credential-fake"), 0o755);
     symlinkSync(join(home, "bin/docker-credential-fake"), join(home, "bin/innocent"));
     const fake = join(home, "bin/docker-credential-fake");
     assertDenied(probe(profile, home, '"$1"', fake), "running docker-credential-fake");
     assertDenied(probe(profile, home, '"$1"', join(home, "bin/innocent")), "running it through a symlink");
+    // Matched by name wherever it is: a gh in a folder of the owner's, or one the worker wrote into the clone.
+    for (const gh of [join(home, "go/bin/gh"), join(p.clone, "tools/gh")]) {
+      put(gh, "#!/bin/sh\necho ran\n");
+      chmodSync(gh, 0o755);
+      assertDenied(probe(profile, home, '"$1"', gh), `running ${gh}`);
+    }
+    put(join(home, "bin/ghq"), "#!/bin/sh\necho ran\n");
+    chmodSync(join(home, "bin/ghq"), 0o755);
+    assertAllowed(probe(profile, home, '"$1"', join(home, "bin/ghq")), "running ghq");
     const installed = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/local/bin/docker-credential-desktop"];
     // `--version` and no arguments read no token, so a wrong profile only prints a version or usage.
     for (const bin of installed.filter((b) => existsSync(b))) {
@@ -374,6 +394,15 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertDenied(read(profile, home, join(p.codeRoot, "other/.env")), "reading another repo's .env");
     assertDenied(probe(profile, home, 'ls "$1"', p.codeRoot), "listing the code root");
     assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the product repo");
+  });
+
+  test("a sandbox.deny-read path holding the product repo: the repo stays readable, the rest denied", (t) => {
+    const { home, p } = world(t);
+    const profile = sandboxProfile({ ...p, extraDenyRead: [p.codeRoot] });
+    assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the product repo");
+    assertAllowed(read(profile, home, join(p.repo, ".git/config")), "reading the repo's .git/config");
+    assertDenied(read(profile, home, join(p.codeRoot, "other/.env")), "reading another repo's .env");
+    assertDenied(write(profile, home, join(p.repo, "README.md")), "writing the product repo");
   });
 
   test("the clone still works with the product repo under the code root", (t) => {
@@ -433,6 +462,19 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     }
   });
 
+  test("a symlinked ~/.claude.json: the file, its target and its siblings read denied", (t) => {
+    const { home, p } = world(t);
+    rmSync(join(home, ".claude.json"));
+    const target = put(join(home, "dotfiles/claude.json"), "{}\n");
+    symlinkSync(target, join(home, ".claude.json"));
+    const profile = sandboxProfile(p);
+    for (const file of [".claude.json", ".claude.json.backup", "dotfiles/claude.json"]) {
+      if (!existsSync(join(home, file))) put(join(home, file));
+      assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
+    }
+    assertAllowed(read(profile, home, put(join(home, "dotfiles/other.txt"))), "reading beside the target");
+  });
+
   test("Claude Code's log folders: other sessions' denied, the worker's own allowed", (t) => {
     const { home, p, profile } = world(t);
     const cache = claudeCacheRoot(home);
@@ -443,6 +485,23 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const writeOwn = 'mkdir -p "$1/errors" && echo x > "$1/errors/x.txt"';
     assertAllowed(probe(profile, home, writeOwn, own), "writing the worker's own");
     assertAllowed(read(profile, home, join(own, "errors/x.txt")), "reading the worker's own");
+  });
+
+  test("Claude Code's log folders for a long clone path: only the exact one allowed, not others with its first 200 characters", (t) => {
+    const { home, p } = world(t);
+    const clone = join(p.worktreesRoot, "x".repeat(220), "r0001");
+    mkdirSync(clone, { recursive: true });
+    const profile = sandboxProfile({ ...p, clone });
+    const own = claudeLogFolder(home, clone);
+    const name = clone.replace(/[^a-zA-Z0-9]/g, "-");
+    assert.match(own.slice(join(claudeCacheRoot(home), name.slice(0, 200)).length), /^-[0-9a-z]+$/);
+    // Another working folder with the same first 200 characters: its folder differs only in the hash.
+    const other = put(join(claudeCacheRoot(home), `${name.slice(0, 200)}-other1/errors/x.txt`));
+    const writeOwn = 'mkdir -p "$1/errors" && echo x > "$1/errors/x.txt" && cat "$1/errors/x.txt"';
+    assertAllowed(probe(profile, home, writeOwn, own), "writing and reading the worker's own");
+    assertDenied(read(profile, home, other), "reading a look-alike's logs");
+    const lookAlike = join(claudeCacheRoot(home), `${name.slice(0, 200)}-other2`);
+    assertDenied(write(profile, home, lookAlike), "making a look-alike");
   });
 
   test("/usr/bin/security still runs (Claude Code reads its login through it)", (t) => {

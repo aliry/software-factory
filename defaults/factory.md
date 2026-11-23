@@ -43,7 +43,7 @@ Any layer may set these:
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
 - `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
 - `security.review-designs`: `true` sends every design to the security reviewer too.
-- `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself.
+- `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself. It can't be the home folder or a folder above it: `factory-config check` refuses that, since workers couldn't then read Claude Code or their tools.
 - `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults deny the plugin's own source, which holds the role prompts workers mustn't see.
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.

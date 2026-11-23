@@ -43,16 +43,25 @@ export function claudeCacheRoot(home: string): string {
   return join(home, "Library/Caches/claude-cli-nodejs");
 }
 
+/** Java's `String.hashCode` of `s`, over its UTF-16 code units: the hash in a long log folder's name. */
+function javaHash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return h;
+}
+
 /**
- * The worker's own log folder in `claudeCacheRoot`. Claude Code names it after its working folder,
- * the clone: every character outside `[a-zA-Z0-9]` becomes `-`, and a name past 200 characters is
- * cut there and given `-<hash>`, which a prefix covers (from the binary, verified Q14; the trial's
- * Q11 re-run confirms it).
+ * The worker's own log folder in `claudeCacheRoot`, by its exact name. Claude Code names it after
+ * its working folder, the clone: every character outside `[a-zA-Z0-9]` becomes `-`, and a name
+ * past 200 characters is cut there and given `-<hash>`, the absolute value of the working folder's
+ * Java-style string hash in base 36. No environment variable moves the folder on macOS (from the
+ * binary, verified Q14; the trial's Q11 re-run confirms it).
  */
-function claudeLogFolder(home: string, clone: string): { filter: "subpath" | "prefix"; path: string } {
-  const name = realpathLoose(clone).replace(/[^a-zA-Z0-9]/g, "-");
-  if (name.length <= 200) return { filter: "subpath", path: join(claudeCacheRoot(realpathLoose(home)), name) };
-  return { filter: "prefix", path: `${join(claudeCacheRoot(realpathLoose(home)), name.slice(0, 200))}-` };
+export function claudeLogFolder(home: string, clone: string): string {
+  const cwd = realpathLoose(clone);
+  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  const folder = name.length <= 200 ? name : `${name.slice(0, 200)}-${Math.abs(javaHash(cwd)).toString(36)}`;
+  return join(claudeCacheRoot(realpathLoose(home)), folder);
 }
 
 /**
@@ -85,17 +94,19 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">): Record<string, strin
 }
 
 /**
- * The worker's sandbox profile. In SBPL later rules win, so the order is the point:
+ * The worker's sandbox profile. It is only usable together with `workerEnv`: it denies the owner's
+ * `~/.gitconfig` and `~/.config/git/config`, and git dies on a config file it can't read, so git
+ * works only with `workerEnv`'s `GIT_CONFIG_GLOBAL`. In SBPL later rules win, so the order is the point:
  * 1. Writes are denied, then allowed where a worker works. No owner-wide temp folder or cache is
  *    writable: `workerEnv` points them all into the run's temp folder.
- * 2. The owner's code root is read-denied, and the product repo read back, since the clone's
- *    alternates point into it.
- * 3. The owner's and the factory's private places are denied outright, so they stay denied even
- *    inside the repo.
- * 4. The worker's own folders are allowed back. The folders above them and above the repo may be
+ * 2. The owner's code root is read-denied.
+ * 3. The owner's and the factory's private places are denied outright, `sandbox.deny-read` included.
+ * 4. The product repo is read back, after every deny-read: it is the worker's by definition, and
+ *    the clone's alternates point into it.
+ * 5. The worker's own folders are allowed back. The folders above them and above the repo may be
  *    stat'd, not listed or read: git, Node's realpath and `cd` stat each of them.
- * 5. The product repo is made read-only.
- * 6. Credential programs, background jobs, opening apps and Apple events are denied.
+ * 6. The product repo is made read-only.
+ * 7. Credential programs, background jobs, opening apps and Apple events are denied.
  * test/fixtures/draft.sb, the hand-written draft verified Q11 ran, predates most of this. This
  * function is the source, and the trial re-runs Q11 against it.
  */
@@ -106,11 +117,14 @@ export function sandboxProfile(p: SandboxPaths): string {
   };
   const subpath = (path: string): string => `(subpath ${real(path)})`;
   const literal = (path: string): string => `(literal ${real(path)})`;
-  const prefix = (path: string): string => `(prefix ${real(path)})`;
   const home = (rel: string): string => join(p.home, rel);
   const log = claudeLogFolder(p.home, p.clone);
+  // `~/.claude.json` and its siblings (`.backup`, `.lock`, …) by the realpathed home's name, and a
+  // symlinked file's target too, since the sandbox matches the path a link resolves to.
+  const claudeJson = join(realpathLoose(p.home), ".claude.json");
+  const claudeJsonTarget = realpathLoose(claudeJson);
   const above = new Set<string>();
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, p.repo, log.path]) {
+  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, p.repo, log]) {
     for (let d = dirname(realpathLoose(dir)); d !== dirname(d); d = dirname(d)) above.add(d);
   }
   const rule = (head: string, items: string[]): string => `(${head}\n${items.map((i) => `  ${i}`).join("\n")})`;
@@ -133,13 +147,13 @@ export function sandboxProfile(p: SandboxPaths): string {
       literal("/dev/ptmx"),
     ]),
     `(deny file-read* ${subpath(p.codeRoot)})`,
-    `(allow file-read* ${subpath(p.repo)})`,
     rule("deny file-read* file-write*", [
       subpath(p.workspace),
       subpath(p.factoriesRoot),
       subpath(p.worktreesRoot),
       subpath(home(".claude")),
-      prefix(home(".claude.json")),
+      `(prefix ${sbplString(claudeJson)})`,
+      ...(claudeJsonTarget === claudeJson ? [] : [literal(claudeJsonTarget)]),
       subpath(home(".config/software-factory")),
       subpath(p.pluginRoot),
       ...p.extraDenyRead.map(subpath),
@@ -166,22 +180,25 @@ export function sandboxProfile(p: SandboxPaths): string {
       subpath(home(".zsh_sessions")),
       subpath(claudeCacheRoot(p.home)),
     ]),
+    `(allow file-read* ${subpath(p.repo)})`,
     rule("allow file-read* file-write*", [
       subpath(p.clone),
       subpath(p.runTmp),
       subpath(p.workerClaudeDir),
-      log.filter === "subpath" ? subpath(log.path) : prefix(log.path),
+      subpath(log),
     ]),
     rule("allow file-read-metadata", [...above].map(literal)),
     `(deny file-write* ${subpath(p.repo)})`,
     // The sandbox matches an exec by its real path, so these catch a program reached through a
-    // symlink of another name too. Literal denies of the git-core helpers would add nothing, and
-    // would deny git itself: most of them (store, cache) are symlinks to the git binary. `gh`
-    // hands out its Keychain token (`gh auth token`), so it is denied where it gets installed.
+    // symlink of another name too, and by name wherever it is. Literal denies of the git-core
+    // helpers would add nothing, and would deny git itself: most of them (store, cache) are
+    // symlinks to the git binary. `gh` hands out its Keychain token (`gh auth token`). A copy under
+    // another name still runs: denying exec from every folder a worker can write is ruled out, since
+    // builders run their own tests and programs, and that token stays design §15.7's accepted risk.
     rule("deny process-exec", [
       `(regex #"/git-credential-[^/]*$")`,
       `(regex #"/docker-credential-[^/]*$")`,
-      `(regex #"^/(opt/homebrew|usr/local|opt/local)/(.*/)?gh$")`,
+      `(regex #"/gh$")`,
     ]),
     "(deny job-creation)",
     "(deny lsopen)",

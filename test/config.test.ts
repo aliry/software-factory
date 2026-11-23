@@ -383,6 +383,28 @@ test("repo with ~/ expands against the temp HOME", (t) => {
   assert.deepEqual(entry(c, "sandbox.code-root"), { value: join(s.home, "repos"), source: "defaults" });
 });
 
+test("a sandbox.code-root that is the home or above it is refused, with a reason", (t) => {
+  const s = setup(t, VALID);
+  const problemsWith = (root: string): string[] => {
+    mkdirSync(join(s.home, ".config/software-factory"), { recursive: true });
+    writeFileSync(join(s.home, ".config/software-factory/profile.md"), block([`sandbox.code-root: ${root}`]));
+    return validate(loadConfig(s.workspace, s.l), knownRoles(s.workspace, s.l));
+  };
+  for (const root of [s.home, `${s.home}/`, "~/", dirname(s.home), "/", s.home.replace(/^\/private\/var\//, "/var/")]) {
+    const found = problemsWith(root);
+    assert.equal(found.length, 1, `${root}: ${found.join("\n")}`);
+    assert.match(found[0]!, /^code-root-holds-home: sandbox\.code-root = .*  \(profile\) — /, found.join("\n"));
+    assert.match(found[0]!, /Claude Code/, found.join("\n"));
+  }
+  for (const root of [join(s.home, "repos"), "/opt/src", `${s.home}-other`]) {
+    assert.deepEqual(problemsWith(root), [], root);
+  }
+  problemsWith("~/");
+  const check = run(["check", "--workspace", s.workspace], s.home, s.workspace);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /^code-root-holds-home: sandbox\.code-root = /);
+});
+
 test("parseConfigArgs", () => {
   assert.deepEqual(parseConfigArgs(["show", "--workspace", "/w"]), { command: "show", workspace: "/w" });
   assert.deepEqual(parseConfigArgs(["get", "roles.builder.model", "--workspace", "/w"]), {
