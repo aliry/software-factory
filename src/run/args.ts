@@ -34,8 +34,12 @@ export interface RunArgs {
 export const RUN_ID_FORM = /^r\d{4,}$/;
 /** A role name, which names a file in `roles/`: never a path, and never a `_` file. */
 export const ROLE_NAME = /^[a-z][a-z0-9-]*$/;
-/** A milestone id, which may name a folder (`reviews/<milestone>/`). */
-const MILESTONE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/**
+ * A milestone id, which may name a folder (`reviews/<milestone>/`): an alphanumeric first (so never
+ * `.`, `..` or an option-like `-x`), then letters, digits, `.`, `_` and `-`, 40 characters at most.
+ * Shared by `factory-run` and `factory-metrics`.
+ */
+export const MILESTONE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);
@@ -79,7 +83,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   if (!v.brief) throw usage("--brief is required");
   if (!v.base) throw usage("--base is required");
   if (v.run !== undefined && !RUN_ID_FORM.test(v.run)) throw usage(`--run must look like r0001: ${v.run}`);
-  if (v.milestone !== undefined && !MILESTONE.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
+  if (v.milestone !== undefined && !MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
   const effort = v.effort;
   if (effort !== undefined && !isEffort(effort)) {
     throw usage(`--effort must be one of ${EFFORTS.join("|")}: ${effort}`);

@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ROLES } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { ROLE_NAME } from "../run/args.ts";
+import { MILESTONE_ID, ROLE_NAME } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
 
@@ -14,9 +14,6 @@ export interface MetricsArgs {
   /** As given; when absent, `$CLAUDE_PROJECT_DIR`, else the current folder. */
   workspace?: string;
 }
-
-/** A milestone id: letters, digits, dashes and dots, 1 to 40 characters. */
-const MILESTONE = /^[A-Za-z0-9.-]{1,40}$/;
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
@@ -38,7 +35,7 @@ export function parseMetricsArgs(argv: string[]): MetricsArgs {
   const v = parsed.values;
   if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0] ?? ""}`);
   if (v.milestone === undefined) throw usage("--milestone is required");
-  if (!MILESTONE.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
+  if (!MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
   if (v.workspace === "") throw usage("--workspace is empty");
   return { milestone: v.milestone, workspace: v.workspace };
 }
@@ -141,7 +138,7 @@ export function metricsLines(milestone: string, m: Metrics): string[] {
           `total duration: ${formatDuration(m.durationMs)}`,
           `reported cost: ${formatCost(m.costUsd)}`,
         ];
-  if (m.unreadable > 0) lines.push(`unreadable records: ${m.unreadable}`);
+  if (m.unreadable > 0) lines.push(`unreadable records (all milestones): ${m.unreadable}`);
   return lines;
 }
 

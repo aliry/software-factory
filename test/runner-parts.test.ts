@@ -100,6 +100,15 @@ test("args: usage errors", () => {
   throwsCode(() => parseRunArgs([...BASE_ARGS, "--milestone", "../M1"], "/ws"), "usage", 64);
 });
 
+test("args: --milestone takes the shared milestone form (an alphanumeric, then up to 39 of [A-Za-z0-9._-])", () => {
+  for (const id of ["M_1", "v1.2-rc", "a".repeat(40)]) {
+    assert.equal(parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws").milestone, id);
+  }
+  for (const id of ["..", ".", "-x", "_x", "a".repeat(41), "M 1", "M1/x", ""]) {
+    throwsCode(() => parseRunArgs([...BASE_ARGS, `--milestone=${id}`], "/ws"), "usage", 64);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // Roles
 

@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { formatCost, formatDuration, parseMetricsArgs } from "../src/metrics/cli.ts";
 import { runBin } from "./helpers/cli.ts";
+import { installFakeClaude } from "./helpers/fake-claude.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 /** A temp workspace: a factory.md and an empty runs/. */
@@ -48,8 +49,10 @@ function addRun(ws: string, id: string, r: Run): void {
   writeFileSync(join(dir, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
 }
 
+/** A temp HOME, and a PATH with the fake `claude` first (factory-metrics never runs it), then Node's folder. */
 function env(t: TestContext, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: tempDir(t), ...extra };
+  const path = `${installFakeClaude(t, {})}:${dirname(process.execPath)}:/usr/bin:/bin`;
+  return { PATH: path, HOME: tempDir(t), ...extra };
 }
 
 function metrics(t: TestContext, args: string[], o: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
@@ -92,7 +95,7 @@ test("counts only the milestone's runs", (t) => {
       "stopped: 1",
       "total duration: 0h00m",
       "reported cost: $0.00",
-      "unreadable records: 4",
+      "unreadable records (all milestones): 4",
       "",
     ].join("\n"),
   );
@@ -150,7 +153,7 @@ test("no runs → message, exit 0", (t) => {
   // An unreadable record is still reported.
   mkdirSync(join(ws, "runs/r0002"));
   const u = metrics(t, ["--milestone", "M9", "--workspace", ws]);
-  assert.equal(u.stdout, "no runs for M9\nunreadable records: 1\n");
+  assert.equal(u.stdout, "no runs for M9\nunreadable records (all milestones): 1\n");
 });
 
 test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
@@ -166,21 +169,24 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   usage(["--milestone", ""]);
   usage(["--milestone", "M1/../x"]);
   usage(["--milestone", "M 1"]);
-  usage(["--milestone", "M_1"]);
+  usage(["--milestone", ".."]);
+  usage(["--milestone", "."]);
+  usage(["--milestone=-x"]);
   usage(["--milestone", "a".repeat(41)]);
   usage(["--milestone", "M1", "extra"]);
   usage(["--milestone", "M1", "--verbose"]);
   usage(["--milestone", "M1", "--workspace", ""]);
   assert.deepEqual(parseMetricsArgs(["--milestone", "v1.2-rc"]), { milestone: "v1.2-rc", workspace: undefined });
+  assert.deepEqual(parseMetricsArgs(["--milestone", "M_1"]), { milestone: "M_1", workspace: undefined });
   assert.deepEqual(parseMetricsArgs(["--milestone", "a".repeat(40), "--workspace", "w"]), {
     milestone: "a".repeat(40),
     workspace: "w",
   });
 
-  const bad = metrics(t, ["--milestone", "M_1"]);
+  const bad = metrics(t, ["--milestone=-x"]);
   assert.equal(bad.status, 64);
   assert.equal(bad.stdout, "");
-  assert.match(bad.stderr, /^factory-metrics: not a milestone id: M_1\nusage: factory-metrics --milestone <id>/);
+  assert.match(bad.stderr, /^factory-metrics: not a milestone id: -x\nusage: factory-metrics --milestone <id>/);
 
   const nowhere = tempDir(t);
   const r = metrics(t, ["--milestone", "M1", "--workspace", nowhere]);
