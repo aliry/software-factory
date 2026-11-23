@@ -1,20 +1,22 @@
 import type { Effective } from "../config/resolve.ts";
-import { FactoryError } from "../lib/errors.ts";
-import { run, runOk } from "../lib/proc.ts";
-import { ownerGitEnv } from "../run/clone.ts";
-import { parsePatch } from "./patch.ts";
-import type { Line } from "./patch.ts";
-import { withoutShingles } from "./patterns.ts";
+import { isUtf8, linesOf, parseCommitObject, parsePatch, parseRaw, printableStrings } from "./patch.ts";
+import type { Line, RawEntry } from "./patch.ts";
+import { RUN_FOLDERS, withoutShingles } from "./patterns.ts";
 import type { PatternSet } from "./patterns.ts";
-import { FINDING_ID, SCENARIO_ID, tokens } from "./text.ts";
+import { baseDocsText, gitIn, resolveRange } from "./repo.ts";
+import type { Git } from "./repo.ts";
+import { FINDING_ID, SCENARIO_ID, inflections, tokens } from "./text.ts";
+
+export { baseDocsText, resolveRange } from "./repo.ts";
 
 /*
  * The scan (design §10, R17). Everything it reads from the product repo is a worker's and
- * untrusted: none of it reaches git's arguments (only shas, fixed flags and the coordinator's
- * range, after `--end-of-options`), and a hit names a kind and a place, never the text it matched.
+ * untrusted: repo.ts keeps it out of git's arguments, and a hit names a kind and a place, never
+ * the text it matched.
  */
 
 export type HitKind =
+  | "factory-folder"
   | "workspace-path"
   | "phrase"
   | "scenario-id"
@@ -22,13 +24,21 @@ export type HitKind =
   | "finding-id"
   | "scenario-text"
   | "report-text"
-  | "factory-folder";
+  | "role-text"
+  | "unknown-header"
+  | "bad-encoding"
+  | "binary-too-large";
 
 /**
- * One finding. `where` is `<sha7> <path>:<line>` for a file's added line, `<sha7> message` for the
- * commit's message (or its author lines), `<sha7> <path>` for the file's name itself, or `<label>:<line>`
- * from `scanText`. A path that itself hits, or holds a control or format character, is shown as
- * `file#<n>`: the n-th line of
+ * One finding. `where` is one of:
+ * - `<sha7> <path>:<line>`, a text file's added line
+ * - `<sha7> <path>:binary`, a printable string of a binary file
+ * - `<sha7> <path>`, the file's name, or the whole file (`binary-too-large`)
+ * - `<sha7> header` or `<sha7> message`, the commit's headers (all but tree and parent) or message
+ * - `<label>:<line>`, from `scanText`
+ *
+ * A path that itself hits, holds a space or a control or format character, or is over 120
+ * characters long, is shown as `file#<n>`: the n-th line of
  * `git diff-tree -r --root -M --diff-merges=first-parent --no-commit-id --name-only <sha>`.
  */
 export interface Hit {
@@ -38,6 +48,9 @@ export interface Hit {
 
 const KIND_ORDER: readonly HitKind[] = [
   "factory-folder",
+  "unknown-header",
+  "bad-encoding",
+  "binary-too-large",
   "workspace-path",
   "phrase",
   "scenario-id",
@@ -45,21 +58,31 @@ const KIND_ORDER: readonly HitKind[] = [
   "finding-id",
   "scenario-text",
   "report-text",
+  "role-text",
 ];
 
-/** The staged inputs and outputs of a run (design §5.3): never part of the product. */
-const RUN_FOLDERS = new Set([".factory-input", ".factory-output"]);
 const SHINGLE = 10;
+/** git's own test for a binary file: a NUL in its first 8000 bytes. */
+const BINARY_PROBE = 8000;
+const LONG_PATH = 120;
+const ODD_PATH = /[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 interface Found {
   kind: HitKind;
   line: number;
 }
 
-type SeqIndex = Map<string, { seq: string[]; kind: HitKind }[]>;
+/** A token sequence to find; its last token matches any of `last` (a phrase's inflections). */
+interface Seq {
+  seq: string[];
+  last: Set<string>;
+  kind: HitKind;
+}
+
+type SeqIndex = Map<string, Seq[]>;
 const indexes = new WeakMap<PatternSet, SeqIndex>();
 
-/** The set's token sequences, by first token. */
+/** The set's token sequences, by each form their first token can take. */
 function seqIndex(set: PatternSet): SeqIndex {
   const cached = indexes.get(set);
   if (cached) return cached;
@@ -72,11 +95,12 @@ function seqIndex(set: PatternSet): SeqIndex {
   ];
   for (const [seqs, kind] of lists) {
     for (const seq of seqs) {
+      const lastWord = seq.at(-1);
       const first = seq[0];
-      if (first === undefined) continue;
-      const entries = index.get(first) ?? [];
-      entries.push({ seq, kind });
-      index.set(first, entries);
+      if (lastWord === undefined || first === undefined) continue;
+      const last = kind === "phrase" ? inflections(lastWord) : new Set([lastWord]);
+      const entry: Seq = { seq, last, kind };
+      for (const key of seq.length === 1 ? last : [first]) index.set(key, [...(index.get(key) ?? []), entry]);
     }
   }
   indexes.set(set, index);
@@ -98,6 +122,7 @@ function scanBlock(lines: Line[], set: PatternSet): Found[] {
   for (const { text, line } of lines) {
     const lower = text.toLowerCase();
     if (set.paths.some((p) => lower.includes(p))) found.push({ kind: "workspace-path", line });
+    if (set.folders.some((f) => lower.includes(f))) found.push({ kind: "factory-folder", line });
     const norm = text.normalize("NFKC");
     for (const [re, kind] of ID_PATTERNS) {
       for (const m of norm.matchAll(re)) {
@@ -108,24 +133,27 @@ function scanBlock(lines: Line[], set: PatternSet): Found[] {
   const toks = lines.flatMap(({ text, line }) => tokens(text).map((t) => ({ t, line })));
   const index = seqIndex(set);
   for (const [i, { t, line }] of toks.entries()) {
-    for (const { seq, kind } of index.get(t) ?? []) {
-      if (seq.every((s, j) => toks[i + j]?.t === s)) found.push({ kind, line });
+    for (const { seq, last, kind } of index.get(t) ?? []) {
+      const n = seq.length;
+      const head = seq.slice(0, -1).every((s, j) => toks[i + j]?.t === s);
+      if (head && last.has(toks[i + n - 1]?.t ?? "")) found.push({ kind, line });
     }
   }
-  const last: Partial<Record<HitKind, number>> = {};
+  const shingleSets = [
+    [set.scenarioShingles, "scenario-text"],
+    [set.reportShingles, "report-text"],
+    [set.roleShingles, "role-text"],
+  ] as const;
+  const lastAt: Partial<Record<HitKind, number>> = {};
   for (let i = 0; i + SHINGLE <= toks.length; i++) {
     const key = toks
       .slice(i, i + SHINGLE)
       .map((x) => x.t)
       .join(" ");
-    const line = toks[i]?.line ?? 0;
-    for (const [shingleSet, kind] of [
-      [set.scenarioShingles, "scenario-text"],
-      [set.reportShingles, "report-text"],
-    ] as const) {
-      if (!shingleSet.has(key)) continue;
-      if (last[kind] !== i - 1) found.push({ kind, line });
-      last[kind] = i;
+    for (const [shingles, kind] of shingleSets) {
+      if (!shingles.has(key)) continue;
+      if (lastAt[kind] !== i - 1) found.push({ kind, line: toks[i]?.line ?? 0 });
+      lastAt[kind] = i;
     }
   }
   return found;
@@ -150,10 +178,6 @@ class Hits {
   }
 }
 
-function linesOf(text: string): Line[] {
-  return text.split(/\r?\n/).map((t, i) => ({ text: t, line: i + 1 }));
-}
-
 /** The hits in `text` (a brief, say), as one block, each at `<where>:<line>`. */
 export function scanText(text: string, where: string, set: PatternSet): Hit[] {
   const hits = new Hits();
@@ -161,126 +185,93 @@ export function scanText(text: string, where: string, set: PatternSet): Hit[] {
   return hits.list;
 }
 
-type Git = (args: string[], o?: { input?: string }) => string;
+const UTF8_NAMES = new Set(["utf-8", "utf8"]);
 
 /**
- * git in `repo` with the owner's environment less any GIT_* or XDG_* variable, never taking a lock,
- * reading pathspecs literally, and quoting odd paths in patches.
+ * A commit's headers (all but tree and parent) and its message. The message is read twice: as git
+ * shows it, re-encoded to UTF-8 from its `encoding` header, and as its raw bytes (which hold any
+ * text git would hide after a NUL). Headers or a message that aren't UTF-8 once git has re-encoded
+ * them, or an `encoding` git left unconverted, are `bad-encoding`; a header git doesn't write is
+ * `unknown-header`.
  */
-function gitIn(repo: string, env: NodeJS.ProcessEnv): Git {
-  const e = ownerGitEnv(env);
-  const pre = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.quotePath=true", "-C", repo];
-  return (args, o = {}) => runOk("git", [...pre, ...args], { env: e, ...o }).stdout;
+function scanCommit(git: Git, sha: string, s: PatternSet, hits: Hits): void {
+  const short = sha.slice(0, 7);
+  const obj = parseCommitObject(git.bytes(["cat-file", "commit", sha]));
+  if (obj.unknownHeaders > 0) hits.add("unknown-header", `${short} header`);
+  if (!obj.headersUtf8) hits.add("bad-encoding", `${short} header`);
+  hits.addFound(scanBlock(obj.headerLines, s), () => `${short} header`);
+  const shown = git.bytes([
+    "-c",
+    "log.showSignature=false",
+    "log",
+    "-1",
+    "--no-notes",
+    "--format=%B",
+    "--encoding=UTF-8",
+    "--end-of-options",
+    sha,
+  ]);
+  const nonAscii = obj.body.some((b) => b >= 0x80);
+  const declared = obj.encoding !== undefined && !UTF8_NAMES.has(obj.encoding.toLowerCase());
+  const unconverted = declared && nonAscii && shown.subarray(0, obj.body.length).equals(obj.body);
+  if (!isUtf8(shown) || unconverted) hits.add("bad-encoding", `${short} message`);
+  hits.addFound(scanBlock(linesOf(shown.toString("utf8")), s), () => `${short} message`);
+  hits.addFound(scanBlock(linesOf(obj.body.toString("utf8")), s), () => `${short} message`);
 }
 
-const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
-function badRange(range: string): FactoryError {
-  return new FactoryError("bad-range", `not a range of commits in the repo: ${range}`, 64);
-}
-
-/**
- * The commits of `range` (oldest first), and its bases: the commits it excludes (`A` of `A..B`, the
- * merge base of `A...B`), none for a single revision. Throws `bad-range` (exit 64) when git can't
- * read it as revisions of the repo, or names none to include.
- */
-export function resolveRange(
-  repo: string,
-  range: string,
-  env: NodeJS.ProcessEnv = process.env,
-): { commits: string[]; bases: string[] } {
-  const e = ownerGitEnv(env);
-  const pre = ["--no-optional-locks", "-C", repo];
-  const parsed = run("git", [...pre, "rev-parse", "--revs-only", "--end-of-options", range], { env: e });
-  if (parsed.status !== 0) throw badRange(range);
-  const revs = parsed.stdout.split("\n").filter((l) => l !== "");
-  if (revs.some((r) => !OID.test(r.replace(/^\^/, "")))) throw badRange(range);
-  const include = revs.filter((r) => !r.startsWith("^"));
-  const bases = revs.filter((r) => r.startsWith("^")).map((r) => r.slice(1));
-  if (include.length === 0) throw badRange(range);
-  const listed = run("git", [...pre, "rev-list", "--reverse", "--end-of-options", ...revs], { env: e });
-  if (listed.status !== 0) throw badRange(range);
-  return { commits: listed.stdout.split("\n").filter((l) => l !== ""), bases };
-}
-
-/**
- * The text of every file under the promotion folders (`promote.design-dir`, `promote.plan-dir`) at
- * each of `bases`, joined: what the guard and the runner's brief check take as already in the repo.
- * Links, submodules and files with a NUL byte are left out.
- */
-export function baseDocsText(
-  repo: string,
-  bases: string[],
-  c: Effective,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const git = gitIn(repo, env);
-  const dirs = [
-    c.values.get("promote.design-dir")?.value ?? "docs/design",
-    c.values.get("promote.plan-dir")?.value ?? "docs/plans",
-  ];
-  const texts: string[] = [];
-  for (const base of bases) {
-    const listing = git(["ls-tree", "-r", "-z", "--full-tree", "--end-of-options", base, "--", ...dirs]);
-    for (const entry of listing.split("\0")) {
-      const tab = entry.indexOf("\t");
-      const [mode, type, oid] = entry.slice(0, tab).split(" ");
-      if (tab < 0 || type !== "blob" || mode === "120000" || oid === undefined || !OID.test(oid)) continue;
-      const text = git(["cat-file", "blob", oid]);
-      if (!text.includes("\0")) texts.push(text);
-    }
-  }
-  return texts.join("\n\n");
-}
-
-const DIFF_OPTS = ["-r", "--root", "-M", "--diff-merges=first-parent", "--no-commit-id"];
-const PATCH_OPTS = [
-  "-p",
+const RAW_OPTS = ["-r", "--root", "-M", "--diff-merges=first-parent", "--no-commit-id", "--ignore-submodules=none"];
+const BLOB_DIFF_OPTS = [
   "-U0",
   "--inter-hunk-context=0",
+  "--text",
   "--no-color",
   "--no-ext-diff",
   "--no-textconv",
   "--no-relative",
+  "--ignore-submodules=none",
   "--src-prefix=a/",
   "--dst-prefix=b/",
 ];
+const NO_BLOB = /^0+$/;
 
-/** The paths a commit touches, in diff order (a rename's new path), each marked when it is deleted. */
-function changedPaths(git: Git, sha: string): { path: string; deleted: boolean }[] {
-  const fields = git(["diff-tree", ...DIFF_OPTS, "--name-status", "-z", "--end-of-options", sha]).split("\0");
-  const out: { path: string; deleted: boolean }[] = [];
-  for (let i = 0; i < fields.length; ) {
-    const status = fields[i] ?? "";
-    if (status === "") {
-      i += 1;
-      continue;
-    }
-    const two = status.startsWith("R") || status.startsWith("C");
-    out.push({ path: fields[i + (two ? 2 : 1)] ?? "", deleted: status.startsWith("D") });
-    i += two ? 3 : 2;
-  }
-  return out;
+/** True when the entry has no old blob to diff against: added, or a submodule or nothing before. */
+function isNew(e: RawEntry): boolean {
+  return NO_BLOB.test(e.srcOid) || e.srcMode === "160000" || e.status.startsWith("A");
 }
-
-/** A commit object's author and committer lines, then its message (not its tree, parents or signature). */
-function messageLines(object: string): Line[] {
-  const split = object.indexOf("\n\n");
-  const headers = (split < 0 ? object : object.slice(0, split)).split("\n");
-  const people = headers.filter((h) => h.startsWith("author ") || h.startsWith("committer "));
-  const message = split < 0 ? "" : object.slice(split + 2);
-  return linesOf([...people, message].join("\n"));
-}
-
-const ODD_CHAR = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
- * The hits in `range` of `repo` (design §10): each commit's message, the names of the files it
- * adds or changes, and their added lines (a merge's against its first parent), in runs of
- * consecutive lines so a wrapped phrase still hits, at the line where a match starts. Binary files
- * are skipped by git's own test, with the repo's `.gitattributes` ignored (they come from workers
- * too). Shingles in the promotion folders at the range's bases are dropped first. Throws
- * `bad-range` (exit 64).
+ * One changed file: its name; then its content, unless it is a submodule or its content didn't
+ * change (a pure rename). A text file's added lines are found by diffing its blobs as text, so
+ * neither attributes nor a binary parent can hide them. A binary file (a NUL in its first 8000
+ * bytes, git's test) is read whole and its printable strings scanned; one over `BLOB_CAP` is
+ * `binary-too-large`.
+ */
+function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet, hits: Hits): void {
+  const nameHits = scanBlock([{ text: `/${e.path}`, line: 0 }], s);
+  const nameLeaks = nameHits.some((f) => f.kind !== "factory-folder");
+  const odd = nameLeaks || ODD_PATH.test(e.path) || e.path.length > LONG_PATH;
+  const shown = `${short} ${odd ? `file#${n}` : e.path}`;
+  if (e.path.split("/").some((part) => RUN_FOLDERS.includes(part.toLowerCase()))) hits.add("factory-folder", shown);
+  hits.addFound(nameHits, () => shown);
+  if (e.dstMode === "160000" || e.srcOid === e.dstOid) return;
+  const blob = git.blob(e.dstOid);
+  if (blob.bytes.subarray(0, BINARY_PROBE).includes(0)) {
+    if (blob.whole) hits.addFound(scanBlock(printableStrings(blob.bytes), s), () => `${shown}:binary`);
+    else hits.add("binary-too-large", shown);
+    return;
+  }
+  const blocks = isNew(e)
+    ? [linesOf(blob.whole ? blob.bytes.toString("utf8") : git.text(["cat-file", "blob", e.dstOid]))]
+    : parsePatch(git.text(["diff", ...BLOB_DIFF_OPTS, "--end-of-options", e.srcOid, e.dstOid]));
+  for (const block of blocks) hits.addFound(scanBlock(block, s), (line) => `${shown}:${line}`);
+}
+
+/**
+ * The hits in `range` of `repo` (design §10): each commit's headers and message, and the files it
+ * adds or changes: their names, and their added lines (a merge's against its first parent), in runs
+ * of consecutive lines so a wrapped phrase still hits, at the line where a match starts. Shingles
+ * in the promotion folders at the range's bases are dropped first. Throws `bad-range` or
+ * `nothing-to-scan` (exit 64), or `scan-failed` (exit 70).
  */
 export function scanRange(
   repo: string,
@@ -292,25 +283,12 @@ export function scanRange(
   const { commits, bases } = resolveRange(repo, range, env);
   const s = withoutShingles(set, baseDocsText(repo, bases, c, env));
   const git = gitIn(repo, env);
-  const emptyTree = git(["hash-object", "-t", "tree", "--stdin"], { input: "" }).trim();
   const hits = new Hits();
   for (const sha of commits) {
-    const short = sha.slice(0, 7);
-    hits.addFound(scanBlock(messageLines(git(["cat-file", "commit", sha])), s), () => `${short} message`);
-    const attrs = `--attr-source=${emptyTree}`;
-    const patch = git([attrs, "diff-tree", ...DIFF_OPTS, ...PATCH_OPTS, "--end-of-options", sha]);
-    const diffs = new Map(parsePatch(patch).map((d) => [d.path, d]));
-    for (const [i, { path, deleted }] of changedPaths(git, sha).entries()) {
-      if (deleted) continue;
-      const nameHits = scanBlock([{ text: path, line: 0 }], s);
-      const shown = nameHits.length > 0 || ODD_CHAR.test(path) ? `file#${i + 1}` : path;
-      if (path.split("/").some((part) => RUN_FOLDERS.has(part.toLowerCase()))) {
-        hits.add("factory-folder", `${short} ${shown}`);
-      }
-      hits.addFound(nameHits, () => `${short} ${shown}`);
-      const diff = diffs.get(path);
-      if (!diff || diff.binary) continue;
-      for (const block of diff.blocks) hits.addFound(scanBlock(block, s), (line) => `${short} ${shown}:${line}`);
+    scanCommit(git, sha, s, hits);
+    const raw = git.text(["diff-tree", ...RAW_OPTS, "--raw", "-z", "--no-abbrev", "--end-of-options", sha]);
+    for (const [i, e] of parseRaw(raw).entries()) {
+      if (!e.status.startsWith("D")) scanFile(git, sha.slice(0, 7), i + 1, e, s, hits);
     }
   }
   return hits.list;

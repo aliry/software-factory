@@ -40,7 +40,8 @@ export function parseGuardArgs(argv: string[]): GuardArgs {
 /**
  * Scans the range of the factory's product repo and returns the exit code: 0 and
  * `guard: clean (<n> commits)`, or 1 and one `<kind>  <where>` line per hit (never the text that
- * matched), or 64 on a usage error or a bad range.
+ * matched); 64 on a usage error, a bad or empty range or no `factory.md`; 65 on a scenario file
+ * that doesn't parse; 70 when git or the guard itself fails.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: GuardArgs;
@@ -65,9 +66,14 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     process.stderr.write(`factory-guard: ${hits.length} hit(s) in ${commits.length} commits\n`);
     return 1;
   } catch (e) {
-    if (!(e instanceof FactoryError)) throw e;
-    process.stderr.write(`factory-guard: ${e.code}: ${e.message}\n`);
-    return e.exitCode;
+    // Never exit 1 (hits) or 0 for a failure: an unforeseen error is `internal-error`, exit 70,
+    // in one line that names its code only.
+    const err =
+      e instanceof FactoryError
+        ? e
+        : new FactoryError("internal-error", (e as NodeJS.ErrnoException).code ?? "unexpected error", 70);
+    process.stderr.write(`factory-guard: ${err.code}: ${err.message}\n`);
+    return err.exitCode;
   }
 }
 

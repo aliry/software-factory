@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -30,6 +31,8 @@ const SECURITY_REPORT = [
   "The add command writes any length of note straight into the store file without a limit,",
   "so one huge note can fill the disk.",
   "",
+  "The `add` command writes any size of text straight into the `store` file and never checks a limit first.",
+  "",
   "```ts",
   "export function addNote(store: Store, text: string): void { store.append(text); }",
   "```",
@@ -53,7 +56,7 @@ interface G {
  * scenarios and a security report, and a `work` branch checked out, made from main. `lines` go in
  * the factory block. `base` runs on main before the branch is made.
  */
-function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void } = {}): G {
+function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; scenarios?: string } = {}): G {
   const home = tempHome(t);
   const repo = tempRepo(t, home);
   const workspace = join(home, "factories/demo");
@@ -61,7 +64,8 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void } = 
   mkdirSync(join(workspace, "reviews/M1"), { recursive: true });
   const block = ["project: demo", `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
-  copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
+  if (o.scenarios === undefined) copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
+  else writeFileSync(join(workspace, "scenarios/M1.md"), o.scenarios);
   writeFileSync(join(workspace, "reviews/M1/security.md"), SECURITY_REPORT);
   const env = gitEnv(home);
   const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env }).stdout.trim();
@@ -86,6 +90,21 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void } = 
 }
 
 const sha7 = (sha: string): string => sha.slice(0, 7);
+
+/**
+ * Writes a commit object by hand on top of main, with main's tree, the `headers` after tree and
+ * parent (author and committer by default), and `body` as its message; points `work` at it.
+ */
+function rawCommit(g: G, body: Buffer | string, headers?: string[]): string {
+  const people = ["author A <a@example.invalid> 1700000000 +0000", "committer A <a@example.invalid> 1700000000 +0000"];
+  const tree = g.git("rev-parse", "main^{tree}");
+  const head = [`tree ${tree}`, `parent ${g.git("rev-parse", "main")}`, ...(headers ?? people)];
+  const input = Buffer.concat([Buffer.from(`${head.join("\n")}\n\n`), Buffer.from(body)]);
+  const args = ["-C", g.repo, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"];
+  const oid = execFileSync("git", args, { env: g.env, input }).toString().trim();
+  g.git("update-ref", "refs/heads/work", oid);
+  return oid;
+}
 
 test("tokens normalizes case, punctuation, CRLF and full-width letters", () => {
   assert.deepEqual(tokens("Security-Reviewer, said:\r\nHOLD\tout!"), ["security", "reviewer", "said", "hold", "out"]);
@@ -144,17 +163,11 @@ test("parsePatch gives runs of added lines with their new line numbers", () => {
     "",
   ].join("\n");
   assert.deepEqual(parsePatch(patch), [
-    {
-      path: "x",
-      binary: false,
-      blocks: [
-        [
-          { text: "two", line: 2 },
-          { text: "three", line: 3 },
-        ],
-        [{ text: "seven", line: 7 }],
-      ],
-    },
+    [
+      { text: "two", line: 2 },
+      { text: "three", line: 3 },
+    ],
+    [{ text: "seven", line: 7 }],
   ]);
 });
 
@@ -191,10 +204,20 @@ test("a scenario id in a file hits", (t) => {
   assert.deepEqual(g.scan(), [{ kind: "scenario-id", where: `${sha7(sha)} src/rm.ts:2` }]);
 });
 
-test("a path with a space or a non-ASCII letter is read back from the patch", (t) => {
+test("a non-ASCII name prints as itself; one with a space, or over 120 characters, as file#<n>", (t) => {
   const g = setup(t);
-  const sha = g.commit({ "docs/my notes é.md": "x\r\nSC-M1-01\r\n", "b.txt": "b\n" });
-  assert.deepEqual(g.scan(), [{ kind: "scenario-id", where: `${sha7(sha)} docs/my notes é.md:2` }]);
+  const long = `docs/${"n".repeat(116)}.md`;
+  const sha = g.commit({
+    "b.txt": "b\n",
+    "café/naïve.md": "SC-M1-01\n",
+    "docs/my notes.md": "x\r\nSC-M1-01\r\n",
+    [long]: "SC-M1-01\n",
+  });
+  assert.deepEqual(g.scan(), [
+    { kind: "scenario-id", where: `${sha7(sha)} café/naïve.md:1` },
+    { kind: "scenario-id", where: `${sha7(sha)} file#3:2` },
+    { kind: "scenario-id", where: `${sha7(sha)} file#4:1` },
+  ]);
 });
 
 test("a guard value in a test fixture hits", (t) => {
@@ -225,15 +248,42 @@ test("a finding id in a comment hits", (t) => {
   assert.deepEqual(g.scan(), [{ kind: "finding-id", where: `${sha7(sha)} src/a.ts:1` }]);
 });
 
-test("removed lines never hit; binary files skipped", (t) => {
+test("removed lines never hit", (t) => {
   const g = setup(t, {
     base: (b) => b.commit({ "old.md": "keep\nSC-M1-01 was here\n" }),
   });
-  g.commit({
-    "old.md": "keep\n",
-    "img.bin": Buffer.concat([Buffer.from("\0PNG"), Buffer.from(" SC-M1-01 Quenby oat milk\n")]),
-  });
+  g.commit({ "old.md": "keep\n" });
   assert.deepEqual(g.scan(), []);
+});
+
+test("a binary file's printable strings are scanned, as UTF-8 and UTF-16; one over the cap hits", (t) => {
+  const g = setup(t);
+  const sha = g.commit({
+    "img.bin": Buffer.concat([Buffer.from("\0PNG\x01\x02"), Buffer.from(" SC-M1-01 \0Quenby oat milk\n")]),
+    "notes.txt": Buffer.from("\ufeffholdout notes\n", "utf16le"),
+    "zeros.bin": Buffer.from([0, 1, 2, 3, 0, 9]),
+  });
+  const s = sha7(sha);
+  assert.deepEqual(g.scan(), [
+    { kind: "scenario-id", where: `${s} img.bin:binary` },
+    { kind: "guard-value", where: `${s} img.bin:binary` },
+    { kind: "phrase", where: `${s} notes.txt:binary` },
+  ]);
+  const big = g.commit({ "big.dat": Buffer.alloc(9 * 1024 * 1024) });
+  assert.deepEqual(g.scan(`${sha}..work`), [{ kind: "binary-too-large", where: `${sha7(big)} big.dat` }]);
+});
+
+test("a text file whose parent was binary, or that the owner's attributes call binary, is read as text", (t) => {
+  const g = setup(t, { base: (b) => b.commit({ "deps.lock": "a\n" }) });
+  writeFileSync(join(g.repo, ".git/info/attributes"), "* -diff\n");
+  g.commit({ "notes.md": Buffer.from("\ufeffplain words\n", "utf16le") });
+  const sha = g.commit({ "notes.md": "SC-M1-01 holdout\n", "deps.lock": "a\nQuenby oat milk\n" });
+  const s = sha7(sha);
+  assert.deepEqual(g.scan(), [
+    { kind: "guard-value", where: `${s} deps.lock:2` },
+    { kind: "phrase", where: `${s} notes.md:1` },
+    { kind: "scenario-id", where: `${s} notes.md:1` },
+  ]);
 });
 
 test("an in-tree .gitattributes can't make a text file binary to the guard", (t) => {
@@ -248,6 +298,142 @@ test("a phrase wrapped across two added lines still hits", (t) => {
   const g = setup(t);
   const sha = g.commit({ "notes.md": "intro\n\nas the security\nreviewer said\n" });
   assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(sha)} notes.md:3` }]);
+});
+
+test("plurals, inflections and camelCase joins of a hidden phrase hit; a security review doesn't", (t) => {
+  const g = setup(t);
+  const text = [
+    "Make it pass the hidden scenarios.",
+    "The security reviewers met.",
+    "We triaged it.",
+    "Triaging continues.",
+    "two holdouts",
+    "const securityReviewer = 1;",
+    "class HiddenScenario {}",
+    "Each release gets a security review, and security reviews are kept.",
+    "reviewing the design",
+  ].join("\n");
+  const sha = g.commit({ "a.md": `${text}\n` });
+  const s = sha7(sha);
+  assert.deepEqual(
+    g.scan(),
+    [1, 2, 3, 4, 5, 6, 7].map((line) => ({ kind: "phrase", where: `${s} a.md:${line}` })),
+  );
+});
+
+test("role prompts count as hidden text, and so do the staging folders' names", (t) => {
+  const g = setup(t);
+  mkdirSync(join(g.workspace, "roles"));
+  const custom = "You check that every screen of the product reads well aloud to someone who cannot see it.";
+  writeFileSync(join(g.workspace, "roles/narrator.md"), `---\nname: narrator\n---\n\n${custom}\n`);
+  const common = readFileSync(join(root, "roles/_common.md"), "utf8");
+  const files = { "docs/guide.md": common, "docs/a11y.md": `${custom}\n`, "a.sh": "cat .factory-input/brief.md\n" };
+  const sha = g.commit(files);
+  const s = sha7(sha);
+  const hits = g.scan();
+  assert.deepEqual(hits.filter((h) => !h.where.startsWith(`${s} docs/guide.md:`)), [
+    { kind: "factory-folder", where: `${s} a.sh:1` },
+    { kind: "role-text", where: `${s} docs/a11y.md:1` },
+  ]);
+  assert.ok(hits.some((h) => h.kind === "role-text" && h.where.startsWith(`${s} docs/guide.md:`)));
+});
+
+test("report sentences hit with their short code spans, with or without the backticks", (t) => {
+  const g = setup(t);
+  const line =
+    "The `add` command writes any size of text straight into the `store` file and never checks a limit first.";
+  const sha = g.commit({ "a.md": `${line}\n${line.replaceAll("`", "")}\n` });
+  assert.deepEqual(g.scan(), [
+    { kind: "report-text", where: `${sha7(sha)} a.md:1` },
+    { kind: "report-text", where: `${sha7(sha)} a.md:2` },
+  ]);
+});
+
+test("the workspace path hits as $HOME and ${HOME}, and as a tree path", (t) => {
+  const g = setup(t);
+  const sha = g.commit({
+    "a.sh": 'cat "$HOME/factories/demo/briefs/b1.md"\ncat "${HOME}/factories/demo/x"\n',
+    [`${g.workspace.slice(1)}/runs/r0001/report.md`]: "plain\n",
+  });
+  const s = sha7(sha);
+  assert.deepEqual(g.scan(), [
+    { kind: "workspace-path", where: `${s} a.sh:1` },
+    { kind: "workspace-path", where: `${s} a.sh:2` },
+    { kind: "workspace-path", where: `${s} file#2` },
+  ]);
+});
+
+test("every commit header but tree and parent is scanned; an unknown header hits", (t) => {
+  const g = setup(t);
+  const people = ["author Hidden Scenario <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const a = rawCommit(g, "plain\n", people);
+  assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(a)} header` }]);
+  const plain = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const b = rawCommit(g, "plain\n", [...plain, "x-note Quenby oat milk"]);
+  assert.deepEqual(g.scan(), [
+    { kind: "unknown-header", where: `${sha7(b)} header` },
+    { kind: "guard-value", where: `${sha7(b)} header` },
+  ]);
+});
+
+test("a message is read as git re-encodes it; bytes that aren't UTF-8, or an encoding git can't convert, hit", (t) => {
+  const g = setup(t);
+  const people = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const latin = rawCommit(g, Buffer.from("caf\xe9 holdout\n", "latin1"), [...people, "encoding ISO-8859-1"]);
+  assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(latin)} message` }]);
+  const raw = rawCommit(g, Buffer.from("caf\xe9 notes\n", "latin1"));
+  assert.deepEqual(g.scan(), [{ kind: "bad-encoding", where: `${sha7(raw)} message` }]);
+  // Valid UTF-8 either way, but git can't convert from an encoding it doesn't know, and leaves it.
+  const nope = rawCommit(g, Buffer.from("café notes\n", "utf8"), [...people, "encoding X-NO-SUCH"]);
+  assert.deepEqual(g.scan(), [{ kind: "bad-encoding", where: `${sha7(nope)} message` }]);
+});
+
+test("a scenario file that drifts from the format: labels read as bold, bulleted, indented or lower-case", (t) => {
+  const fixture = readFileSync(FIXTURE, "utf8");
+  const forms = [
+    fixture.replace(/^(Who|Does|Sees|Guard):/gm, "**$1:**"),
+    fixture.replace(/^(Who|Does|Sees|Guard):/gm, "**$1**:"),
+    fixture.replace(/^(Who|Does|Sees|Guard):/gm, "- $1:"),
+    fixture.replace(/^(Who|Does|Sees|Guard):/gm, "  $1:"),
+    fixture.replace(/^(Who|Does|Sees|Guard):/gm, (m) => m.toLowerCase()),
+    fixture.replace(/^## SC/gm, "### SC"),
+  ];
+  for (const scenarios of forms) {
+    const g = setup(t, { scenarios });
+    const text = "Pellam tin whistle\nYou see the new note once at the very top of the list, with the time.\n";
+    const sha = g.commit({ "a.md": text });
+    assert.deepEqual(g.scan(), [
+      { kind: "guard-value", where: `${sha7(sha)} a.md:1` },
+      { kind: "scenario-text", where: `${sha7(sha)} a.md:2` },
+    ]);
+  }
+});
+
+test("a scenario file the guard can't fully read is refused, by counts", (t) => {
+  const fixture = readFileSync(FIXTURE, "utf8");
+  const forms: [string, RegExp][] = [
+    [fixture.replace(/^Guard: Pellam.*$/m, ""), /1 of 2 scenario\(s\) lack/],
+    [fixture.replace(/^Sees: the new.*$/m, "Seen: the new note"), /1 of 2 scenario\(s\) lack/],
+    [fixture.replace(/^## SC-/gm, "## Scenario SC-"), /no "## SC-…" section/],
+  ];
+  for (const [scenarios, message] of forms) {
+    const g = setup(t, { scenarios });
+    assert.throws(() => loadPatterns(g.workspace, g.config(), ""), { code: "scenario-format", exitCode: 65, message });
+    g.commit({ "a.txt": "a\n" });
+    const r = runBin("factory-guard", ["main..work"], { env: g.env, cwd: g.workspace });
+    assert.equal(r.status, 65);
+    assert.equal(r.stdout, "");
+    assert.ok(!r.stderr.includes("Pellam") && !r.stderr.includes("the new note"), r.stderr);
+  }
+});
+
+test("replace refs are ignored: the guard reads the commits a fetch would", (t) => {
+  const g = setup(t);
+  const tip = g.commit({ "a.md": "holdout\n" });
+  g.git("checkout", "-q", "-b", "clean", "main");
+  const clean = g.commit({ "a.md": "plain\n" });
+  g.git("replace", tip, clean);
+  assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(tip)} a.md:1` }]);
 });
 
 test("a scenario sentence that is in docs/design at the base → no hit", (t) => {
@@ -323,6 +509,17 @@ test("parseGuardArgs takes one range and an optional workspace", () => {
   }
 });
 
+test("CLI: a git failure exits 70, never 0 or 1", (t) => {
+  const g = setup(t);
+  g.commit({ "a.md": "a lone synthetic line\n" });
+  const oid = g.git("rev-parse", "work:a.md");
+  unlinkSync(join(g.repo, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+  const r = runBin("factory-guard", ["main..work"], { env: g.env, cwd: g.workspace });
+  assert.equal(r.status, 70);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /^factory-guard: scan-failed: git cat-file [^\n]*\n$/);
+});
+
 test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad range", (t) => {
   const g = setup(t);
   g.commit({ "a.txt": "plain\n" }, "chore: plain");
@@ -340,9 +537,12 @@ test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad 
     assert.ok(!hit.stdout.includes(secret) && !hit.stderr.includes(secret), secret);
   }
 
-  for (const range of ["nope..work", "--all", "main..work..x", "README.md"]) {
-    const bad = runBin("factory-guard", [range], o);
-    assert.equal(bad.status, 64, `${range}: ${bad.stderr}`);
+  g.git("tag", "-a", "-m", "a tag", "v1", "main");
+  assert.equal(runBin("factory-guard", ["v1..work"], o).status, 1);
+  const bad = ["nope..work", "--all", "main..work..x", "README.md", "work^{tree}", "work:notes.md", "work..work"];
+  for (const range of bad) {
+    const r = runBin("factory-guard", [range], o);
+    assert.equal(r.status, 64, `${range}: ${r.stderr}`);
   }
   assert.equal(runBin("factory-guard", [], o).status, 64);
   rmSync(join(g.workspace, "factory.md"));

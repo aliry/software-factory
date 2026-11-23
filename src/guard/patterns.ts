@@ -1,28 +1,43 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
+import { FactoryError } from "../lib/errors.ts";
 import { FINDING_ID, HIDDEN_PHRASES, SCENARIO_ID, parseScenarios, shingles, tokens } from "./text.ts";
 
 /*
- * What the guard looks for (R17), loaded from the workspace. Everything here is hidden text: it is
- * matched against, and never printed.
+ * What the guard looks for (R17), loaded from the workspace and the plugin's role prompts.
+ * Everything here is hidden text: it is matched against, and never printed.
  */
 
 export interface PatternSet {
-  /** The workspace's path, in full and in `~/` form, as given and realpathed, lowercased. */
+  /** The workspace's path, in full, `~/`, `$HOME/` and `${HOME}/` forms, as given and realpathed, lowercased. */
   paths: string[];
-  /** Each a token sequence (`tokens` of the source text). */
+  /** The staging folders' names (design §5.3), lowercased: matched as text, like `paths`. */
+  folders: string[];
+  /** Each a token sequence (`tokens` of the source text). A phrase's last word also matches inflected. */
   phrases: string[][];
   scenarioIds: string[][];
   guardValues: string[][];
   findingIds: string[][];
   /** 10-word runs of the scenarios' stories (Who, Does, Sees). */
   scenarioShingles: Set<string>;
-  /** 10-word runs of the reviews' prose, outside code. */
+  /** 10-word runs of the reviews' prose, outside code blocks. */
   reportShingles: Set<string>;
+  /** 10-word runs of the role prompts' prose (the plugin's and the workspace's), outside code blocks. */
+  roleShingles: Set<string>;
   /** `guard.allow`, as joined tokens: a phrase, value or id with these tokens is let through. */
   allow: Set<string>;
 }
+
+/** The staging folders of a run (design §5.3): never part of the product. */
+export const RUN_FOLDERS: readonly string[] = [".factory-input", ".factory-output"];
+
+/** The plugin's own role prompts. */
+const PLUGIN_ROLES = join(dirname(fileURLToPath(import.meta.url)), "../../roles");
+
+/** An inline code span longer than this splits a report's prose; a shorter one is read as words. */
+const LONG_SPAN = 40;
 
 /** A `;`-separated setting's entries, trimmed, empty ones dropped. */
 function listSetting(c: Effective, key: string): string[] {
@@ -57,10 +72,11 @@ function allMatches(re: RegExp, text: string): string[] {
 }
 
 /**
- * A report's prose, as the pieces between its code: fenced blocks and inline code spans split it,
- * since quoted code is the repo's own (or a fix a builder may be given), not report text.
+ * A prompt's or report's prose, as the pieces between its code: fenced blocks, and inline code
+ * spans over 40 characters, split it, since quoted code is the repo's own (or a fix a builder may
+ * be given), not hidden text. A shorter span's words stay in the sentence around it.
  */
-function prosePieces(text: string): string[] {
+export function prosePieces(text: string): string[] {
   const pieces: string[] = [];
   let fence: string | undefined;
   let current: string[] = [];
@@ -76,58 +92,100 @@ function prosePieces(text: string): string[] {
       continue;
     }
     if (fence !== undefined) continue;
-    const parts = line.split(/`[^`]*`/);
-    for (const [i, part] of parts.entries()) {
-      if (i > 0) flush();
-      current.push(part);
+    let rest = line;
+    for (const m of line.matchAll(/`([^`]*)`/g)) {
+      if ((m[1] ?? "").length <= LONG_SPAN) continue;
+      const at = rest.indexOf(m[0]);
+      current.push(rest.slice(0, at));
+      flush();
+      rest = rest.slice(at + m[0].length);
     }
+    current.push(rest);
   }
   flush();
   return pieces;
 }
 
-/** The workspace's path forms: as given and realpathed, each also as `~/…` when under the home folder. */
+/**
+ * The workspace's path forms, lowercased: as given and realpathed, each also as `~/…`, `$HOME/…`
+ * and `${HOME}/…` when under the home folder.
+ */
 function pathForms(workspace: string, c: Effective): string[] {
   const full = new Set([resolve(workspace), realpathSync(workspace), c.workspace].map((p) => p.replace(/\/+$/, "")));
   const forms = new Set<string>();
   for (const p of full) {
     if (p === "") continue;
     forms.add(p.toLowerCase());
-    if (p.startsWith(`${c.home}/`)) forms.add(`~/${p.slice(c.home.length + 1)}`.toLowerCase());
+    if (!p.startsWith(`${c.home}/`)) continue;
+    const rest = p.slice(c.home.length + 1);
+    for (const home of ["~", "$HOME", "${HOME}"]) forms.add(`${home}/${rest}`.toLowerCase());
   }
   return [...forms];
+}
+
+/**
+ * Refuses a scenario file the parser can't fully read (R16): one that holds a scenario id but no
+ * `## SC-…` section, or a section without Who, Does, Sees or a Guard value. Otherwise its guard
+ * values and story text would drop out of the guard without a word. The message names the file
+ * and counts, never the text.
+ */
+function checkScenarioFormat(file: string, text: string): void {
+  if (allMatches(SCENARIO_ID, text).length === 0) return;
+  const scenarios = parseScenarios(text);
+  const name = `scenarios/${basename(file)}`;
+  if (scenarios.length === 0) {
+    throw new FactoryError("scenario-format", `${name} holds scenario ids but no "## SC-…" section`, 65);
+  }
+  const short = scenarios.filter((s) => s.who === "" || s.does === "" || s.sees === "" || s.guard.length === 0);
+  if (short.length > 0) {
+    const what = `${short.length} of ${scenarios.length} scenario(s) lack Who, Does, Sees or a Guard value`;
+    throw new FactoryError("scenario-format", `${name}: ${what}`, 65);
+  }
 }
 
 /** `set` without the shingles that occur in `text` (the promoted design and plan, R17). */
 export function withoutShingles(set: PatternSet, text: string): PatternSet {
   const known = shingles(tokens(text));
   const keep = (s: Set<string>): Set<string> => new Set([...s].filter((x) => !known.has(x)));
-  return { ...set, scenarioShingles: keep(set.scenarioShingles), reportShingles: keep(set.reportShingles) };
+  return {
+    ...set,
+    scenarioShingles: keep(set.scenarioShingles),
+    reportShingles: keep(set.reportShingles),
+    roleShingles: keep(set.roleShingles),
+  };
 }
 
 /**
- * The patterns of `workspace` (R17): its path; the hidden phrases with `guard.extra-phrases`, less
- * `guard.allow`; the ids, guard values and story shingles of `scenarios/*.md`; the finding ids and
- * prose shingles of `reviews/**\/*.md`. Shingles found in `baseDocsText`, or in an allowed entry,
- * are dropped.
+ * The patterns of `workspace` (R17, and the controller's rulings on the guard's first review):
+ * - its path, and the staging folders' names
+ * - the hidden phrases with `guard.extra-phrases`, less `guard.allow`
+ * - the ids, guard values and story shingles of `scenarios/*.md`, each of which must parse
+ *   (`scenario-format`, exit 65)
+ * - the finding ids and prose shingles of `reviews/**\/*.md`
+ * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
+ *
+ * Shingles found in `baseDocsText`, or in an allowed entry, are dropped.
  */
 export function loadPatterns(workspace: string, c: Effective, baseDocsText: string): PatternSet {
   const allowed = listSetting(c, "guard.allow");
   const allow = new Set(allowed.map((a) => tokens(a).join(" ")).filter((a) => a !== ""));
   const set: PatternSet = {
     paths: pathForms(workspace, c),
+    folders: [...RUN_FOLDERS],
     phrases: [],
     scenarioIds: [],
     guardValues: [],
     findingIds: [],
     scenarioShingles: new Set(),
     reportShingles: new Set(),
+    roleShingles: new Set(),
     allow,
   };
   for (const p of [...HIDDEN_PHRASES, ...listSetting(c, "guard.extra-phrases")]) addSeq(set.phrases, tokens(p), allow);
 
   for (const file of markdownFiles(join(workspace, "scenarios"), false)) {
     const text = readFileSync(file, "utf8");
+    checkScenarioFormat(file, text);
     for (const id of allMatches(SCENARIO_ID, text)) addSeq(set.scenarioIds, tokens(id), allow);
     for (const s of parseScenarios(text)) {
       addSeq(set.scenarioIds, tokens(s.id), allow);
@@ -139,6 +197,10 @@ export function loadPatterns(workspace: string, c: Effective, baseDocsText: stri
     const text = readFileSync(file, "utf8");
     for (const id of allMatches(FINDING_ID, text)) addSeq(set.findingIds, tokens(id), allow);
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
+  }
+  for (const file of [...markdownFiles(PLUGIN_ROLES, true), ...markdownFiles(join(workspace, "roles"), true)]) {
+    const text = readFileSync(file, "utf8");
+    for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.roleShingles.add(x);
   }
   let out = withoutShingles(set, baseDocsText);
   for (const a of allowed) out = withoutShingles(out, a);
