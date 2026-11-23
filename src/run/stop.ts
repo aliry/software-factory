@@ -49,8 +49,16 @@ export class Stopper {
   /** A signal that came after the worker had exited: its outcome stands, and this is said. */
   late: NodeJS.Signals | undefined;
   #hurried = false;
+  /** True once a signal has come: the next one hurries the run (the simulated limit is no signal). */
+  #signalled = false;
+  /** True when a second signal killed the worker's group before its grace was over. */
+  #killedEarly = false;
   #timers: NodeJS.Timeout[] = [];
-  readonly #onSignal = (signal: NodeJS.Signals): void => this.#request({ state: "stopped", reason: signal });
+  readonly #onSignal = (signal: NodeJS.Signals): void => {
+    if (this.#signalled) return this.#hurry();
+    this.#signalled = true;
+    this.#request({ state: "stopped", reason: signal });
+  };
 
   constructor(o: { simulateLimitAfterS?: number | undefined; graceMs?: number } = {}) {
     this.#simulateLimitAfterMs = o.simulateLimitAfterS === undefined ? undefined : o.simulateLimitAfterS * 1000;
@@ -69,6 +77,11 @@ export class Stopper {
   /** True once a second signal has come: the run ends as soon as it can. */
   get hurried(): boolean {
     return this.#hurried;
+  }
+
+  /** True when a second signal cut the worker's grace short. */
+  get killedEarly(): boolean {
+    return this.#killedEarly;
   }
 
   started(pgid: number): void {
@@ -96,7 +109,6 @@ export class Stopper {
   }
 
   #request(stop: Stop): void {
-    if (stop.state === "stopped" && (this.#stop !== undefined || this.late !== undefined)) return this.#hurry();
     if (this.#exited) {
       if (stop.state === "stopped") this.late = stop.reason;
       return;
@@ -110,7 +122,10 @@ export class Stopper {
   #hurry(): void {
     this.#hurried = true;
     const pgid = this.#pgid;
-    if (pgid !== undefined && pgid > 1 && !this.#exited) killQuietly(-pgid, "SIGKILL");
+    if (pgid !== undefined && pgid > 1 && !this.#exited) {
+      killQuietly(-pgid, "SIGKILL");
+      this.#killedEarly = true;
+    }
   }
 
   #term(): void {

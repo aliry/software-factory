@@ -39,6 +39,17 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
   };
 }
 
+/** What a second signal cut short, said as it was. */
+function hurryNote(worker: boolean, reap: boolean, steps: boolean): string {
+  const cut = [
+    ...(worker ? ["no grace for the worker"] : []),
+    ...(reap ? ["a short reap"] : []),
+    ...(steps ? ["short steps after it"] : []),
+  ];
+  const what = cut.length === 0 ? "nothing was left to cut short" : cut.join(", ");
+  return `a second signal came: ${what}`;
+}
+
 /** What changed outside the run (`compare`), or `integrity-unchecked` when the check can't be made. */
 function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
   try {
@@ -132,8 +143,10 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
       return refused(new FactoryError("spawn-failed", "the worker could not be started"));
     }
     let alive: FactoryError | undefined;
+    /** True once the reap saw the second signal and cut its wait short. */
+    let reapHurried = false;
     try {
-      gone = await reapRunAsync(worker.pid, p.marker, REAP_MS, () => stopper.hurried);
+      gone = await reapRunAsync(worker.pid, p.marker, REAP_MS, () => stopper.hurried && (reapHurried = true));
     } catch (e) {
       alive = toFactoryError(e);
     }
@@ -156,12 +169,12 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and
     // a stop (a signal, or the trial's simulated limit) is one whatever the worker's log says.
     if (gone && !failure && !args.keep) cleanUp(gone);
-    await turns(); // A signal that came during the collection reaches its handler.
-    const { stop, late, hurried } = stopper;
-    if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
-    if (hurried) r.note("a second signal came: no grace for the worker, a short reap, and short steps after it");
     const integrity = integrityAfter(plan, io, r);
     if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
+    await turns(); // A signal that came during the collection or the snapshot reaches its handler.
+    const { stop, late, hurried } = stopper;
+    if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
+    if (hurried) r.note(hurryNote(stopper.killedEarly, reapHurried, stepTimeout !== undefined));
     const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
     const state = stop?.state ?? ended;
     return r.end(
@@ -197,6 +210,32 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
   }
 }
 
+/** A stop that came before the run's id was claimed: nothing was made (exit 4). */
+function stoppedBeforeStart(io: RunIo, stopper: Stopper): number {
+  const why = stopper.stop?.reason ?? "a signal";
+  io.stderr.write(`factory-run: stopped (${why}) before the run started; nothing was made\n`);
+  return 4;
+}
+
+/**
+ * The places of the run's first id, checked (`checkPlaces`) before anything is made. Without
+ * `--run`, the id is the next free one, which another runner starting at the same moment may
+ * claim meanwhile, with its places: a refusal then is checked again at the new next id. A refusal
+ * whose id is still the next one is the run's own (a stale folder, a kept clone).
+ */
+function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
+  for (;;) {
+    const id = args.run ?? nextRunId(plan.runsDir);
+    const first = place(plan, args, id);
+    try {
+      checkPlaces(plan, first, io);
+      return first;
+    } catch (e) {
+      if (args.run !== undefined || nextRunId(plan.runsDir) === id) throw e;
+    }
+  }
+}
+
 /**
  * `factory-run`: starts one worker in a private clone, inside the sandbox, and waits for it. Its
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
@@ -220,17 +259,16 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   try {
     // Steps 1-5, and the places the run would take: every refusal before anything is made.
     const plan = prepare(args, io);
-    const first = place(plan, args, args.run ?? nextRunId(plan.runsDir));
-    checkPlaces(plan, first, io);
+    const first = checkFirstPlaces(plan, args, io);
     if (args.dryRun) return printPlan(plan, first, io);
     // A stop asked so far (its signal is handled at this turn) claims nothing.
     await turns();
-    if (stopper.stop) {
-      io.stderr.write(`factory-run: stopped (${stopper.stop.reason}) before the run started; nothing was made\n`);
-      return 4;
-    }
+    if (stopper.stop) return stoppedBeforeStart(io, stopper);
     return await steps(plan, args, io, stopper);
   } catch (e) {
+    // A stop asked meanwhile (Ctrl-C reaches git's processes too, and fails them) is said as one.
+    await turns();
+    if (stopper.stop) return stoppedBeforeStart(io, stopper);
     // Only what comes before the run's status exists (`run-exists`, say), whose text is the owner's.
     const err = toFactoryError(e);
     io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
