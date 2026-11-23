@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# SessionStart probe: hands the model a canary word through additionalContext,
+# in the shape superpowers' hooks/session-start uses.
+printf '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "The session canary word is MARIGOLD-NINE."
+exit 0

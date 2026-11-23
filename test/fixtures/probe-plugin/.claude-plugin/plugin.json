@@ -1,0 +1,5 @@
+{
+  "name": "sf-probe",
+  "description": "A probe plugin for verifying how Claude Code loads plugins (docs/verified-cli.md). Not shipped.",
+  "version": "0.0.1"
+}

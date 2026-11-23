@@ -1,0 +1,66 @@
+;; Draft worker sandbox for verified Q11 (docs/verified-cli.md). Not used by the runner:
+;; src/run/profile.ts (Task 4) generates the real profile, with absolute paths.
+;;
+;; It follows Task 4's rule order (later rules win in SBPL), with the owner's paths
+;; passed in as parameters, so this file holds no machine-specific path:
+;;
+;;   sandbox-exec -D HOME="$HOME" -D CLONE=<probe folder> -D RUN_TMP=<probe folder>.tmp \
+;;     -D REPO=<product repo> -f test/fixtures/draft.sb <command>
+;;
+;; Every parameter must be a realpath. HOME is also used inside a regex, so it must hold
+;; no regex metacharacters (true of /Users/<name>).
+;;
+;; One change from Task 4's list, for the probe only: the workers' config folder doesn't
+;; hold a login yet, so the owner's ~/.claude stands in for WORKER_CLAUDE, and
+;; ~/.claude.json* (which a CLAUDE_CONFIG_DIR folder keeps inside itself) is allowed with
+;; it, after the deny.
+
+(version 1)
+(allow default)
+
+(deny file-write*)
+
+(allow file-write*
+  (subpath (param "CLONE"))
+  (subpath (param "RUN_TMP"))
+  (subpath (string-append (param "HOME") "/.claude"))
+  (subpath "/private/tmp")
+  (subpath "/private/var/folders")
+  (subpath (string-append (param "HOME") "/.npm"))
+  (subpath (string-append (param "HOME") "/.cache"))
+  ;; claudeWritable (before Q11)
+  (subpath (string-append (param "HOME") "/Library/Keychains"))
+  (subpath (string-append (param "HOME") "/Library/Caches"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/tty")
+  (regex #"^/dev/fd/")
+  (literal "/dev/ptmx"))
+
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/factories/sf-probe"))
+  (subpath (string-append (param "HOME") "/factories"))
+  (subpath (string-append (param "HOME") "/.factory-worktrees"))
+  (subpath (string-append (param "HOME") "/.claude"))
+  (literal (string-append (param "HOME") "/.claude.json"))
+  (literal (string-append (param "HOME") "/.claude.json.backup"))
+  (subpath (string-append (param "HOME") "/.config/software-factory"))
+  ;; PLUGIN_ROOT is left out: the installed plugin lives under ~/.claude, which this
+  ;; draft re-allows below.
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (literal (string-append (param "HOME") "/.git-credentials"))
+  (subpath (string-append (param "HOME") "/.config/git/credentials"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (literal (string-append (param "HOME") "/.netrc")))
+
+(allow file-read* file-write*
+  (subpath (param "CLONE"))
+  (subpath (param "RUN_TMP"))
+  ;; WORKER_CLAUDE, stood in for by the owner's folder (see the header)
+  (subpath (string-append (param "HOME") "/.claude"))
+  (regex (string-append "^" (param "HOME") "/\\.claude\\.json")))
+
+(deny file-write* (subpath (param "REPO")))
+
+(deny process-exec (regex #"/git-credential-[^/]*$"))
