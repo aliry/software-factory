@@ -10,3 +10,9 @@ export class FactoryError extends Error {
     this.exitCode = exitCode;
   }
 }
+
+/** `e` as a FactoryError: itself, or an `internal-error` carrying its message. */
+export function toFactoryError(e: unknown): FactoryError {
+  if (e instanceof FactoryError) return e;
+  return new FactoryError("internal-error", e instanceof Error ? e.message : String(e));
+}
