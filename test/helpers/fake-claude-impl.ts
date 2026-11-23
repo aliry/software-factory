@@ -25,7 +25,10 @@ function line(event: object): void {
 }
 
 if (argv[0] === "auth" && argv[1] === "status") {
-  const auth = b.authStatus ?? { exit: 1, out: '{"loggedIn": false, "authMethod": "none"}\n' };
+  const loggedOut = { exit: 1, out: '{"loggedIn": false, "authMethod": "none"}\n' };
+  const given = b.authStatus;
+  const forThis = given?.onlyFor === undefined || given.onlyFor === process.env.CLAUDE_CONFIG_DIR;
+  const auth = given !== undefined && forThis ? given : loggedOut;
   process.stdout.write(auth.out);
   process.exit(auth.exit);
 }

@@ -1,0 +1,4 @@
+# Text a worker chose: its transcript, its stderr and the runner's failure messages.
+runs/*/log.jsonl
+runs/*/stderr.log
+runs/*/failure.log

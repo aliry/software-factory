@@ -29,8 +29,11 @@ export interface FakeBehavior {
   stderr?: string;
   /** Reads and writes it tries; each comes back in the record with whether it worked. */
   probes?: { op: "read" | "write"; path: string }[];
-  /** What `claude auth status` prints and exits with (not logged in, exit 1, otherwise). */
-  authStatus?: { exit: number; out: string };
+  /**
+   * What `claude auth status` prints and exits with (not logged in, exit 1, otherwise). With
+   * `onlyFor`, only when `CLAUDE_CONFIG_DIR` is that folder; logged out for any other.
+   */
+  authStatus?: { exit: number; out: string; onlyFor?: string };
 }
 
 /** What the fake writes to `.factory-output/fake-record.json`. */

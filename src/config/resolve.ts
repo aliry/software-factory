@@ -51,6 +51,9 @@ export const PRESETS: readonly string[] = ["guided", "balanced", "autonomous"];
 export const STAGES: readonly string[] = ["exploring", "building", "hardening", "maintaining"];
 export const SHAPES: readonly string[] = ["prototype", "tool", "product", "critical"];
 
+/** A project's name: lowercase letters, digits and hyphens. */
+export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
 /** The floor: Opus or Fable, by alias or full name. Nothing smaller, ever (design §5.2, §8). */
 export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
 
@@ -77,7 +80,7 @@ const pathList = (v: string): string[] =>
 
 /** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
 const PLAIN = new Map<string, (v: string) => boolean>([
-  ["project", (v) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(v)],
+  ["project", (v) => PROJECT_NAME.test(v)],
   ["repo", isHomeOrAbsolute],
   ["stage", (v) => member(STAGES, v)],
   ["shape", (v) => v === "unset" || member(SHAPES, v)],
@@ -175,6 +178,19 @@ export function loadConfig(workspace: string, l: Layout): Effective {
   const defaults = readLayer(join(l.pluginRoot, "defaults/factory.md"), "defaults");
   const profile = existsSync(l.profileFile) ? readLayer(l.profileFile, "profile") : undefined;
   const project = readLayer(file, "project");
+  return resolveLayers({ defaults, profile, project }, realpathSync(workspace), l);
+}
+
+/**
+ * `loadConfig`'s resolution, of layers already read, for a workspace (realpathed by the caller)
+ * that need not exist yet: `factory-init` checks the settings it is about to write this way.
+ */
+export function resolveLayers(
+  layers: { defaults: Layer; profile: Layer | undefined; project: Layer },
+  workspace: string,
+  l: Layout,
+): Effective {
+  const { defaults, profile, project } = layers;
   for (const layer of [defaults, profile, project]) if (layer) checkPlacement(layer);
 
   const presets: Presets = new Map();
@@ -216,7 +232,7 @@ export function loadConfig(workspace: string, l: Layout): Effective {
     values.set(key, { ...entry, value: expanded.join(",") });
   }
   const { home, factoriesRoot, worktreesRoot } = l;
-  return { values, workspace: realpathSync(workspace), home, factoriesRoot, worktreesRoot };
+  return { values, workspace, home, factoriesRoot, worktreesRoot };
 }
 
 /** The problem code for a plain key's value, or undefined when it is fine. */

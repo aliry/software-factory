@@ -1,0 +1,109 @@
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { PROJECT_NAME } from "../config/resolve.ts";
+import { FactoryError, toFactoryError } from "../lib/errors.ts";
+import { isWithin, layout } from "../lib/paths.ts";
+import { applyInit } from "./apply.ts";
+import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
+import { initSettings, planInit, targets } from "./plan.ts";
+
+export const USAGE = "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]";
+
+export interface InitArgs {
+  project: string;
+  /** Absolute. */
+  repo: string;
+  /** Absolute; `~/factories/<project>` when undefined. */
+  workspace: string | undefined;
+  dryRun: boolean;
+}
+
+function usage(message: string): FactoryError {
+  return new FactoryError("usage", message, 64);
+}
+
+/** A path `factory.md` can hold on one line: no control characters, no space at either end. */
+function checkPath(flag: string, p: string): string {
+  if (p === "" || /[\u0000-\u001f\u007f]/.test(p) || p !== p.trim()) throw usage(`--${flag} is not a usable path`);
+  return resolve(p);
+}
+
+/** One project name (lowercase letters, digits, hyphens) and `--repo`. Throws `usage` (exit 64). */
+export function parseInitArgs(argv: string[]): InitArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { repo: { type: "string" }, workspace: { type: "string" }, "dry-run": { type: "boolean" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const [project, ...rest] = parsed.positionals;
+  if (project === undefined) throw usage("no project name");
+  if (rest.length > 0) throw usage("one project name only");
+  if (!PROJECT_NAME.test(project)) throw usage("the project name is lowercase letters, digits and hyphens");
+  if (parsed.values.repo === undefined) throw usage("no --repo");
+  const ws = parsed.values.workspace;
+  return {
+    project,
+    repo: checkPath("repo", parsed.values.repo),
+    workspace: ws === undefined ? undefined : checkPath("workspace", ws),
+    dryRun: parsed.values["dry-run"] === true,
+  };
+}
+
+/**
+ * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
+ * `profile:`, `repo:` and the `check` lines; a check only reports. 64 on a usage error, 65 on a
+ * refusal (nothing is changed then), 1 when an action fails.
+ */
+export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+  let args: InitArgs;
+  try {
+    args = parseInitArgs(argv);
+  } catch (e) {
+    if (!(e instanceof FactoryError)) throw e;
+    process.stderr.write(`factory-init: ${e.message}\n${USAGE}\n`);
+    return e.exitCode;
+  }
+  try {
+    const l = layout(env);
+    const o = args;
+    const actions = planInit(o, l, env);
+    const codeRoot = initSettings(o, l).values.get("sandbox.code-root")?.value;
+    const { repo } = targets(o, l);
+    const profileCreated = actions.some((a) => a.kind === "write" && a.path === l.profileFile);
+    const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
+    const out: string[] = actions.map((a) => `${a.kind} ${a.path}`);
+    if (args.dryRun) out.push("dry run: nothing was changed");
+    else applyInit(actions, env);
+
+    out.push(profileCreated ? `profile: created ${l.profileFile}` : "profile: kept");
+    const claudeMd = repoCreated || existsSync(join(repo, "CLAUDE.md"));
+    out.push(`repo: ${repoCreated ? "created" : "adopted"}${claudeMd ? "" : ", no CLAUDE.md"}`);
+    out.push(`check superpowers: ${superpowersInstalled(l) ? "installed" : "missing"}`);
+    const login = workerLoggedIn(l, env);
+    out.push(`check worker-login: ${login}`);
+    if (login === "missing") {
+      out.push("  the workers have a login of their own; the owner runs this in a terminal:");
+      out.push(`  ${loginCommand(l)}`);
+    }
+    if (codeRoot !== undefined && isWithin(repo, codeRoot)) out.push("check code-root: ok");
+    else {
+      out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
+      out.push(`  set sandbox.code-root in ${l.profileFile} to the folder that holds the owner's repos`);
+    }
+    process.stdout.write(out.map((line) => `${line}\n`).join(""));
+    return 0;
+  } catch (e) {
+    const err = toFactoryError(e);
+    process.stderr.write(`factory-init: ${err.code}: ${err.message}\n`);
+    return err.exitCode;
+  }
+}
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));

@@ -1,0 +1,15 @@
+{
+  "enabledPlugins": {
+    "software-factory@software-factory": true,
+    "superpowers@claude-plugins-official": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(factory-run:*)",
+      "Bash(factory-config:*)",
+      "Bash(factory-guard:*)",
+      "Bash(factory-metrics:*)",
+      "Bash(factory-briefing:*)"
+    ]
+  }
+}

@@ -1,0 +1,383 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { parseFactoryBlock } from "../src/config/parse.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import { layout } from "../src/lib/paths.ts";
+import { runOk } from "../src/lib/proc.ts";
+import { HIDDEN_PHRASES, tokens } from "../src/guard/text.ts";
+import { parseInitArgs } from "../src/init/cli.ts";
+import { planInit } from "../src/init/plan.ts";
+import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
+import { runBin } from "./helpers/cli.ts";
+import { installFakeClaude } from "./helpers/fake-claude.ts";
+import type { FakeBehavior } from "./helpers/fake-claude.ts";
+import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** The workspace files the brief lists; every one exists after `factory-init`. */
+const WORKSPACE_FILES = [
+  "CLAUDE.md",
+  "factory.md",
+  "preferences.md",
+  "factory-changes.md",
+  "metrics.md",
+  ".gitignore",
+  ".claude/settings.json",
+  "ledger/progress.md",
+  "ledger/rulings.md",
+];
+
+interface Env {
+  home: string;
+  env: NodeJS.ProcessEnv;
+  git: (dir: string, ...args: string[]) => string;
+}
+
+/** A temp HOME (or `home`), with the fake `claude` first on PATH. */
+function setup(t: TestContext, b: FakeBehavior = {}, home = tempHome(t)): Env {
+  const bin = installFakeClaude(t, b);
+  const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+  delete env.CLAUDE_CONFIG_DIR;
+  const git = (dir: string, ...args: string[]): string =>
+    runOk("git", ["-C", dir, ...args], { env: gitEnv(home) }).stdout.trim();
+  return { home, env, git };
+}
+
+function init(e: Env, args: string[]): { status: number | null; stdout: string; stderr: string } {
+  return runBin("factory-init", args, { env: e.env, cwd: e.home });
+}
+
+/** Every path under `dir`, `/`-joined and relative, with each file's bytes as hex; links by target. */
+function listing(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      const rel = relative(dir, p);
+      if (st.isDirectory()) {
+        out.push(`${rel}/`);
+        walk(p);
+      } else if (st.isFile()) out.push(`${rel} ${readFileSync(p).toString("hex")}`);
+      else out.push(`${rel} (other)`);
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/** The files of a folder, recursively, `.git` left out. */
+function files(dir: string): string[] {
+  return listing(dir).filter((l) => !l.startsWith(".git/") && !l.startsWith(".git "));
+}
+
+function factoryLines(text: string): Map<string, string> {
+  return parseFactoryBlock(text, "test").entries;
+}
+
+test("new project: every workspace path exists; the workspace is a git repo with one commit; the repo has main with one commit holding CLAUDE.md", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/demo");
+  const r = init(e, ["demo", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const ws = join(e.home, "factories/demo");
+  for (const f of WORKSPACE_FILES) assert.ok(existsSync(join(ws, f)), `${f} is missing`);
+  assert.equal(existsSync(join(ws, "scenarios")), false, "scenarios/ holds scenario files only, so setup makes none");
+
+  assert.equal(e.git(ws, "rev-list", "--count", "HEAD"), "1");
+  assert.equal(e.git(ws, "status", "--porcelain"), "");
+  assert.deepEqual(e.git(ws, "ls-files").split("\n").sort(), [...WORKSPACE_FILES].sort());
+
+  assert.equal(e.git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+  assert.equal(e.git(repo, "rev-list", "--count", "main"), "1");
+  assert.equal(e.git(repo, "ls-files"), "CLAUDE.md");
+  assert.equal(e.git(repo, "status", "--porcelain"), "");
+  assert.ok(readFileSync(join(repo, "CLAUDE.md"), "utf8").startsWith("# demo\n"));
+
+  const project = factoryLines(readFileSync(join(ws, "factory.md"), "utf8"));
+  assert.equal(project.get("project"), "demo");
+  assert.equal(project.get("repo"), repo);
+  assert.equal(project.get("stage"), "building");
+  assert.equal(project.get("shape"), "unset");
+
+  const settings = JSON.parse(readFileSync(join(ws, ".claude/settings.json"), "utf8")) as {
+    enabledPlugins: Record<string, boolean>;
+    permissions: { allow: string[] };
+  };
+  assert.equal(settings.enabledPlugins["software-factory@software-factory"], true);
+  assert.equal(settings.enabledPlugins["superpowers@claude-plugins-official"], true);
+  for (const tool of ["factory-run", "factory-config", "factory-guard", "factory-metrics", "factory-briefing"]) {
+    assert.ok(settings.permissions.allow.includes(`Bash(${tool}:*)`), tool);
+  }
+
+  const ignore = readFileSync(join(ws, ".gitignore"), "utf8").split("\n");
+  for (const line of ["runs/*/log.jsonl", "runs/*/stderr.log", "runs/*/failure.log"]) assert.ok(ignore.includes(line));
+  const progress = readFileSync(join(ws, "ledger/progress.md"), "utf8");
+  assert.match(progress, /^## \d{4}-\d\d-\d\d \d\d:\d\d — /m);
+  assert.match(progress, /^- next: intake with the owner, then design this factory$/m);
+  assert.match(readFileSync(join(ws, "factory-changes.md"), "utf8"), /factory created from the defaults/);
+
+  assert.match(r.stdout, /^profile: created .*profile\.md$/m);
+  assert.match(r.stdout, /^repo: created$/m);
+  assert.match(r.stdout, /^check superpowers: missing$/m);
+  assert.match(r.stdout, /^check worker-login: missing$/m);
+  assert.match(r.stdout, /^check code-root: ok$/m);
+  assert.match(r.stdout, new RegExp(`^git-commit ${ws}$`, "m"));
+});
+
+test("no {{ placeholders are left anywhere", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/demo");
+  assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
+  const l = layout({ HOME: e.home });
+  const written = [
+    ...WORKSPACE_FILES.map((f) => join(e.home, "factories/demo", f)),
+    join(repo, "CLAUDE.md"),
+    l.profileFile,
+  ];
+  for (const f of written) assert.equal(readFileSync(f, "utf8").includes("{{"), false, f);
+});
+
+test("factory-guard over the new repo's whole history is clean; factory-config check passes in the new workspace", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/demo");
+  assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
+  const ws = join(e.home, "factories/demo");
+  const guard = runBin("factory-guard", ["main", "--workspace", ws], { env: e.env, cwd: ws });
+  assert.equal(guard.status, 0, guard.stdout + guard.stderr);
+  assert.equal(guard.stdout, "guard: clean (1 commits)\n");
+  const check = runBin("factory-config", ["check", "--workspace", ws], { env: e.env, cwd: ws });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+  assert.equal(check.stdout, "");
+});
+
+test("the repo template holds none of the guard's hidden phrases", () => {
+  const text = ` ${tokens(readFileSync(join(root, "templates/repo/CLAUDE.md"), "utf8")).join(" ")} `;
+  for (const phrase of HIDDEN_PHRASES) assert.equal(text.includes(` ${tokens(phrase).join(" ")} `), false, phrase);
+});
+
+test("the profile template holds autonomy, the code root, and every role's model and effort from the defaults", () => {
+  const defaults = factoryLines(readFileSync(join(root, "defaults/factory.md"), "utf8"));
+  const profile = factoryLines(readFileSync(join(root, "templates/profile.md"), "utf8"));
+  const wanted = [...defaults].filter(
+    ([k]) => k === "autonomy" || k === "sandbox.code-root" || /^roles\.[a-z-]+\.(model|effort)$/.test(k),
+  );
+  assert.deepEqual([...profile].sort(), wanted.sort());
+  assert.equal(profile.get("sandbox.code-root"), "~/repos");
+});
+
+test("profile created when absent; byte-identical when present", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const r1 = init(e, ["one", "--repo", join(e.home, "repos/one")]);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, new RegExp(`^profile: created ${l.profileFile}$`, "m"));
+  assert.equal(readFileSync(l.profileFile, "utf8"), readFileSync(join(root, "templates/profile.md"), "utf8"));
+
+  const mine = "# Mine\n\n```factory\nautonomy: guided\nroles.builder.effort: xhigh\n```\n";
+  writeFileSync(l.profileFile, mine);
+  const r2 = init(e, ["two", "--repo", join(e.home, "repos/two")]);
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.match(r2.stdout, /^profile: kept$/m);
+  assert.equal(readFileSync(l.profileFile, "utf8"), mine);
+});
+
+test('adopt: an existing repo\'s HEAD, status and files are untouched; "no CLAUDE.md" is reported', (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/old");
+  mkdirSync(repo, { recursive: true });
+  e.git(repo, "init", "-q", "-b", "trunk");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  e.git(repo, "add", "a.txt");
+  e.git(repo, "commit", "-q", "-m", "first");
+  writeFileSync(join(repo, "a.txt"), "one, edited\n");
+  writeFileSync(join(repo, "loose.txt"), "untracked\n");
+  const before = { head: e.git(repo, "rev-parse", "HEAD"), branch: e.git(repo, "symbolic-ref", "HEAD") };
+  const status = e.git(repo, "status", "--porcelain");
+  const tree = files(repo);
+  const refs = e.git(repo, "for-each-ref");
+
+  const r = init(e, ["old", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^repo: adopted, no CLAUDE\.md$/m);
+  assert.equal(r.stdout.includes(`git-init ${repo}`), false);
+  assert.deepEqual(files(repo), tree);
+  assert.equal(e.git(repo, "rev-parse", "HEAD"), before.head);
+  assert.equal(e.git(repo, "symbolic-ref", "HEAD"), before.branch);
+  assert.equal(e.git(repo, "status", "--porcelain"), status);
+  assert.equal(e.git(repo, "for-each-ref"), refs);
+
+  writeFileSync(join(repo, "CLAUDE.md"), "# old\n");
+  const again = init(e, ["old2", "--repo", repo]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^repo: adopted$/m);
+});
+
+test('refusals: a non-empty workspace path → 65; a non-empty non-git repo path → 65; project "My Project" → 64', (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const ws = join(e.home, "factories/busy");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "note.txt"), "x\n");
+  const busy = init(e, ["busy", "--repo", join(e.home, "repos/busy")]);
+  assert.equal(busy.status, 65, busy.stderr);
+  assert.match(busy.stderr, /workspace-not-empty/);
+
+  const plain = join(e.home, "repos/plain");
+  mkdirSync(plain, { recursive: true });
+  writeFileSync(join(plain, "file.txt"), "x\n");
+  const notGit = init(e, ["plain", "--repo", plain]);
+  assert.equal(notGit.status, 65, notGit.stderr);
+  assert.match(notGit.stderr, /repo-not-git/);
+
+  const named = init(e, ["My Project", "--repo", join(e.home, "repos/mine")]);
+  assert.equal(named.status, 64);
+  assert.match(named.stderr, /usage: factory-init/);
+
+  assert.equal(existsSync(join(e.home, "repos/busy")), false);
+  assert.equal(existsSync(join(e.home, "factories/plain")), false);
+  assert.equal(existsSync(l.profileFile), false);
+});
+
+test("refusals: a repo that would hold the workspace, or sit in the factories folder → 65", (t) => {
+  const e = setup(t);
+  const wide = init(e, ["wide", "--repo", join(e.home, "repos/wide"), "--workspace", join(e.home, "repos/wide/ws")]);
+  assert.equal(wide.status, 65, wide.stderr);
+  assert.match(wide.stderr, /repo-too-wide/);
+  const inside = init(e, ["inside", "--repo", join(e.home, "factories/inside/repo")]);
+  assert.equal(inside.status, 65, inside.stderr);
+  assert.match(inside.stderr, /repo-placement/);
+  assert.equal(existsSync(join(e.home, "factories")), false);
+});
+
+test("parseInitArgs: usage errors are 64; the workspace defaults to ~/factories/<project>", () => {
+  const usage = (argv: string[]): void => {
+    assert.throws(
+      () => parseInitArgs(argv),
+      (err: unknown) => err instanceof FactoryError && err.exitCode === 64,
+    );
+  };
+  usage([]);
+  usage(["demo"]);
+  usage(["demo", "extra", "--repo", "/r"]);
+  usage(["Demo", "--repo", "/r"]);
+  usage(["demo", "--repo", "/r", "--bogus"]);
+  usage(["demo", "--repo", "/r\nx"]);
+  const a = parseInitArgs(["demo", "--repo", "/r", "--dry-run"]);
+  assert.deepEqual(a, { project: "demo", repo: "/r", workspace: undefined, dryRun: true });
+  const b = parseInitArgs(["demo", "--repo", "/r", "--workspace", "/w"]);
+  assert.equal(b.workspace, "/w");
+  assert.equal(b.dryRun, false);
+});
+
+test("dry run lists the actions and creates nothing", (t) => {
+  const e = setup(t);
+  const before = listing(e.home);
+  const repo = join(e.home, "repos/demo");
+  const r = init(e, ["demo", "--repo", repo, "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(listing(e.home), before);
+  const ws = join(e.home, "factories/demo");
+  const l = layout({ HOME: e.home });
+  for (const line of [
+    `mkdir ${ws}`,
+    `write ${join(ws, "factory.md")}`,
+    `git-init ${ws}`,
+    `git-commit ${ws}`,
+    `mkdir ${repo}`,
+    `git-init ${repo}`,
+    `write ${join(repo, "CLAUDE.md")}`,
+    `git-commit ${repo}`,
+    `write ${l.profileFile}`,
+    "repo: created",
+    "check worker-login: missing",
+  ]) {
+    assert.ok(r.stdout.split("\n").includes(line), line);
+  }
+  assert.match(r.stdout, /^dry run: nothing was changed$/m);
+  // Planning alone changes nothing either.
+  const plan = planInit({ project: "demo", repo, dryRun: true }, l, e.env);
+  assert.deepEqual(
+    plan.map((a) => `${a.kind} ${a.path}`),
+    r.stdout.split("\n").filter((line) => /^(mkdir|write|git-init|git-commit) /.test(line)),
+  );
+  assert.deepEqual(listing(e.home), before);
+});
+
+test("checks: superpowers missing or installed", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  assert.equal(superpowersInstalled(l), false);
+  const file = join(e.home, ".claude/plugins/installed_plugins.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ version: 2, plugins: { "other@x": [] } }));
+  assert.equal(superpowersInstalled(l), false);
+  writeFileSync(file, "{ not json");
+  assert.equal(superpowersInstalled(l), false);
+  writeFileSync(file, JSON.stringify({ version: 2, plugins: { "superpowers@claude-plugins-official": [{}] } }));
+  assert.equal(superpowersInstalled(l), true);
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo"), "--dry-run"]);
+  assert.match(r.stdout, /^check superpowers: installed$/m);
+});
+
+test("checks: worker-login ok or missing, with the login command printed; never an account detail", (t) => {
+  const secret = "someone@example.invalid";
+  const loggedIn = `${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: secret, orgName: "Org" })}\n`;
+  const home = tempHome(t);
+  const l = layout({ HOME: home });
+  const args = ["demo", "--repo", join(home, "repos/demo"), "--dry-run"];
+
+  // No folder yet: missing, without running claude (which could make the folder).
+  assert.equal(workerLoggedIn(l, setup(t, { authStatus: { exit: 0, out: loggedIn } }, home).env), "missing");
+  mkdirSync(l.workerClaudeDir, { recursive: true });
+
+  const ok = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: l.workerClaudeDir } }, home);
+  assert.equal(workerLoggedIn(l, ok.env), "ok");
+  const r = init(ok, args);
+  assert.match(r.stdout, /^check worker-login: ok$/m);
+  assert.equal(r.stdout.includes("auth login"), false);
+  assert.equal((r.stdout + r.stderr).includes(secret), false);
+  assert.equal((r.stdout + r.stderr).includes("Org"), false);
+
+  // Logged in, but only for another folder: the check must pass CLAUDE_CONFIG_DIR.
+  const other = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: "/elsewhere" } }, home);
+  assert.equal(workerLoggedIn(l, other.env), "missing");
+
+  const out = setup(t, {}, home);
+  assert.equal(workerLoggedIn(l, out.env), "missing");
+  const m = init(out, args);
+  assert.match(m.stdout, /^check worker-login: missing$/m);
+  const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
+  assert.ok(m.stdout.split("\n").some((line) => line.trim() === command), m.stdout);
+
+  const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
+  assert.equal(workerLoggedIn(l, odd.env), "unknown");
+  const u = init(odd, args);
+  assert.match(u.stdout, /^check worker-login: unknown$/m);
+  assert.equal(workerLoggedIn(l, { ...ok.env, PATH: "/nonexistent" }), "unknown");
+});
+
+test("checks: code-root ok when the repo is under sandbox.code-root, else outside with what to set", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const inside = init(e, ["one", "--repo", join(e.home, "repos/one"), "--dry-run"]);
+  assert.match(inside.stdout, /^check code-root: ok$/m);
+  const r = init(e, ["two", "--repo", join(e.home, "code/two"), "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  const at = lines.indexOf(`check code-root: outside ${join(e.home, "repos")}`);
+  assert.ok(at >= 0, r.stdout);
+  assert.match(lines[at + 1] ?? "", /sandbox\.code-root/);
+  assert.ok((lines[at + 1] ?? "").includes(l.profileFile));
+
+  // The profile's code root is the one checked.
+  mkdirSync(dirname(l.profileFile), { recursive: true });
+  writeFileSync(l.profileFile, "# Mine\n\n```factory\nsandbox.code-root: ~/code\n```\n");
+  const moved = init(e, ["three", "--repo", join(e.home, "code/three"), "--dry-run"]);
+  assert.match(moved.stdout, /^check code-root: ok$/m);
+});
