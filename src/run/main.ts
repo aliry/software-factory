@@ -3,121 +3,151 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { parseRunArgs, USAGE } from "./args.ts";
 import type { RunArgs } from "./args.ts";
-import { noWorkerStarted, removeClone } from "./clone.ts";
+import { noWorkerStarted, reapRun, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import { RunRecorder } from "./record.ts";
-import { claimRunId, makeClone, place, prepare, printPlan, sandboxFor, workerArgv } from "./setup.ts";
-import type { Plan, RunIo } from "./setup.ts";
-import { reap, runWorker } from "./worker.ts";
+import { checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare, printPlan } from "./setup.ts";
+import { sandboxFor, workerArgv } from "./setup.ts";
+import type { Placed, Plan, RunIo } from "./setup.ts";
+import { nextRunId } from "./status.ts";
+import type { RunRecord } from "./status.ts";
+import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
 export type { RunIo } from "./setup.ts";
 
-/** Steps 6-11, from the claimed id on. Every way out writes a final status: no run stays `running`. */
+function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
+  return {
+    id: p.id,
+    role: plan.role.name,
+    model: plan.model,
+    effort: plan.effort,
+    ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
+    base: plan.base,
+    branch: p.branch,
+    clone: p.clone,
+    startedAt: new Date().toISOString(),
+    pid: process.pid,
+    state: "running",
+    fetched: false,
+    integrity: [],
+  };
+}
+
+/**
+ * Steps 6-11, from the claimed id on. Every way out ends the run's record (`end`), with what it
+ * left in the worktrees (`kept`): no run stays `running`, and nothing is left unrecorded.
+ */
 async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
+  // 6. The id, then at once its status: no run folder is without one.
   const p = place(plan, args, claimRunId(plan.runsDir, args.run));
-  const { l } = plan;
-  writeFileSync(join(p.runDir, "brief.md"), plan.brief);
-  writeFileSync(join(p.runDir, "prompt.md"), plan.prompt);
-  const r = new RunRecorder(
-    p.runDir,
-    {
-      id: p.id,
-      role: plan.role.name,
-      model: plan.model,
-      effort: plan.effort,
-      ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
-      base: plan.base,
-      branch: p.branch,
-      clone: p.clone,
-      startedAt: new Date().toISOString(),
-      pid: process.pid,
-      state: "running",
-      fetched: false,
-      integrity: [],
-    },
-    io,
-  );
+  const r = new RunRecorder(p.runDir, firstRecord(plan, args, p), io);
   r.write();
   io.stdout.write(`run ${p.id} ${r.rec.role}\n`);
 
-  const cleanUp = (gone: WorkerGone): void => {
+  /** True once the run holds its places in the worktrees: what is there is the run's. */
+  let owned = false;
+  let worker: Worker | undefined;
+  let gone: WorkerGone | undefined;
+  const kept = (): { kept?: string[] } => {
+    const paths = owned ? keptPaths(p) : [];
+    if (paths.length === 0) return {};
+    io.stdout.write(`kept ${paths.join(" and ")}\n`);
+    return { kept: paths };
+  };
+  /** Removes the run's places; one that stays is said, and recorded by `kept`. */
+  const cleanUp = (proof: WorkerGone): void => {
     try {
-      removeClone(gone, p.clone, p.runTmp, l.worktreesRoot);
+      removeClone(proof, p.clone, p.runTmp, plan.l.worktreesRoot);
     } catch (e) {
       r.warn(toFactoryError(e));
     }
   };
+  /** A failure before the worker started: what the run made is removed. */
+  const refused = (e: unknown): number => {
+    const err = toFactoryError(e);
+    r.warn(err);
+    if (owned) cleanUp(noWorkerStarted());
+    return r.end({ state: "failed", reason: err.code, ...kept() }, err.exitCode === 65 ? 65 : 1);
+  };
 
   try {
-    // 7. The clone, at the base, with the inputs staged.
+    writeFileSync(join(p.runDir, "brief.md"), plan.brief);
+    writeFileSync(join(p.runDir, "prompt.md"), plan.prompt);
+
+    // 7. The run's places, then the clone, at the base, with the inputs staged.
+    let sandbox: { profile: string; env: Record<string, string> };
     try {
+      claimPlaces(plan, p, io);
+      owned = true;
       makeClone(plan, p, io);
+      sandbox = sandboxFor(plan, io, p, p.clone, p.runTmp);
     } catch (e) {
-      const err = toFactoryError(e);
-      r.warn(err);
-      const code = r.finish({ state: "failed", reason: err.code }, err.exitCode === 65 ? 65 : 1);
-      cleanUp(noWorkerStarted());
-      return r.summary(code);
+      return refused(e);
     }
 
-    // 8. The worker, in the sandbox.
-    let worker: Worker;
+    // 8. The worker, in the sandbox, then the proof that nothing of it is left.
     try {
-      const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
-      worker = await runWorker(workerArgv(plan, p), { profile, env, cwd: p.clone, runDir: p.runDir });
+      worker = await runWorker(workerArgv(plan, p), { ...sandbox, cwd: p.clone, runDir: p.runDir });
     } catch (e) {
       r.warn(toFactoryError(e));
-      const code = r.finish({ state: "failed", reason: "spawn-failed" });
-      cleanUp(noWorkerStarted());
-      return r.summary(code);
+      return refused(new FactoryError("spawn-failed", "the worker could not be started"));
     }
     if (worker.pid === undefined) {
       await worker.drain();
-      const code = r.finish({ state: "failed", reason: "spawn-failed" });
-      cleanUp(noWorkerStarted());
-      return r.summary(code);
+      return refused(new FactoryError("spawn-failed", "the worker could not be started"));
     }
-    let gone: WorkerGone;
+    r.workerStarted();
+    let alive: FactoryError | undefined;
     try {
-      gone = await reap(worker.pid, p.marker);
+      gone = reapRun(worker.pid, p.marker, REAP_MS);
     } catch (e) {
-      const err = toFactoryError(e);
-      r.warn(err);
-      await worker.drain();
-      io.stdout.write(`kept ${p.clone} and ${p.runTmp}: a process of the run may still be there\n`);
-      return r.summary(r.finish({ state: "failed", reason: err.code }));
+      alive = toFactoryError(e);
     }
-    await worker.drain();
+    const pipesCut = await worker.drain();
+    if (pipesCut > 0) {
+      const after = "after the run's processes were gone, and were cut off (an unseen process held them)";
+      r.note(`${pipesCut} output pipe(s) still held ${after}`);
+    }
 
-    // 9-10. The outcome, the outputs, and the branch.
-    const outcome = outcomeOf(p.runDir, worker.code);
-    const { taken, head, failure } = collect(plan, p, io, gone);
-    if (failure) r.warn(failure);
-    const workerStatus = reportStatus(p.runDir);
+    // 9-10. The outputs and the branch (only with the proof), then the outcome.
+    const got = gone ? collect(plan, p, io, gone) : { skipped: 0, failures: [] };
+    if (got.skipped > 0) {
+      r.note(`${got.skipped} output entries left behind (links, special files or names never collected)`);
+    }
+    const failures = alive ? [alive, ...got.failures] : got.failures;
+    for (const failure of failures) r.warn(failure);
+    const failure = failures[0];
+    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code);
 
-    // 11. The final status, then the clone.
-    const { state, reason, ...details } = outcome;
-    const code = r.finish({
+    // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one.
+    if (gone && !failure && !args.keep) cleanUp(gone);
+    const state = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
+    return r.end({
       ...details,
-      state: failure ? "failed" : state,
-      reason: failure ? failure.code : reason,
-      workerStatus,
-      ...(head !== undefined ? { head } : {}),
-      fetched: head !== undefined,
+      state,
+      reason: state === "failed" && failure ? failure.code : reason,
+      ...(failure ? { failure: failure.code } : {}),
+      workerStatus: reportStatus(p.runDir),
+      ...(got.head !== undefined ? { head: got.head } : {}),
+      fetched: got.head !== undefined,
+      ...(pipesCut > 0 ? { pipesCut } : {}),
+      ...kept(),
     });
-    if (args.keep || failure) {
-      io.stdout.write(`kept ${taken?.path ?? p.clone} and ${p.runTmp}\n`);
-    } else {
-      cleanUp(gone);
-    }
-    return r.summary(code);
   } catch (e) {
-    // Anything unforeseen still ends the run's status, and leaves the clone where it is.
+    // Anything unforeseen: the worker's processes are still ended, and the clone is kept.
     const err = toFactoryError(e);
+    if (worker?.pid !== undefined && !gone) {
+      try {
+        gone = reapRun(worker.pid, p.marker, REAP_MS);
+      } catch (reaping) {
+        r.warn(toFactoryError(reaping));
+      }
+    }
     r.warn(err);
-    return r.summary(r.rec.state === "running" ? r.finish({ state: "failed", reason: err.code }) : (r.rec.exitCode ?? 1));
+    if (r.ended) return r.end({ state: "failed" });
+    return r.end({ state: "failed", reason: err.code, failure: err.code, ...kept() }, 1);
   }
 }
 
@@ -125,32 +155,28 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
  * `factory-run`: starts one worker in a private clone, inside the sandbox, and waits for it. Its
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
  * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 3 stopped-limit, 64 a
- * usage error, 65 refused before start.
+ * usage error, 65 refused before start. It never throws: an unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   let args: RunArgs;
   try {
     args = parseRunArgs(argv, io.cwd);
   } catch (e) {
-    if (!(e instanceof FactoryError)) throw e;
-    io.stderr.write(`factory-run: ${e.message}\n${USAGE}\n`);
-    return e.exitCode;
-  }
-  let plan: Plan;
-  try {
-    plan = prepare(args, io);
-    if (args.dryRun) return printPlan(plan, args, io);
-  } catch (e) {
-    if (!(e instanceof FactoryError)) throw e;
-    io.stderr.write(`factory-run: ${e.code}: ${e.message}\n`);
-    return e.exitCode;
+    const err = toFactoryError(e);
+    io.stderr.write(`factory-run: ${err.message}\n${USAGE}\n`);
+    return err.exitCode;
   }
   try {
+    // Steps 1-5, and the places the run would take: every refusal before anything is made.
+    const plan = prepare(args, io);
+    const first = place(plan, args, args.run ?? nextRunId(plan.runsDir));
+    checkPlaces(plan, first, io);
+    if (args.dryRun) return printPlan(plan, first, io);
     return await start(plan, args, io);
   } catch (e) {
-    // Only a refusal can come before the run's status exists (`run-exists`).
-    if (!(e instanceof FactoryError)) throw e;
-    io.stderr.write(`factory-run: ${e.code}: ${e.message}\n`);
-    return e.exitCode;
+    // Only what comes before the run's status exists (`run-exists`, say), whose text is the owner's.
+    const err = toFactoryError(e);
+    io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
+    return err.exitCode;
   }
 }

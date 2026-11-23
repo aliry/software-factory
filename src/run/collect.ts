@@ -11,12 +11,40 @@ import type { Placed, Plan, RunIo } from "./setup.ts";
 import { workerStatusOf } from "./status.ts";
 import type { WorkerStatus } from "./status.ts";
 
-/* Steps 9-10 of a run: the outcome, the outputs, and the branch. */
+/*
+ * Steps 9-10 of a run: the outputs, the branch, and the outcome. None of them throws: the outcome
+ * comes from what the run folder still holds, and a failed step is returned, so the branch never
+ * depends on the log, nor on the outputs.
+ */
 
-/** Step 9's outcome: from the worker's exit code, and its log and stderr in the run folder. */
+/** A file in the run folder, or "" when it can't be read (the folder was moved away, say). */
+function readOrEmpty(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** `sandbox-exec`'s exit code when it can't exec `claude`, and what it says then. */
+const EXEC_FAILED = 71;
+const EXEC_FAILED_TEXT = /^sandbox-exec: execvp\(\) of 'claude' failed/m;
+
+/**
+ * Step 9's outcome: from the worker's exit code, and its log and stderr in the run folder. A
+ * worker that `sandbox-exec` couldn't start (no `claude` on the PATH) is `spawn-failed`.
+ */
 export function outcomeOf(runDir: string, exit: number | null): Outcome {
-  const log = readFileSync(join(runDir, "log.jsonl"), "utf8").split("\n");
-  return classify(exit, log, readFileSync(join(runDir, "stderr.log"), "utf8"), new Date());
+  const stderr = readOrEmpty(join(runDir, "stderr.log"));
+  try {
+    const outcome = classify(exit, readOrEmpty(join(runDir, "log.jsonl")).split("\n"), stderr, new Date());
+    if (outcome.reason === "no-result" && exit === EXEC_FAILED && EXEC_FAILED_TEXT.test(stderr)) {
+      return { ...outcome, reason: "spawn-failed" };
+    }
+    return outcome;
+  } catch {
+    return { state: "failed", reason: "internal-error" };
+  }
 }
 
 export interface Collected {
@@ -24,41 +52,49 @@ export interface Collected {
   taken?: TakenClone;
   /** The branch's head, once it is back in the repo. */
   head?: string;
-  /** The step that failed, if one did. */
-  failure?: FactoryError;
+  /** How many output entries were left behind. */
+  skipped: number;
+  /** The steps that failed, in order. */
+  failures: FactoryError[];
 }
 
-/** Steps 9-10: takes the clone, collects its outputs, and brings the branch back for a role that commits. */
+/**
+ * Steps 9-10: takes the clone, collects its outputs, and brings the branch back for a role that
+ * commits, even when collecting failed. Never throws.
+ */
 export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone): Collected {
-  const got: Collected = {};
-  try {
-    got.taken = takeClone(gone, p.clone, plan.l.worktreesRoot);
-    const { skipped } = collectOutputs(got.taken, p.runDir);
-    if (skipped > 0) {
-      const what = "links, special files or names never collected";
-      io.stderr.write(`factory-run: ${p.id}: ${skipped} output entries left behind (${what})\n`);
+  const got: Collected = { skipped: 0, failures: [] };
+  const step = (f: () => void): void => {
+    try {
+      f();
+    } catch (e) {
+      got.failures.push(toFactoryError(e));
     }
-    if (plan.role.commits) {
-      const step = sandboxFor(plan, io, p, got.taken.path, got.taken.tmp);
-      const back = bringBranchBack(got.taken, {
+  };
+  step(() => (got.taken = takeClone(gone, p.clone, plan.l.worktreesRoot)));
+  const taken = got.taken;
+  if (!taken) return got;
+  step(() => (got.skipped = collectOutputs(taken, p.runDir).skipped));
+  if (plan.role.commits) {
+    step(() => {
+      const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp);
+      const back = bringBranchBack(taken, {
         repo: plan.repo,
         branch: p.branch,
         base: plan.base,
-        sandboxPrefix: [SANDBOX_EXEC, "-p", step.profile],
-        env: step.env,
+        sandboxPrefix: [SANDBOX_EXEC, "-p", sandbox.profile],
+        env: sandbox.env,
         repoEnv: io.env,
         runId: p.marker,
       });
       if (back) got.head = back.head;
-    }
-  } catch (e) {
-    got.failure = toFactoryError(e);
+    });
   }
   return got;
 }
 
-/** The worker's status, from the report the run collected. */
+/** The worker's status, from the report the run collected; `missing` when there is none to read. */
 export function reportStatus(runDir: string): WorkerStatus {
   const reportFile = join(runDir, "report.md");
-  return workerStatusOf(existsSync(reportFile) ? readFileSync(reportFile, "utf8") : undefined);
+  return workerStatusOf(existsSync(reportFile) ? readOrEmpty(reportFile) : undefined);
 }

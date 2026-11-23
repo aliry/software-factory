@@ -1,6 +1,8 @@
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { FactoryError } from "../lib/errors.ts";
-import { writeStatus } from "./status.ts";
+import { statusLine, writeStatus } from "./status.ts";
 import type { RunRecord, RunState } from "./status.ts";
 
 export type EndState = Exclude<RunState, "running">;
@@ -12,13 +14,20 @@ const EXIT: Readonly<Record<EndState, number>> = {
   stopped: 4,
 };
 
-/** One run's record from its claimed id on: `run.json` and `status`, and what the run prints. */
+/**
+ * One run's record from its claimed id on: `run.json` and `status`, and what the run prints. Once
+ * the worker has started, a failure's message may carry text the worker chose (git's error about
+ * a config value it set, a file name), so it goes to `runs/<id>/failure.log` only, and stderr
+ * gets its code.
+ */
 export class RunRecorder {
   rec: RunRecord;
   readonly #runDir: string;
   readonly #started: Date;
   readonly #stdout: Writable;
   readonly #stderr: Writable;
+  #workerStarted = false;
+  #exitCode: number | undefined;
 
   constructor(runDir: string, rec: RunRecord, io: { stdout: Writable; stderr: Writable }) {
     this.rec = rec;
@@ -33,25 +42,51 @@ export class RunRecorder {
     writeStatus(this.#runDir, this.rec);
   }
 
-  warn(e: FactoryError): void {
-    this.#stderr.write(`factory-run: ${this.rec.id}: ${e.code}: ${e.message}\n`);
+  /** From now on, failures' messages go to `failure.log`, not stderr. */
+  workerStarted(): void {
+    this.#workerStarted = true;
   }
 
-  /** Writes the final record, and returns the exit code. */
-  finish(fields: Partial<RunRecord> & { state: EndState }, exitCode = EXIT[fields.state]): number {
+  /** A line on stderr about the run: ids, codes and counts only. */
+  note(text: string): void {
+    this.#stderr.write(`factory-run: ${this.rec.id}: ${text}\n`);
+  }
+
+  warn(e: FactoryError): void {
+    if (!this.#workerStarted) return this.note(`${e.code}: ${e.message}`);
+    const log = `runs/${this.rec.id}/failure.log`;
+    try {
+      appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${e.message}\n`);
+      this.note(`${e.code} (details in ${log})`);
+    } catch {
+      this.note(`${e.code} (details not written: ${log} can't be written)`);
+    }
+  }
+
+  /** True once `end` has run. */
+  get ended(): boolean {
+    return this.#exitCode !== undefined;
+  }
+
+  /**
+   * Writes the final record, prints the last line, and returns the exit code. A record that can't
+   * be written is said on stderr, with its status line, and the run still ends with its code.
+   */
+  end(fields: Partial<RunRecord> & { state: EndState }, exitCode = EXIT[fields.state]): number {
+    if (this.#exitCode !== undefined) return this.#exitCode;
+    this.#exitCode = exitCode;
     const ended = new Date();
     this.rec = { workerStatus: "missing", ...this.rec, ...fields, endedAt: ended.toISOString() };
     this.rec.durationMs = ended.getTime() - this.#started.getTime();
     this.rec.exitCode = exitCode;
-    this.write();
-    return exitCode;
-  }
-
-  /** Prints the last line, and returns `exitCode`. */
-  summary(exitCode: number): number {
-    const { id, state } = this.rec;
-    const worker = this.rec.workerStatus ?? "missing";
-    this.#stdout.write(`run ${id}: ${state}, worker ${worker}, report runs/${id}/report.md\n`);
+    try {
+      this.write();
+    } catch (e) {
+      const errno = (e as NodeJS.ErrnoException).code ?? "error";
+      this.note(`status-unwritten: run.json and status can't be written (${errno}): ${statusLine(this.rec).trim()}`);
+    }
+    const { id, state, workerStatus = "missing" } = this.rec;
+    this.#stdout.write(`run ${id}: ${state}, worker ${workerStatus}, report runs/${id}/report.md\n`);
     return exitCode;
   }
 }

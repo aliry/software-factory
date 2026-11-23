@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { ALLOWED_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
@@ -6,20 +6,21 @@ import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import { run } from "../lib/proc.ts";
+import { run, runOk } from "../lib/proc.ts";
 import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
-import { createClone, ownerGitEnv, stageInputs } from "./clone.ts";
+import { checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { composePrompt, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
-import { allocateRunId, nextRunId } from "./status.ts";
+import { allocateRunId } from "./status.ts";
 
 /*
- * Steps 1-7 of a run: the settings, the role, the base and the brief (`prepare`, before anything
- * is made), the dry run's plan, the run's id, and its clone.
+ * Steps 1-7 of a run: the settings, the role, the base, the brief and the inputs (`prepare`), and
+ * the run's places (`checkPlaces`), all before anything is made; the dry run's plan; then the
+ * run's id, its places and its clone.
  */
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -86,9 +87,18 @@ function ancestorClaudeMd(folder: string): string | undefined {
   }
 }
 
+/** A file's text; a file that can't be read (a folder, say) is refused with `code` (65). */
+function readText(path: string, code: string, what: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (e) {
+    throw refuse(code, `${what} can't be read (${(e as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
+  }
+}
+
 /**
- * Steps 1-5: the settings, the role, the base, the folders above the clones, the brief. Every
- * refusal here comes before anything is made.
+ * Steps 1-5: the settings, the role, the repo and the base, the folders above the clones, the
+ * brief and the inputs. Every refusal here comes before anything is made.
  */
 export function prepare(args: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
@@ -109,9 +119,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const effort = args.effort ?? rc.effort;
 
   const env = ownerGitEnv(io.env);
-  if (run("git", ["-C", repo, "rev-parse", "--git-dir"], { env }).status !== 0) {
-    throw refuse("bad-repo", `not a git repository: ${repo}`);
-  }
+  checkRepo(repo, env);
   const verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${args.base}^{commit}`];
   const base = run("git", ["-C", repo, ...verify], { env });
   if (base.status !== 0) throw refuse("bad-base", `not a commit in the repo: ${args.base}`);
@@ -124,8 +132,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   // Step 5, the integrity snapshot, comes with Task 8.
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
-  const brief = readFileSync(args.brief, "utf8");
-  const prompt = composePrompt(readFileSync(join(l.pluginRoot, "roles/_common.md"), "utf8"), role);
+  const brief = readText(args.brief, "bad-brief", "the brief");
+  const common = readText(join(l.pluginRoot, "roles/_common.md"), "bad-role", "the plugin's common role text");
+  const prompt = composePrompt(common, role);
+  checkInputs(args.inputs);
   const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);
@@ -198,9 +208,8 @@ export function workerArgv(plan: Plan, p: Placed): string[] {
   return claudeArgs({ model: plan.model, effort: plan.effort, promptFile: join(p.clone, ".factory-input/role.md") });
 }
 
-/** The dry run: what a run would do, printed, with nothing made. */
-export function printPlan(plan: Plan, args: RunArgs, io: RunIo): number {
-  const p = place(plan, args, args.run ?? nextRunId(plan.runsDir));
+/** The dry run: what the run placed at `p` would do, printed, with nothing made. */
+export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
   const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
   const argv = [SANDBOX_EXEC, "-p", "<profile>", "claude", ...workerArgv(plan, p)];
   const lines = [
@@ -235,10 +244,80 @@ export function claimRunId(runsDir: string, wanted: string | undefined): string 
   return wanted;
 }
 
-/** Step 7: the clone, at the base, with the run's temp folder and the inputs staged. */
-export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function taken(path: string): FactoryError {
+  const why = "an earlier run's, kept or still running, or left behind: remove it, or pass --run with a free id";
+  return refuse("clone-exists", `${path} already exists (${why})`);
+}
+
+/**
+ * Refuses (`branch-exists`, 65) a run whose branch the repo can't take: the repo has it, or a
+ * branch it would sit under (`factory`), or one under it. Names are compared ignoring case, as the
+ * macOS file system holds loose refs.
+ */
+function checkBranch(plan: Plan, p: Placed, io: RunIo): void {
+  const ref = `refs/heads/${p.branch}`.toLowerCase();
+  const list = ["-C", plan.repo, "for-each-ref", "--format=%(refname)", "refs/heads/"];
+  const refs = runOk("git", list, { env: ownerGitEnv(io.env) }).stdout.split("\n").filter((r) => r !== "");
+  const clash = refs.find((r) => {
+    const other = r.toLowerCase();
+    return other === ref || ref.startsWith(`${other}/`) || other.startsWith(`${ref}/`);
+  });
+  if (clash) throw refuse("branch-exists", `the repo's ${clash} leaves no room for ${p.branch}`);
+}
+
+/**
+ * Refuses (65) a run whose places are taken: its clone, its temp folder or its runner-only folder
+ * exists (`clone-exists`; `claimed` when the runner-only folder is this run's own), or the repo
+ * can't take its branch (`branch-exists`, for a role that commits). Also builds its sandbox, so a
+ * profile that can't be built is refused with its own code. Makes nothing.
+ */
+export function checkPlaces(plan: Plan, p: Placed, io: RunIo, claimed = false): void {
+  sandboxFor(plan, io, p, p.clone, p.runTmp);
+  for (const path of claimed ? [p.clone, p.runTmp] : [p.clone, p.runTmp, runnerDir(p.clone)]) {
+    if (exists(path)) throw taken(path);
+  }
+  if (plan.role.commits) checkBranch(plan, p, io);
+}
+
+/**
+ * Step 7's claim: makes the run's runner-only folder, the `mkdir` being the claim (`clone-exists`
+ * when it is there), then checks the run's other places (`checkPlaces`). While a run holds it,
+ * whatever is at its places is that run's. On a refusal, only the folder it made is removed.
+ */
+export function claimPlaces(plan: Plan, p: Placed, io: RunIo): void {
+  const runner = runnerDir(p.clone);
   mkdirSync(dirname(p.clone), { recursive: true });
-  createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
+  try {
+    mkdirSync(runner, { mode: 0o700 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw taken(runner);
+    throw e;
+  }
+  try {
+    checkPlaces(plan, p, io, true);
+  } catch (e) {
+    rmdirSync(runner);
+    throw e;
+  }
+}
+
+/** Step 7, once the places are claimed: the clone, at the base, with the run's temp folder and the inputs staged. */
+export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
   mkdirSync(p.runTmp, { mode: 0o700 });
+  createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
   stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs);
+}
+
+/** The run's folders still in the worktrees: the clone, where it is (taken or not), and its temp folder. */
+export function keptPaths(p: Placed): string[] {
+  return [p.clone, join(runnerDir(p.clone), "clone"), p.runTmp].filter(exists);
 }

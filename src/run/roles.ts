@@ -56,14 +56,21 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
 
 /**
  * The role's prompt: the workspace's `roles/<role>.md` if there is one, else the plugin's.
- * Throws `unknown-role` (exit 65) when neither exists, and `bad-role` when the file names another role.
+ * Throws `unknown-role` (exit 65) when neither exists, and `bad-role` when the file can't be read or
+ * names another role.
  */
 export function resolveRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
   if (!ROLE_NAME.test(role)) throw new FactoryError("unknown-role", `not a role name: ${role}`, 65);
   for (const dir of [workspace, pluginRoot]) {
     const path = join(dir, "roles", `${role}.md`);
     if (!existsSync(path)) continue;
-    const prompt = parseRoleFile(readFileSync(path, "utf8"), path);
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (e) {
+      throw badRole(path, `it can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})`);
+    }
+    const prompt = parseRoleFile(text, path);
     if (prompt.name !== role) throw badRole(path, `it names the role ${prompt.name}`);
     return prompt;
   }

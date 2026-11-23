@@ -1,8 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../src/lib/proc.ts";
@@ -109,6 +111,55 @@ function assertNothingCreated(f: Factory): void {
   assert.equal(existsSync(join(f.workspace, "runs")), false, "runs/ was made");
   assert.equal(existsSync(f.worktreesRoot), false, "the worktrees root was made");
   assert.equal(f.git("for-each-ref", "--format=%(refname)", "refs/heads/factory", "refs/heads/spike"), "");
+}
+
+
+/** Waits until `cond` holds, checking every 50 ms, for at most `ms`. */
+async function until(cond: () => boolean, ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting");
+    await sleep(50);
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The pids listed (by spaces or lines) in `file`, if it exists. */
+function listed(file: string): number[] {
+  return existsSync(file) ? readFileSync(file, "utf8").split(/\s+/).filter(Boolean).map(Number) : [];
+}
+
+/**
+ * Kills, after the test, the pids listed in `file` now: read at once, since the temp folders (an
+ * earlier `after`) go first.
+ */
+function killListed(t: TestContext, file: string): void {
+  const pids = listed(file);
+  t.after(() => {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  });
+}
+
+/** A stack trace's frame line. */
+const TRACE = /\n\s+at /;
+const COMMIT = { path: "work.txt", content: "w\n" };
+
+/** Nothing of a run was made in the workspace or the worktrees (refs aside). */
+function assertNoRun(f: Factory): void {
+  assert.equal(existsSync(join(f.workspace, "runs")), false, "runs/ was made");
+  assert.equal(existsSync(f.worktreesRoot), false, "the worktrees root was made");
 }
 
 describe("factory-run", { skip: process.platform !== "darwin" }, () => {
@@ -220,6 +271,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(keys.sort(), Object.keys(expected).sort());
     for (const key of Object.keys(expected)) assert.equal(got.env[key], expected[key], key);
     assert.equal(got.env.SECRET_TOKEN, undefined);
+    assert.equal(got.env.PWD, clone, "the worker starts in its clone");
     assert.deepEqual(Object.keys(got.inputs).sort(), ["brief.md", "role.md"]);
     assert.equal(got.inputs["role.md"], prompt);
     assert.equal(got.inputs["brief.md"], readFileSync(f.brief, "utf8"));
@@ -330,6 +382,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.ok(existsSync(join(kept, "kept.txt")));
     assert.ok(existsSync(`${clone}.tmp`));
     assert.ok(r.stdout.includes(`kept ${kept} and ${clone}.tmp\n`), r.stdout);
+    assert.deepEqual(record(f, "r0001").kept, [kept, `${clone}.tmp`]);
     assert.ok(hasRef(f, "refs/heads/factory/r0001"));
   });
 
@@ -430,5 +483,305 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.ok(hasRef(f, "refs/heads/spike/r0001"));
     assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
     assert.equal(fakeRecord(f, "r0001").inputs["notes.md"], "synthetic notes\n");
+  });
+  test("folders already at the run's places are refused (clone-exists), and left as they were", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const clone = f.clone("r0001");
+    const theirs = [clone, `${clone}.tmp`];
+    for (const dir of theirs) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "theirs.txt"), "someone else's\n");
+    }
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /clone-exists/);
+    for (const dir of theirs) assert.equal(readFileSync(join(dir, "theirs.txt"), "utf8"), "someone else's\n");
+    assert.equal(existsSync(runnerDir(clone)), false);
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+
+    // A runner-only folder alone holds the places too.
+    for (const dir of theirs) rmSync(dir, { recursive: true });
+    mkdirSync(runnerDir(clone));
+    writeFileSync(join(runnerDir(clone), "theirs.txt"), "someone else's\n");
+    const again = await runIn(f, "builder");
+    assert.equal(again.code, 65, again.stderr);
+    assert.match(again.stderr, /clone-exists/);
+    assert.equal(readFileSync(join(runnerDir(clone), "theirs.txt"), "utf8"), "someone else's\n");
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+  });
+
+  test("an earlier run's kept clone with the same id is refused, and left as it was", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    assert.equal((await runIn(f, "builder", ["--keep"])).code, 0);
+    // The workspace's runs/ goes back to an earlier state, so r0001 is free there again.
+    rmSync(join(f.workspace, "runs"), { recursive: true });
+    f.git("branch", "-D", "factory/r0001");
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /clone-exists/);
+    const clone = f.clone("r0001");
+    assert.equal(readFileSync(join(runnerDir(clone), "clone/work.txt"), "utf8"), "w\n");
+    assert.ok(existsSync(`${clone}.tmp`));
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+  });
+
+  test("another factory's live worker with the same project and id is left alone", async (t) => {
+    const f = factory(t);
+    const go = join(f.clone("r0001"), "go");
+    f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
+    const copy: Factory = { ...f, workspace: join(f.home, "factories/copy") };
+    cpSync(f.workspace, copy.workspace, { recursive: true });
+    const first = runIn(f, "builder");
+    await until(() => existsSync(join(f.clone("r0001"), ".factory-output/report.md")));
+    const second = await runIn(copy, "builder");
+    assert.equal(second.code, 65, second.stderr);
+    assert.match(second.stderr, /clone-exists/);
+    assert.equal(existsSync(join(copy.workspace, "runs")), false);
+    assert.ok(existsSync(join(f.clone("r0001"), ".factory-output/report.md")), "the live clone is untouched");
+    writeFileSync(go, "");
+    const r = await first;
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("the run's branch, or a ref in its way, is refused before anything is made (branch-exists)", async (t) => {
+    for (const ref of ["factory/r0001", "factory", "Factory", "factory/r0001/x"]) {
+      const f = factory(t, { commit: COMMIT });
+      f.git("branch", ref, "main");
+      const r = await runIn(f, "builder");
+      assert.equal(r.code, 65, `${ref}: ${r.stderr}`);
+      assert.match(r.stderr, /branch-exists/, ref);
+      assertNoRun(f);
+    }
+    const chosen = factory(t, { commit: COMMIT });
+    chosen.git("branch", "factory/r0003", "main");
+    const r3 = await runIn(chosen, "builder", ["--run", "r0003"]);
+    assert.equal(r3.code, 65, r3.stderr);
+    assert.match(r3.stderr, /branch-exists/);
+    assertNoRun(chosen);
+    // A role that never brings a branch back isn't stopped by one.
+    const v = factory(t);
+    v.git("branch", "factory/r0001", "main");
+    const ok = await runIn(v, "verifier");
+    assert.equal(ok.code, 0, ok.stderr);
+  });
+
+  test("refusals knowable before an id is claimed make nothing", async (t) => {
+    const f = factory(t);
+    const missing = await runIn(f, "builder", ["--input", join(f.workspace, "nope.md")]);
+    assert.equal(missing.code, 65, missing.stderr);
+    assert.match(missing.stderr, /missing-input/);
+    assertNoRun(f);
+
+    for (const dir of ["a", "b"]) {
+      mkdirSync(join(f.workspace, dir));
+      writeFileSync(join(f.workspace, dir, "notes.md"), "synthetic\n");
+    }
+    writeFileSync(join(f.workspace, "role.md"), "synthetic\n");
+    for (const inputs of [["a/notes.md", "b/notes.md"], ["role.md"]]) {
+      const twice = await runIn(f, "builder", inputs.flatMap((i) => ["--input", join(f.workspace, i)]));
+      assert.equal(twice.code, 65, twice.stderr);
+      assert.match(twice.stderr, /input-collision/);
+      assertNoRun(f);
+    }
+
+    const linked = join(tempDir(t), "linked");
+    f.git("worktree", "add", "-q", "-b", "side", linked);
+    const wt = factory(t, {}, { repo: linked });
+    const worktree = await runIn(wt, "builder");
+    assert.equal(worktree.code, 65, worktree.stderr);
+    assert.match(worktree.stderr, /repo-is-worktree/);
+    assertNoRun(wt);
+
+    mkdirSync(join(f.repo, "sub"));
+    const sub = factory(t, {}, { repo: join(f.repo, "sub") });
+    const inner = await runIn(sub, "builder");
+    assert.equal(inner.code, 65, inner.stderr);
+    assert.match(inner.stderr, /objects-outside-repo/);
+    assertNoRun(sub);
+  });
+
+  test("a brief or role file that can't be read is refused (65), with no stack trace", async (t) => {
+    const f = factory(t);
+    const folder = await runIn({ ...f, brief: join(f.workspace, "briefs") }, "builder");
+    assert.equal(folder.code, 65, folder.stderr);
+    assert.match(folder.stderr, /bad-brief/);
+    assert.doesNotMatch(folder.stderr, TRACE);
+    assertNoRun(f);
+
+    chmodSync(f.brief, 0o000);
+    const locked = await runIn(f, "builder");
+    assert.equal(locked.code, 65, locked.stderr);
+    assert.match(locked.stderr, /bad-brief/);
+    assert.doesNotMatch(locked.stderr, TRACE);
+    assertNoRun(f);
+    chmodSync(f.brief, 0o644);
+
+    rmSync(join(f.workspace, "roles/builder.md"));
+    mkdirSync(join(f.workspace, "roles/builder.md"));
+    const role = await runIn(f, "builder");
+    assert.equal(role.code, 65, role.stderr);
+    assert.match(role.stderr, /bad-role/);
+    assert.doesNotMatch(role.stderr, TRACE);
+    assertNoRun(f);
+  });
+
+  test("a failure while making the clone removes only what this run made", async (t) => {
+    const f = factory(t);
+    // The base commit tracks `.factory-input`, so staging the inputs is refused once the clone is made.
+    writeFileSync(join(f.repo, ".factory-input"), "tracked\n");
+    f.git("add", ".factory-input");
+    f.git("commit", "-q", "-m", "tracks the input folder's name");
+    const other = f.clone("r0005");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "theirs.txt"), "someone else's\n");
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 65, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["failed", "input-folder-exists", 65]);
+    assert.equal(rec.kept, undefined);
+    const clone = f.clone("r0001");
+    for (const gone of [clone, `${clone}.tmp`, runnerDir(clone)]) assert.equal(existsSync(gone), false, gone);
+    assert.equal(readFileSync(join(other, "theirs.txt"), "utf8"), "someone else's\n");
+    assert.equal(lastLine(r.stdout), "run r0001: failed, worker missing, report runs/r0001/report.md");
+  });
+
+  test("a worker that can't start: failed spawn-failed, and nothing left", async (t) => {
+    const f = factory(t);
+    f.env.PATH = "/usr/bin:/bin";
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason], ["failed", "spawn-failed"]);
+    assert.doesNotMatch(r.stderr, TRACE);
+    const clone = f.clone("r0001");
+    for (const gone of [clone, `${clone}.tmp`, runnerDir(clone)]) assert.equal(existsSync(gone), false, gone);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "stderr.log"), "utf8"), /execvp\(\) of 'claude' failed/);
+  });
+
+  test("a worker's leftovers, in its group and with its marker, are ended and the run collected", async (t) => {
+    // `sleep` stays in the group; Node leaves it (setsid), and only its marker finds it.
+    const away = 'use POSIX; POSIX::setsid(); open(F, ">", "left"); close F; exec @ARGV';
+    const shell = [
+      "sleep 300 & echo $! > .factory-output/pids",
+      `perl -e '${away}' "$NODE" -e 'setInterval(() => {}, 1000)' &`,
+      "echo $! >> .factory-output/pids",
+      "while [ ! -e left ]; do sleep 0.05; done",
+    ].join("\n");
+    const f = factory(t, { commit: COMMIT, shell });
+    const r = await runIn(f, "builder");
+    const pidFile = join(runDir(f, "r0001"), "output/pids");
+    killListed(t, pidFile);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").fetched, true);
+    const pids = listed(pidFile);
+    assert.equal(pids.length, 2);
+    await until(() => pids.every((pid) => !alive(pid)), 2000);
+    assert.equal(existsSync(f.clone("r0001")), false);
+  });
+
+  test("pipes still held once the run's processes are gone are cut off, counted and recorded", async (t) => {
+    // An Apple binary that left the group: the marker can't see it, so it outlives the reap.
+    const perl = 'use POSIX; POSIX::setsid(); open(F, ">", "left"); close F; exec "/bin/sleep", "30"';
+    const shell = `perl -e '${perl}' &\necho $! > .factory-output/escapee\nwhile [ ! -e left ]; do sleep 0.05; done`;
+    const f = factory(t, { shell });
+    const r = await runIn(f, "builder");
+    killListed(t, join(runDir(f, "r0001"), "output/escapee"));
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").pipesCut, 2);
+    assert.match(r.stderr, /r0001: 2 output pipe\(s\) still held/);
+  });
+
+  test("processes that outlive the reap: worker-alive, the outcome kept (stopped-limit), the clone kept", async (t) => {
+    // A child left a zombie in the group by a parent that left it: the group can't be emptied.
+    const perl = 'use POSIX; my $p = fork(); if ($p == 0) { sleep 300; exit 0 } POSIX::setsid(); ' +
+      'open(F, ">", "pids.tmp"); print F "$$ $p"; close F; rename("pids.tmp", "pids"); sleep 30;';
+    const shell = `perl -e '${perl}' >/dev/null 2>&1 &\nwhile [ ! -s pids ]; do sleep 0.1; done`;
+    const result = { is_error: true, result: "You've hit your session limit · resets 3pm" };
+    const f = factory(t, { shell, exit: 1, result, report: null });
+    const clone = f.clone("r0001");
+    const r = await runIn(f, "builder");
+    killListed(t, join(clone, "pids"));
+    assert.equal(r.code, 3, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure], ["stopped-limit", "usage-limit", "worker-alive"]);
+    assert.ok(rec.resetsAt);
+    assert.deepEqual(rec.kept, [clone, `${clone}.tmp`]);
+    assert.ok(r.stdout.includes(`kept ${clone} and ${clone}.tmp\n`), r.stdout);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), /^stopped-limit builder /);
+  });
+
+  test("an after-run failure keeps the clone, records it, and prints only its code", async (t) => {
+    // The worker makes the bundle step's git fail, with text of its choosing in git's error.
+    const shell = 'git config core.bigFileThreshold "Quenby hidden sentence"';
+    const f = factory(t, { commit: COMMIT, shell });
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure], ["failed", "command-failed", "command-failed"]);
+    assert.equal(rec.fetched, false);
+    const clone = f.clone("r0001");
+    const kept = join(runnerDir(clone), "clone");
+    assert.deepEqual(rec.kept, [kept, `${clone}.tmp`]);
+    assert.ok(r.stdout.includes(`kept ${kept} and ${clone}.tmp\n`), r.stdout);
+    assert.equal(readFileSync(join(kept, "work.txt"), "utf8"), "w\n", "the worker's work is still there");
+    assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
+    for (const text of [r.stdout, r.stderr]) {
+      assert.ok(!text.includes("Quenby"), text);
+      assert.ok(!text.includes("(version 1)"), text);
+    }
+    assert.match(r.stderr, /r0001: command-failed \(details in runs\/r0001\/failure\.log\)/);
+    const detail = readFileSync(join(runDir(f, "r0001"), "failure.log"), "utf8");
+    assert.match(detail, /Quenby hidden sentence/);
+    assert.ok(!detail.includes("(allow default)"), "the profile isn't in the detail");
+
+    // A limit stop stays one.
+    const result = { is_error: true, result: "You've hit your session limit · resets 3pm" };
+    const limited = factory(t, { commit: COMMIT, shell, exit: 1, result });
+    const l = await runIn(limited, "builder");
+    assert.equal(l.code, 3, l.stderr);
+    const lrec = record(limited, "r0001");
+    assert.deepEqual([lrec.state, lrec.reason, lrec.failure], ["stopped-limit", "usage-limit", "command-failed"]);
+  });
+
+  test("a run folder removed mid-run: the branch still comes back, and the run ends cleanly", async (t) => {
+    const f = factory(t);
+    const go = join(f.clone("r0001"), "go");
+    f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
+    const running = runIn(f, "builder");
+    await until(() => existsSync(join(f.clone("r0001"), ".factory-output/report.md")));
+    renameSync(join(f.workspace, "runs"), join(f.workspace, "runs.gone"));
+    writeFileSync(go, "");
+    const r = await running;
+    assert.equal(r.code, 1, r.stderr);
+    assert.doesNotMatch(r.stderr, TRACE);
+    assert.equal(lastLine(r.stdout), "run r0001: failed, worker DONE, report runs/r0001/report.md");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back");
+    assert.equal(record(f, "r0001").reason, "no-result", "the log went with the folder");
+  });
+
+  test("a run folder made read-only mid-run: the clone is kept, and the run's end is still printed", async (t) => {
+    const f = factory(t);
+    const go = join(f.clone("r0001"), "go");
+    f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
+    const dir = runDir(f, "r0001");
+    const running = runIn(f, "builder");
+    await until(() => existsSync(join(f.clone("r0001"), ".factory-output/report.md")));
+    chmodSync(dir, 0o555);
+    writeFileSync(go, "");
+    let r: Ran;
+    try {
+      r = await running;
+    } finally {
+      // The temp folders' removal (an earlier `after`) needs it writable again.
+      chmodSync(dir, 0o755);
+    }
+    assert.equal(r.code, 1, r.stderr);
+    assert.doesNotMatch(r.stderr, TRACE);
+    assert.match(r.stderr, /r0001: collect-failed/);
+    assert.match(r.stderr, /r0001: status-unwritten: .*failed builder \d+ -/);
+    assert.equal(lastLine(r.stdout), "run r0001: failed, worker missing, report runs/r0001/report.md");
+    assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "clone/work.txt")), "the clone is kept");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back all the same");
   });
 });

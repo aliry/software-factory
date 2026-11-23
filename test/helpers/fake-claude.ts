@@ -16,6 +16,11 @@ export interface FakeBehavior {
   commit?: { path: string; content: string };
   /** How long it sleeps before it ends. */
   sleepMs?: number;
+  /**
+   * A `/bin/sh -c` script it runs in its folder once its outputs are written, with its stdout and
+   * stderr (the runner's pipes) and `$NODE` set to Node's path.
+   */
+  shell?: string;
   /** A path it waits for, before it ends. */
   waitFor?: string;
   /** Text it writes to stderr. */

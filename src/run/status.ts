@@ -37,6 +37,15 @@ export interface RunRecord {
   costUsd?: number;
   fetched: boolean;
   integrity: string[];
+  /** The code of a step after the worker (or of its reap) that failed, when one did. */
+  failure?: string;
+  /**
+   * The run's folders left in the worktrees (`--keep`, or a failure that leaves the worker's work
+   * in them): the clone, where it is, and its temp folder.
+   */
+  kept?: string[];
+  /** How many of the worker's output pipes were still held after its processes were gone, and cut off. */
+  pipesCut?: number;
 }
 
 /** R9's `status` line: `<state> <role> <pid> <resets-at|->`. */

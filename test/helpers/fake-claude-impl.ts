@@ -70,6 +70,10 @@ const record: FakeRecord = { argv, env, cwd, inputs, probes };
 writeFileSync(join(out, "fake-record.json"), `${JSON.stringify(record, null, 2)}\n`);
 const report = b.report === undefined ? "STATUS: DONE\n\nThe fake did its work.\n" : b.report;
 if (report !== null) writeFileSync(join(out, "report.md"), report);
+if (b.shell !== undefined) {
+  const shellEnv = { ...process.env, NODE: process.execPath };
+  execFileSync("/bin/sh", ["-c", b.shell], { cwd, env: shellEnv, stdio: ["ignore", "inherit", "inherit"] });
+}
 
 if (b.waitFor !== undefined) while (!existsSync(b.waitFor)) sleep(50);
 if (b.sleepMs !== undefined) sleep(b.sleepMs);
