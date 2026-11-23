@@ -231,7 +231,8 @@ test("claudeWritable: the Keychains and the version locks, never the binary's fo
 test("workerEnv: temp and caches in the run's temp folder, no git credential helper or prompt", (t) => {
   const home = tempDir(t);
   const runTmp = join(home, ".factory-worktrees/demo/r0001.tmp");
-  assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }), {
+  assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }, "r0001"), {
+    FACTORY_RUN: "r0001",
     TMPDIR: runTmp,
     CLAUDE_CODE_TMPDIR: runTmp,
     XDG_CACHE_HOME: join(runTmp, "cache"),
@@ -251,6 +252,9 @@ test("workerEnv: temp and caches in the run's temp folder, no git credential hel
     GIT_COMMITTER_EMAIL: WORKER_IDENTITY.email,
   });
   assert.deepEqual(WORKER_IDENTITY, { name: "factory worker", email: "worker@factory.invalid" });
+  for (const bad of ["", "r1 x", "-r1", "r1\nFACTORY_RUN=r2"]) {
+    assert.throws(() => workerEnv({ runTmp }, bad), { name: "FactoryError", code: "bad-run-id" }, bad);
+  }
 });
 
 test("the exec deny: credential programs and gh wherever they are, not /usr/bin/security or git", (t) => {

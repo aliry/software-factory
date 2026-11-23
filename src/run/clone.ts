@@ -25,17 +25,22 @@ import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
+import { RUN_ID, RUN_MARKER } from "./profile.ts";
 
 /*
  * A worker's clone (R3): its own `.git`, objects shared with the product repo through
  * alternates, one branch at the base, and no remote. Once a worker has run in it, everything in
- * the clone and its temp folder is the worker's, so the runner:
- * - acts on it only after every process of the run is gone (`WorkerGone`)
+ * the clone and its temp folder is the worker's (it can even move the clone aside and leave a
+ * symlink in its place), so the runner:
+ * - acts on it only after every process of the run is gone (`WorkerGone`): its process group, and
+ *   every process that carries the run's marker
+ * - first checks the clone folder and moves it into a runner-only folder, `<clone>.runner`, which
+ *   the sandbox denies (it is under the worktrees root, and not under the clone), and works only
+ *   on that moved copy (`TakenClone`)
  * - never again runs git there outside the sandbox: the branch leaves as a bundle made under the
- *   sandbox, and is fetched only from a checked copy of that bundle
- * - first renames what it takes (the output folder, the clone itself on removal) into a
- *   runner-only folder, `<clone>.runner`, which the sandbox denies (it is under the worktrees
- *   root, and not under the clone), and then walks it with lstat, following no symlink.
+ *   sandbox in a runner-made folder, and is fetched only from a checked copy of that bundle
+ * - renames what it takes (the output folder) into the runner-only folder too, and walks it with
+ *   lstat, following no symlink.
  */
 
 const INPUT = ".factory-input";
@@ -51,18 +56,47 @@ export interface WorkerGone {
 const GONE = Object.freeze({}) as WorkerGone;
 
 /**
- * Checks that the run's process group (the worker was spawned detached, so its pid is the group
- * id) has no process left, and returns the proof the after-run steps take. Throws `worker-alive`
- * otherwise: kill the group and wait first.
+ * The pids of the owner's processes whose environment carries the run's marker (`workerEnv` puts
+ * it there), found with `ps -E`, which shows the environment of the caller's own processes. A
+ * command line that holds the marker's text counts too, which errs on the side of waiting. macOS
+ * shows no environment for Apple's own binaries (`/bin/sleep`, `/usr/bin/perl`), so one of those
+ * that left the group goes unseen: a net for a worker's stray server or tool, not a proof.
  */
-export function workerGone(pgid: number): WorkerGone {
+export function runProcesses(runId: string): number[] {
+  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a run id: ${runId}`);
+  const ps = runOk("/bin/ps", ["-E", "-ww", "-ax", "-o", "pid=,command="], { env: { PATH: "/usr/bin:/bin" } });
+  const marker = ` ${RUN_MARKER}=${runId}`;
+  const pids: number[] = [];
+  for (const line of ps.stdout.split("\n")) {
+    const at = line.indexOf(marker);
+    if (at < 0) continue;
+    const next = line[at + marker.length];
+    if (next !== undefined && next !== " ") continue;
+    const pid = Number(line.trim().split(" ")[0]);
+    if (Number.isInteger(pid) && pid !== process.pid) pids.push(pid);
+  }
+  return pids;
+}
+
+/**
+ * Checks that no process of the run is left, and returns the proof the after-run steps take: the
+ * run's process group (the worker was spawned detached, so its pid is the group id) is gone, and
+ * no process carries the run's marker (one that left the group with `setsid` still does). Throws
+ * `worker-alive` otherwise: kill the group and `runProcesses(runId)`, wait, and check again.
+ */
+export function workerGone(pgid: number, runId: string): WorkerGone {
   if (!Number.isInteger(pgid) || pgid <= 1) throw new FactoryError("bad-pgid", `not a process group id: ${pgid}`);
   try {
     process.kill(-pgid, 0);
+    throw new FactoryError("worker-alive", `process group ${pgid} still has processes`);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ESRCH") return GONE;
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
   }
-  throw new FactoryError("worker-alive", `process group ${pgid} still has processes`);
+  const left = runProcesses(runId);
+  if (left.length > 0) {
+    throw new FactoryError("worker-alive", `${left.length} process(es) of run ${runId} left the group and live on`);
+  }
+  return GONE;
 }
 
 /** The proof for a run whose worker never started (setting up the clone failed). */
@@ -101,6 +135,58 @@ function ensureRunnerDir(clone: string): string {
   if (!lstatSync(dir).isDirectory()) throw new FactoryError("bad-runner-dir", `not a folder: ${dir}`);
   chmodSync(dir, 0o700);
   return dir;
+}
+
+declare const takenBrand: unique symbol;
+
+/**
+ * A clone the runner has checked and moved into its runner-only folder, and a fresh folder there
+ * for the bundle step. Only `takeClone` makes one, and only with a `WorkerGone` proof.
+ */
+export interface TakenClone {
+  readonly [takenBrand]: true;
+  /** Where the clone was, under the worktrees root (realpathed folders above, the name as given). */
+  readonly origin: string;
+  /** Where it is now: `<origin>.runner/clone`. */
+  readonly path: string;
+  /** An empty folder the runner made for the bundle step: `<origin>.runner/tmp`. */
+  readonly tmp: string;
+}
+
+/** `path` if it is a real folder (not a link) whose realpath is itself; undefined otherwise. */
+function realFolder(path: string): string | undefined {
+  const st = lstatOrNone(path);
+  if (!st?.isDirectory()) return undefined;
+  return realpathSync(path) === path ? path : undefined;
+}
+
+/**
+ * Checks the clone folder at `dir` and moves it into the runner-only folder, before any step
+ * reads it. `dir` must be absolute and under `worktreesRoot`, and what is there must be a real
+ * folder, not a symlink, whose realpath is its own path: a worker could have moved its clone aside
+ * and planted a link. Anything else throws `bad-clone`, and nothing is touched. Taking a clone
+ * that is already taken (the clone path empty, the moved copy there) returns it again.
+ */
+export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string): TakenClone {
+  const root = realpathLoose(worktreesRoot);
+  const origin = isAbsolute(dir) ? join(realpathLoose(dirname(dir)), basename(dir)) : "";
+  if (!origin.startsWith(`${root}${sep}`)) {
+    throw new FactoryError("bad-clone", `the clone is not a path under the worktrees root: ${dir}`);
+  }
+  const runner = runnerDir(origin);
+  const path = join(runner, "clone");
+  if (lstatOrNone(origin)) {
+    if (!realFolder(origin)) throw new FactoryError("bad-clone", `the clone is not a real folder: ${origin}`);
+    ensureRunnerDir(origin);
+    if (lstatOrNone(path)) throw new FactoryError("bad-clone", `the runner-only folder already holds a clone: ${path}`);
+    renameSync(origin, path);
+  } else if (!realFolder(path)) {
+    throw new FactoryError("bad-clone", `no clone at ${origin}`);
+  }
+  const tmp = join(runner, "tmp");
+  if (lstatOrNone(tmp)) removeTree(tmp, runner);
+  mkdirSync(tmp, { mode: 0o700 });
+  return { origin, path, tmp } as TakenClone;
 }
 
 /**
@@ -205,14 +291,15 @@ function moveTree(from: string, to: string, skip: Set<string> = new Set()): numb
 }
 
 /**
- * Moves `.factory-output/report.md` to `runDir/report.md`, and everything else to `runDir/output/`.
- * The folder is first renamed, whatever it is, into the runner-only folder, and only that copy is
- * walked. Returns how many entries were left behind (links and other non-regular files).
+ * Moves the taken clone's `.factory-output/report.md` to `runDir/report.md`, and everything else
+ * to `runDir/output/`. The folder is first renamed, whatever it is, into the runner-only folder,
+ * and only that copy is walked. Returns how many entries were left behind (links and other
+ * non-regular files).
  */
-export function collectOutputs(_gone: WorkerGone, clone: string, runDir: string): { skipped: number } {
-  const out = join(clone, OUTPUT);
+export function collectOutputs(clone: TakenClone, runDir: string): { skipped: number } {
+  const out = join(clone.path, OUTPUT);
   if (!lstatOrNone(out)) return { skipped: 0 };
-  const staged = join(ensureRunnerDir(clone), "output");
+  const staged = join(ensureRunnerDir(clone.origin), "output");
   rmSync(staged, { recursive: true, force: true });
   renameSync(out, staged);
   if (!lstatSync(staged).isDirectory()) return { skipped: 1 };
@@ -263,30 +350,31 @@ function copyBundle(from: string, to: string): void {
 }
 
 /**
- * Brings the clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git runs
- * only under `sandboxPrefix`, with the worker's `env`. On the owner's side, git runs with
- * `ownerGitEnv(repoEnv)` and reads only a checked copy of the bundle in the runner-only folder:
- * verified, fetched with object checks and without tags or FETCH_HEAD, and kept only if the new
- * head descends from `base`. Returns the head, or null (and makes no ref) when the branch has no
- * commits beyond `base`. Refuses (`branch-exists`) when the repo already has the branch.
+ * Brings the taken clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git
+ * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
+ * `clone.path` as the clone and `clone.tmp` as the run's temp folder, where the bundle is written.
+ * On the owner's side, git runs with `ownerGitEnv(repoEnv)` and reads only a checked copy of the
+ * bundle in the runner-only folder, taken once `clone.tmp` is checked to be the runner's own
+ * folder still: verified, fetched with object checks and without tags or FETCH_HEAD, and kept only
+ * if the new head descends from `base`. Returns the head, or null (and makes no ref) when the
+ * branch has no commits beyond `base`. Refuses (`branch-exists`) when the repo already has the branch.
  */
 export function bringBranchBack(
-  _gone: WorkerGone,
+  clone: TakenClone,
   o: {
     repo: string;
-    clone: string;
     branch: string;
     base: string;
     sandboxPrefix: string[];
     env: NodeJS.ProcessEnv;
     repoEnv: NodeJS.ProcessEnv;
-    bundlePath: string;
   },
 ): { head: string } | null {
   const ref = `refs/heads/${o.branch}`;
   const repoEnv = ownerGitEnv(o.repoEnv);
+  const bundlePath = join(clone.tmp, "branch.bundle");
   const inClone = (...args: string[]): string => {
-    const argv = [...o.sandboxPrefix, "git", "-C", o.clone, ...args];
+    const argv = [...o.sandboxPrefix, "git", "-C", clone.path, ...args];
     return runOk(argv[0]!, argv.slice(1), { env: o.env }).stdout.trim();
   };
   const inRepo = (...args: string[]): string => runOk("git", ["-C", o.repo, ...args], { env: repoEnv }).stdout.trim();
@@ -294,9 +382,11 @@ export function bringBranchBack(
     throw new FactoryError("branch-exists", `the repo already has ${ref}`);
   }
   if (!(Number(inClone("rev-list", "--count", `${o.base}..${ref}`)) > 0)) return null;
-  inClone("bundle", "create", o.bundlePath, ref, `^${o.base}`);
-  const copy = join(ensureRunnerDir(o.clone), "branch.bundle");
-  copyBundle(o.bundlePath, copy);
+  inClone("bundle", "create", bundlePath, ref, `^${o.base}`);
+  // The sandboxed step could write anywhere under `clone.tmp`, the folder itself included.
+  if (!realFolder(clone.tmp)) throw new FactoryError("bad-bundle", "the bundle's folder was replaced");
+  const copy = join(ensureRunnerDir(clone.origin), "branch.bundle");
+  copyBundle(bundlePath, copy);
   inRepo("bundle", "verify", "-q", copy);
   // --no-tags: git would otherwise follow any tag in the bundle into the repo.
   inRepo("-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", copy, `${ref}:${ref}`);
@@ -331,9 +421,11 @@ function removeTree(path: string, root: string): void {
 }
 
 /**
- * Removes the clone, its temp folder and the runner-only folder, all of which must be under
- * `worktreesRoot` (`bad-path` otherwise). The clone and temp folder are first renamed into the
- * runner-only folder, and removed there. Removing what is already gone is fine.
+ * Removes the clone, its temp folder and the runner-only folder (which holds the taken clone, if
+ * any), all of which must be under `worktreesRoot` (`bad-path` otherwise). It needs no check of
+ * the clone folder: whatever is at the clone's and the temp folder's paths, a planted symlink
+ * included, is renamed into the runner-only folder and removed there, and nothing is followed.
+ * Removing what is already gone is fine.
  */
 export function removeClone(_gone: WorkerGone, dir: string, tmp: string, worktreesRoot: string): void {
   const root = realpathLoose(worktreesRoot);

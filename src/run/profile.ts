@@ -20,6 +20,12 @@ export interface SandboxPaths extends Pick<
   extraDenyRead: string[];
 }
 
+/** The variable that marks every process of a run, with the run's id, so `workerGone` finds one that left its group. */
+export const RUN_MARKER = "FACTORY_RUN";
+
+/** A run id the marker can carry: letters, digits, `.`, `_` and `-`, so it matches as one word. */
+export const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 /** The neutral identity on every worker commit. */
 export const WORKER_IDENTITY = { name: "factory worker", email: "worker@factory.invalid" };
 
@@ -65,14 +71,16 @@ export function claudeLogFolder(home: string, clone: string): string {
 }
 
 /**
- * The worker's environment additions that go with the profile: every temp folder and cache in
- * the run's own temp folder (the profile allows no owner-wide one), npm kept off the owner's
- * `~/.npmrc`, and git reading none of the owner's config (a run-local global file, no system
- * file), with no credential helper, no prompt, and the neutral worker identity.
+ * The worker's environment additions that go with the profile: the run's marker, every temp
+ * folder and cache in the run's own temp folder (the profile allows no owner-wide one), npm kept
+ * off the owner's `~/.npmrc`, and git reading none of the owner's config (a run-local global file,
+ * no system file), with no credential helper, no prompt, and the neutral worker identity.
  */
-export function workerEnv(p: Pick<SandboxPaths, "runTmp">): Record<string, string> {
+export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Record<string, string> {
+  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a run id: ${runId}`, 65);
   const tmp = realpathLoose(p.runTmp);
   return {
+    [RUN_MARKER]: runId,
     TMPDIR: tmp,
     CLAUDE_CODE_TMPDIR: tmp,
     XDG_CACHE_HOME: join(tmp, "cache"),
