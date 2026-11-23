@@ -64,7 +64,7 @@ Yes. `command -v sf-probe-bin` printed `<repo>/test/fixtures/probe-plugin/bin/sf
 
 Yes. It is hidden from `claude --help` (which lists only `--append-system-prompt <prompt>`), but P1 and P4 passed `--append-system-prompt-file <tmp>/append.txt`, whose one line told the model to end every reply with a marker word, and both replies ended with it. No fallback was needed.
 
-**Consequence (Task 6).** The runner passes the role prompt with `--append-system-prompt-file <clone>/.factory-input/prompt.md`. No prompt text goes on the command line.
+**Consequence (Task 6).** The runner passes the role prompt with `--append-system-prompt-file <clone>/.factory-input/role.md`, the file Task 6 stages. No prompt text goes on the command line.
 
 ## Q6. Which fields does the final `result` event carry?
 
@@ -144,7 +144,7 @@ The denials were read from the unified log with `/usr/bin/log show --last 6m --s
 |---|---|---|
 | `2.1.330` (claude) | `file-write-create` | `~/.local/state/claude/locks/2.1.330#<pid>.lock.tmp.<hex>` |
 
-That is the only one. Nothing else that Claude Code, its hook, the Bash tool or the Write tool did was denied. The Keychain read worked (`~/Library/Keychains` is writable in the draft). The `locks/` folder holds one `<version>#<pid>.lock` per running process, which marks a version as in use so that another process's updater doesn't remove it. The denial didn't stop the run.
+That is the only one. Nothing else that Claude Code, its hook, the Bash tool or the Write tool did was denied. The Keychain read worked (`~/Library/Keychains` is writable in the draft). The `locks/` folder holds one `<version>#<pid>.lock` per running process (observed in Q11). That it marks a version as in use, so that another process's updater doesn't remove it, is inferred from the name and wasn't verified. The denial didn't stop the run.
 
 **Consequence (Task 4).** `claudeWritable(home)` returns `~/Library/Keychains`, `~/Library/Caches` and **`~/.local/state/claude/locks`**. The last is not where the binary lives (`~/.local/share/claude/versions/`, which stays read-only). Without it, a worker runs unlocked, and the owner's updater could remove the version mid-run.
 
@@ -192,7 +192,7 @@ Either signal with `is_error: true` means `stopped-limit` (exit 3). Never parse 
 
 ## Consequences, by task
 
-- **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/Library/Caches`, `~/.local/state/claude/locks` (Q11). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` covers it (Q9). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
+- **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/Library/Caches`, `~/.local/state/claude/locks` (Q11). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
 - **Task 6 (runner building blocks).**
   - Prompt flag: `--append-system-prompt-file <file>` (Q5).
   - Environment: `HOME PATH LANG TERM USER` plus `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_AUTOUPDATER=1`, and a per-run `TMPDIR` (Q10, R6). Never `CLAUDE_CODE_RETRY_WATCHDOG` (Q12).
