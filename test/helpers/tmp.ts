@@ -18,11 +18,28 @@ export function tempHome(t: TestContext): string {
   return home;
 }
 
-/** The environment for git under a temp HOME: no system config and no XDG config from the parent. */
+/** Variables that would point git at another repo, index or object store. */
+const GIT_LOCATION_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+/**
+ * The environment for git under a temp HOME: no system config, no XDG config, and none of the
+ * parent's repo locations or author and committer identities.
+ */
 export function gitEnv(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   delete env.XDG_CONFIG_HOME;
   delete env.GIT_CONFIG_GLOBAL;
+  for (const key of Object.keys(env)) {
+    if (GIT_LOCATION_VARS.includes(key) || key.startsWith("GIT_AUTHOR_") || key.startsWith("GIT_COMMITTER_")) {
+      delete env[key];
+    }
+  }
   return env;
 }
 
