@@ -6,7 +6,6 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -18,7 +17,6 @@ import {
   rmSync,
   unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
@@ -114,13 +112,34 @@ function lstatOrNone(path: string): Stats | undefined {
   }
 }
 
-/** The environment for git on the owner's side: the caller's, without any GIT_* or XDG_* variable. */
+/**
+ * The environment for git on the owner's side: the caller's, without any GIT_* or XDG_* variable,
+ * except `GIT_CONFIG_NOSYSTEM`, which only ever reads less config.
+ */
 export function ownerGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith("GIT_") && !key.startsWith("XDG_")) out[key] = value;
+    if ((!key.startsWith("GIT_") && !key.startsWith("XDG_")) || key === "GIT_CONFIG_NOSYSTEM") out[key] = value;
   }
   return out;
+}
+
+/**
+ * Makes a real folder (lstat'd, never a link) of the worker's movable and changeable by its owner:
+ * clears the user immutable and append-only flags on it (not below it) and sets mode 0700. macOS
+ * won't rename a folder its owner can't write, nor anything flagged immutable.
+ */
+function unlock(path: string): void {
+  if (!lstatOrNone(path)?.isDirectory()) return;
+  runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
+  chmodSync(path, 0o700);
+}
+
+/** Wraps a file-system error from the worker's files (its modes or flags) as a FactoryError with `code`. */
+function asFactoryError(e: unknown, code: string, what: string): unknown {
+  if (e instanceof FactoryError) return e;
+  const errno = (e as NodeJS.ErrnoException).code;
+  return new FactoryError(code, `${what} failed: ${errno ?? (e as Error).message}`);
 }
 
 /** The runner-only folder beside a clone. */
@@ -179,7 +198,12 @@ export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string)
     if (!realFolder(origin)) throw new FactoryError("bad-clone", `the clone is not a real folder: ${origin}`);
     ensureRunnerDir(origin);
     if (lstatOrNone(path)) throw new FactoryError("bad-clone", `the runner-only folder already holds a clone: ${path}`);
-    renameSync(origin, path);
+    try {
+      unlock(origin);
+      renameSync(origin, path);
+    } catch (e) {
+      throw asFactoryError(e, "bad-clone", "moving the clone into the runner-only folder");
+    }
   } else if (!realFolder(path)) {
     throw new FactoryError("bad-clone", `no clone at ${origin}`);
   }
@@ -187,6 +211,11 @@ export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string)
   if (lstatOrNone(tmp)) removeTree(tmp, runner);
   mkdirSync(tmp, { mode: 0o700 });
   return { origin, path, tmp } as TakenClone;
+}
+
+/** Throws `bad-clone` unless the taken clone is still a real folder at its place: a sandboxed step could swap it. */
+function checkTaken(clone: TakenClone): void {
+  if (!realFolder(clone.path)) throw new FactoryError("bad-clone", `the taken clone was replaced: ${clone.path}`);
 }
 
 /**
@@ -264,25 +293,38 @@ export function stageInputs(clone: string, rolePrompt: string, brief: string, in
   for (const input of inputs) cpSync(input, join(dir, basename(input)), { recursive: true, dereference: true });
 }
 
-/** Moves a regular file with one link. Anything else (a symlink, a hard link, a device) stays, counted as skipped. */
+/** Moves a regular file with one link. Anything else (a link, hard link, device or flagged file) stays, as skipped. */
 function moveFile(from: string, to: string, st: Stats): number {
   if (!st.isFile() || st.nlink !== 1) return 1;
   mkdirSync(dirname(to), { recursive: true });
   try {
     renameSync(from, to);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EXDEV") throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES") return 1;
+    if (code !== "EXDEV") throw e;
     copyFileSync(from, to);
     unlinkSync(from);
   }
   return 0;
 }
 
-/** Moves the regular files under `from` to the same places under `to`. Returns how many entries it skipped. */
+/** Never brought into the workspace, at any depth: they would act there (a repo, Claude's settings or instructions). */
+const NEVER_COLLECTED = new Set([".git", ".claude", "CLAUDE.md", "AGENTS.md"]);
+
+/**
+ * Moves the regular files under `from` (a real folder in the runner-only folder) to the same
+ * places under `to`, opening up each folder's mode first. Returns how many entries it skipped.
+ */
 function moveTree(from: string, to: string, skip: Set<string> = new Set()): number {
   let skipped = 0;
+  unlock(from);
   for (const name of readdirSync(from)) {
     if (skip.has(name)) continue;
+    if (NEVER_COLLECTED.has(name)) {
+      skipped++;
+      continue;
+    }
     const src = join(from, name);
     const st = lstatSync(src);
     skipped += st.isDirectory() ? moveTree(src, join(to, name)) : moveFile(src, join(to, name), st);
@@ -292,57 +334,49 @@ function moveTree(from: string, to: string, skip: Set<string> = new Set()): numb
 
 /**
  * Moves the taken clone's `.factory-output/report.md` to `runDir/report.md`, and everything else
- * to `runDir/output/`. The folder is first renamed, whatever it is, into the runner-only folder,
- * and only that copy is walked. Returns how many entries were left behind (links and other
- * non-regular files).
+ * to `runDir/output/`, but `.git`, `.claude`, `CLAUDE.md` and `AGENTS.md` at any depth. The folder
+ * is first renamed, whatever it is, into the runner-only folder, and only that copy is walked.
+ * Returns how many entries were left behind (those names, links and other non-regular files). A
+ * mode or flag of the worker's that still stops it throws `collect-failed`.
  */
 export function collectOutputs(clone: TakenClone, runDir: string): { skipped: number } {
+  checkTaken(clone);
   const out = join(clone.path, OUTPUT);
   if (!lstatOrNone(out)) return { skipped: 0 };
-  const staged = join(ensureRunnerDir(clone.origin), "output");
-  rmSync(staged, { recursive: true, force: true });
-  renameSync(out, staged);
-  if (!lstatSync(staged).isDirectory()) return { skipped: 1 };
-  const report = join(staged, "report.md");
-  const st = lstatOrNone(report);
-  const skipped = st ? moveFile(report, join(runDir, "report.md"), st) : 0;
-  return { skipped: skipped + moveTree(staged, join(runDir, "output"), new Set(["report.md"])) };
+  try {
+    const staged = join(ensureRunnerDir(clone.origin), "output");
+    if (lstatOrNone(staged)) removeTree(staged, dirname(staged));
+    unlock(out);
+    renameSync(out, staged);
+    if (!lstatSync(staged).isDirectory()) return { skipped: 1 };
+    const report = join(staged, "report.md");
+    unlock(staged);
+    const st = lstatOrNone(report);
+    const skipped = st ? moveFile(report, join(runDir, "report.md"), st) : 0;
+    return { skipped: skipped + moveTree(staged, join(runDir, "output"), new Set(["report.md"])) };
+  } catch (e) {
+    throw asFactoryError(e, "collect-failed", "collecting the outputs");
+  }
 }
 
 const BUNDLE_HEADERS = ["# v2 git bundle\n", "# v3 git bundle\n"];
 
 /**
- * Copies the bundle the sandboxed step wrote at `from` to the runner's own file `to`. The path
- * is opened without following a symlink, and must be a regular file with one link that starts
- * with a bundle header; a FIFO doesn't block the open. Anything else throws `bad-bundle`.
+ * Checks the runner's own bundle file: a git bundle header, and no `@filter` capability (a
+ * partial bundle, whose missing objects git would go looking for). Anything else throws `bad-bundle`.
  */
-function copyBundle(from: string, to: string): void {
-  let fd: number;
+function checkBundle(file: string): void {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    fd = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (e) {
-    throw new FactoryError("bad-bundle", `the bundle can't be opened as a file: ${(e as Error).message}`);
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1) throw new FactoryError("bad-bundle", "the bundle is not a regular file");
-    const head = Buffer.alloc(BUNDLE_HEADERS[0]!.length);
+    const head = Buffer.alloc(64 * 1024);
     const n = readSync(fd, head, 0, head.length, 0);
-    if (!BUNDLE_HEADERS.includes(head.subarray(0, n).toString("latin1"))) {
+    const text = head.subarray(0, n).toString("latin1");
+    if (!BUNDLE_HEADERS.some((h) => text.startsWith(h))) {
       throw new FactoryError("bad-bundle", "the bundle has no git bundle header");
     }
-    rmSync(to, { force: true });
-    const out = openSync(to, "wx", 0o600);
-    try {
-      const buf = Buffer.alloc(1 << 20);
-      for (let pos = 0; ; ) {
-        const got = readSync(fd, buf, 0, buf.length, pos);
-        if (got === 0) break;
-        for (let off = 0; off < got; ) off += writeSync(out, buf, off, got - off);
-        pos += got;
-      }
-    } finally {
-      closeSync(out);
+    for (const line of text.split("\n").slice(1)) {
+      if (!line.startsWith("@")) break;
+      if (line.startsWith("@filter")) throw new FactoryError("bad-bundle", "the bundle is a partial (@filter) bundle");
     }
   } finally {
     closeSync(fd);
@@ -352,12 +386,15 @@ function copyBundle(from: string, to: string): void {
 /**
  * Brings the taken clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git
  * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
- * `clone.path` as the clone and `clone.tmp` as the run's temp folder, where the bundle is written.
- * On the owner's side, git runs with `ownerGitEnv(repoEnv)` and reads only a checked copy of the
- * bundle in the runner-only folder, taken once `clone.tmp` is checked to be the runner's own
- * folder still: verified, fetched with object checks and without tags or FETCH_HEAD, and kept only
- * if the new head descends from `base`. Returns the head, or null (and makes no ref) when the
- * branch has no commits beyond `base`. Refuses (`branch-exists`) when the repo already has the branch.
+ * `clone.path` as the clone and `clone.tmp` as the run's temp folder. The sandboxed `bundle create`
+ * writes the bundle to its stdout, which goes straight into the runner's own file in the
+ * runner-only folder, so no bundle ever sits where a worker could write. After each sandboxed step
+ * the taken clone is checked again (`bad-clone`). On the owner's side, git runs with
+ * `ownerGitEnv(repoEnv)` on that file only: its header checked, verified, fetched with object
+ * checks and without tags, FETCH_HEAD, submodules or maintenance, and kept only if the new head
+ * descends from `base`. Any failure once the fetch has started removes the ref again. Returns the
+ * head, or null (and makes no ref) when the branch has no commits beyond `base`. Refuses
+ * (`branch-exists`) when the repo already has the branch.
  */
 export function bringBranchBack(
   clone: TakenClone,
@@ -372,30 +409,41 @@ export function bringBranchBack(
 ): { head: string } | null {
   const ref = `refs/heads/${o.branch}`;
   const repoEnv = ownerGitEnv(o.repoEnv);
-  const bundlePath = join(clone.tmp, "branch.bundle");
-  const inClone = (...args: string[]): string => {
+  const inClone = (args: string[], stdoutFd?: number): string => {
     const argv = [...o.sandboxPrefix, "git", "-C", clone.path, ...args];
-    return runOk(argv[0]!, argv.slice(1), { env: o.env }).stdout.trim();
+    const out = runOk(argv[0]!, argv.slice(1), { env: o.env, stdoutFd }).stdout.trim();
+    checkTaken(clone);
+    return out;
   };
   const inRepo = (...args: string[]): string => runOk("git", ["-C", o.repo, ...args], { env: repoEnv }).stdout.trim();
-  if (run("git", ["-C", o.repo, "show-ref", "--verify", "--quiet", ref], { env: repoEnv }).status === 0) {
-    throw new FactoryError("branch-exists", `the repo already has ${ref}`);
+  const hasRef = (): boolean =>
+    run("git", ["-C", o.repo, "show-ref", "--verify", "--quiet", ref], { env: repoEnv }).status === 0;
+  if (hasRef()) throw new FactoryError("branch-exists", `the repo already has ${ref}`);
+  if (!(Number(inClone(["rev-list", "--count", `${o.base}..${ref}`])) > 0)) return null;
+  const file = join(ensureRunnerDir(clone.origin), "branch.bundle");
+  rmSync(file, { force: true });
+  const fd = openSync(file, "wx", 0o600);
+  try {
+    inClone(["bundle", "create", "-q", "-", ref, `^${o.base}`], fd);
+  } finally {
+    closeSync(fd);
   }
-  if (!(Number(inClone("rev-list", "--count", `${o.base}..${ref}`)) > 0)) return null;
-  inClone("bundle", "create", bundlePath, ref, `^${o.base}`);
-  // The sandboxed step could write anywhere under `clone.tmp`, the folder itself included.
-  if (!realFolder(clone.tmp)) throw new FactoryError("bad-bundle", "the bundle's folder was replaced");
-  const copy = join(ensureRunnerDir(clone.origin), "branch.bundle");
-  copyBundle(bundlePath, copy);
-  inRepo("bundle", "verify", "-q", copy);
-  // --no-tags: git would otherwise follow any tag in the bundle into the repo.
-  inRepo("-c", "transfer.fsckObjects=true", "fetch", "-q", "--no-tags", "--no-write-fetch-head", copy, `${ref}:${ref}`);
-  const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
-  if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
-    inRepo("update-ref", "-d", ref, head);
-    throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
+  checkBundle(file);
+  inRepo("bundle", "verify", "-q", file);
+  try {
+    // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
+    // never fetched: git would recurse into the owner's initialized ones, over the network.
+    const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
+    inRepo("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
+    const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
+    if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
+      throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
+    }
+    return { head };
+  } catch (e) {
+    if (hasRef()) run("git", ["-C", o.repo, "update-ref", "-d", ref], { env: repoEnv });
+    throw e;
   }
-  return { head };
 }
 
 /**
@@ -410,13 +458,24 @@ function makeWritable(path: string, root: string): void {
   for (const name of readdirSync(path)) makeWritable(join(path, name), root);
 }
 
-/** `rmSync`, and again after making its folders writable (`path` is under `root`). */
+/**
+ * `rmSync`, and again after clearing the user immutable and append-only flags below `path`
+ * (`chflags -R` follows no symlink) and making its folders writable (`path` is under `root`).
+ * Throws `remove-failed` when that isn't enough.
+ */
 function removeTree(path: string, root: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
   } catch {
-    makeWritable(path, root);
-    rmSync(path, { recursive: true, force: true });
+    try {
+      if (lstatOrNone(path)?.isDirectory()) {
+        run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
+      }
+      makeWritable(path, root);
+      rmSync(path, { recursive: true, force: true });
+    } catch (e) {
+      throw asFactoryError(e, "remove-failed", `removing ${path}`);
+    }
   }
 }
 
@@ -442,7 +501,14 @@ export function removeClone(_gone: WorkerGone, dir: string, tmp: string, worktre
   if (targets.length > 0) {
     ensureRunnerDir(clone);
     const stamp = `${process.pid}-${Date.now()}`;
-    targets.forEach((path, i) => renameSync(path, join(runner, `remove-${stamp}-${i}`)));
+    targets.forEach((path, i) => {
+      try {
+        unlock(path);
+        renameSync(path, join(runner, `remove-${stamp}-${i}`));
+      } catch (e) {
+        throw asFactoryError(e, "remove-failed", `moving ${path} aside`);
+      }
+    });
   }
   if (lstatOrNone(runner)) removeTree(runner, dirname(runner));
 }

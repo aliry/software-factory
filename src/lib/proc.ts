@@ -12,6 +12,8 @@ export interface RunOptions {
   /** The child's whole environment; the parent's when left out. */
   env?: NodeJS.ProcessEnv;
   input?: string;
+  /** An open file descriptor the child's stdout goes to, byte for byte; `stdout` then comes back empty. */
+  stdoutFd?: number;
 }
 
 /** Runs `cmd` with `args` (no shell) and waits. A command that can't start, or is killed by a signal, has status null. */
@@ -20,6 +22,7 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): RunResult 
     cwd: o.cwd,
     env: o.env ?? process.env,
     input: o.input,
+    stdio: ["pipe", o.stdoutFd ?? "pipe", "pipe"],
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
