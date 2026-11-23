@@ -2,6 +2,8 @@ import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "../run/clone.ts";
+import { parsePatch } from "./patch.ts";
+import type { Line } from "./patch.ts";
 import { withoutShingles } from "./patterns.ts";
 import type { PatternSet } from "./patterns.ts";
 import { FINDING_ID, SCENARIO_ID, tokens } from "./text.ts";
@@ -48,11 +50,6 @@ const KIND_ORDER: readonly HitKind[] = [
 /** The staged inputs and outputs of a run (design §5.3): never part of the product. */
 const RUN_FOLDERS = new Set([".factory-input", ".factory-output"]);
 const SHINGLE = 10;
-
-interface Line {
-  text: string;
-  line: number;
-}
 
 interface Found {
   kind: HitKind;
@@ -234,96 +231,6 @@ export function baseDocsText(
     }
   }
   return texts.join("\n\n");
-}
-
-const SIMPLE_ESCAPES: Readonly<Record<string, number>> = {
-  a: 7,
-  b: 8,
-  t: 9,
-  n: 10,
-  v: 11,
-  f: 12,
-  r: 13,
-  '"': 34,
-  "\\": 92,
-};
-
-/** A path as git writes it in a patch header: C-quoted (`"b/…\303\251"`) or plain. */
-function unquote(s: string): string {
-  if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
-  const bytes: number[] = [];
-  for (let i = 1; i < s.length - 1; i++) {
-    const ch = s[i] ?? "";
-    if (ch !== "\\") {
-      bytes.push(...Buffer.from(ch, "utf8"));
-      continue;
-    }
-    const next = s[i + 1] ?? "";
-    const simple = SIMPLE_ESCAPES[next];
-    if (simple !== undefined) {
-      bytes.push(simple);
-      i += 1;
-    } else if (/^[0-7]{3}$/.test(s.slice(i + 1, i + 4))) {
-      bytes.push(parseInt(s.slice(i + 1, i + 4), 8));
-      i += 3;
-    } else {
-      bytes.push(92);
-    }
-  }
-  return Buffer.from(bytes).toString("utf8");
-}
-
-interface FileDiff {
-  path: string;
-  binary: boolean;
-  /** Runs of consecutive added lines. */
-  blocks: Line[][];
-}
-
-/** The added lines of a `-U0` patch, by file (its new path), in runs of consecutive lines. */
-function parsePatch(patch: string): FileDiff[] {
-  const files: FileDiff[] = [];
-  let file: FileDiff | undefined;
-  let header = false;
-  let block: Line[] | undefined;
-  let next = 0;
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = { path: "", binary: false, blocks: [] };
-      files.push(file);
-      header = true;
-      block = undefined;
-      continue;
-    }
-    if (!file) continue;
-    if (line.startsWith("@@")) {
-      header = false;
-      block = undefined;
-      next = Number(/^@@+ -\S+ \+(\d+)/.exec(line)?.[1] ?? "0");
-      continue;
-    }
-    if (header) {
-      if (line.startsWith("+++ ")) {
-        const name = unquote(line.slice(4).replace(/\t$/, ""));
-        file.path = name.startsWith("b/") ? name.slice(2) : "";
-      } else if (line.startsWith("Binary files ")) {
-        file.binary = true;
-      }
-      continue;
-    }
-    if (line.startsWith("+")) {
-      if (!block) {
-        block = [];
-        file.blocks.push(block);
-      }
-      block.push({ text: line.slice(1), line: next });
-      next += 1;
-    } else if (line.startsWith(" ")) {
-      block = undefined;
-      next += 1;
-    }
-  }
-  return files;
 }
 
 const DIFF_OPTS = ["-r", "--root", "-M", "--diff-merges=first-parent", "--no-commit-id"];

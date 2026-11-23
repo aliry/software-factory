@@ -14,6 +14,7 @@ import { loadPatterns } from "../src/guard/patterns.ts";
 import { scanRange, scanText } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
+import { parsePatch } from "../src/guard/patch.ts";
 import { runBin } from "./helpers/cli.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
@@ -124,6 +125,36 @@ test("parseScenarios reads ids, Who/Does/Sees and guard values", () => {
   ].join("\r\n");
   assert.deepEqual(parseScenarios(crlf), [
     { id: "SC-X9-10", who: "someone", does: "", sees: "a first half and a second half", guard: ["Zib", "Zab"] },
+  ]);
+});
+
+test("parsePatch gives runs of added lines with their new line numbers", () => {
+  const patch = [
+    "diff --git a/x b/x",
+    "index 1111111..2222222 100644",
+    "--- a/x",
+    "+++ b/x",
+    "@@ -1,0 +2,2 @@",
+    "+two",
+    "+three",
+    "@@ -5 +7 @@",
+    "-old",
+    "+seven",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n");
+  assert.deepEqual(parsePatch(patch), [
+    {
+      path: "x",
+      binary: false,
+      blocks: [
+        [
+          { text: "two", line: 2 },
+          { text: "three", line: 3 },
+        ],
+        [{ text: "seven", line: 7 }],
+      ],
+    },
   ]);
 });
 
