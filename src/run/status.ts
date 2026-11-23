@@ -100,7 +100,7 @@ export function readRun(runDir: string): RunRecord {
 }
 
 /** The run folders in `runsDir`, by number. */
-function runFolders(runsDir: string): string[] {
+export function runFolders(runsDir: string): string[] {
   return readdirSync(runsDir)
     .filter((name) => RUN_ID_FORM.test(name))
     .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
