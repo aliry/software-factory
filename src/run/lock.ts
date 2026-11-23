@@ -1,14 +1,11 @@
 import { linkSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { pause } from "./clone.ts";
 import { pidAlive } from "./status.ts";
 
 /** How long `withLock` waits for another runner's lock before it gives up (`lock-busy`). */
 const LOCK_WAIT_MS = 30_000;
-
-function pause(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 /** The lock file as it is now: its holder's pid (NaN when it holds no pid) and its inode; undefined when absent. */
 function holder(lock: string): { pid: number; ino: number } | undefined {

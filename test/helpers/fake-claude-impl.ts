@@ -30,6 +30,8 @@ if (argv[0] === "auth" && argv[1] === "status") {
   process.exit(auth.exit);
 }
 
+if (b.ignoreTerm) process.on("SIGTERM", () => undefined);
+
 const cwd = process.cwd();
 const model = argv[argv.indexOf("--model") + 1] ?? "";
 line({ type: "system", subtype: "init", session_id: SESSION, model, cwd });

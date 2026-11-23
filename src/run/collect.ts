@@ -60,9 +60,10 @@ export interface Collected {
 
 /**
  * Steps 9-10: takes the clone, collects its outputs, and brings the branch back for a role that
- * commits, even when collecting failed. Never throws.
+ * commits, even when collecting failed; each sandboxed step within `stepTimeoutMs` when given
+ * (after a second signal). Never throws.
  */
-export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone): Collected {
+export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, stepTimeoutMs?: number): Collected {
   const got: Collected = { skipped: 0, failures: [] };
   const step = (f: () => void): void => {
     try {
@@ -86,6 +87,7 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone): Col
         env: sandbox.env,
         repoEnv: io.env,
         runId: p.marker,
+        ...(stepTimeoutMs !== undefined ? { stepTimeoutMs } : {}),
       });
       if (back) got.head = back.head;
     });

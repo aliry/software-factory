@@ -23,6 +23,8 @@ export interface FakeBehavior {
   shell?: string;
   /** A path it waits for, before it ends. */
   waitFor?: string;
+  /** Whether it ignores SIGTERM, as a stubborn worker would. */
+  ignoreTerm?: boolean;
   /** Text it writes to stderr. */
   stderr?: string;
   /** Reads and writes it tries; each comes back in the record with whether it worked. */

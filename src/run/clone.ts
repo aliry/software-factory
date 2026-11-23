@@ -102,16 +102,17 @@ export function workerGone(pgid: number, runId: string): WorkerGone {
   return GONE;
 }
 
-function killQuietly(pid: number): void {
+/** Sends `signal` (SIGKILL by default) to `pid` (or to a group, as `-pgid`), if it is still there. */
+export function killQuietly(pid: number, signal: NodeJS.Signals = "SIGKILL"): void {
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(pid, signal);
   } catch {
     // Gone already.
   }
 }
 
 /** Waits `ms` without an event loop (the after-run steps are synchronous). */
-function pause(ms: number): void {
+export function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
@@ -123,17 +124,54 @@ function pause(ms: number): void {
  * nothing is killed.
  */
 export function reapRun(pgid: number, runId: string, timeoutMs: number): WorkerGone {
-  if (!Number.isInteger(pgid) || pgid <= 1) throw new FactoryError("bad-pgid", `not a process group id: ${pgid}`);
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    killQuietly(-pgid);
-    for (const pid of runProcesses(runId)) killQuietly(pid);
-    try {
-      return workerGone(pgid, runId);
-    } catch (e) {
-      if (!(e instanceof FactoryError) || e.code !== "worker-alive" || Date.now() >= deadline) throw e;
-    }
+    const gone = reapOnce(pgid, runId, Date.now() >= deadline);
+    if (gone) return gone;
     pause(50);
+  }
+}
+
+/**
+ * `reapRun` for the runner, between event-loop turns, so its signal handlers run while it waits.
+ * Once `hurry()` is true, it waits at most `HURRY_REAP_MS` more instead of the rest of
+ * `timeoutMs`: a member killed a moment ago reads as alive (EPERM) until it is reaped.
+ */
+export async function reapRunAsync(
+  pgid: number,
+  runId: string,
+  timeoutMs: number,
+  hurry: () => boolean,
+): Promise<WorkerGone> {
+  let deadline = Date.now() + timeoutMs;
+  let hurried = false;
+  for (;;) {
+    if (!hurried && hurry()) {
+      hurried = true;
+      deadline = Math.min(deadline, Date.now() + HURRY_REAP_MS);
+    }
+    const gone = reapOnce(pgid, runId, Date.now() >= deadline);
+    if (gone) return gone;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** How long a hurried reap (after a second signal) still waits for its proof. */
+const HURRY_REAP_MS = 500;
+
+/**
+ * One round of a reap: kills the group and the marked processes, then the proof, or undefined
+ * while they are still there (`worker-alive` is thrown instead on the `last` round).
+ */
+function reapOnce(pgid: number, runId: string, last: boolean): WorkerGone | undefined {
+  if (!Number.isInteger(pgid) || pgid <= 1) throw new FactoryError("bad-pgid", `not a process group id: ${pgid}`);
+  killQuietly(-pgid);
+  for (const pid of runProcesses(runId)) killQuietly(pid);
+  try {
+    return workerGone(pgid, runId);
+  } catch (e) {
+    if (!(e instanceof FactoryError) || e.code !== "worker-alive" || last) throw e;
+    return undefined;
   }
 }
 

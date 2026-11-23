@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { parseRunArgs, USAGE } from "./args.ts";
 import type { RunArgs } from "./args.ts";
-import { noWorkerStarted, reapRun, removeClone } from "./clone.ts";
+import { noWorkerStarted, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import { compare, snapshot } from "./integrity.ts";
@@ -15,7 +15,7 @@ import { sandboxFor, workerArgv } from "./setup.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
-import { Stopper } from "./stop.ts";
+import { HURRY_STEP_MS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
@@ -46,20 +46,6 @@ function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
   } catch (e) {
     r.warn(toFactoryError(e));
     return ["integrity-unchecked"];
-  }
-}
-
-/**
- * Steps 6-11, with the stop signals heard from before the id is claimed until the record is
- * written, so no signal leaves a run `running`.
- */
-async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
-  const stopper = new Stopper({ simulateLimitAfterS: args.simulateLimitAfter });
-  stopper.listen();
-  try {
-    return await steps(plan, args, io, stopper);
-  } finally {
-    stopper.close();
   }
 }
 
@@ -121,6 +107,14 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
       return refused(e);
     }
 
+    // A stop asked during the setup (its signal is handled at this turn) starts no worker.
+    await turns();
+    const early = stopper.stop;
+    if (early) {
+      cleanUp(noWorkerStarted());
+      return r.end({ state: early.state, reason: early.reason, ...kept() });
+    }
+
     // 8. The worker, in the sandbox, then the proof that nothing of it is left.
     try {
       worker = await runWorker(workerArgv(plan, p), {
@@ -139,7 +133,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     }
     let alive: FactoryError | undefined;
     try {
-      gone = reapRun(worker.pid, p.marker, REAP_MS);
+      gone = await reapRunAsync(worker.pid, p.marker, REAP_MS, () => stopper.hurried);
     } catch (e) {
       alive = toFactoryError(e);
     }
@@ -149,7 +143,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     if (outputErrors.length > 0) r.note(`output not written, and dropped: ${outputErrors.join(", ")}`);
 
     // 9-10. The outputs and the branch (only with the proof), then the outcome.
-    const got = gone ? collect(plan, p, io, gone) : { skipped: 0, failures: [] };
+    const stepTimeout = stopper.hurried ? HURRY_STEP_MS : undefined;
+    const got = gone ? collect(plan, p, io, gone, stepTimeout) : { skipped: 0, failures: [] };
     if (got.skipped > 0) {
       r.note(`${got.skipped} output entries left behind (links, special files or names never collected)`);
     }
@@ -161,8 +156,10 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and
     // a stop (a signal, or the trial's simulated limit) is one whatever the worker's log says.
     if (gone && !failure && !args.keep) cleanUp(gone);
-    const { stop, late } = stopper;
+    await turns(); // A signal that came during the collection reaches its handler.
+    const { stop, late, hurried } = stopper;
     if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
+    if (hurried) r.note("a second signal came: no grace for the worker, a short reap, and short steps after it");
     const integrity = integrityAfter(plan, io, r);
     if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
     const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
@@ -217,17 +214,28 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
     io.stderr.write(`factory-run: ${err.message}\n${USAGE}\n`);
     return err.exitCode;
   }
+  // The stop signals are heard from here until the record is written, so none leaves a run `running`.
+  const stopper = new Stopper({ simulateLimitAfterS: args.simulateLimitAfter });
+  stopper.listen();
   try {
     // Steps 1-5, and the places the run would take: every refusal before anything is made.
     const plan = prepare(args, io);
     const first = place(plan, args, args.run ?? nextRunId(plan.runsDir));
     checkPlaces(plan, first, io);
     if (args.dryRun) return printPlan(plan, first, io);
-    return await start(plan, args, io);
+    // A stop asked so far (its signal is handled at this turn) claims nothing.
+    await turns();
+    if (stopper.stop) {
+      io.stderr.write(`factory-run: stopped (${stopper.stop.reason}) before the run started; nothing was made\n`);
+      return 4;
+    }
+    return await steps(plan, args, io, stopper);
   } catch (e) {
     // Only what comes before the run's status exists (`run-exists`, say), whose text is the owner's.
     const err = toFactoryError(e);
     io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
     return err.exitCode;
+  } finally {
+    stopper.close();
   }
 }
