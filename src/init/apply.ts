@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { ownerGitEnv } from "../run/clone.ts";
@@ -22,6 +23,13 @@ interface Made {
   path: string;
   /** A tree renamed over an empty folder: the folder is made again once the tree is gone. */
   wasEmptyFolder?: boolean;
+}
+
+/** The exit code of a run stopped by `signal`: 128 plus its number. */
+const SIGNAL_EXIT: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
+
+function interrupted(signal: string): FactoryError {
+  return new FactoryError("interrupted", `stopped by ${signal}`, SIGNAL_EXIT[signal] ?? 1);
 }
 
 function errnoCode(e: unknown): string {
@@ -65,8 +73,14 @@ function undo(made: Made[]): string[] {
  * - On any failure, everything this run made is removed (a folder made above those, such as
  *   `~/factories`, only when empty), and `InitFailed` names the failing step's final path and
  *   what couldn't be removed. Git's own stderr (a hook's words, say) goes to stderr as it is.
+ * - SIGINT and SIGTERM only set a flag while it runs: the step under way ends (git, which gets
+ *   Ctrl-C too, may fail), no further step starts, everything is removed as for a failure, and
+ *   the error is `interrupted`, exit 130 or 143. The flag is checked between steps, so a signal
+ *   after the last one still undoes the run.
+ * - A staged folder is made with a plain mkdir (the umask's mode); one renamed over an existing
+ *   empty folder first takes that folder's mode.
  */
-export function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.env): void {
+export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const gitEnv = ownerGitEnv(env);
   const roots = actions.filter((a) => a.kind === "git-init").map((a) => a.path);
   const stages = new Map<string, string>();
@@ -81,26 +95,46 @@ export function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.en
     fsStep("mkdir", dir, () => mkdirSync(dir));
     made.push({ kind: "dir", path: dir });
   };
+  // A plain mkdir, so the stage gets the mode the umask gives any new folder (`mkdtemp` makes 0700).
+  const newStage = (root: string): string => {
+    const stage = join(dirname(root), `.${basename(root)}.init-${randomBytes(6).toString("hex")}`);
+    fsStep("mkdir", root, () => mkdirSync(stage));
+    return stage;
+  };
   const stageOf = (root: string): string => {
     const known = stages.get(root);
     if (known !== undefined) return known;
     mkdirs(dirname(root));
-    const stage = fsStep("mkdir", root, () => mkdtempSync(join(dirname(root), `.${basename(root)}.init-`)));
+    const stage = newStage(root);
     made.push({ kind: "tree", path: stage });
     stages.set(root, stage);
     written.set(root, []);
     return stage;
   };
-  const git = (root: string, step: string, args: string[]): void => {
-    const r = spawnSync("git", args, { env: gitEnv, stdio: ["ignore", "ignore", "inherit"] });
-    if (r.error || r.status !== 0) {
-      const how = r.error ? errnoCode(r.error) : `exit ${r.status ?? r.signal ?? "?"}`;
-      throw new FactoryError("git-failed", `git ${step} failed for ${root} (${how})`);
-    }
+  let signal: string | undefined;
+  const onSignal = (s: NodeJS.Signals): void => {
+    signal ??= s;
+  };
+  /** Runs git (its stderr is the caller's), and waits, so a signal's handler can run meanwhile. */
+  const git = async (root: string, step: string, args: string[]): Promise<void> => {
+    const r = await new Promise<{ code: number | null; sig: string | null; err?: unknown }>((done) => {
+      const child = spawn("git", args, { env: gitEnv, stdio: ["ignore", "ignore", "inherit"] });
+      child.on("error", (err) => done({ code: null, sig: null, err }));
+      child.on("close", (code, sig) => done({ code, sig }));
+    });
+    if (r.code === 0) return;
+    // Ctrl-C reaches git too, which may end before this process's handler has run.
+    if (r.sig === "SIGINT" || r.sig === "SIGTERM") signal ??= r.sig;
+    if (signal !== undefined) throw interrupted(signal);
+    const how = r.err !== undefined ? errnoCode(r.err) : `exit ${r.code ?? r.sig ?? "?"}`;
+    throw new FactoryError("git-failed", `git ${step} failed for ${root} (${how})`);
   };
 
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   try {
     for (const a of actions) {
+      if (signal !== undefined) throw interrupted(signal);
       const root = rootOf(a.path);
       if (a.kind === "mkdir") {
         if (root === undefined) mkdirs(a.path);
@@ -118,15 +152,16 @@ export function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.en
           written.get(root)?.push(rel);
         }
       } else if (a.kind === "git-init") {
-        git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);
+        await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);
       } else {
         if (root === undefined || a.detail === undefined) {
           throw new FactoryError("internal-error", `no git-init or no message for the commit in ${a.path}`);
         }
         const stage = stageOf(root);
-        git(root, "add", ["-C", stage, "add", "-f", "--", ...(written.get(root) ?? [])]);
-        git(root, "commit", ["-C", stage, "commit", "-q", "-m", a.detail]);
+        await git(root, "add", ["-C", stage, "add", "-f", "--", ...(written.get(root) ?? [])]);
+        await git(root, "commit", ["-C", stage, "commit", "-q", "-m", a.detail]);
         const wasEmptyFolder = existsSync(root);
+        if (wasEmptyFolder) fsStep("chmod", root, () => chmodSync(stage, statSync(root).mode & 0o7777));
         fsStep("rename", root, () => renameSync(stage, root));
         made.splice(
           made.findIndex((m) => m.path === stage),
@@ -136,7 +171,14 @@ export function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.en
         stages.delete(root);
       }
     }
+    if (signal !== undefined) throw interrupted(signal);
   } catch (e) {
-    throw new InitFailed(toFactoryError(e), undo(made));
+    // A signal that came with the failure (git killed by Ctrl-C) gets its handler run first.
+    await new Promise((done) => setImmediate(done));
+    const cause = signal !== undefined ? interrupted(signal) : toFactoryError(e);
+    throw new InitFailed(cause, undo(made));
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
 }

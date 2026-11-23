@@ -60,9 +60,10 @@ export function parseInitArgs(argv: string[]): InitArgs {
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
  * `profile:`, `repo:` and the `check` lines; a check only reports. 64 on a usage error, 65 on a
  * refusal (nothing is changed then), 1 when an action fails (what it made is removed then, and
- * a `left behind:` line names whatever couldn't be).
+ * a `left behind:` line names whatever couldn't be), 130 or 143 when SIGINT or SIGTERM stopped it
+ * (cleaned up the same way).
  */
-export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   let args: InitArgs;
   try {
     args = parseInitArgs(argv);
@@ -80,7 +81,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
     const out: string[] = actions.map((a) => `${a.kind} ${a.path}`);
     if (args.dryRun) out.push("dry run: nothing was changed");
-    else applyInit(actions, env);
+    else await applyInit(actions, env);
 
     out.push(profileCreated ? `profile: created ${l.profileFile}` : "profile: kept");
     const claudeMd = repoCreated || existsSync(join(repo, "CLAUDE.md"));
@@ -109,4 +110,4 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   }
 }
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

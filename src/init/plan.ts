@@ -157,7 +157,9 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
     if (empty) return { mode: "create" };
     throw refuse("repo-not-git", `${repo} holds files but is not a git repo; give an empty folder or a git repo`);
   }
-  if (top.out === "" || realpathSync(top.out) !== repo) {
+  // As the file system spells them, so a path given in another case on a case-insensitive volume matches.
+  const isTop = top.out !== "" && existsSync(repo) && realpathSync.native(top.out) === realpathSync.native(repo);
+  if (!isTop) {
     throw refuse("repo-not-top", `${repo} is inside the git repo ${top.out}; give that repo's top folder, or another`);
   }
   checkRepo(repo, gitEnv);

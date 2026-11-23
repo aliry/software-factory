@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, lstatSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -16,6 +17,7 @@ import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
+import { until } from "./helpers/factory.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -339,6 +341,85 @@ test("an existing empty workspace and repo folder are filled in place", (t) => {
   assert.equal(e.git(repo, "ls-files"), "CLAUDE.md");
   assert.deepEqual(readdirSync(join(e.home, "spaces")), ["demo"]);
   assert.deepEqual(readdirSync(join(e.home, "repos")), ["demo"]);
+});
+
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  test(`${signal} to the process group mid-run still cleans up, then exits ${code}`, async (t) => {
+    const e = setup(t);
+    const l = layout({ HOME: e.home });
+    const hooks = join(e.home, "hooks");
+    const marker = join(e.home, "in-hook");
+    mkdirSync(hooks);
+    writeFileSync(
+      join(hooks, "pre-commit"),
+      `#!/bin/sh\ncase "$(git rev-parse --show-toplevel)" in */repos/.demo.init-*) : > '${marker}'; sleep 30 ;; esac\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    const config = join(e.home, ".gitconfig");
+    writeFileSync(config, `${readFileSync(config, "utf8")}[core]\n\thooksPath = ${hooks}\n`);
+    const child = spawn(join(root, "bin/factory-init"), ["demo", "--repo", join(e.home, "repos/demo")], {
+      env: e.env,
+      cwd: e.home,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+    const exited = new Promise<number | null>((done) => child.on("close", (c) => done(c)));
+    t.after(() => {
+      try {
+        process.kill(-(child.pid ?? 0), "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    await until(() => existsSync(marker), 30_000);
+    // The workspace is in place by now, and the profile was written before it.
+    assert.ok(existsSync(join(e.home, "factories/demo/factory.md")));
+    process.kill(-(child.pid ?? 0), signal);
+    assert.equal(await exited, code, stderr);
+    assert.match(stderr, /interrupted/);
+    assert.equal(existsSync(join(e.home, "factories")), false);
+    assert.equal(existsSync(join(e.home, "repos")), false);
+    assert.equal(existsSync(l.profileFile), false);
+    assert.deepEqual(readdirSync(e.home).sort(), [".gitconfig", "hooks", "in-hook"]);
+  });
+}
+
+test("the workspace and a new repo get a plain mkdir's mode; a reused empty folder keeps its own", (t) => {
+  const e = setup(t);
+  const probe = join(tempDir(t), "probe");
+  mkdirSync(probe);
+  const plain = statSync(probe).mode & 0o7777;
+  const repo = join(e.home, "repos/demo");
+  assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
+  assert.equal(statSync(join(e.home, "factories/demo")).mode & 0o7777, plain);
+  assert.equal(statSync(repo).mode & 0o7777, plain);
+
+  const ws = join(e.home, "spaces/kept");
+  mkdirSync(ws, { recursive: true });
+  chmodSync(ws, 0o750);
+  const r = init(e, ["kept", "--repo", join(e.home, "repos/kept"), "--workspace", ws]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(statSync(ws).mode & 0o7777, 0o750);
+});
+
+test("adopt: a repo given in another case on a case-insensitive volume is adopted, not refused", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/old");
+  mkdirSync(repo, { recursive: true });
+  e.git(repo, "init", "-q", "-b", "main");
+  const upper = join(e.home, "repos/OLD");
+  if (!existsSync(upper)) {
+    t.skip("the volume is case-sensitive");
+    return;
+  }
+  const r = init(e, ["old", "--repo", upper]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^repo: adopted, no CLAUDE\.md$/m);
 });
 
 test("the workspace's first commit holds every written file, whatever the owner's global excludes", (t) => {
