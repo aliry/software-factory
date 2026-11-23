@@ -1,0 +1,18 @@
+{
+  "name": "software-factory",
+  "description": "Local marketplace for the software-factory plugin",
+  "owner": {
+    "name": "Ali"
+  },
+  "plugins": [
+    {
+      "name": "software-factory",
+      "description": "Sets up a software factory for a project and runs the project through it: one coordinator session starts sandboxed worker sessions, one per role.",
+      "version": "0.1.0",
+      "source": "./",
+      "author": {
+        "name": "Ali"
+      }
+    }
+  ]
+}
