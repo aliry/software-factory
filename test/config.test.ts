@@ -239,7 +239,7 @@ test("autonomy presets", (t) => {
   assert.deepEqual(entry(kept, "gates.merge"), { value: "owner", source: "profile" });
 });
 
-test("gates layer the autonomy preset, then overrides, then the current stage", (t) => {
+test("an autonomy preset fills only the gates no explicit line sets", (t) => {
   const hardening = load(t, ["project: demo", "stage: hardening", "autonomy: balanced"]);
   assert.deepEqual(entry(hardening, "gates.new-feature"), { value: "owner", source: "stage:hardening@defaults" });
   assert.deepEqual(entry(hardening, "gates.merge"), { value: "owner", source: "autonomy:balanced@project" });
@@ -250,8 +250,12 @@ test("gates layer the autonomy preset, then overrides, then the current stage", 
     source: "stage:hardening@defaults",
   });
 
-  const beaten = load(t, ["project: demo", "stage: hardening", "gates.new-feature: coordinator"]);
-  assert.deepEqual(entry(beaten, "gates.new-feature"), { value: "owner", source: "stage:hardening@defaults" });
+  const projectWins = load(t, ["project: demo", "stage: hardening", "gates.new-feature: coordinator"]);
+  assert.deepEqual(entry(projectWins, "gates.new-feature"), { value: "coordinator", source: "project" });
+
+  const profileGate = load(t, ["project: demo", "stage: hardening", "autonomy: guided"], ["gates.merge: coordinator"]);
+  assert.deepEqual(entry(profileGate, "gates.merge"), { value: "coordinator", source: "profile" });
+  assert.deepEqual(entry(profileGate, "gates.plan"), { value: "owner", source: "autonomy:guided@project" });
 
   const ownStage = load(
     t,

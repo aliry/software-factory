@@ -9,7 +9,7 @@ Settings are layered in this order, and a later line wins:
 3. the project's shape, from the `shapes.<shape>.*` lines below
 4. the project's `factory.md`, then its stage lines
 
-The gates resolve on their own, each step winning over the one before: the preset of the `autonomy` that results from the layers above; then the `gates.*` lines of the defaults, the profile, the shape and the project; then the current stage's `gates.*` lines, which win because a stage's lines are deliberate. So `stage: hardening` keeps new features with the owner whatever the `autonomy`. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
+Gates layer the same way as every other key. The preset of the `autonomy` that results from the layers is the lowest layer of the gates: it fills only the gates that no line sets, stage lines included. So the hardening stage's `gates.new-feature: owner` holds whatever the `autonomy`, unless the profile or the project sets that gate itself. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
 
 ## The owner's standing rules
 

@@ -138,33 +138,20 @@ function under(entries: Map<string, string>, prefix: string): Map<string, string
 type Values = Effective["values"];
 type Presets = Map<string, Map<string, string>>;
 
-const isGateKey = (key: string): boolean => key.startsWith("gates.");
-
-/** One layer's lines but the `gates.*` ones, which `resolveGates` places. */
 function apply(values: Values, entries: Map<string, string>, source: string): void {
-  for (const [key, value] of entries) if (!isGateKey(key)) values.set(key, { value, source });
+  for (const [key, value] of entries) values.set(key, { value, source });
 }
 
 /**
- * The gates, each later step winning: the effective `autonomy`'s preset; then the `gates.*` lines of
- * the defaults, the profile, the shape and the project; then the current stage's `gates.*` lines from
- * each layer, in the same order. A stage's lines are deliberate, so they win over any override.
+ * The effective `autonomy`'s preset is the lowest layer of the gates: it fills each gate that no explicit
+ * line, at any layer and stage lines included, has set (the controller's ruling on R15's autonomy reset).
  */
-function resolveGates(
-  values: Values,
-  presets: Presets,
-  overrides: [Map<string, string>, string][],
-  stageLines: [Map<string, string>, string][],
-): void {
+function fillGates(values: Values, presets: Presets): void {
   const autonomy = values.get("autonomy");
   const preset = autonomy === undefined ? undefined : presets.get(autonomy.value);
-  if (autonomy && preset) {
-    const source = `autonomy:${autonomy.value}@${autonomy.source}`;
-    for (const [gate, value] of preset) values.set(`gates.${gate}`, { value, source });
-  }
-  for (const [entries, source] of [...overrides, ...stageLines]) {
-    for (const [key, value] of entries) if (isGateKey(key)) values.set(key, { value, source });
-  }
+  if (!autonomy || !preset) return;
+  const source = `autonomy:${autonomy.value}@${autonomy.source}`;
+  for (const [gate, value] of preset) if (!values.has(`gates.${gate}`)) values.set(`gates.${gate}`, { value, source });
 }
 
 function readLayer(file: string, source: string): Layer {
@@ -173,10 +160,10 @@ function readLayer(file: string, source: string): Layer {
 
 /**
  * Resolves a workspace's settings (R15): defaults, their stage lines, the profile, its stage lines,
- * the project's shape, the project, its stage lines. The gates resolve on their own, as
- * `resolveGates` says (the controller's ruling on R15's autonomy reset). The definition lines (`presets.*`, `shapes.*`,
- * `stages.*`) stay in the result too, so `validate` and `show` see them. `repo` and the sandbox paths
- * come back with `~/` expanded.
+ * the project's shape, the project, its stage lines; later wins, for gates and plain keys alike. Then
+ * the effective `autonomy`'s preset fills only the gates no line has set (`fillGates`). The definition
+ * lines (`presets.*`, `shapes.*`, `stages.*`) stay in the result too, so `validate` and `show` see
+ * them. `repo` and the sandbox paths come back with `~/` expanded.
  */
 export function loadConfig(workspace: string, l: Layout): Effective {
   const file = join(workspace, "factory.md");
@@ -202,26 +189,17 @@ export function loadConfig(workspace: string, l: Layout): Effective {
       ? under(defaults.entries, `shapes.${shape}.`)
       : new Map<string, string>();
   const values: Values = new Map();
-  const overrides: [Map<string, string>, string][] = [];
-  const stageLines: [Map<string, string>, string][] = [];
-  const add = (entries: Map<string, string>, source: string): void => {
-    apply(values, entries, source);
-    overrides.push([entries, source]);
-  };
   const withStage = (layer: Layer): void => {
-    add(layer.entries, layer.source);
+    apply(values, layer.entries, layer.source);
     if (stage === undefined) return;
     const lines = under(layer.entries, `stages.${stage}.`);
-    if (lines.size === 0) return;
-    const source = `stage:${stage}@${layer.source}`;
-    apply(values, lines, source);
-    stageLines.push([lines, source]);
+    if (lines.size > 0) apply(values, lines, `stage:${stage}@${layer.source}`);
   };
   withStage(defaults);
   if (profile) withStage(profile);
-  if (shapeLines.size > 0) add(shapeLines, `shape:${shape ?? ""}`);
+  if (shapeLines.size > 0) apply(values, shapeLines, `shape:${shape ?? ""}`);
   withStage(project);
-  resolveGates(values, presets, overrides, stageLines);
+  fillGates(values, presets);
 
   const repo = values.get("repo");
   if (repo) values.set("repo", { ...repo, value: expandHome(repo.value, l.home) });
