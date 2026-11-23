@@ -95,10 +95,14 @@ const sha7 = (sha: string): string => sha.slice(0, 7);
  * Writes a commit object by hand on top of main, with main's tree, the `headers` after tree and
  * parent (author and committer by default), and `body` as its message; points `work` at it.
  */
-function rawCommit(g: G, body: Buffer | string, headers?: string[]): string {
+function rawCommit(
+  g: G,
+  body: Buffer | string,
+  headers?: string[],
+  lead = (tree: string, parent: string): string[] => [`tree ${tree}`, `parent ${parent}`],
+): string {
   const people = ["author A <a@example.invalid> 1700000000 +0000", "committer A <a@example.invalid> 1700000000 +0000"];
-  const tree = g.git("rev-parse", "main^{tree}");
-  const head = [`tree ${tree}`, `parent ${g.git("rev-parse", "main")}`, ...(headers ?? people)];
+  const head = [...lead(g.git("rev-parse", "main^{tree}"), g.git("rev-parse", "main")), ...(headers ?? people)];
   const input = Buffer.concat([Buffer.from(`${head.join("\n")}\n\n`), Buffer.from(body)]);
   const args = ["-C", g.repo, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"];
   const oid = execFileSync("git", args, { env: g.env, input }).toString().trim();
@@ -255,6 +259,12 @@ test("a text file with a NUL past its first 8000 bytes also has its printable st
   assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(sha)} late.dat:binary` }]);
 });
 
+test("a text file that isn't UTF-8 has its raw bytes' printable strings scanned", (t) => {
+  const g = setup(t);
+  const sha = g.commit({ "wide.txt": Buffer.from("ＨＯＬＤＯＵＴ", "utf16le") });
+  assert.deepEqual(g.scan(), [{ kind: "phrase", where: `${sha7(sha)} wide.txt:binary` }]);
+});
+
 test("removed lines never hit", (t) => {
   const g = setup(t, {
     base: (b) => b.commit({ "old.md": "keep\nSC-M1-01 was here\n" }),
@@ -394,6 +404,32 @@ test("only the first tree line and the parent lines right after it are skipped",
       { kind: "phrase", where: `${sha7(c)} header` },
     ], extra.join(" | "));
   }
+  // A continuation line under the skipped tree line, or under a leading parent line.
+  const leads = [
+    (tree: string, parent: string): string[] => [`tree ${tree}`, " holdout", `parent ${parent}`],
+    (tree: string, parent: string): string[] => [`tree ${tree}`, `parent ${parent}`, " holdout"],
+  ];
+  for (const lead of leads) {
+    const c = rawCommit(g, "plain\n", plain, lead);
+    const hits = g.scan(c);
+    assert.deepEqual(hits.slice(0, 2), [
+      { kind: "unknown-header", where: `${sha7(c)} header` },
+      { kind: "phrase", where: `${sha7(c)} header` },
+    ]);
+  }
+});
+
+test("a known header given twice is unknown, but mergetags may repeat", (t) => {
+  const g = setup(t);
+  const plain = ["author A <a@example.invalid> 1 +0000", "committer A <a@example.invalid> 1 +0000"];
+  const twice = rawCommit(g, "fix +AGgAbwBsAGQAbwB1AHQ-\n", [...plain, "encoding UTF-7", "encoding UTF-8"]);
+  assert.deepEqual(g.scan(), [
+    { kind: "unknown-header", where: `${sha7(twice)} header` },
+    { kind: "bad-encoding", where: `${sha7(twice)} message` },
+  ]);
+  const tag = ["mergetag object 0000000000000000000000000000000000000000", " type commit", " tag v1"];
+  rawCommit(g, "plain\n", [...plain, ...tag, ...tag]);
+  assert.deepEqual(g.scan(), []);
 });
 
 test("a NUL in a message or the headers is bad-encoding, and a message's UTF-16 strings are scanned", (t) => {
@@ -467,7 +503,18 @@ test("a scenario file the guard can't fully read is refused, by counts", (t) => 
     [fixture.replace(/SC-M1-/g, "SC-"), /no "## SC-…" section/],
     [fixture.replace(/^## SC-M1-0(\d)/gm, "## Scenario $1"), /no "## SC-…" section/],
     [fixture.replace(/SC-M1/g, "sc-m1"), /no "## SC-…" section/],
-    [fixture.replace("## SC-M1-02", "## Scenario 2"), /4 field line\(s\) outside a "## SC-…" section/],
+    [fixture.replace("## SC-M1-02", "## Scenario 2"), /1 heading\(s\) that aren't "## SC-…"/],
+    [
+      fixture
+        .replace("## SC-M1-02", "## Scenario 2")
+        .replace("Who: someone tidying", "Who - someone tidying")
+        .replace("Does: removes", "Does - removes")
+        .replace("Sees: a short", "Sees - a short")
+        .replace("Guard: Pellam", "Guard - Pellam"),
+      /1 heading\(s\) that aren't "## SC-…"/,
+    ],
+    [fixture.replace("```steps", "### Steps\n\n```steps"), /1 heading\(s\) that aren't "## SC-…"/],
+    [fixture.replace("# M1 scenarios\n", "# M1 scenarios\n\nWho: someone stray\n"), /1 field line\(s\) outside/],
     ["# M1\n\nNo scenarios yet.\n", /no "## SC-…" section/],
   ];
   for (const [scenarios, message] of forms) {

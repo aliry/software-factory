@@ -254,8 +254,8 @@ function isNew(e: RawEntry): boolean {
  * change (a pure rename). A text file's added lines are found by diffing its blobs as text, so
  * neither attributes nor a binary parent can hide them. A binary file (a NUL in its first 8000
  * bytes, git's test) is read whole and its printable strings scanned; one over `BLOB_CAP` is
- * `binary-too-large`. A text file whose added lines hold a NUL has their printable strings
- * scanned too (UTF-16 text after a late NUL).
+ * `binary-too-large`. A text file that holds a NUL past git's probe, or isn't UTF-8, has its raw
+ * bytes' printable strings scanned too (UTF-16 text after a late NUL, say).
  */
 function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet, hits: Hits): void {
   const nameHits = scanBlock([{ text: `/${e.path}`, line: 0 }], s);
@@ -271,13 +271,15 @@ function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet
     else hits.add("binary-too-large", shown);
     return;
   }
+  const bytes = blob.whole ? blob.bytes : git.bytes(["cat-file", "blob", e.dstOid]);
   const blocks = isNew(e)
-    ? [linesOf(blob.whole ? blob.bytes.toString("utf8") : git.text(["cat-file", "blob", e.dstOid]))]
+    ? [linesOf(bytes.toString("utf8"))]
     : parsePatch(git.text(["diff", ...BLOB_DIFF_OPTS, "--end-of-options", e.srcOid, e.dstOid]));
   for (const block of blocks) hits.addFound(scanBlock(block, s), (line) => `${shown}:${line}`);
-  const added = blocks.flat().map((l) => l.text);
-  if (added.some((text) => text.includes("\0"))) {
-    hits.addFound(scanBlock(printableStrings(Buffer.from(added.join("\n"), "utf8")), s), () => `${shown}:binary`);
+  // Text with a NUL past git's probe, or that isn't UTF-8, may hide UTF-16 (or other) text that
+  // its decoded lines don't show: its raw bytes' printable strings are scanned too.
+  if (bytes.includes(0) || !isUtf8(bytes)) {
+    hits.addFound(scanBlock(printableStrings(bytes), s), () => `${shown}:binary`);
   }
 }
 

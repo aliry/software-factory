@@ -101,10 +101,14 @@ export function parseScenarios(text: string): Scenario[] {
   return readScenarios(text).scenarios;
 }
 
-/** `parseScenarios`, plus `stray`: the field lines outside every `## SC-…` section (not in a fence). */
-export function readScenarios(text: string): { scenarios: Scenario[]; stray: number } {
+/**
+ * `parseScenarios`, plus, outside fences: `stray`, the field lines outside every `## SC-…` section,
+ * and `otherHeadings`, the `##` to `####` headings that aren't a scenario's.
+ */
+export function readScenarios(text: string): { scenarios: Scenario[]; stray: number; otherHeadings: number } {
   const out: Scenario[] = [];
   let stray = 0;
+  let otherHeadings = 0;
   let current: Scenario | undefined;
   let field: Field | undefined;
   let inFence = false;
@@ -117,6 +121,7 @@ export function readScenarios(text: string): { scenarios: Scenario[]; stray: num
     if (inFence) continue;
     if (line.startsWith("#")) {
       const id = HEADING.exec(line)?.[1];
+      if (id === undefined && /^#{2,4}(?!#)/.test(line)) otherHeadings += 1;
       current = id === undefined ? undefined : { id, who: "", does: "", sees: "", guard: [] };
       if (current) out.push(current);
       field = undefined;
@@ -143,5 +148,5 @@ export function readScenarios(text: string): { scenarios: Scenario[]; stray: num
     if (field === "guard") current.guard.push(...guardValues(more));
     else current[field] = `${current[field]} ${more}`.trim();
   }
-  return { scenarios: out, stray };
+  return { scenarios: out, stray, otherHeadings };
 }

@@ -77,6 +77,8 @@ export function parseRaw(z: string): RawEntry[] {
 
 /** The headers git writes in a commit object after its tree and parents; any other is a worker's own. */
 const KNOWN_HEADERS = new Set(["author", "committer", "encoding", "gpgsig", "gpgsig-sha256", "mergetag"]);
+/** The one header git writes more than once (an octopus merge of signed tags). */
+const REPEATABLE = new Set(["mergetag"]);
 const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export interface CommitObject {
@@ -107,8 +109,10 @@ export function isUtf8(bytes: Buffer): boolean {
 /**
  * A raw commit object (`git cat-file commit`): its headers and its message's bytes. Only the
  * first line, if it is `tree <oid>`, and the `parent <oid>` lines right after it are left out of
- * `headerLines`. A later tree or parent line, one whose value isn't an object id, or a continuation
- * line under them, counts as an unknown header, and is scanned like any other.
+ * `headerLines`. Each of these counts as an unknown header, and is scanned like any other:
+ * - a later tree or parent line, or one whose value isn't an object id
+ * - a continuation line under the tree or a parent line, or under an unknown header
+ * - a known header given twice (but `mergetag`); the first `encoding` is the one that counts
  */
 export function parseCommitObject(raw: Buffer): CommitObject {
   const split = raw.indexOf("\n\n");
@@ -118,7 +122,9 @@ export function parseCommitObject(raw: Buffer): CommitObject {
   let unknownHeaders = 0;
   let encoding: string | undefined;
   let inTreeAndParents = true;
-  let known = true;
+  // A continuation line belongs to the header above it: none yet, or a skipped tree or parent line.
+  let known = false;
+  const seen = new Set<string>();
   for (const [i, line] of head.toString("utf8").split("\n").entries()) {
     const [key = "", value = ""] = line.split(/ (.*)/s);
     const skipped = i === 0 ? key === "tree" && OID.test(value) : key === "parent" && OID.test(value);
@@ -127,9 +133,10 @@ export function parseCommitObject(raw: Buffer): CommitObject {
     if (line.startsWith(" ")) {
       if (!known) unknownHeaders += 1;
     } else {
-      known = KNOWN_HEADERS.has(key);
+      known = KNOWN_HEADERS.has(key) && (!seen.has(key) || REPEATABLE.has(key));
+      seen.add(key);
       if (!known) unknownHeaders += 1;
-      if (key === "encoding") encoding = value.trim();
+      if (key === "encoding" && encoding === undefined) encoding = value.trim();
     }
     headerLines.push({ text: line.startsWith(" ") ? line.slice(1) : line, line: i + 1 });
   }

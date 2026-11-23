@@ -125,15 +125,20 @@ function pathForms(workspace: string, c: Effective): string[] {
 
 /**
  * Refuses a scenario file the parser can't fully read (R16): one with no `## SC-…` section (its
- * ids in another form, say), a field line outside every section, or a section without Who, Does,
- * Sees or a Guard value. Otherwise its guard values and story text would drop out of the guard
- * without a word. The message names the file and counts, never the text.
+ * ids in another form, say), a `##` to `####` heading that isn't a scenario's, a field line outside
+ * every section, or a section without Who, Does, Sees or a Guard value. Otherwise its guard
+ * values and story text would drop out of the guard without a word. The message names the file
+ * and counts, never the text.
  */
 function checkScenarioFormat(file: string, text: string): void {
-  const { scenarios, stray } = readScenarios(text);
+  const { scenarios, stray, otherHeadings } = readScenarios(text);
   const name = `scenarios/${basename(file)}`;
   if (scenarios.length === 0) {
     throw new FactoryError("scenario-format", `${name} has no "## SC-…" section`, 65);
+  }
+  if (otherHeadings > 0) {
+    const what = `${otherHeadings} heading(s) that aren't "## SC-…"`;
+    throw new FactoryError("scenario-format", `${name}: ${what}`, 65);
   }
   if (stray > 0) {
     throw new FactoryError("scenario-format", `${name}: ${stray} field line(s) outside a "## SC-…" section`, 65);
