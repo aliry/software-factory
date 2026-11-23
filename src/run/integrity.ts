@@ -10,8 +10,8 @@ import { ownerGitEnv } from "./clone.ts";
  * The integrity check (design §10 step 5, narrowed by §15 item 4): the main checkout and the
  * workspace's control files, before the run and after it. The coordinator's own writes (the
  * ledger, briefs, reviews, runs/) are not control files, so they never trip it; nor do the files
- * the coordinator writes during runs (`preferences.md`, `factory-changes.md`), nor the keys of
- * `.claude/settings.local.json` that can't run code. The main checkout's working tree is never
+ * the coordinator writes during runs (`preferences.md`, `factory-changes.md`), nor the format of
+ * `.claude/settings.local.json`. The main checkout's working tree is never
  * hashed: the sandbox keeps workers out of it, and the owner's own edits there are theirs. Its git
  * config and hooks are, since a change there would run code on the owner's next git command.
  */
@@ -20,19 +20,9 @@ import { ownerGitEnv } from "./clone.ts";
 const CONTROL = ["CLAUDE.md", "CLAUDE.local.md", "factory.md", ".mcp.json", "roles", ".claude"];
 /**
  * Claude Code writes `.claude/settings.local.json` when the owner approves a permission during a
- * run, so only its keys that can run code or widen what a session may do count.
+ * run, possibly reformatting it, so it counts by its parsed content (`settingsEntry`).
  */
 const LOCAL_SETTINGS = ".claude/settings.local.json";
-const LOCAL_SETTINGS_KEYS = [
-  "hooks",
-  "permissions",
-  "env",
-  "mcpServers",
-  "enabledMcpjsonServers",
-  "apiKeyHelper",
-  "statusLine",
-  "outputStyle",
-] as const;
 
 export interface Snapshot {
   /** The main checkout's HEAD commit, its symbolic ref ("" when detached), and its porcelain status. */
@@ -106,22 +96,31 @@ function add(w: Walk, rel: string): void {
   }
 }
 
-/** `settings.local.json`'s entry: its security-relevant keys only, or all its bytes when it isn't a JSON object. */
+/**
+ * `settings.local.json`'s entry: its whole parsed content, with the keys of every object sorted,
+ * so formatting and key order don't count and every key does (no list to fall behind Claude
+ * Code's). A file that won't parse counts by its bytes.
+ */
 function localSettings(path: string): string {
   const text = readFileSync(path, "utf8");
-  let v: unknown;
   try {
-    v = JSON.parse(text);
+    return settingsEntry(JSON.parse(text));
   } catch {
     return `settings-unparsed:${sha256(text)}`;
   }
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return `settings-unparsed:${sha256(text)}`;
-  return securityKeys(v as Record<string, unknown>);
 }
 
-/** The entry of settings whose security-relevant keys are those of `o` (none, for an absent file). */
-function securityKeys(o: Record<string, unknown>): string {
-  return `settings:${sha256(JSON.stringify(LOCAL_SETTINGS_KEYS.map((k) => [k, o[k] ?? null])))}`;
+/** The entry of parsed settings `v`: its canonical JSON's sha256. An absent file counts as `{}`. */
+function settingsEntry(v: unknown): string {
+  return `settings:${sha256(JSON.stringify(sortedKeys(v)))}`;
+}
+
+/** `v` with the keys of every object in it sorted. */
+function sortedKeys(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(sortedKeys);
+  if (typeof v !== "object" || v === null) return v;
+  const o = v as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortedKeys(o[k])]));
 }
 
 /** A file's entry, by its mode and sha256; anything else that isn't a folder, by its kind and mode. */
@@ -187,9 +186,8 @@ export function snapshot(repo: string, workspace: string, env: NodeJS.ProcessEnv
   const symbolic = ref.status === 0 ? ref.stdout.trim() : "";
   const status = git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none");
   const files = entries(workspace, CONTROL);
-  // An absent settings.local.json holds no security-relevant key: Claude Code making one with
-  // others (a model, say) changes nothing that counts.
-  files[LOCAL_SETTINGS] ??= securityKeys({});
+  // An absent settings.local.json counts as an empty one: Claude Code making it empty changes nothing.
+  files[LOCAL_SETTINGS] ??= settingsEntry({});
   return { head, symbolicRef: symbolic, status, git: gitEntries(repo, git), files };
 }
 

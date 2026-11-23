@@ -56,6 +56,8 @@ export interface Collected {
   skipped: number;
   /** The steps that failed, in order. */
   failures: FactoryError[];
+  /** True once the sandboxed steps that bring the branch back were started. */
+  sandboxedSteps?: boolean;
 }
 
 /**
@@ -78,6 +80,7 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, step
   step(() => (got.skipped = collectOutputs(taken, p.runDir).skipped));
   if (plan.role.commits) {
     step(() => {
+      got.sandboxedSteps = true;
       const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp);
       const back = bringBranchBack(taken, {
         repo: plan.repo,

@@ -174,7 +174,9 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     await turns(); // A signal that came during the collection or the snapshot reaches its handler.
     const { stop, late, hurried } = stopper;
     if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
-    if (hurried) r.note(hurryNote(stopper.killedEarly, reapHurried, stepTimeout !== undefined));
+    // Steps were cut short only when they ran, with the short timeout: never after a reap with no proof.
+    const stepsCut = stepTimeout !== undefined && got.sandboxedSteps === true;
+    if (hurried) r.note(hurryNote(stopper.killedEarly, reapHurried, stepsCut));
     const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
     const state = stop?.state ?? ended;
     return r.end(

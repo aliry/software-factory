@@ -341,6 +341,8 @@ describe("factory-run when interrupted at other moments", { skip: process.platfo
     const rec = record(f, "r0001");
     assert.deepEqual([rec.state, rec.failure], ["failed", "worker-alive"]);
     assert.match(r.stderr, /SIGTERM came after the worker had ended/);
+    // No collection ran (no proof), so no step was cut short.
+    assert.match(r.stderr, /a second signal came: a short reap\n/);
   });
 });
 
@@ -641,7 +643,6 @@ describe("the integrity check's reach", () => {
   test("what the coordinator writes during runs is off the list; steering files are on it", (t) => {
     const o = setUp(t);
     const before = snapshot(o.repo, o.ws, o.env);
-    writeFileSync(join(o.ws, ".claude/settings.local.json"), '{"model": "opus"}\n');
     writeFileSync(join(o.ws, "factory-changes.md"), "x\n");
     writeFileSync(join(o.ws, "preferences.md"), "x\n");
     assert.deepEqual(changes(o, before), []);
@@ -650,31 +651,49 @@ describe("the integrity check's reach", () => {
     assert.deepEqual(changes(o, before), ["workspace-changed:.mcp.json", "workspace-changed:CLAUDE.local.md"]);
   });
 
-  test("settings.local.json counts by its security-relevant keys only", (t) => {
+  test("settings.local.json counts by its whole parsed content, keys sorted at every depth", (t) => {
     const o = setUp(t);
     const file = join(o.ws, ".claude/settings.local.json");
-    writeFileSync(file, '{"model": "opus", "permissions": {"allow": ["Bash(ls:*)"]}}\n');
+    const settings = { model: "opus", permissions: { allow: ["Bash(ls:*)"], deny: ["Bash(rm:*)"] } };
+    writeFileSync(file, `${JSON.stringify(settings)}\n`);
     const before = snapshot(o.repo, o.ws, o.env);
-    writeFileSync(file, '{"model": "fable", "permissions": {"allow": ["Bash(ls:*)"]}, "theme": "dark"}\n');
-    assert.deepEqual(changes(o, before), [], "other keys don't count");
+    const changed = ["workspace-changed:.claude/settings.local.json"];
+    // The same object, reformatted, with its keys in another order at every depth.
+    const reordered = [
+      "{",
+      '  "permissions": { "deny": ["Bash(rm:*)"],',
+      ' "allow": ["Bash(ls:*)"] },',
+      '  "model": "opus"',
+      "}",
+      "",
+    ].join("\n");
+    writeFileSync(file, reordered);
+    assert.deepEqual(changes(o, before), [], "formatting and key order don't count");
     for (const [key, value] of [
-      ["permissions", { allow: ["Bash(ls:*)", "Bash(curl:*)"] }],
-      ["hooks", { PreToolUse: [] }],
-      ["env", { A: "1" }],
-      ["mcpServers", {}],
-      ["enabledMcpjsonServers", ["x"]],
-      ["apiKeyHelper", "/bin/echo"],
-      ["statusLine", { type: "command", command: "x" }],
-      ["outputStyle", "x"],
+      ["model", "fable"],
+      ["enabledPlugins", { "x@y": true }],
+      ["enableAllProjectMcpServers", true],
+      ["sandbox", { enabled: false }],
+      ["someFutureKey", 1],
     ] as const) {
-      writeFileSync(file, JSON.stringify({ model: "opus", permissions: { allow: ["Bash(ls:*)"] }, [key]: value }));
-      assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.local.json"], key);
+      writeFileSync(file, JSON.stringify({ ...settings, [key]: value }));
+      assert.deepEqual(changes(o, before), changed, key);
     }
+    writeFileSync(file, JSON.stringify({ ...settings, permissions: { allow: ["Bash(ls:*)", "Bash(curl:*)"] } }));
+    assert.deepEqual(changes(o, before), changed, "a permission added");
     writeFileSync(file, "not json");
-    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.local.json"], "unparsed");
+    assert.deepEqual(changes(o, before), changed, "unparsed");
     rmSync(file);
-    const changedSettings = ["workspace-changed:.claude/settings.local.json"];
-    assert.deepEqual(changes(o, before), changedSettings, "removed, with a permission");
+    assert.deepEqual(changes(o, before), changed, "removed");
+  });
+
+  test("an empty settings.local.json made during a run counts as none", (t) => {
+    const o = setUp(t);
+    const before = snapshot(o.repo, o.ws, o.env);
+    writeFileSync(join(o.ws, ".claude/settings.local.json"), "{}\n");
+    assert.deepEqual(changes(o, before), []);
+    writeFileSync(join(o.ws, ".claude/settings.local.json"), '{"model": "opus"}\n');
+    assert.deepEqual(changes(o, before), ["workspace-changed:.claude/settings.local.json"]);
   });
 
   test("a hook planted where core.hooksPath points, and .git/config.worktree, count", (t) => {
