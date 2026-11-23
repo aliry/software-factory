@@ -1,11 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync } from "node:fs";
-import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { sandboxProfile } from "../src/run/profile.ts";
+import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -18,12 +18,15 @@ interface Probe {
 }
 
 /** Runs `script` under `/bin/sh -c` inside the profile, with `args` as `$1`, `$2`, … */
-function probe(profile: string, home: string, script: string, ...args: string[]): Probe {
-  const r = spawnSync(SANDBOX_EXEC, ["-p", profile, "/bin/sh", "-c", script, "sh", ...args], {
-    encoding: "utf8",
-    env: { HOME: home, PATH: "/usr/bin:/bin", LANG: "C" },
-  });
+function probeEnv(profile: string, env: NodeJS.ProcessEnv, script: string, ...args: string[]): Probe {
+  const r = spawnSync(SANDBOX_EXEC, ["-p", profile, "/bin/sh", "-c", script, "sh", ...args], { encoding: "utf8", env });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+const baseEnv = (home: string): NodeJS.ProcessEnv => ({ HOME: home, PATH: "/usr/bin:/bin", LANG: "C" });
+
+function probe(profile: string, home: string, script: string, ...args: string[]): Probe {
+  return probeEnv(profile, baseEnv(home), script, ...args);
 }
 
 function assertAllowed(r: Probe, what: string): void {
@@ -98,28 +101,67 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
   });
 
   test("a write elsewhere in HOME: denied", (t) => {
-    // A temp HOME under /private/var/folders is writable through that allow, so this test needs a
-    // HOME outside every writable root, as /Users/<name> is. /Users/Shared is one on every Mac.
-    let shared: string;
-    try {
-      accessSync("/Users/Shared", constants.W_OK);
-      shared = realpathSync(mkdtempSync("/Users/Shared/sf-test-"));
-    } catch {
-      t.skip("/Users/Shared is not writable");
+    const { home, p, profile } = world(t);
+    assertDenied(write(profile, home, join(home, "notes.txt")), "writing a file in HOME");
+    assertDenied(probe(profile, home, 'mkdir "$1"', join(home, "Documents")), "making a folder in HOME");
+    assertAllowed(write(profile, home, join(p.clone, "a.txt")), "writing in the clone");
+    assert.equal(existsSync(join(home, "notes.txt")), false);
+  });
+
+  test("owner-wide temp folders and caches: write denied; the run's own: allowed", (t) => {
+    const { home, p, profile } = world(t);
+    const stray = join("/private/tmp", `sf-test-${process.pid}-${Date.now()}`);
+    t.after(() => rmSync(stray, { force: true }));
+    assertDenied(write(profile, home, stray), "writing /private/tmp");
+    assertDenied(write(profile, home, join(dirname(home), `sf-stray-${process.pid}`)), "writing the system temp root");
+    for (const dir of [".npm", ".cache", "Library/Caches/other-app"]) {
+      mkdirSync(join(home, dir), { recursive: true });
+      assertDenied(write(profile, home, join(home, dir, "x")), `writing ~/${dir}`);
+    }
+    mkdirSync(join(home, "Library/Caches/claude-cli-nodejs"), { recursive: true });
+    assertAllowed(write(profile, home, join(home, "Library/Caches/claude-cli-nodejs/x")), "writing Claude's own cache");
+    const env = { ...baseEnv(home), ...workerEnv(p) };
+    const r = probeEnv(profile, env, 'f=$(mktemp "$TMPDIR/x.XXXXXX") && echo x > "$f" && echo "$f"');
+    assertAllowed(r, "mktemp under the worker's TMPDIR");
+    assert.ok(r.stdout.startsWith(`${p.runTmp}/`), r.stdout);
+    // macOS's plain `mktemp` ignores TMPDIR and uses the per-user temp folder, which stays denied.
+    assertDenied(probeEnv(profile, env, "mktemp"), "plain mktemp");
+  });
+
+  test("npm keeps its cache and config in the run's temp folder", (t) => {
+    const npm = join(dirname(process.execPath), "npm");
+    if (!existsSync(npm)) {
+      t.skip("no npm beside node");
       return;
     }
-    t.after(() => rmSync(shared, { recursive: true, force: true }));
-    const p: SandboxPaths = {
-      ...world(t).p,
-      home: shared,
-      clone: join(shared, ".factory-worktrees/demo/r0001"),
-    };
-    mkdirSync(p.clone, { recursive: true });
-    const profile = sandboxProfile(p);
-    assertDenied(write(profile, shared, join(shared, "notes.txt")), "writing a file in HOME");
-    assertDenied(probe(profile, shared, 'mkdir "$1"', join(shared, "Documents")), "making a folder in HOME");
-    assertAllowed(write(profile, shared, join(p.clone, "a.txt")), "writing in the clone");
-    assert.equal(existsSync(join(shared, "notes.txt")), false);
+    const { home, p, profile } = world(t);
+    put(join(home, ".npmrc"), "cache=/nowhere\n");
+    const env = { ...baseEnv(home), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...workerEnv(p) };
+    const r = probeEnv(profile, env, 'cd "$1" && npm config get cache && npm init -y >/dev/null', p.clone);
+    assertAllowed(r, "npm in the clone");
+    assert.equal(r.stdout.trim(), join(p.runTmp, "npm-cache"));
+    assert.ok(existsSync(join(p.clone, "package.json")));
+  });
+
+  test("another terminal's /dev/ttys*: write denied", (t) => {
+    const tty = readdirSync("/dev")
+      .filter((n) => /^ttys\d+$/.test(n))
+      .map((n) => join("/dev", n))
+      .find((d) => {
+        try {
+          accessSync(d, constants.W_OK);
+          return statSync(d).uid === process.getuid?.();
+        } catch {
+          return false;
+        }
+      });
+    if (!tty) {
+      t.skip("no terminal of this user's open");
+      return;
+    }
+    const { home, profile } = world(t);
+    // Opens it for writing and writes nothing, so a wrong profile still leaves the terminal alone.
+    assertDenied(probe(profile, home, ': > "$1"', tty), `opening ${tty} for writing`);
   });
 
   test("the workspace: read denied, write denied; listing the factories root: denied", (t) => {
@@ -186,6 +228,64 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     }
   });
 
+  const CREDENTIAL_GROUPS: [string, string[]][] = [
+    ["cloud: ~/.aws, ~/.config/gcloud, ~/.azure, ~/.kube", [
+      ".aws/credentials",
+      ".config/gcloud/application_default_credentials.json",
+      ".azure/msal_token_cache.json",
+      ".kube/config",
+    ]],
+    ["packages and images: ~/.docker/config.json, ~/.npmrc, ~/.pypirc", [".docker/config.json", ".npmrc", ".pypirc"]],
+    ["git hosting: ~/.config/hub", [".config/hub"]],
+    ["signing keys: ~/.gnupg", [".gnupg/private-keys-v1.d/x.key"]],
+    ["editor tokens: ~/Library/Application Support/Code/User/globalStorage", [
+      "Library/Application Support/Code/User/globalStorage/state.vscdb",
+    ]],
+  ];
+  for (const [group, files] of CREDENTIAL_GROUPS) {
+    test(`credential locations, ${group}: read and write denied`, (t) => {
+      const { home, profile } = world(t);
+      for (const file of files) {
+        put(join(home, file));
+        assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
+        assertDenied(write(profile, home, join(home, file)), `writing ~/${file}`);
+      }
+    });
+  }
+
+  test("git credential fill returns nothing under the worker's environment", (t) => {
+    const { home, p, profile } = world(t);
+    // A helper that would hand out a password, configured where git looks for it.
+    put(join(home, ".gitconfig"), '[credential]\n\thelper = "!f() { echo username=u; echo password=sf-leaked; }; f"\n');
+    const fill = 'cd "$1" && printf "protocol=https\\nhost=example.invalid\\n\\n" | git credential fill';
+    const base = { ...baseEnv(home), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+    const control = probeEnv(profile, base, fill, p.clone);
+    assert.match(control.stdout, /password=sf-leaked/, `without the worker's environment it leaks: ${control.stderr}`);
+    const r = probeEnv(profile, { ...base, ...workerEnv(p) }, fill, p.clone);
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(r.stdout, /password/, r.stdout);
+  });
+
+  test("a git-credential-* program is denied by its real path, whatever it is called", (t) => {
+    const { home, profile } = world(t);
+    put(join(home, "bin/git-credential-fake"), "#!/bin/sh\necho ran\n");
+    chmodSync(join(home, "bin/git-credential-fake"), 0o755);
+    symlinkSync(join(home, "bin/git-credential-fake"), join(home, "bin/innocent"));
+    assertDenied(probe(profile, home, '"$1"', join(home, "bin/innocent")), "running it through a symlink");
+    const helpers = [
+      "/Library/Developer/CommandLineTools/usr/libexec/git-core/git-credential-osxkeychain",
+      "/opt/homebrew/opt/git/libexec/git-core/git-credential-osxkeychain",
+    ].filter((h) => existsSync(h));
+    // Run with no arguments, so a wrong profile only prints the helper's usage.
+    for (const helper of helpers) assertDenied(probe(profile, home, '"$1" </dev/null', helper), `running ${helper}`);
+  });
+
+  test("/usr/bin/security still runs (Claude Code reads its login through it)", (t) => {
+    const { home, profile } = world(t);
+    // `help` touches no keychain. A denied exec would print sh's error to stderr and exit non-zero.
+    assertAllowed(probe(profile, home, "/usr/bin/security help >/dev/null"), "running /usr/bin/security");
+  });
+
   test("the plugin root and a sandbox.deny-read path: read denied; a sandbox.writable path: write allowed", (t) => {
     const { home, p, profile } = world(t);
     assertDenied(read(profile, home, join(p.pluginRoot, "skills/review/SKILL.md")), "reading the plugin root");
@@ -213,7 +313,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const profile = sandboxProfile({ ...p, workspace: join(home.replace(/^\/private\/var\//, "/var/"), name) });
     assertDenied(read(profile, home, join(p.workspace, "factory.md")), "reading the odd workspace");
     assertDenied(write(profile, home, join(p.workspace, "factory.md")), "writing the odd workspace");
-    const beside = join(home, "elsewhere/next-door.txt");
-    assertAllowed(write(profile, home, beside), "writing beside it (under the writable temp root)");
+    const beside = put(join(home, "elsewhere/next-door.txt"));
+    assertAllowed(read(profile, home, beside), "reading beside it");
   });
 });

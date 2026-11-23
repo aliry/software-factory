@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { claudeWritable, sandboxProfile, sbplString } from "../src/run/profile.ts";
+import { claudeWritable, sandboxProfile, sbplString, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -120,40 +120,80 @@ test("each block holds its paths", (t) => {
   };
   const profile = sandboxProfile(p);
   const writable = block(profile, "(allow file-write*");
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, "/private/tmp", "/private/var/folders"]) {
+  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, join(home, "scratch"), ...claudeWritable(home)]) {
     assert.ok(writable.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${writable}`);
   }
-  for (const dir of [".npm", ".cache", "scratch", ...claudeWritable(home).map((d) => d.slice(home.length + 1))]) {
-    assert.ok(writable.includes(`(subpath ${sbplString(join(home, dir))})`), `${dir} in:\n${writable}`);
-  }
-  for (const dev of ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/ptmx"]) {
+  for (const dev of ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"]) {
     assert.ok(writable.includes(`(literal "${dev}")`), writable);
   }
-  assert.ok(writable.includes(`(regex #"^/dev/tty")`) && writable.includes(`(regex #"^/dev/fd/")`), writable);
+  assert.ok(writable.includes(`(regex #"^/dev/fd/")`), writable);
+  assert.equal(writable.match(/\(regex /g)?.length, 1, `/dev/fd/ is the only regex:\n${writable}`);
 
   const deny = block(profile, "(deny file-read* file-write*");
   for (const dir of [p.workspace, p.factoriesRoot, p.worktreesRoot, p.pluginRoot, ...p.extraDenyRead]) {
     assert.ok(deny.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${deny}`);
   }
-  for (const dir of [".claude", ".config/software-factory", ".ssh", ".config/git/credentials", ".config/gh"]) {
+  const dirs = [".claude", ".config/software-factory", ".ssh", ".config/git/credentials", ".config/gh", ".aws"];
+  dirs.push(".config/gcloud", ".azure", ".kube", ".config/hub", ".gnupg");
+  dirs.push("Library/Application Support/Code/User/globalStorage");
+  for (const dir of dirs) {
     assert.ok(deny.includes(`(subpath ${sbplString(join(home, dir))})`), `${dir} in:\n${deny}`);
   }
-  for (const file of [".claude.json", ".claude.json.backup", ".git-credentials", ".netrc"]) {
+  const files = [".claude.json", ".claude.json.backup", ".git-credentials", ".netrc", ".docker/config.json"];
+  files.push(".npmrc", ".pypirc");
+  for (const file of files) {
     assert.ok(deny.includes(`(literal ${sbplString(join(home, file))})`), `${file} in:\n${deny}`);
   }
 });
 
-test("claudeWritable: the Keychains, the caches and the version locks, never the binary's folder", () => {
+test("no owner-wide temp folder or cache is writable", (t) => {
+  const home = tempDir(t);
+  const profile = sandboxProfile(paths(home));
+  for (const dir of ["/private/tmp", "/private/var/folders", join(home, ".npm"), join(home, ".cache")]) {
+    assert.ok(!profile.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${profile}`);
+  }
+  assert.ok(!profile.includes(`(subpath ${sbplString(join(home, "Library/Caches"))})`), profile);
+});
+
+test("claudeWritable: the Keychains, Claude's own cache and the version locks, never the binary's folder", () => {
   const home = "/Users/someone";
   assert.deepEqual(claudeWritable(home), [
     "/Users/someone/Library/Keychains",
-    "/Users/someone/Library/Caches",
+    "/Users/someone/Library/Caches/claude-cli-nodejs",
     "/Users/someone/.local/state/claude/locks",
   ]);
   for (const dir of claudeWritable(home)) {
     assert.ok(!dir.startsWith("/Users/someone/.local/share/claude"), dir);
     assert.ok(!"/Users/someone/.local/share/claude/versions/2.1.330".startsWith(dir), dir);
   }
+});
+
+test("workerEnv: temp and caches in the run's temp folder, no git credential helper or prompt", (t) => {
+  const home = tempDir(t);
+  const runTmp = join(home, ".factory-worktrees/demo/r0001.tmp");
+  assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }), {
+    TMPDIR: runTmp,
+    CLAUDE_CODE_TMPDIR: runTmp,
+    XDG_CACHE_HOME: join(runTmp, "cache"),
+    npm_config_cache: join(runTmp, "npm-cache"),
+    npm_config_userconfig: join(runTmp, "npmrc"),
+    YARN_CACHE_FOLDER: join(runTmp, "yarn-cache"),
+    PIP_CACHE_DIR: join(runTmp, "pip-cache"),
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.helper",
+    GIT_CONFIG_VALUE_0: "",
+    GIT_TERMINAL_PROMPT: "0",
+  });
+});
+
+test("the exec deny leaves /usr/bin/security alone (Claude Code reads its login through it)", (t) => {
+  const profile = sandboxProfile(paths(tempDir(t)));
+  const m = /\(deny process-exec \(regex #"(.*)"\)\)/.exec(profile);
+  assert.ok(m?.[1], profile);
+  const re = new RegExp(m[1]);
+  assert.ok(re.test("/opt/homebrew/opt/git/libexec/git-core/git-credential-osxkeychain"));
+  assert.ok(!re.test("/usr/bin/security"));
+  assert.ok(!re.test("/Library/Developer/CommandLineTools/usr/bin/git"));
 });
 
 test("refuses a relative path", (t) => {
