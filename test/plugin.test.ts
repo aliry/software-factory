@@ -91,6 +91,19 @@ test("every command in hooks/hooks.json names a file that exists", () => {
   }
 });
 
+test("the SessionStart hook runs factory-briefing --hook at startup, resume, clear and compact", () => {
+  const hooks = readJson("hooks/hooks.json");
+  assert.ok(isRecord(hooks) && isRecord(hooks.hooks));
+  const start = hooks.hooks.SessionStart;
+  assert.ok(Array.isArray(start) && start.length === 1);
+  const [entry]: unknown[] = start;
+  assert.ok(isRecord(entry));
+  assert.equal(entry.matcher, "startup|resume|clear|compact");
+  assert.deepEqual(entry.hooks, [
+    { type: "command", command: 'bash "${CLAUDE_PLUGIN_ROOT}/bin/factory-briefing" --hook' },
+  ]);
+});
+
 test("every references/*.md a SKILL.md links to exists", () => {
   for (const skill of subfolders("skills")) {
     const file = join(skill, "SKILL.md");

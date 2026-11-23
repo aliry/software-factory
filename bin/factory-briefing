@@ -1,0 +1,335 @@
+#!/bin/bash
+# factory-briefing [--hook] [--workspace <dir>]
+#
+# The start-up briefing of a factory's coordinator (design section 11, R9, R18): the ledger's last
+# three entries, the runs that need attention or still run, and the next step. The plugin's
+# SessionStart hook runs it with --hook, which wraps the text as Claude Code's hook JSON; the
+# check-ins run it plain.
+#
+# The workspace is --workspace, else $CLAUDE_PROJECT_DIR, else the current folder. Outside a
+# workspace (no factory.md or no ledger/progress.md) it prints nothing and exits 0. It must never
+# fail a session start: once its arguments are read, anything that goes wrong prints nothing and
+# exits 0. A usage error prints the usage on stderr and exits 64.
+#
+# It is bash 3.2 (macOS's /bin/bash), and uses only builtins and programs named by their paths
+# (/bin/ps, /bin/date), since a session-start hook can run with an empty PATH.
+#
+# What it prints is read into the coordinator's context, so it prints no text a worker chose. From
+# a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
+# role, state, pid, startedAt and resetsAt; each is printed only when it has its expected shape,
+# else as "?", and a run.json that is not the runner's JSON is "unreadable". It never reads a
+# run's report, logs or output. The ledger is the coordinator's own, so its headings and next step
+# are printed as they are, but every printed line is cut at 200 characters, and control
+# characters other than tab become spaces.
+
+usage='usage: factory-briefing [--hook] [--workspace <dir>]'
+hook=0
+workspace=''
+given=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --hook) hook=1 ;;
+    --workspace)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        printf '%s\n' "$usage" >&2
+        exit 64
+      fi
+      workspace=$2
+      given=1
+      shift
+      ;;
+    --workspace=?*)
+      workspace=${1#--workspace=}
+      given=1
+      ;;
+    *)
+      printf '%s\n' "$usage" >&2
+      exit 64
+      ;;
+  esac
+  shift
+done
+if [ $given = 0 ]; then
+  workspace=${CLAUDE_PROJECT_DIR:-}
+  [ -n "$workspace" ] || workspace=$PWD
+fi
+
+exec 2>/dev/null
+unset CDPATH
+# Byte-wise matching and sorting, whatever the caller's locale.
+LC_ALL=C
+nl=$'\n'
+
+re_run_folder='^r[0-9]{4,}$'
+re_key='^  "([^"\\]*)": (.*)$'
+re_element='^    (.*)$'
+re_array_end='^  \](,?)$'
+re_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null|\[\]|\{\})$'
+re_id='^"(r[0-9]+)"$'
+re_role='^"([a-z]+(-[a-z]+)*)"$'
+re_state='^"(running|done|failed|stopped-limit|stopped)"$'
+re_pid='^[1-9][0-9]{0,9}$'
+re_reset='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)"$'
+re_started='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z"$'
+re_count='^[0-9]{1,12}$'
+
+# Sets `line` to $1 cut at 200 characters, its control characters but tab made spaces.
+clean() {
+  local s=$1 c i=0
+  LC_ALL=en_US.UTF-8
+  s=${s:0:200}
+  LC_ALL=C
+  line=''
+  while [ $i -lt ${#s} ]; do
+    c=${s:i:1}
+    case $c in
+      $'\t') ;;
+      [[:cntrl:]]) c=' ' ;;
+    esac
+    line+=$c
+    i=$((i + 1))
+  done
+}
+
+# Appends $1, cleaned, as a line of the briefing.
+emit() {
+  clean "$1"
+  text+=$line$nl
+}
+
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset and r_started (each the raw JSON
+# value, or empty when absent). Returns 1 when the file can't be read or is not JSON as the runner
+# writes it (JSON.stringify with an indent of 2): an object of scalars and arrays of scalars.
+read_record() {
+  local file=$1 content rest line v stage=object open=1 comma=0
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started=''
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  : <"$file" || return 1
+  {
+    # read -d '' ends at a NUL with status 0, at the end of the file with 1.
+    if IFS= read -r -d '' content; then return 1; fi
+  } <"$file"
+  [ "${content%%$nl*}" = '{' ] || return 1
+  rest=${content#*$nl}
+  [ "$rest" != "$content" ] || return 1
+  while [ -n "$rest" ]; do
+    if [[ $rest == *$nl* ]]; then
+      line=${rest%%$nl*}
+      rest=${rest#*$nl}
+    else
+      line=$rest
+      rest=''
+    fi
+    case $stage in
+      object)
+        if [ "$line" = '}' ]; then
+          [ $comma = 0 ] || return 1
+          stage=done
+        elif [[ $line =~ $re_key ]]; then
+          [ $open = 1 ] || [ $comma = 1 ] || return 1
+          open=0
+          key=${BASH_REMATCH[1]}
+          v=${BASH_REMATCH[2]}
+          comma=0
+          if [ "$v" = '[' ]; then
+            stage=array
+            open=1
+          else
+            case $v in *,) comma=1 v=${v%,} ;; esac
+            [[ $v =~ $re_scalar ]] || return 1
+          fi
+          case $key in
+            id) r_id=$v ;;
+            role) r_role=$v ;;
+            state) r_state=$v ;;
+            pid) r_pid=$v ;;
+            resetsAt) r_reset=$v ;;
+            startedAt) r_started=$v ;;
+          esac
+        else
+          return 1
+        fi
+        ;;
+      array)
+        if [[ $line =~ $re_array_end ]]; then
+          [ $comma = 0 ] || return 1
+          comma=0
+          [ -z "${BASH_REMATCH[1]}" ] || comma=1
+          open=0
+          stage=object
+        elif [[ $line =~ $re_element ]]; then
+          [ $open = 1 ] || [ $comma = 1 ] || return 1
+          open=0
+          v=${BASH_REMATCH[1]}
+          comma=0
+          case $v in *,) comma=1 v=${v%,} ;; esac
+          [[ $v =~ $re_scalar ]] || return 1
+        else
+          return 1
+        fi
+        ;;
+      *) return 1 ;;
+    esac
+  done
+  [ $stage = done ]
+}
+
+# True while the runner of pid $1 (digits, or empty) is alive, as the runner's own pidAlive judges
+# it (a process the owner can't signal counts), and the process with that pid did not start after
+# the run did ($2, the record's startedAt): if it did, the pid is another process's now. When ps
+# or date can't tell, the pid alone decides, so a live runner is never shown as gone.
+runner_alive() {
+  local pid=$1 started=$2 msg start now etime days=0 secs
+  [ -n "$pid" ] || return 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    msg=$(kill -0 "$pid" 2>&1)
+    case $msg in *'not permitted'*) ;; *) return 1 ;; esac
+  fi
+  [[ $started =~ $re_started ]] || return 0
+  start=$(/bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "${BASH_REMATCH[1]}" +%s) || return 0
+  etime=$(/bin/ps -o etime= -p "$pid") || return 0
+  now=$(/bin/date +%s) || return 0
+  etime=${etime//[[:space:]]/}
+  case $etime in *-*) days=${etime%%-*} etime=${etime#*-} ;; esac
+  local IFS=:
+  set -f
+  set -- $etime
+  set +f
+  case $# in
+    2) set -- 0 "$1" "$2" ;;
+    3) ;;
+    *) return 0 ;;
+  esac
+  for v in "$days" "$1" "$2" "$3" "$start" "$now"; do
+    [[ $v =~ $re_count ]] || return 0
+  done
+  secs=$((10#$days * 86400 + 10#$1 * 3600 + 10#$2 * 60 + 10#$3))
+  # ps and date count whole seconds: a margin, so a live runner is never taken for another process.
+  [ $((now - secs)) -le $((start + 2)) ]
+}
+
+# One run's line, or a part of the Still running line: "<id> <role>" (or "?" for either).
+run_name() {
+  local id='?' role='?'
+  [[ $r_id =~ $re_id ]] && id=${BASH_REMATCH[1]}
+  [[ $r_role =~ $re_role ]] && role=${BASH_REMATCH[1]}
+  name="$id $role"
+}
+
+briefing() {
+  set -u
+  local h1='' h2='' h3='' n=0 next='' raw folders='' sorted='' len min=100000 max=0 f name state attention='' running=''
+  cd -P -- "$workspace" >/dev/null || return 0
+  [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
+  workspace=$PWD
+
+  : <ledger/progress.md || return 1
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    case $raw in
+      '## '*)
+        h1=$h2 h2=$h3 h3=${raw#'## '}
+        n=$((n + 1))
+        ;;
+      '- next:'*)
+        next=${raw#'- next:'}
+        while :; do
+          case $next in
+            ' '* | $'\t'*) next=${next#?} ;;
+            *) break ;;
+          esac
+        done
+        ;;
+    esac
+  done <ledger/progress.md
+
+  # Run folders by number: by length, then (LC_ALL=C) by bytes.
+  for f in runs/r[0-9]*; do
+    name=${f#runs/}
+    [[ $name =~ $re_run_folder ]] && [ -d "$f" ] && [ ! -L "$f" ] || continue
+    folders+="$name "
+    len=${#name}
+    [ "$len" -ge "$min" ] || min=$len
+    [ "$len" -le "$max" ] || max=$len
+  done
+  set -f
+  while [ "$min" -le "$max" ]; do
+    for name in $folders; do
+      [ ${#name} != "$min" ] || sorted+="$name "
+    done
+    min=$((min + 1))
+  done
+
+  for f in $sorted; do
+    # A folder with no record yet is a run being set up.
+    [ -e "runs/$f/run.json" ] || [ -L "runs/$f/run.json" ] || continue
+    if ! read_record "runs/$f/run.json"; then
+      attention+="  $f ?: unreadable$nl"
+      continue
+    fi
+    run_name
+    state='?'
+    [[ $r_state =~ $re_state ]] && state=${BASH_REMATCH[1]}
+    [[ $r_pid =~ $re_pid ]] || r_pid=''
+    case $state in
+      done) ;;
+      running)
+        if runner_alive "$r_pid" "$r_started"; then
+          running+=", $name"
+        else
+          attention+="  $name: running, process gone$nl"
+        fi
+        ;;
+      stopped-limit)
+        if [ -z "$r_reset" ]; then
+          attention+="  $name: stopped-limit$nl"
+        elif [[ $r_reset =~ $re_reset ]]; then
+          attention+="  $name: stopped-limit, resets ${BASH_REMATCH[1]}$nl"
+        else
+          attention+="  $name: stopped-limit, resets ?$nl"
+        fi
+        ;;
+      *) attention+="  $name: $state$nl" ;;
+    esac
+  done
+  set +f
+
+  text=''
+  emit "Factory workspace: $workspace"
+  if [ $n -gt 0 ]; then
+    emit 'Last steps:'
+    [ $n -lt 3 ] || emit "  $h1"
+    [ $n -lt 2 ] || emit "  $h2"
+    emit "  $h3"
+  fi
+  if [ -n "$attention" ]; then
+    emit 'Needs attention:'
+    while [ -n "$attention" ]; do
+      emit "${attention%%$nl*}"
+      attention=${attention#*$nl}
+    done
+  fi
+  [ -z "$running" ] || emit "Still running: ${running#, }"
+  [ -z "$next" ] || emit "Next: $next"
+  emit 'Load the software-factory:factory-coordinator skill, then create the check-ins.'
+  # A sentinel keeps the last newline through the command substitution.
+  printf '%s.' "$text"
+}
+
+out=$(briefing) || exit 0
+out=${out%.}
+[ -n "$out" ] || exit 0
+
+trap '' PIPE
+if [ $hook = 1 ]; then
+  # Escaped for a JSON string as superpowers' hooks/session-start does it. The briefing holds no
+  # other control characters.
+  out="${out//\\/\\\\}"
+  out="${out//\"/\\\"}"
+  out="${out//$'\n'/\\n}"
+  out="${out//$'\r'/\\r}"
+  out="${out//$'\t'/\\t}"
+  printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$out" || true
+else
+  printf '%s' "$out" || true
+fi
+exit 0
