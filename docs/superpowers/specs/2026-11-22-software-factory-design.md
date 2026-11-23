@@ -25,6 +25,7 @@ The guiding picture (Decided): "its kind of similar to a real software developer
 6. **How much the owner is asked is adjustable** (`autonomy`, section 8), with a floor that no setting removes.
 7. **The work survives usage limits, restarts and new sessions.**
 8. **Ideas from other software factories,** all six accepted by the owner: hidden scenarios, stand-ins for outside services, a verifier, metrics, the strongest model for planning, and isolated worktrees per worker.
+9. **Each project gets a factory of its own,** shaped by its size, importance and complexity. The factory keeps learning the owner's preferences for that project and adjusts as they change and as the project moves through its stages (section 8a).
 
 **Non-goals (for now)**
 - **Windows or Linux.** macOS first: the sandbox uses `sandbox-exec`. Linux (bubblewrap) is later.
@@ -78,7 +79,10 @@ Decided: the factory has "its own workspace folder to organize the project files
 ```
 ~/factories/<project>/
   CLAUDE.md               coordinator's standing instructions (from the plugin's template)
-  factory.md              this factory's settings: repo path, roles and models, autonomy, rules
+  factory.md              this factory's line: repo path, roles and models, checks, autonomy, stage, rules
+  preferences.md          what the owner wants for this project, learned over time (8a)
+  factory-changes.md      every change to the factory, with why (8a)
+  roles/                  custom roles, and project overrides of the plugin's role prompts
   ledger/progress.md      where things stand and where to resume; every step appends
   ledger/rulings.md       every decision made for the owner, with what it costs if wrong
   proposals/              designs and plans not yet approved, with their history
@@ -200,6 +204,79 @@ Decided: "I lean more toward more automation and less need for my intervention â
 
 **Changing the setting.** The owner can say "be more careful about designs" at any time. The coordinator then edits that gate in `factory.md` and confirms in one line.
 
+## 8a. Each project's factory, and how it learns
+
+Decided: "software factory needs to be customize for each project and even overtime for that same project it should start learning from me whats my preferences are for this particular project and adjust itself based on those for that project. preferences can also change over time and depend on what stage the project is in â€¦ the coordinator same as a real engineering manager should be flexible and learn and adjust the whole factory as needed." The owner's picture is a car factory: the foundations are shared, but each factory is built for one kind of car, and making something else means retooling it.
+
+**The foundation is shared; the line is per project.**
+- **The plugin is the foundation.** It holds the runner and its isolation, the workspace and ledger, the review and scenario machinery, the library of role prompts, the autonomy presets and the floor.
+- **The production line is per project.** It lives in the project's `factory.md`, which says:
+  - which roles this factory has
+  - each role's model and effort
+  - which checks run, and how deep
+  - the gates
+  - parallelism
+  - which test kinds and stand-ins the project needs
+  - project-specific rules
+  - the current stage
+- **Two projects can have very different factories.**
+  - A weekend tool might run one builder and task reviews, skip the scenarios and the security reviewer, and use `autonomous`.
+  - A family app holding personal documents might run every role, add a privacy reviewer, and gate designs on the owner.
+
+**Designing the factory at setup (my call: a short conversation, not a form).** After the intake (section 6), the coordinator proposes this project's factory, and the owner corrects it. The proposal draws on:
+- **What is being built:** its platform and technology, its size and complexity, and how much is at stake, meaning what a bug or a leak would cost.
+- **Who it's for:** the owner alone, a family, or the public.
+- **The owner's profile** (section 9).
+
+The coordinator starts from the nearest of a few starting shapes and adjusts each line from there:
+
+| Shape | For | Starts with |
+|---|---|---|
+| `prototype` | learning or throwaway | builders and task reviews; no scenarios or milestone reviewers |
+| `tool` | small, for the owner | plus an architecture reviewer and a final review |
+| `product` | for others, or long-lived | every role, scenarios, stand-ins |
+| `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
+
+**Custom roles.** A project can add a role the library lacks, for example an accessibility reviewer, a data-migration checker, an iOS UI tester or a privacy reviewer. The coordinator writes its role prompt in the workspace's `roles/`, gives it a model and effort, and slots it into the lifecycle. It can also drop a role the project doesn't need. The workspace's `roles/` overrides the plugin's library, one file at a time.
+
+**Stages.** `factory.md` has a `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any line. Examples:
+- **exploring:** more spikes and fewer gates
+- **hardening:** deeper security and scenario checks, and no new features without the owner
+- **maintaining:** small changes with a lighter process
+
+The coordinator proposes a stage change when the work changes, for example when the plan's last milestone is done or the owner starts asking for features again. Changing the stage follows the floor in section 8, so it counts as a direction change, and the owner confirms it.
+
+**Learning the owner's preferences for this project.**
+- **Where they're kept.** The coordinator keeps `preferences.md` in the workspace: what the owner likes for this project, each entry with:
+  - the owner's own words when there are some
+  - the date
+  - the stage it applies to
+  - how it was learned: said outright, or inferred from a correction
+- **What counts as a preference.** Anything the owner said or corrected that will hold next time:
+  - "don't ask me about naming"
+  - "always check the iPhone layout in dark mode"
+  - "these designs were too long"
+  - a finding they always defer
+- **Inferences stay tentative.** An inferred preference is marked so until the owner's behavior confirms it, or the coordinator asks about it in a milestone summary.
+- **When preferences change.** A newer entry replaces an older one, and the older one is kept with its date. So when the owner's wishes change, the factory follows, and the history shows why.
+
+**Retooling: the factory adjusts itself.**
+- **When it happens.** At the end of each milestone, the coordinator holds a short retrospective from the metrics (section 7.3) and `preferences.md`.
+- **What it looks at:**
+  - **Wasted effort:** repeated fix rounds, or a reviewer whose findings are always deferred.
+  - **Escaped bugs:** a kind of problem that got past every check.
+  - **Too many or too few questions:** whether the owner was asked too often or too rarely.
+- **What it changes:** `factory.md`. Examples:
+  - a model or effort raised where work kept failing
+  - a check added where bugs escaped
+  - a reviewer narrowed where its findings never mattered
+  - a gate loosened where the owner always approved
+- **Who approves.** Small adjustments follow the autonomy setting, recorded as rulings. Bigger changes go to the owner whatever the setting: removing a check, adding a role, a change toward less owner involvement, or a new stage.
+- **Records.** Every change goes into `factory-changes.md`, with what changed, why, and the metric or preference behind it. Each milestone summary names the changes.
+- **History and undo.** The workspace is itself a git repository (my call), so `factory.md`, the preferences and the roles have history, and any change can be undone.
+
+**The floor is not learnable.** No preference or retooling removes the floor in section 8, the owner's standing rules (section 3), or the workers' isolation (5.3). What the owner wants can make the factory faster or more careful. It can't make it push, spend or act as root on its own.
+
 ## 9. The plugin
 
 Its own repo, `~/repos/software-factory`, installed locally into Claude Code, and private on GitHub when the owner asks (my call).
@@ -207,7 +284,8 @@ Its own repo, `~/repos/software-factory`, installed locally into Claude Code, an
 **Contents (Builder: the exact plugin layout follows Claude Code's plugin format):**
 - **`/factory-setup <project>`** (a command plus a skill). It does the following:
   - asks for the project's name and where its repo is or should be, and creates the workspace
-  - copies `defaults/factory.md` and asks the owner only what the defaults can't answer
+  - after the intake, designs this project's factory with the owner (section 8a): a starting shape, the roles, the checks, the gates and the stage. It writes `factory.md` from the plugin's defaults, the owner's profile and that conversation, and asks only what those can't answer.
+  - makes the workspace a git repository, so the factory's settings, preferences and roles keep their history
   - checks that superpowers is installed, and installs it from the official marketplace if not
   - writes the workspace's `CLAUDE.md` and start-up hook, and creates the check-ins
   - initializes the product repo (or adopts an existing one), with a `CLAUDE.md` holding the project's conventions and nothing about the factory
