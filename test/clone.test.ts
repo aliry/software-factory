@@ -641,6 +641,69 @@ describe("the worker clone", () => {
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), s.base);
   });
 
+  test("a worker that force-adds .factory-output/report.md in a commit → reserved-path (65), nothing fetched", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    mkdirSync(join(s.dir, ".factory-output"));
+    writeFileSync(join(s.dir, ".factory-output/report.md"), "STATUS: DONE\n");
+    s.git(s.dir, "add", "-f", ".factory-output/report.md");
+    s.git(s.dir, "commit", "-q", "-m", "the report");
+    const head = s.git(s.dir, "rev-parse", "HEAD");
+    const before = s.git(s.repo, "for-each-ref");
+    assert.throws(
+      () => back(s),
+      (e: unknown) => e instanceof FactoryError && e.code === "reserved-path" && e.exitCode === 65,
+    );
+    assert.equal(s.git(s.repo, "for-each-ref"), before);
+    assert.notEqual(run("git", ["-C", s.repo, "cat-file", "-e", head], { env: s.env }).status, 0, "no object fetched");
+    assert.equal(existsSync(join(runnerDir(s.dir), "check.git")), false, "the check's repo is removed");
+  });
+
+  const RESERVED: [string, string[]][] = [
+    ["a .factory-input at any depth", ["src/deep/.factory-input/role.md"]],
+    ["a staging folder's name in another case", [".Factory-Output/report.md"]],
+    ["a staging folder's name as a file", ["docs/.factory-input"]],
+  ];
+  for (const [what, files] of RESERVED) {
+    test(`${what} → reserved-path, no ref`, (t) => {
+      const s = cloned(t);
+      for (const file of files) {
+        mkdirSync(dirname(join(s.dir, file)), { recursive: true });
+        writeFileSync(join(s.dir, file), "synthetic\n");
+        s.git(s.dir, "add", "-f", "--", file);
+      }
+      s.git(s.dir, "commit", "-q", "-m", "staged");
+      const before = s.git(s.repo, "for-each-ref");
+      assertCode(() => back(s), "reserved-path");
+      assert.equal(s.git(s.repo, "for-each-ref"), before);
+    });
+  }
+
+  test("a staging folder committed, then removed in a later commit → reserved-path: the history holds it", (t) => {
+    const s = cloned(t);
+    mkdirSync(join(s.dir, ".factory-input"), { recursive: true });
+    writeFileSync(join(s.dir, ".factory-input/notes.md"), "synthetic\n");
+    s.git(s.dir, "add", "-f", ".factory-input/notes.md");
+    s.git(s.dir, "commit", "-q", "-m", "staged");
+    s.git(s.dir, "rm", "-q", "-r", "--cached", ".factory-input");
+    s.git(s.dir, "commit", "-q", "-m", "unstaged");
+    commitIn(s, s.dir, "one.txt");
+    const before = s.git(s.repo, "for-each-ref");
+    assertCode(() => back(s), "reserved-path");
+    assert.equal(s.git(s.repo, "for-each-ref"), before);
+  });
+
+  test("a name that only contains a staging folder's name comes back", (t) => {
+    const s = cloned(t);
+    mkdirSync(join(s.dir, "docs"));
+    writeFileSync(join(s.dir, "docs/.factory-inputs.md"), "synthetic\n");
+    s.git(s.dir, "add", "docs/.factory-inputs.md");
+    s.git(s.dir, "commit", "-q", "-m", "docs");
+    const head = s.git(s.dir, "rev-parse", "HEAD");
+    assert.deepEqual(back(s), { head });
+    assert.equal(existsSync(join(runnerDir(s.dir), "check.git")), false);
+  });
+
   test("a branch that doesn't descend from the base → not-descendant, no ref", (t) => {
     const s = cloned(t);
     s.git(s.dir, "checkout", "-q", "--orphan", "rewritten");

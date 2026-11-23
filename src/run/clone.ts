@@ -520,6 +520,48 @@ function checkBundleHeader(bundle: Buffer): void {
   }
 }
 
+/** The staging folders' names, compared as `neverCollected` compares, so another case or a look-alike counts. */
+const RESERVED = new Set([INPUT, OUTPUT]);
+const reserved = (name: string): boolean => RESERVED.has(name.normalize("NFKC").toUpperCase().toLowerCase());
+
+/**
+ * Refuses (`reserved-path`, 65) a branch any of whose commits holds `.factory-input` or
+ * `.factory-output` at any depth, as a folder, a file or a submodule: it would carry the worker's
+ * role prompt, brief or inputs into the owner's repo. The bundle is fetched, with object checks,
+ * into a bare repo of the runner's own, in the runner-only folder, whose alternates are the repo's
+ * objects (the base is there), and every commit of `base..ref` has its whole tree listed there;
+ * nothing reaches the owner's repo first. That repo is removed again on every path.
+ */
+function checkReservedPaths(o: {
+  bundle: string;
+  runner: string;
+  repo: string;
+  ref: string;
+  base: string;
+  repoEnv: NodeJS.ProcessEnv;
+}): void {
+  const check = join(o.runner, "check.git");
+  const git = (...args: string[]): string =>
+    runOk("git", ["--no-replace-objects", "-C", check, ...args], { env: o.repoEnv }).stdout;
+  if (lstatOrNone(check)) removeTree(check, o.runner);
+  try {
+    runOk("git", ["init", "-q", "--bare", check], { env: o.repoEnv });
+    writeFileSync(join(check, "objects/info/alternates"), `${checkRepo(o.repo, o.repoEnv)}\n`);
+    const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
+    git("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", o.bundle, `${o.ref}:${o.ref}`);
+    const commits = git("rev-list", "--end-of-options", o.ref, `^${o.base}`).split("\n").filter((c) => c !== "");
+    for (const commit of commits) {
+      const names = git("ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", "--end-of-options", commit);
+      if (names.split("\0").some((path) => path.split("/").some(reserved))) {
+        const what = `commit ${commit.slice(0, 7)} holds ${INPUT} or ${OUTPUT}, a run's staging folder`;
+        throw new FactoryError("reserved-path", `${what}: the branch is not brought back`, 65);
+      }
+    }
+  } finally {
+    removeTree(check, o.runner);
+  }
+}
+
 /**
  * Brings the taken clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git
  * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
@@ -534,7 +576,8 @@ function checkBundleHeader(bundle: Buffer): void {
  * checks and without tags, FETCH_HEAD, submodules or maintenance, and kept only if the new head
  * descends from `base`. Any failure once the fetch has started removes the ref again. Returns the
  * head, or null (and makes no ref) when the branch has no commits beyond `base`. Refuses
- * (`branch-exists`) when the repo already has the branch.
+ * (`branch-exists`) when the repo already has the branch, and (`reserved-path`, 65) a branch whose
+ * commits hold a staging folder, checked in a repo of the runner's own before the fetch.
  */
 export function bringBranchBack(
   clone: TakenClone,
@@ -577,6 +620,7 @@ export function bringBranchBack(
   rmSync(file, { force: true });
   writeFileSync(file, bundle, { flag: "wx", mode: 0o600 });
   inRepo("bundle", "verify", "-q", file);
+  checkReservedPaths({ bundle: file, runner: ensureRunnerDir(clone.origin), repo: o.repo, ref, base: o.base, repoEnv });
   try {
     // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
     // never fetched: git would recurse into the owner's initialized ones, over the network.

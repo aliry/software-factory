@@ -602,6 +602,22 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), /^stopped-limit builder /);
   });
 
+  test("a worker that force-adds .factory-output/report.md in a commit: reserved-path, and the repo gains no branch", async (t) => {
+    const shell = "git add -f .factory-output/report.md && git commit -q -m 'the report'";
+    const f = factory(t, { commit: COMMIT, shell });
+    const before = f.git("for-each-ref");
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure, rec.fetched], ["failed", "reserved-path", "reserved-path", false]);
+    assert.match(r.stderr, /reserved-path/);
+    assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
+    assert.equal(f.git("for-each-ref"), before);
+    // The report itself was still collected, and the clone kept for a look.
+    assert.match(readFileSync(join(runDir(f, "r0001"), "report.md"), "utf8"), /^STATUS: DONE/);
+    assert.deepEqual(rec.kept, [join(runnerDir(f.clone("r0001")), "clone"), `${f.clone("r0001")}.tmp`]);
+  });
+
   test("an after-run failure keeps the clone, records it, and prints only its code", async (t) => {
     // The worker makes the bundle step's git fail, with text of its choosing in git's error.
     const shell = 'git config core.bigFileThreshold "Quenby hidden sentence"';

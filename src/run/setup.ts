@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { ALLOWED_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
+import { baseDocsText } from "../guard/repo.ts";
+import { loadPatterns } from "../guard/patterns.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -15,6 +17,7 @@ import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot } from "./integrity.ts";
 import type { Snapshot } from "./integrity.ts";
+import { preflight } from "./preflight.ts";
 import { composePrompt, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
@@ -110,7 +113,8 @@ function readText(path: string, code: string, what: string): string {
 
 /**
  * Steps 1-5: the settings, the role, the repo and the base, the folders above the clones, the
- * brief and the inputs. Every refusal here comes before anything is made.
+ * brief and the inputs, and what an open role never gets (`preflight`). Every refusal here comes
+ * before anything is made.
  */
 export function prepare(args: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
@@ -149,6 +153,9 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const common = readText(join(l.pluginRoot, "roles/_common.md"), "bad-role", "the plugin's common role text");
   const prompt = composePrompt(common, role);
   checkInputs(args.inputs);
+  // What an open role never gets: patterns less the wording the promoted docs at the base already hold.
+  const set = loadPatterns(c.workspace, c, baseDocsText(repo, [base.stdout.trim()], c, io.env));
+  preflight({ role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, set });
   const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);

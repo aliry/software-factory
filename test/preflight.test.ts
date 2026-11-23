@@ -1,0 +1,373 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { loadConfig } from "../src/config/resolve.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import { layout } from "../src/lib/paths.ts";
+import { loadPatterns } from "../src/guard/patterns.ts";
+import type { PatternSet } from "../src/guard/patterns.ts";
+import { scanText } from "../src/guard/scan.ts";
+import { briefPatterns, preflight } from "../src/run/preflight.ts";
+import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
+import type { RolePrompt } from "../src/run/roles.ts";
+import { writeStatus } from "../src/run/status.ts";
+import { assertNothingCreated, BUILDER_ROLE, factory, runIn, VERIFIER_ROLE } from "./helpers/factory.ts";
+import { tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const FIXTURE = join(root, "test/fixtures/scenarios/M1.md");
+
+const SECURITY_ROLE =
+  "---\nname: security-reviewer\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou review security.\n";
+
+interface P {
+  home: string;
+  repo: string;
+  workspace: string;
+  set: PatternSet;
+  roles: { builder: RolePrompt; verifier: RolePrompt; security: RolePrompt };
+  /** Writes `text` at `rel` under the workspace, and returns its path. */
+  file: (rel: string, text?: string) => string;
+  /** `preflight` for `role` with `briefText` and `inputs`, against this workspace and repo. */
+  check: (role: RolePrompt, briefText: string, inputs?: string[]) => void;
+}
+
+/** Records run `id` in the workspace as a run of `role`, with a report. */
+function pastRun(p: P, id: string, role: string): void {
+  const dir = join(p.workspace, "runs", id);
+  mkdirSync(dir, { recursive: true });
+  writeStatus(dir, {
+    id,
+    role,
+    model: "opus",
+    effort: "high",
+    base: "0".repeat(40),
+    branch: `factory/${id}`,
+    clone: "/nowhere",
+    startedAt: "2026-11-22T10:00:00.000Z",
+    pid: 4242,
+    state: "done",
+    fetched: false,
+    integrity: [],
+  });
+  writeFileSync(join(dir, "report.md"), "STATUS: DONE\n\nSynthetic report.\n");
+}
+
+/**
+ * A temp HOME, a product repo, and a workspace at `~/factories/demo` holding the fixture's
+ * scenarios, a triage, the rulings, and the roles builder (open), verifier and security-reviewer
+ * (hidden).
+ */
+function setup(t: TestContext): P {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
+  const workspace = join(home, "factories/demo");
+  for (const dir of ["scenarios", "reviews/M1", "ledger", "roles", "proposals/notes", "briefs"]) {
+    mkdirSync(join(workspace, dir), { recursive: true });
+  }
+  writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\nproject: demo\nrepo: ${repo}\n\`\`\`\n`);
+  copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
+  writeFileSync(join(workspace, "reviews/M1/triage.md"), "| id | severity | decision | task |\n");
+  writeFileSync(join(workspace, "ledger/rulings.md"), "- 2026-11-22 [M1] Ruling: synthetic — why — cost\n");
+  writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
+  writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
+  writeFileSync(join(workspace, "roles/security-reviewer.md"), SECURITY_ROLE);
+  const c = loadConfig(workspace, layout({ HOME: home }));
+  const set = loadPatterns(workspace, c, "");
+  const role = (text: string, name: string): RolePrompt => parseRoleFile(text, join(workspace, "roles", `${name}.md`));
+  const roles = {
+    builder: role(BUILDER_ROLE, "builder"),
+    verifier: role(VERIFIER_ROLE, "verifier"),
+    security: role(SECURITY_ROLE, "security-reviewer"),
+  };
+  const file = (rel: string, text = "synthetic\n"): string => {
+    const path = join(workspace, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  };
+  const check = (role: RolePrompt, briefText: string, inputs: string[] = []): void =>
+    preflight({ role, briefText, inputs, workspace, repo, set });
+  return { home, repo, workspace, set, roles, file, check };
+}
+
+/** Asserts `fn` throws a FactoryError with `code`, exit 65, whose message matches `says` and holds none of `never`. */
+function refused(fn: () => unknown, code: string, says: RegExp, never: string[] = []): void {
+  assert.throws(fn, (e: unknown) => {
+    assert.ok(e instanceof FactoryError, String(e));
+    assert.equal(e.code, code, e.message);
+    assert.equal(e.exitCode, 65);
+    assert.match(e.message, says);
+    for (const text of never) assert.ok(!e.message.toLowerCase().includes(text.toLowerCase()), e.message);
+    return true;
+  });
+}
+
+const BRIEF = "# Task 3\n\nAdd the list command.\n";
+
+describe("preflight: the brief", () => {
+  test('builder brief with "the security reviewer found" → 65 brief-leak; same brief to security-reviewer → runs', (t) => {
+    const p = setup(t);
+    const brief = `${BRIEF}\nThe security reviewer found that notes have no length limit.\n`;
+    refused(() => p.check(p.roles.builder, brief), "brief-leak", /phrase at line 5/, ["security reviewer", "length"]);
+    p.check(p.roles.security, brief);
+  });
+
+  test("builder brief with a scenario guard value → 65, naming the kind and line, never the value", (t) => {
+    const p = setup(t);
+    const brief = `${BRIEF}\nUse a note such as Quenby oat milk in the tests.\n`;
+    refused(() => p.check(p.roles.builder, brief), "brief-leak", /guard-value at line 5/, ["Quenby", "oat milk"]);
+    p.check(p.roles.verifier, brief);
+  });
+
+  test("a scenario id, a scenario's story and the workspace path are refused too; each hit is named", (t) => {
+    const p = setup(t);
+    const story = "Show the new note once at the very top of the list, with the time it was added beside it.";
+    const brief = [BRIEF, "Make SC-M1-01 pass.", story, `Notes are in ${p.workspace}/proposals.`, ""].join("\n");
+    refused(
+      () => p.check(p.roles.builder, brief),
+      "brief-leak",
+      /scenario-id at line 5.*scenario-text at line 6.*workspace-path at line 7/,
+      ["SC-M1", "top of the list", "factories/demo"],
+    );
+  });
+
+  test("a builder brief naming .factory-input/design.md and .factory-output/report.md passes", (t) => {
+    const p = setup(t);
+    const brief = `${BRIEF}\nRead .factory-input/design.md first. Write your report to .factory-output/report.md.\n`;
+    p.check(p.roles.builder, brief);
+    // The full set would find the staging folders; the brief set leaves them out.
+    assert.deepEqual(
+      scanText(brief, "brief", p.set).map((h) => h.kind),
+      ["factory-folder"],
+    );
+    assert.deepEqual(scanText(brief, "brief", briefPatterns(p.set)), []);
+  });
+
+  test("_common.md and every open role: scanText with the brief set finds nothing", (t) => {
+    const p = setup(t);
+    const brief = briefPatterns(p.set);
+    assert.deepEqual(brief.folders, []);
+    assert.equal(brief.roleShingles.size, 0);
+    assert.ok(p.set.roleShingles.size > 0, "the full set holds the role prompts' shingles");
+    const common = readFileSync(join(root, "roles/_common.md"), "utf8");
+    assert.deepEqual(scanText(common, "_common.md", brief), []);
+    for (const name of readdirSync(join(root, "roles")).filter((n) => n.endsWith(".md") && !n.startsWith("_"))) {
+      const path = join(root, "roles", name);
+      const role = parseRoleFile(readFileSync(path, "utf8"), path);
+      if (role.clearance !== "open") continue;
+      assert.deepEqual(scanText(composePrompt(common, role), name, brief), [], name);
+    }
+  });
+});
+
+describe("preflight: the inputs", () => {
+  test("builder --input scenarios/M1.md, reviews/M1/triage.md, or ledger/rulings.md → 65 hidden-input", (t) => {
+    const p = setup(t);
+    for (const rel of ["scenarios/M1.md", "reviews/M1/triage.md", "ledger/rulings.md"]) {
+      const input = join(p.workspace, rel);
+      refused(() => p.check(p.roles.builder, BRIEF, [input]), "hidden-input", new RegExp(`input ${input} `), [
+        "Quenby",
+        "severity",
+        "synthetic",
+      ]);
+    }
+  });
+
+  test("the workspace's other hidden places: its control files, roles, ledger folders, runs/ and itself", (t) => {
+    const p = setup(t);
+    for (const rel of ["CLAUDE.md", "metrics.md", "preferences.md", "factory-changes.md", ".claude/settings.json"]) {
+      p.file(rel);
+    }
+    const hidden = [
+      "factory.md",
+      "CLAUDE.md",
+      "metrics.md",
+      "preferences.md",
+      "factory-changes.md",
+      ".claude/settings.json",
+      "roles/verifier.md",
+      "roles",
+      "scenarios",
+      "reviews",
+      "runs",
+      ".",
+    ];
+    pastRun(p, "r0001", "builder");
+    for (const rel of hidden) {
+      refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, rel)]), "hidden-input", /input /);
+    }
+  });
+
+  test("builder --input runs/r0003/report.md: refused when r0003 was a verifier, allowed when a builder", (t) => {
+    const p = setup(t);
+    pastRun(p, "r0003", "verifier");
+    const report = join(p.workspace, "runs/r0003/report.md");
+    refused(() => p.check(p.roles.builder, BRIEF, [report]), "hidden-input", /input .*r0003/);
+    refused(() => p.check(p.roles.builder, BRIEF, [dirname(report)]), "hidden-input", /input .*r0003/);
+    p.check(p.roles.verifier, BRIEF, [report]);
+
+    const q = setup(t);
+    pastRun(q, "r0003", "builder");
+    q.check(q.roles.builder, BRIEF, [join(q.workspace, "runs/r0003/report.md")]);
+    q.check(q.roles.builder, BRIEF, [join(q.workspace, "runs/r0003")]);
+  });
+
+  test("a run folder with no readable record, or of an unknown role, is hidden (fails closed)", (t) => {
+    const p = setup(t);
+    p.file("runs/r0004/report.md");
+    pastRun(p, "r0005", "ghost");
+    p.file("runs/notes.md");
+    for (const rel of ["runs/r0004/report.md", "runs/r0005/report.md", "runs/notes.md"]) {
+      refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, rel)]), "hidden-input", /input /);
+    }
+  });
+
+  test("verifier --input scenarios/M1.md → runs", (t) => {
+    const p = setup(t);
+    p.check(p.roles.verifier, BRIEF, [join(p.workspace, "scenarios/M1.md"), join(p.workspace, "reviews")]);
+  });
+
+  test("an input outside the workspace and the repo → 65 input-outside, for every role", (t) => {
+    const p = setup(t);
+    const outside = join(tempDir(t), "notes.md");
+    writeFileSync(outside, "synthetic\n");
+    for (const role of [p.roles.builder, p.roles.verifier]) {
+      refused(() => p.check(role, BRIEF, [outside]), "input-outside", new RegExp(`input ${outside} `));
+    }
+    // Beside the workspace, in the home folder: still outside.
+    const home = join(p.home, "notes.md");
+    writeFileSync(home, "synthetic\n");
+    refused(() => p.check(p.roles.builder, BRIEF, [home]), "input-outside", /input /);
+  });
+
+  test("inputs in the repo, in proposals/ and in briefs/ pass for an open role", (t) => {
+    const p = setup(t);
+    writeFileSync(join(p.repo, "design.md"), "# Design\n\nThe triage of notes is a feature of the product.\n");
+    const inputs = [join(p.repo, "design.md"), join(p.repo, "README.md"), p.file("proposals/notes/design.md")];
+    p.check(p.roles.builder, BRIEF, [...inputs, p.file("briefs/t3.md"), join(p.workspace, "proposals")]);
+  });
+
+  test("links are judged by where they lead: into a hidden place, or out of the workspace and the repo", (t) => {
+    const p = setup(t);
+    const link = join(p.workspace, "proposals/notes/scenarios.md");
+    symlinkSync(join(p.workspace, "scenarios/M1.md"), link);
+    refused(() => p.check(p.roles.builder, BRIEF, [link]), "hidden-input", /scenarios\/M1\.md/);
+
+    // A folder input holding a link to a hidden place, or to a file outside.
+    const folder = join(p.workspace, "proposals/bundle");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "design.md"), "synthetic\n");
+    symlinkSync(join(p.workspace, "ledger"), join(folder, "ledger"));
+    refused(() => p.check(p.roles.builder, BRIEF, [folder]), "hidden-input", /ledger/);
+
+    const away = join(tempDir(t), "secret.txt");
+    writeFileSync(away, "synthetic\n");
+    const other = join(p.workspace, "proposals/other");
+    mkdirSync(other);
+    symlinkSync(away, join(other, "secret.txt"));
+    for (const role of [p.roles.builder, p.roles.verifier]) {
+      refused(() => p.check(role, BRIEF, [other]), "input-outside", /secret\.txt/);
+    }
+
+    // A link in the repo that leads into the workspace's scenarios is hidden too.
+    const inRepo = join(p.repo, "scenarios.md");
+    symlinkSync(join(p.workspace, "scenarios/M1.md"), inRepo);
+    refused(() => p.check(p.roles.builder, BRIEF, [inRepo]), "hidden-input", /scenarios\/M1\.md/);
+
+    // A folder that links back to itself is walked once.
+    const loop = join(p.workspace, "proposals/loop");
+    mkdirSync(loop);
+    symlinkSync(loop, join(loop, "again"));
+    p.check(p.roles.builder, BRIEF, [loop]);
+  });
+
+  test("an input's content is scanned for an open role: a design that quotes a scenario is refused", (t) => {
+    const p = setup(t);
+    const design = p.file("proposals/notes/design.md", "# Design\n\nA note such as Quenby oat milk.\n");
+    refused(() => p.check(p.roles.builder, BRIEF, [design]), "hidden-input", /guard-value at line 3/, ["Quenby"]);
+    const folder = dirname(design);
+    refused(() => p.check(p.roles.builder, BRIEF, [folder]), "hidden-input", /design\.md.*guard-value at line 3/);
+    p.check(p.roles.verifier, BRIEF, [design]);
+    // The staging folders' names are no hit in an input either.
+    p.check(p.roles.builder, BRIEF, [p.file("proposals/plan.md", "Read .factory-input/design.md.\n")]);
+  });
+});
+
+describe("factory-run refuses before anything is made", { skip: process.platform !== "darwin" }, () => {
+  test("a leaky brief or a hidden input: exit 65, no runs/ entry, no clone, no branch", async (t) => {
+    const f = factory(t, { commit: { path: "work.txt", content: "w\n" } });
+    mkdirSync(join(f.workspace, "scenarios"));
+    copyFileSync(FIXTURE, join(f.workspace, "scenarios/M1.md"));
+    writeFileSync(f.brief, "# Task 1\n\nThe security reviewer found a gap. Use Quenby oat milk.\n");
+    for (const extra of [[], ["--dry-run"]]) {
+      const r = await runIn(f, "builder", extra);
+      assert.equal(r.code, 65, r.stderr);
+      assert.match(r.stderr, /brief-leak: .*phrase at line 3.*guard-value at line 3/);
+      assert.doesNotMatch(r.stderr, /Quenby|security reviewer/i);
+      assertNothingCreated(f);
+    }
+
+    writeFileSync(f.brief, "# Task 1\n\nAdd a synthetic greeting.\n");
+    const hidden = await runIn(f, "builder", ["--input", join(f.workspace, "scenarios/M1.md")]);
+    assert.equal(hidden.code, 65, hidden.stderr);
+    assert.match(hidden.stderr, /hidden-input/);
+    assertNothingCreated(f);
+
+    const outside = join(tempDir(t), "notes.md");
+    writeFileSync(outside, "synthetic\n");
+    const away = await runIn(f, "builder", ["--input", outside]);
+    assert.equal(away.code, 65, away.stderr);
+    assert.match(away.stderr, /input-outside/);
+    assertNothingCreated(f);
+
+    // The verifier may take the scenarios.
+    const ok = await runIn(f, "verifier", ["--input", join(f.workspace, "scenarios/M1.md")]);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.ok(existsSync(join(f.workspace, "runs/r0001")));
+  });
+
+  test("wording the promoted design at --base shares with a scenario passes; at a base without it, refused", async (t) => {
+    const f = factory(t);
+    mkdirSync(join(f.workspace, "scenarios"));
+    copyFileSync(FIXTURE, join(f.workspace, "scenarios/M1.md"));
+    const story = "a short message that the note was already gone, and the list left exactly as it was before";
+    writeFileSync(f.brief, `# Task 1\n\nOn a missing number, show ${story}.\n`);
+    const before = f.git("rev-parse", "main");
+    mkdirSync(join(f.repo, "docs/design"), { recursive: true });
+    writeFileSync(join(f.repo, "docs/design/notes.md"), `# Notes\n\nRemoving a missing note shows ${story}.\n`);
+    f.git("add", "docs/design/notes.md");
+    f.git("commit", "-q", "-m", "docs: the design");
+
+    const old = await runIn(f, "builder", ["--dry-run", "--base", before]);
+    assert.equal(old.code, 65, old.stderr);
+    assert.match(old.stderr, /brief-leak: .*scenario-text at line 3/);
+    const now = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(now.code, 0, now.stderr);
+  });
+});
+
+describe("briefPatterns", () => {
+  test("leaves the set it is given as it was", () => {
+    const set: PatternSet = {
+      paths: ["/x"],
+      folders: [".factory-input"],
+      phrases: [["triage"]],
+      scenarioIds: [],
+      guardValues: [],
+      findingIds: [],
+      scenarioShingles: new Set(),
+      reportShingles: new Set(),
+      roleShingles: new Set(["a b c d e f g h i j"]),
+      allow: new Set(),
+    };
+    const brief = briefPatterns(set);
+    assert.deepEqual(set.folders, [".factory-input"]);
+    assert.equal(set.roleShingles.size, 1);
+    assert.deepEqual(brief.paths, ["/x"]);
+    assert.deepEqual(brief.phrases, [["triage"]]);
+  });
+});
