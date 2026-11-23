@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -10,9 +11,10 @@ import { layout } from "../src/lib/paths.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import type { PatternSet } from "../src/guard/patterns.ts";
 import { scanText } from "../src/guard/scan.ts";
+import { stageInputs } from "../src/run/clone.ts";
 import { briefPatterns, preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
-import type { RolePrompt } from "../src/run/roles.ts";
+import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { assertNothingCreated, BUILDER_ROLE, factory, runIn, VERIFIER_ROLE } from "./helpers/factory.ts";
 import { tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
@@ -31,17 +33,24 @@ interface P {
   roles: { builder: RolePrompt; verifier: RolePrompt; security: RolePrompt };
   /** Writes `text` at `rel` under the workspace, and returns its path. */
   file: (rel: string, text?: string) => string;
-  /** `preflight` for `role` with `briefText` and `inputs`, against this workspace and repo. */
-  check: (role: RolePrompt, briefText: string, inputs?: string[]) => void;
+  /**
+   * `preflight` for `role` with `briefText` and `inputs`, against this workspace and repo, with the
+   * pattern set for an open role only (as `prepare` does). Returns what it returns.
+   */
+  check: (role: RolePrompt, briefText: string, inputs?: string[]) => string[];
 }
 
-/** Records run `id` in the workspace as a run of `role`, with a report. */
-function pastRun(p: P, id: string, role: string): void {
+/**
+ * Records run `id` in the workspace as a run of `role` (recorded as `o.id`, with `o.clearance`
+ * when given), with a report.
+ */
+function pastRun(p: P, id: string, role: string, o: { id?: string; clearance?: Clearance } = {}): void {
   const dir = join(p.workspace, "runs", id);
   mkdirSync(dir, { recursive: true });
   writeStatus(dir, {
-    id,
+    id: o.id ?? id,
     role,
+    ...(o.clearance !== undefined ? { clearance: o.clearance } : {}),
     model: "opus",
     effort: "high",
     base: "0".repeat(40),
@@ -89,8 +98,9 @@ function setup(t: TestContext): P {
     writeFileSync(path, text);
     return path;
   };
-  const check = (role: RolePrompt, briefText: string, inputs: string[] = []): void =>
-    preflight({ role, briefText, inputs, workspace, repo, set });
+  const pluginRoot = layout({ HOME: home }).pluginRoot;
+  const check = (role: RolePrompt, briefText: string, inputs: string[] = []): string[] =>
+    preflight({ role, briefText, inputs, workspace, repo, pluginRoot, ...(role.clearance === "open" ? { set } : {}) });
   return { home, repo, workspace, set, roles, file, check };
 }
 
@@ -177,12 +187,19 @@ describe("preflight: the inputs", () => {
     }
   });
 
-  test("the workspace's other hidden places: its control files, roles, ledger folders, runs/ and itself", (t) => {
+  test("everything else in the workspace is hidden: briefs/, loose files, control files, roles, runs/ and itself", (t) => {
     const p = setup(t);
     for (const rel of ["CLAUDE.md", "metrics.md", "preferences.md", "factory-changes.md", ".claude/settings.json"]) {
       p.file(rel);
     }
+    p.file("briefs/t3.md");
+    p.file("notes.md");
+    p.file("later/added-by-a-later-task.md");
     const hidden = [
+      "briefs/t3.md",
+      "briefs",
+      "notes.md",
+      "later/added-by-a-later-task.md",
       "factory.md",
       "CLAUDE.md",
       "metrics.md",
@@ -216,14 +233,65 @@ describe("preflight: the inputs", () => {
     q.check(q.roles.builder, BRIEF, [join(q.workspace, "runs/r0003")]);
   });
 
-  test("a run folder with no readable record, or of an unknown role, is hidden (fails closed)", (t) => {
+  test("a run folder with no readable record, of an unknown role, or recorded under another id, is hidden", (t) => {
     const p = setup(t);
     p.file("runs/r0004/report.md");
     pastRun(p, "r0005", "ghost");
     p.file("runs/notes.md");
-    for (const rel of ["runs/r0004/report.md", "runs/r0005/report.md", "runs/notes.md"]) {
+    // A builder's record copied into another folder: the record's id is not the folder's.
+    pastRun(p, "r0006", "builder", { id: "r0002" });
+    for (const rel of ["runs/r0004/report.md", "runs/r0005/report.md", "runs/notes.md", "runs/r0006/report.md"]) {
       refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, rel)]), "hidden-input", /input /);
     }
+  });
+
+  test("a run's clearance is the one it recorded, and today's role file: either one hidden makes it hidden", (t) => {
+    const p = setup(t);
+    // Recorded hidden, though the role file now says open.
+    pastRun(p, "r0001", "builder", { clearance: "hidden" });
+    // Recorded open, though the role file now says hidden.
+    pastRun(p, "r0002", "verifier", { clearance: "open" });
+    // Recorded open, by a role no longer known.
+    pastRun(p, "r0003", "ghost", { clearance: "open" });
+    for (const id of ["r0001", "r0002"]) {
+      refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id, "report.md")]), "hidden-input", /input /);
+    }
+    // Both open, or no record of it and today's file open: open.
+    pastRun(p, "r0004", "builder", { clearance: "open" });
+    pastRun(p, "r0005", "builder");
+    for (const id of ["r0003", "r0004", "r0005"]) p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id)]);
+  });
+
+  test("a workspace file with another hard link is hidden-input; one in the repo passes", (t) => {
+    const p = setup(t);
+    const twin = join(p.workspace, "proposals/notes/twin.md");
+    linkSync(join(p.workspace, "scenarios/M1.md"), twin);
+    refused(() => p.check(p.roles.builder, BRIEF, [twin]), "hidden-input", /twin\.md.*hard link/, ["Quenby"]);
+    refused(() => p.check(p.roles.builder, BRIEF, [dirname(twin)]), "hidden-input", /twin\.md/);
+    p.check(p.roles.verifier, BRIEF, [twin]);
+    linkSync(join(p.repo, "README.md"), join(p.repo, "README-twin.md"));
+    p.check(p.roles.builder, BRIEF, [join(p.repo, "README-twin.md")]);
+  });
+
+  test("preflight returns each input's real path, which staging copies from, under the name given", (t) => {
+    const p = setup(t);
+    const real = p.file("proposals/notes/design-v2.md", "the checked design\n");
+    const link = join(p.workspace, "proposals/design.md");
+    symlinkSync(real, link);
+    assert.deepEqual(p.check(p.roles.builder, BRIEF, [link, join(p.repo, "README.md")]), [real, join(p.repo, "README.md")]);
+    // The link is changed after the check: staging still copies what was checked.
+    unlinkSync(link);
+    symlinkSync(join(p.workspace, "scenarios/M1.md"), link);
+    const clone = tempDir(t);
+    stageInputs(clone, "role\n", "brief\n", [link], [real]);
+    assert.equal(readFileSync(join(clone, ".factory-input/design.md"), "utf8"), "the checked design\n");
+  });
+
+  test("a hidden-clearance role needs no pattern set; an open one does", (t) => {
+    const p = setup(t);
+    const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root };
+    assert.deepEqual(preflight({ ...o, role: p.roles.verifier }), []);
+    assert.throws(() => preflight({ ...o, role: p.roles.builder }), /no pattern set/);
   });
 
   test("verifier --input scenarios/M1.md → runs", (t) => {
@@ -244,11 +312,13 @@ describe("preflight: the inputs", () => {
     refused(() => p.check(p.roles.builder, BRIEF, [home]), "input-outside", /input /);
   });
 
-  test("inputs in the repo, in proposals/ and in briefs/ pass for an open role", (t) => {
+  test("briefs/ is refused; proposals/ and the repo pass for an open role", (t) => {
     const p = setup(t);
+    const brief = p.file("briefs/t3.md");
+    refused(() => p.check(p.roles.builder, BRIEF, [brief]), "hidden-input", /input .*briefs\/t3\.md/);
     writeFileSync(join(p.repo, "design.md"), "# Design\n\nThe triage of notes is a feature of the product.\n");
     const inputs = [join(p.repo, "design.md"), join(p.repo, "README.md"), p.file("proposals/notes/design.md")];
-    p.check(p.roles.builder, BRIEF, [...inputs, p.file("briefs/t3.md"), join(p.workspace, "proposals")]);
+    p.check(p.roles.builder, BRIEF, [...inputs, join(p.workspace, "proposals")]);
   });
 
   test("links are judged by where they lead: into a hidden place, or out of the workspace and the repo", (t) => {
@@ -347,6 +417,36 @@ describe("factory-run refuses before anything is made", { skip: process.platform
     assert.match(old.stderr, /brief-leak: .*scenario-text at line 3/);
     const now = await runIn(f, "builder", ["--dry-run"]);
     assert.equal(now.code, 0, now.stderr);
+  });
+});
+
+describe("factory-run: hidden roles and the base", { skip: process.platform !== "darwin" }, () => {
+  test("a malformed scenario file refuses a builder (scenario-format), never a verifier: it gets no pattern set", async (t) => {
+    const f = factory(t);
+    mkdirSync(join(f.workspace, "scenarios"));
+    writeFileSync(join(f.workspace, "scenarios/M1.md"), "# M1\n\nNo scenario sections at all.\n");
+    const builder = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(builder.code, 65, builder.stderr);
+    assert.match(builder.stderr, /scenario-format/);
+    const verifier = await runIn(f, "verifier", ["--dry-run", "--input", join(f.workspace, "scenarios/M1.md")]);
+    assert.equal(verifier.code, 0, verifier.stderr);
+    assertNothingCreated(f);
+  });
+
+  test("a base that tracks a staging folder at any depth: reserved-path (65) before start, nothing made", async (t) => {
+    for (const path of [".factory-input", "src/deep/.Factory-Output/report.md"]) {
+      const f = factory(t);
+      mkdirSync(dirname(join(f.repo, path)), { recursive: true });
+      writeFileSync(join(f.repo, path), "tracked\n");
+      f.git("add", "-f", "--", path);
+      f.git("commit", "-q", "-m", "tracks a staging folder's name");
+      for (const role of ["builder", "verifier"]) {
+        const r = await runIn(f, role);
+        assert.equal(r.code, 65, r.stderr);
+        assert.match(r.stderr, /reserved-path/);
+        assertNothingCreated(f);
+      }
+    }
   });
 });
 

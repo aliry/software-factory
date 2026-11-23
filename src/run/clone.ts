@@ -19,7 +19,7 @@ import { constants } from "node:fs";
 import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { isWithin, realpathLoose } from "../lib/paths.ts";
+import { foldName, isWithin, realpathLoose } from "../lib/paths.ts";
 import { run, runBytes, runOk } from "../lib/proc.ts";
 import { RUN_ID, RUN_MARKER } from "./profile.ts";
 
@@ -396,16 +396,35 @@ export function checkInputs(inputs: string[]): void {
   }
 }
 
-/** Writes `.factory-input/role.md` and `brief.md`, and copies each input there by its basename. */
-export function stageInputs(clone: string, rolePrompt: string, brief: string, inputs: string[]): void {
+/**
+ * Writes `.factory-input/role.md` and `brief.md`, and copies each input there by its basename,
+ * from `sources` (by default the inputs themselves): the real paths the runner's checks read, so a
+ * link changed since points nowhere new.
+ */
+export function stageInputs(
+  clone: string,
+  rolePrompt: string,
+  brief: string,
+  inputs: string[],
+  sources: string[] = inputs,
+): void {
   checkInputs(inputs);
+  if (sources.length !== inputs.length) throw new FactoryError("internal-error", "inputs and sources differ in number");
   const dir = join(clone, INPUT);
   // The folder is never tracked; one the base commit brought (a symlink, say) is refused, not written through.
   if (lstatOrNone(dir)) throw new FactoryError("input-folder-exists", `${INPUT} already exists in the clone`, 65);
   mkdirSync(dir);
   writeFileSync(join(dir, "role.md"), rolePrompt);
   writeFileSync(join(dir, "brief.md"), brief);
-  for (const input of inputs) cpSync(input, join(dir, basename(input)), { recursive: true, dereference: true });
+  for (const [i, input] of inputs.entries()) {
+    const from = sources[i] ?? input;
+    try {
+      cpSync(from, join(dir, basename(input)), { recursive: true, dereference: true });
+    } catch (e) {
+      const why = (e as NodeJS.ErrnoException).code ?? "error";
+      throw new FactoryError("stage-failed", `input ${input} could not be staged (${why})`);
+    }
+  }
 }
 
 /**
@@ -437,13 +456,10 @@ function moveFile(from: string, to: string, st: Stats): number {
 
 /**
  * Never brought into the workspace, at any depth: they would act there (a repo, Claude's settings,
- * instructions or MCP servers). Compared after NFKC normalization, upper-casing, then lower-casing,
- * since the macOS file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there), and so a look-alike
- * (`ſ`, which upper-cases to `S`, or a full-width letter) folds onto the name it imitates.
+ * instructions or MCP servers). Compared folded (`foldName`), in any case or look-alike spelling.
  */
 const NEVER_COLLECTED = new Set([".git", ".claude", "claude.md", "claude.local.md", "agents.md", ".mcp.json"]);
-const neverCollected = (name: string): boolean =>
-  NEVER_COLLECTED.has(name.normalize("NFKC").toUpperCase().toLowerCase());
+const neverCollected = (name: string): boolean => NEVER_COLLECTED.has(foldName(name));
 
 /**
  * Moves the regular files under `from` (a real folder in the runner-only folder) to the same
@@ -520,9 +536,28 @@ function checkBundleHeader(bundle: Buffer): void {
   }
 }
 
-/** The staging folders' names, compared as `neverCollected` compares, so another case or a look-alike counts. */
+/** The staging folders' names, compared folded (`foldName`), so another case or a look-alike counts. */
 const RESERVED = new Set([INPUT, OUTPUT]);
-const reserved = (name: string): boolean => RESERVED.has(name.normalize("NFKC").toUpperCase().toLowerCase());
+const reserved = (name: string): boolean => RESERVED.has(foldName(name));
+
+/** True when tree paths (`ls-tree -z --name-only`, NUL-separated) hold a staging folder's name at any depth. */
+function holdsReserved(names: string): boolean {
+  return names.split("\0").some((path) => path.split("/").some(reserved));
+}
+
+/**
+ * Refuses (`reserved-path`, 65) a base whose tree already tracks `.factory-input` or
+ * `.factory-output` at any depth: the clone would hold it where the run stages its inputs and
+ * outputs, and the branch could not come back. `env` is the owner's git environment.
+ */
+export function checkBaseTree(repo: string, base: string, env: NodeJS.ProcessEnv): void {
+  const list = ["--no-replace-objects", "-C", repo, "ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree"];
+  const names = runOk("git", [...list, "--end-of-options", base], { env: ownerGitEnv(env) }).stdout;
+  if (holdsReserved(names)) {
+    const what = `the base ${base.slice(0, 7)} tracks ${INPUT} or ${OUTPUT}, a run's staging folder`;
+    throw new FactoryError("reserved-path", `${what}: start from a commit that doesn't`, 65);
+  }
+}
 
 /**
  * Refuses (`reserved-path`, 65) a branch any of whose commits holds `.factory-input` or
@@ -552,7 +587,7 @@ function checkReservedPaths(o: {
     const commits = git("rev-list", "--end-of-options", o.ref, `^${o.base}`).split("\n").filter((c) => c !== "");
     for (const commit of commits) {
       const names = git("ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", "--end-of-options", commit);
-      if (names.split("\0").some((path) => path.split("/").some(reserved))) {
+      if (holdsReserved(names)) {
         const what = `commit ${commit.slice(0, 7)} holds ${INPUT} or ${OUTPUT}, a run's staging folder`;
         throw new FactoryError("reserved-path", `${what}: the branch is not brought back`, 65);
       }

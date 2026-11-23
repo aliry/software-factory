@@ -11,7 +11,7 @@ import type { Layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
-import { checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
+import { checkBaseTree, checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
@@ -51,7 +51,10 @@ export interface Plan {
   base: string;
   brief: string;
   prompt: string;
+  /** As given (absolute): staged under their basenames. */
   inputs: string[];
+  /** Their real paths, as `preflight` checked them: what staging copies. */
+  inputSources: string[];
   codeRoot: string;
   extraWritable: string[];
   extraDenyRead: string[];
@@ -153,9 +156,15 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const common = readText(join(l.pluginRoot, "roles/_common.md"), "bad-role", "the plugin's common role text");
   const prompt = composePrompt(common, role);
   checkInputs(args.inputs);
-  // What an open role never gets: patterns less the wording the promoted docs at the base already hold.
-  const set = loadPatterns(c.workspace, c, baseDocsText(repo, [base.stdout.trim()], c, io.env));
-  preflight({ role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, set });
+  checkBaseTree(repo, base.stdout.trim(), io.env);
+  // What an open role never gets: patterns less the wording the promoted docs at the base already
+  // hold. A hidden-clearance role is given its material, and needs none (nor well-formed scenarios).
+  const set =
+    role.clearance === "open"
+      ? loadPatterns(c.workspace, c, baseDocsText(repo, [base.stdout.trim()], c, io.env))
+      : undefined;
+  const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };
+  const inputSources = preflight({ ...o, ...(set ? { set } : {}) });
   const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);
@@ -173,6 +182,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     brief,
     prompt,
     inputs: args.inputs,
+    inputSources,
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable: paths(c, "sandbox.writable"),
     extraDenyRead: paths(c, "sandbox.deny-read"),
@@ -349,7 +359,7 @@ export function claimPlaces(plan: Plan, p: Placed, io: RunIo): void {
 export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
   mkdirSync(p.runTmp, { mode: 0o700 });
   createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
-  stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs);
+  stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs, plan.inputSources);
 }
 
 /** The run's folders still in the worktrees: the clone, where it is (taken or not), and its temp folder. */

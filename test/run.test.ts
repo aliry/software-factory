@@ -56,7 +56,10 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   test("dry run prints the plan and creates nothing", async (t) => {
     const f = factory(t);
     const base = f.git("rev-parse", "main");
-    const r = await runIn(f, "builder", ["--dry-run", "--input", f.brief]);
+    const input = join(f.workspace, "proposals/design.md");
+    mkdirSync(dirname(input), { recursive: true });
+    writeFileSync(input, "synthetic design\n");
+    const r = await runIn(f, "builder", ["--dry-run", "--input", input]);
     assert.equal(r.code, 0, r.stderr);
     const out = r.stdout;
     assert.equal(out.split("\n")[0], "would run r0001 builder");
@@ -68,7 +71,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
       `base: ${base}`,
       `clone: ${f.clone("r0001")}`,
       "branch: factory/r0001",
-      `input: ${f.brief}`,
+      `input: ${input}`,
       `env: FACTORY_RUN=${runMarker(PROJECT, "r0001")}`,
       `env: TMPDIR=${f.clone("r0001")}.tmp`,
       "(version 1)",
@@ -110,6 +113,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const rec = record(f, "r0001");
     assert.equal(readFileSync(join(dir, "status"), "utf8"), `done builder ${process.pid} -\n`);
     assert.equal(rec.workerStatus, "DONE");
+    assert.equal(rec.clearance, "open", "the role's clearance is recorded when the run starts");
     assert.equal(rec.state, "done");
     assert.equal(rec.reason, "success");
     assert.equal(rec.exitCode, 0);
@@ -363,7 +367,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
 
   test("--input is staged; --milestone stored; --spike names spike/r0001", async (t) => {
     const f = factory(t, { commit: { path: "spike.txt", content: "s\n" } });
-    const input = join(f.workspace, "notes.md");
+    const input = join(f.workspace, "proposals/notes.md");
+    mkdirSync(dirname(input), { recursive: true });
     writeFileSync(input, "synthetic notes\n");
     const r = await runIn(f, "builder", ["--input", input, "--milestone", "M1", "--spike"]);
     assert.equal(r.code, 0, r.stderr);
@@ -459,17 +464,17 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
 
   test("refusals knowable before an id is claimed make nothing", async (t) => {
     const f = factory(t);
-    const missing = await runIn(f, "builder", ["--input", join(f.workspace, "nope.md")]);
+    const missing = await runIn(f, "builder", ["--input", join(f.workspace, "proposals/nope.md")]);
     assert.equal(missing.code, 65, missing.stderr);
     assert.match(missing.stderr, /missing-input/);
     assertNoRun(f);
 
-    for (const dir of ["a", "b"]) {
-      mkdirSync(join(f.workspace, dir));
+    for (const dir of ["proposals/a", "proposals/b"]) {
+      mkdirSync(join(f.workspace, dir), { recursive: true });
       writeFileSync(join(f.workspace, dir, "notes.md"), "synthetic\n");
     }
-    writeFileSync(join(f.workspace, "role.md"), "synthetic\n");
-    for (const inputs of [["a/notes.md", "b/notes.md"], ["role.md"]]) {
+    writeFileSync(join(f.workspace, "proposals/role.md"), "synthetic\n");
+    for (const inputs of [["proposals/a/notes.md", "proposals/b/notes.md"], ["proposals/role.md"]]) {
       const twice = await runIn(f, "builder", inputs.flatMap((i) => ["--input", join(f.workspace, i)]));
       assert.equal(twice.code, 65, twice.stderr);
       assert.match(twice.stderr, /input-collision/);
@@ -519,17 +524,19 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
 
   test("a failure while making the clone removes only what this run made", async (t) => {
     const f = factory(t);
-    // The base commit tracks `.factory-input`, so staging the inputs is refused once the clone is made.
-    writeFileSync(join(f.repo, ".factory-input"), "tracked\n");
-    f.git("add", ".factory-input");
-    f.git("commit", "-q", "-m", "tracks the input folder's name");
+    // A file in the verifier's input that can't be read: nothing before the clone reads it (a
+    // hidden role's inputs aren't scanned), so staging the inputs fails once the clone is made.
+    const pack = join(f.workspace, "proposals/pack");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "locked.md"), "synthetic\n");
+    chmodSync(join(pack, "locked.md"), 0o000);
     const other = f.clone("r0005");
     mkdirSync(other, { recursive: true });
     writeFileSync(join(other, "theirs.txt"), "someone else's\n");
-    const r = await runIn(f, "builder");
-    assert.equal(r.code, 65, r.stderr);
+    const r = await runIn(f, "verifier", ["--input", pack]);
+    assert.equal(r.code, 1, r.stderr);
     const rec = record(f, "r0001");
-    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["failed", "input-folder-exists", 65]);
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["failed", "stage-failed", 1]);
     assert.equal(rec.kept, undefined);
     const clone = f.clone("r0001");
     for (const gone of [clone, `${clone}.tmp`, runnerDir(clone)]) assert.equal(existsSync(gone), false, gone);

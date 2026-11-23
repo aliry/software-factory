@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFile
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { RUN_ID_FORM } from "./args.ts";
+import type { Clearance } from "./roles.ts";
 
 /** R9: the design's four states, plus `stopped` for a runner a signal interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
@@ -13,6 +14,8 @@ export const RUN_STATES: readonly RunState[] = ["running", "done", "failed", "st
 export interface RunRecord {
   id: string;
   role: string;
+  /** The role's clearance when the run started (older records lack it). */
+  clearance?: Clearance;
   model: string;
   effort: string;
   milestone?: string;

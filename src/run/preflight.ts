@@ -1,8 +1,8 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { foldName } from "../lib/paths.ts";
 import { isUtf8, printableStrings } from "../guard/patch.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
@@ -18,30 +18,13 @@ import { readRun } from "./status.ts";
  * a line or the coordinator's own input path, never the text it matched.
  */
 
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-
 /**
- * The workspace's hidden places, by their first part, folded: what no open role is given (design
- * §5.1's coordinator-only column, less the proposals, briefs and open runs' folders a worker may
- * be handed). `runs/` is judged per run.
+ * The workspace's places an open role may be handed (design §5.3: everything else of the workspace
+ * is the coordinator's alone), by their first part, folded: the proposals, and the folders of runs
+ * whose role is open. A place a later task adds to the workspace stays closed until it is listed.
  */
-const HIDDEN_TOP: ReadonlySet<string> = new Set([
-  "scenarios",
-  "reviews",
-  "ledger",
-  "roles",
-  ".claude",
-  ".git",
-  "claude.md",
-  "claude.local.md",
-  "factory.md",
-  "metrics.md",
-  "preferences.md",
-  "factory-changes.md",
-]);
-
-/** A name as the macOS file system compares it, a look-alike folded onto the name it imitates. */
-const fold = (name: string): string => name.normalize("NFKC").toUpperCase().toLowerCase();
+const PROPOSALS = "proposals";
+const RUNS = "runs";
 
 /**
  * The patterns a brief, or an open role's input, is checked against: the guard's, less the
@@ -88,15 +71,18 @@ function partsBelow(path: string, folder: string): string[] | undefined {
 }
 
 /**
- * Refuses (65) a brief or inputs an open role must never get, before anything is made:
+ * Refuses (65) a brief or inputs an open role must never get, before anything is made, and returns
+ * each input's real path, which staging copies from:
  * - `brief-leak`: the brief holds hidden material (`briefPatterns`), for an open role
- * - `hidden-input`: an input, or a file or folder in one (links followed, as staging copies them),
- *   is in one of the workspace's hidden places (its scenarios, reviews, ledger, roles, control
- *   files, `runs/` itself, a run of a hidden-clearance role or one whose record can't be read, or
- *   the workspace itself), or, outside the repo, holds hidden material; for an open role
- * - `input-outside`: an input, or anything in one, leads outside both the workspace and the repo,
- *   for every role
- * A hidden-clearance role is given what it asks for, from the workspace or the repo.
+ * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
+ *   outside both the workspace and the repo, for every role
+ * - `hidden-input`, for an open role: an input, or anything in one, is in the workspace (and not in
+ *   the repo) but not in `proposals/` or the folder of a run whose role is open (`openRun`); or is
+ *   a workspace file with another hard link (whose other name could be anywhere); or, outside the
+ *   repo, holds hidden material
+ * A hidden-clearance role is given what it asks for, from the workspace or the repo, and needs no
+ * `set`: an open role's check throws `internal-error` without one. `pluginRoot` is the layout's,
+ * where a run's role file is looked for after the workspace's.
  */
 export function preflight(o: {
   role: RolePrompt;
@@ -104,11 +90,15 @@ export function preflight(o: {
   inputs: string[];
   workspace: string;
   repo: string;
-  set: PatternSet;
-}): void {
+  pluginRoot: string;
+  set?: PatternSet;
+}): string[] {
   const open = o.role.clearance === "open";
-  const set = briefPatterns(o.set);
-  if (open) {
+  if (open && o.set === undefined) {
+    throw new FactoryError("internal-error", "preflight has no pattern set for an open role");
+  }
+  const set = open && o.set ? briefPatterns(o.set) : undefined;
+  if (set) {
     const hits = scanText(o.briefText, "brief", set);
     if (hits.length > 0) {
       throw refuse("brief-leak", `the brief holds hidden material, which an open role never gets: ${said(hits)}`);
@@ -117,42 +107,59 @@ export function preflight(o: {
   const workspace = realpathSync.native(o.workspace);
   const repo = realpathSync.native(o.repo);
   const runs = new Map<string, boolean>();
-  /** True when run folder `name` is a hidden-clearance role's, or can't be told (fails closed). */
-  const hiddenRun = (name: string): boolean => {
+  /**
+   * True when run folder `name` may be handed to an open role: its record (`readRun`) carries the
+   * folder's own id, and neither the clearance it recorded at its start nor today's role file
+   * (the workspace's, then the plugin's) says hidden. A record without a clearance is judged by
+   * today's role file alone; a folder that can't be told is closed.
+   */
+  const openRun = (name: string): boolean => {
     const known = runs.get(name);
     if (known !== undefined) return known;
-    let hidden = true;
+    let isOpen = false;
     if (RUN_ID_FORM.test(name)) {
       try {
-        const rec = readRun(join(workspace, "runs", name));
-        hidden = resolveRole(rec.role, workspace, PLUGIN_ROOT).clearance !== "open";
+        const rec = readRun(join(workspace, RUNS, name));
+        const recorded: unknown = rec.clearance;
+        let today: string | undefined;
+        try {
+          today = resolveRole(rec.role, workspace, o.pluginRoot).clearance;
+        } catch {
+          today = undefined;
+        }
+        const recordedOk = recorded === undefined ? today === "open" : recorded === "open";
+        isOpen = rec.id === name && recordedOk && today !== "hidden";
       } catch {
-        hidden = true;
+        isOpen = false;
       }
     }
-    runs.set(name, hidden);
-    return hidden;
+    runs.set(name, isOpen);
+    return isOpen;
   };
-  const hiddenPlace = (parts: string[]): boolean => {
-    const [top, second] = parts.map(fold);
-    if (top === undefined) return true;
-    if (HIDDEN_TOP.has(top)) return true;
-    if (top !== "runs") return false;
-    return second === undefined || hiddenRun(parts[1] ?? "");
+  /** True for the workspace's places an open role may be handed. */
+  const openPlace = (parts: string[]): boolean => {
+    const [top, run] = parts;
+    if (top === undefined) return false;
+    if (foldName(top) === PROPOSALS) return true;
+    return foldName(top) === RUNS && run !== undefined && openRun(run);
   };
 
   /** Checks one entry of an input: its realpath `at`, and its stat `st`. */
   const check = (at: string, st: Stats): void => {
+    // The repo is every worker's to read.
+    if (partsBelow(at, repo) !== undefined) return;
     const inWorkspace = partsBelow(at, workspace);
-    if (inWorkspace === undefined && partsBelow(at, repo) === undefined) {
+    if (inWorkspace === undefined) {
       throw refuse("input-outside", `input ${at} is outside both the workspace and the repo`);
     }
-    if (!open) return;
-    if (inWorkspace !== undefined && hiddenPlace(inWorkspace)) {
-      throw refuse("hidden-input", `input ${at} is in a hidden place of the workspace, which an open role never gets`);
+    if (!set) return;
+    if (!openPlace(inWorkspace)) {
+      throw refuse("hidden-input", `input ${at} is in a place of the workspace no open role is given`);
     }
-    // The repo is every worker's to read; what else is handed over is read for hidden material.
-    if (partsBelow(at, repo) !== undefined || !st.isFile()) return;
+    if (!st.isDirectory() && st.nlink > 1) {
+      throw refuse("hidden-input", `input ${at} has another hard link, which could be anywhere in the workspace`);
+    }
+    if (!st.isFile()) return;
     const bytes = reading(at, () => readFileSync(at));
     const hits = scanText(bytes.toString("utf8"), "input", set);
     if (bytes.includes(0) || !isUtf8(bytes)) {
@@ -165,14 +172,18 @@ export function preflight(o: {
   };
 
   const seen = new Set<string>();
-  /** Every entry of an input, following links as staging's copy does; a folder seen once is walked once. */
-  const walk = (path: string): void => {
+  /**
+   * Every entry of an input, following links as staging's copy does; a folder seen once is walked
+   * once. Returns the input's real path.
+   */
+  const walk = (path: string): string => {
     const at = real(path);
     const st = reading(at, () => statSync(at));
     check(at, st);
-    if (!st.isDirectory() || seen.has(at)) return;
+    if (!st.isDirectory() || seen.has(at)) return at;
     seen.add(at);
     for (const name of reading(at, () => readdirSync(at)).sort()) walk(join(at, name));
+    return at;
   };
-  for (const input of o.inputs) walk(input);
+  return o.inputs.map(walk);
 }
