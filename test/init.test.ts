@@ -13,7 +13,7 @@ import { parseInitArgs } from "../src/init/cli.ts";
 import { planInit } from "../src/init/plan.ts";
 import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
 import { runBin } from "./helpers/cli.ts";
-import { installFakeClaude } from "./helpers/fake-claude.ts";
+import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
@@ -211,11 +211,145 @@ test('adopt: an existing repo\'s HEAD, status and files are untouched; "no CLAUD
   assert.equal(e.git(repo, "symbolic-ref", "HEAD"), before.branch);
   assert.equal(e.git(repo, "status", "--porcelain"), status);
   assert.equal(e.git(repo, "for-each-ref"), refs);
+  const project = factoryLines(readFileSync(join(e.home, "factories/old/factory.md"), "utf8"));
+  assert.equal(project.get("main-branch"), "trunk");
 
   writeFileSync(join(repo, "CLAUDE.md"), "# old\n");
   const again = init(e, ["old2", "--repo", repo]);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /^repo: adopted$/m);
+});
+
+test("adopt: a repo on main gets no main-branch line; a detached HEAD → 65", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/onmain");
+  mkdirSync(repo, { recursive: true });
+  e.git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "one\n");
+  e.git(repo, "add", "a.txt");
+  e.git(repo, "commit", "-q", "-m", "first");
+  const r = init(e, ["onmain", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const project = factoryLines(readFileSync(join(e.home, "factories/onmain/factory.md"), "utf8"));
+  assert.equal(project.has("main-branch"), false);
+
+  e.git(repo, "checkout", "-q", "--detach");
+  const detached = init(e, ["detached", "--repo", repo]);
+  assert.equal(detached.status, 65, detached.stderr);
+  assert.match(detached.stderr, /repo-detached/);
+  assert.equal(existsSync(join(e.home, "factories/detached")), false);
+});
+
+test("adopt: a linked worktree or a submodule's checkout is refused as the runner would, and nothing is made", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const main = join(e.home, "repos/main");
+  mkdirSync(main, { recursive: true });
+  e.git(main, "init", "-q", "-b", "main");
+  writeFileSync(join(main, "a.txt"), "one\n");
+  e.git(main, "add", "a.txt");
+  e.git(main, "commit", "-q", "-m", "first");
+  const linked = join(e.home, "repos/linked");
+  e.git(main, "worktree", "add", "-q", "-b", "side", linked);
+  const wt = init(e, ["linked", "--repo", linked]);
+  assert.equal(wt.status, 65, wt.stderr);
+  assert.match(wt.stderr, /repo-is-worktree/);
+
+  const outer = join(e.home, "repos/outer");
+  mkdirSync(outer, { recursive: true });
+  e.git(outer, "init", "-q", "-b", "main");
+  e.git(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", main, "sub");
+  e.git(outer, "commit", "-q", "-m", "add sub");
+  const sub = init(e, ["sub", "--repo", join(outer, "sub")]);
+  assert.equal(sub.status, 65, sub.stderr);
+  assert.match(sub.stderr, /objects-outside-repo/);
+
+  assert.equal(existsSync(join(e.home, "factories")), false);
+  assert.equal(existsSync(l.profileFile), false);
+});
+
+test("refusals: a new repo path inside another repo → 65 (repo-not-top)", (t) => {
+  const e = setup(t);
+  const outer = join(e.home, "repos/outer");
+  mkdirSync(outer, { recursive: true });
+  e.git(outer, "init", "-q", "-b", "main");
+  const r = init(e, ["inner", "--repo", join(outer, "deep/inner")]);
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /repo-not-top/);
+  assert.equal(existsSync(join(outer, "deep")), false);
+  assert.equal(existsSync(join(e.home, "factories")), false);
+});
+
+test("a failure leaves nothing half-made: a failing global pre-commit hook; a rerun without it succeeds", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  const hooks = join(e.home, "hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n", { mode: 0o755 });
+  const config = join(e.home, ".gitconfig");
+  const plain = readFileSync(config, "utf8");
+  writeFileSync(config, `${plain}[core]\n\thooksPath = ${hooks}\n`);
+  const repo = join(e.home, "repos/demo");
+  const r = init(e, ["demo", "--repo", repo]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /git-failed/);
+  assert.ok(r.stderr.includes(join(e.home, "factories/demo")), r.stderr);
+  assert.equal(r.stderr.includes("left behind"), false, r.stderr);
+  assert.deepEqual(readdirSync(e.home).sort(), [".gitconfig", "hooks"]);
+  assert.equal(existsSync(l.profileFile), false);
+
+  writeFileSync(config, plain);
+  const again = init(e, ["demo", "--repo", repo]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(e.git(repo, "rev-list", "--count", "main"), "1");
+});
+
+test("a failure after the workspace is in place removes it, and the profile written before it", (t) => {
+  const e = setup(t);
+  const l = layout({ HOME: e.home });
+  // The repo's commit fails (its hook), the workspace's doesn't: the template sets no hooks there.
+  const repo = join(e.home, "repos/demo");
+  const hooks = join(e.home, "hooks");
+  mkdirSync(hooks);
+  writeFileSync(
+    join(hooks, "pre-commit"),
+    '#!/bin/sh\ncase "$(git rev-parse --show-toplevel)" in */repos/.demo.init-*) exit 1 ;; esac\nexit 0\n',
+    { mode: 0o755 },
+  );
+  writeFileSync(join(e.home, ".gitconfig"), `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\thooksPath = ${hooks}\n`);
+  const r = init(e, ["demo", "--repo", repo]);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(repo), r.stderr);
+  assert.equal(existsSync(join(e.home, "factories")), false);
+  assert.equal(existsSync(join(e.home, "repos")), false);
+  assert.equal(existsSync(l.profileFile), false);
+  assert.equal(existsSync(l.configRoot), false);
+});
+
+test("an existing empty workspace and repo folder are filled in place", (t) => {
+  const e = setup(t);
+  const ws = join(e.home, "spaces/demo");
+  const repo = join(e.home, "repos/demo");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  const r = init(e, ["demo", "--repo", repo, "--workspace", ws]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.includes(`mkdir ${ws}\n`), false);
+  assert.equal(e.git(ws, "rev-list", "--count", "HEAD"), "1");
+  assert.equal(e.git(repo, "ls-files"), "CLAUDE.md");
+  assert.deepEqual(readdirSync(join(e.home, "spaces")), ["demo"]);
+  assert.deepEqual(readdirSync(join(e.home, "repos")), ["demo"]);
+});
+
+test("the workspace's first commit holds every written file, whatever the owner's global excludes", (t) => {
+  const e = setup(t);
+  const ignore = join(e.home, "ignore");
+  writeFileSync(ignore, ".claude/\nmetrics.md\n");
+  writeFileSync(join(e.home, ".gitconfig"), `${readFileSync(join(e.home, ".gitconfig"), "utf8")}[core]\n\texcludesFile = ${ignore}\n`);
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+  assert.equal(r.status, 0, r.stderr);
+  const ws = join(e.home, "factories/demo");
+  assert.deepEqual(e.git(ws, "ls-files").split("\n").sort(), [...WORKSPACE_FILES].sort());
 });
 
 test('refusals: a non-empty workspace path → 65; a non-empty non-git repo path → 65; project "My Project" → 64', (t) => {
@@ -354,6 +488,20 @@ test("checks: worker-login ok or missing, with the login command printed; never 
   assert.match(m.stdout, /^check worker-login: missing$/m);
   const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
   assert.ok(m.stdout.split("\n").some((line) => line.trim() === command), m.stdout);
+
+  // The workers' environment only: none of the owner's other variables, credentials least of all.
+  const envFile = join(home, "seen-env.json");
+  const seen = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: l.workerClaudeDir, envFile } }, home);
+  const withKeys = { ...seen.env, ANTHROPIC_API_KEY: "synthetic-key", CLAUDE_CODE_OAUTH_TOKEN: "synthetic-token" };
+  assert.equal(workerLoggedIn(l, withKeys), "ok");
+  const got = JSON.parse(readFileSync(envFile, "utf8")) as Record<string, string>;
+  assert.equal(got.ANTHROPIC_API_KEY, undefined);
+  assert.equal(got.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.equal(got.CLAUDE_CONFIG_DIR, l.workerClaudeDir);
+  assert.equal(got.HOME, home);
+  assert.ok(got.USER);
+  const allowed = new Set(["HOME", "PATH", "LANG", "TERM", "USER", "CLAUDE_CONFIG_DIR", ...ADDED_BELOW_RUNNER]);
+  assert.deepEqual(Object.keys(got).filter((k) => !allowed.has(k)), []);
 
   const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
   assert.equal(workerLoggedIn(l, odd.env), "unknown");

@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseFactoryBlock } from "../config/parse.ts";
 import { knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { isWithin, realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import { ownerGitEnv } from "../run/clone.ts";
+import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 
 /** One step of `factory-init`: a folder to make, a file to write (`detail` is its text), or git's. */
 export interface Action {
@@ -83,18 +83,44 @@ function values(o: InitOptions, l: Layout, now: Date): Record<string, string> {
   return { project: o.project, repo, workspace, date: stamp(now) };
 }
 
-/**
- * The settings the new workspace will resolve to: the plugin's defaults, the profile (the
- * template's, when there is none yet), and the `factory.md` about to be written.
- */
-export function initSettings(o: InitOptions, l: Layout): Effective {
+/** `text` with `key: value` added as the last line of its factory block. */
+export function addSetting(text: string, key: string, value: string): string {
+  const lines = text.split("\n");
+  const open = lines.findIndex((line) => /^```factory\s*$/.test(line));
+  const close = lines.findIndex((line, i) => i > open && /^```\s*$/.test(line));
+  if (open < 0 || close < 0) throw new FactoryError("template-block", "a template has no factory block", 70);
+  lines.splice(close, 0, `${key}: ${value}`);
+  return lines.join("\n");
+}
+
+/** How the product repo is set up, and an adopted repo's current branch. */
+export interface RepoInfo {
+  mode: "create" | "adopt";
+  branch?: string;
+}
+
+/** The new workspace's `factory.md`: the template, plus `main-branch` for an adopted repo on another branch. */
+function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string {
+  const text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, now));
+  return repo.branch === undefined || repo.branch === MAIN_BRANCH ? text : addSetting(text, "main-branch", repo.branch);
+}
+
+/** The settings of the new workspace, from the repo's state already gathered. */
+function settingsOf(o: InitOptions, l: Layout, repo: RepoInfo): Effective {
   const t = templatesDir(l);
   const defaults = parseFactoryBlock(readFileSync(join(l.pluginRoot, "defaults/factory.md"), "utf8"), "defaults");
   const profileFile = existsSync(l.profileFile) ? l.profileFile : join(t, "profile.md");
   const profile = parseFactoryBlock(readFileSync(profileFile, "utf8"), "profile");
-  const factoryMd = render(readFileSync(join(t, "workspace/factory.md"), "utf8"), values(o, l, new Date()));
-  const project = parseFactoryBlock(factoryMd, "project");
+  const project = parseFactoryBlock(factoryMd(o, l, repo, new Date()), "project");
   return resolveLayers({ defaults, profile, project }, targets(o, l).workspace, l);
+}
+
+/**
+ * The settings the new workspace will resolve to: the plugin's defaults, the profile (the
+ * template's, when there is none yet), and the `factory.md` about to be written.
+ */
+export function initSettings(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Effective {
+  return settingsOf(o, l, inspectRepo(targets(o, l).repo, env));
 }
 
 /** Whether a folder is empty; throws `<what>-not-folder` (65) for anything else there. */
@@ -103,40 +129,60 @@ function isEmptyFolder(path: string, what: string): boolean {
   return readdirSync(path).length === 0;
 }
 
-/**
- * How the product repo is set up: `create` (a new repo, in a new or empty folder) or `adopt` (an
- * existing repo, at its top folder, left as it is). Refuses (65) a folder that holds files but is
- * no git repo, and one inside another repo.
- */
-export function repoMode(repo: string, env: NodeJS.ProcessEnv = process.env): "create" | "adopt" {
-  if (!existsSync(repo)) return "create";
-  const empty = isEmptyFolder(repo, "repo");
-  const r = spawnSync("git", ["--no-optional-locks", "-C", repo, "rev-parse", "--show-toplevel"], {
-    env: ownerGitEnv(env),
-    encoding: "utf8",
-  });
-  if (r.status === 0) {
-    const top = r.stdout.trim();
-    if (top !== "" && realpathSync(top) === repo) return "adopt";
-    throw refuse("repo-not-top", `${repo} is inside another git repo; give that repo's top folder, or another folder`);
-  }
-  if (empty) return "create";
-  throw refuse("repo-not-git", `${repo} holds files but is not a git repo; give an empty folder or a git repo`);
+/** `path` itself when it exists, else its deepest existing ancestor. */
+function deepestExisting(path: string): string {
+  let p = path;
+  while (!existsSync(p) && dirname(p) !== p) p = dirname(p);
+  return p;
 }
 
 /**
- * The actions that set up `o.project` (design §9, R28), in order: the workspace from
- * `templates/workspace/` with its first commit; the product repo, created on `main` with
- * `templates/repo/CLAUDE.md`, or adopted untouched; the owner's profile from
- * `templates/profile.md` when there is none. Nothing is changed here. Refuses (65):
+ * How the product repo is set up: `create` (a new repo, in a new or empty folder) or `adopt` (an
+ * existing repo, at its top folder, left as it is, with its current branch). Refuses (65):
+ * - a path inside another repo, existing or not (`repo-not-top`)
+ * - a folder that holds files but is no git repo (`repo-not-git`)
+ * - a repo the runner wouldn't clone from, by the runner's own check (`checkRepo`: a linked
+ *   worktree, or objects outside the repo, as in a submodule's checkout), its code kept
+ * - a detached HEAD (`repo-detached`): `main-branch` must name a branch
+ */
+export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env): RepoInfo {
+  const gitEnv = ownerGitEnv(env);
+  const git = (dir: string, args: string[]): { status: number | null; out: string } => {
+    const r = spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], { env: gitEnv, encoding: "utf8" });
+    return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim() };
+  };
+  const empty = existsSync(repo) ? isEmptyFolder(repo, "repo") : true;
+  const top = git(deepestExisting(repo), ["rev-parse", "--show-toplevel"]);
+  if (top.status !== 0) {
+    if (empty) return { mode: "create" };
+    throw refuse("repo-not-git", `${repo} holds files but is not a git repo; give an empty folder or a git repo`);
+  }
+  if (top.out === "" || realpathSync(top.out) !== repo) {
+    throw refuse("repo-not-top", `${repo} is inside the git repo ${top.out}; give that repo's top folder, or another`);
+  }
+  checkRepo(repo, gitEnv);
+  const head = git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (head.status !== 0 || head.out === "") {
+    throw refuse("repo-detached", `${repo} has a detached HEAD; check out its main branch first`);
+  }
+  return { mode: "adopt", branch: head.out };
+}
+
+/**
+ * The actions that set up `o.project` (design §9, R28), in order: the owner's profile from
+ * `templates/profile.md` when there is none; the workspace from `templates/workspace/` with its
+ * first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
+ * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`). Nothing is
+ * changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
- * - a repo path that holds files but no git repo, or sits inside another repo
+ * - a repo `inspectRepo` refuses
  * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't read
  * - settings that `factory-config check` would refuse (a repo too wide, a profile below the floor)
  */
 export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Action[] {
   const { workspace, repo } = targets(o, l);
-  const v = values(o, l, new Date());
+  const now = new Date();
+  const v = values(o, l, now);
   const t = templatesDir(l);
   const actions: Action[] = [];
 
@@ -152,10 +198,16 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       throw refuse("repo-placement", `the product repo can't be in ${what}, which workers can't read`);
     }
   }
-  const mode = repoMode(repo, env);
-  const problems = validate(initSettings(o, l), knownRoles(workspace, l));
+  const info = inspectRepo(repo, env);
+  const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l));
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
+  }
+
+  if (!existsSync(l.profileFile)) {
+    if (!existsSync(l.configRoot)) actions.push({ kind: "mkdir", path: l.configRoot });
+    const text = render(readFileSync(join(t, "profile.md"), "utf8"), v);
+    actions.push({ kind: "write", path: l.profileFile, detail: text });
   }
 
   if (!existsSync(workspace)) actions.push({ kind: "mkdir", path: workspace });
@@ -167,24 +219,19 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       if (!made.has(dir)) actions.push({ kind: "mkdir", path: join(workspace, dir) });
       made.add(dir);
     }
-    const text = render(readFileSync(join(t, "workspace", rel), "utf8"), v);
+    const text =
+      rel === "factory.md" ? factoryMd(o, l, info, now) : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
     actions.push({ kind: "write", path: join(workspace, rel), detail: text });
   }
   actions.push({ kind: "git-init", path: workspace, detail: MAIN_BRANCH });
   actions.push({ kind: "git-commit", path: workspace, detail: WORKSPACE_COMMIT });
 
-  if (mode === "create") {
+  if (info.mode === "create") {
     if (!existsSync(repo)) actions.push({ kind: "mkdir", path: repo });
     actions.push({ kind: "git-init", path: repo, detail: MAIN_BRANCH });
     const text = render(readFileSync(join(t, "repo/CLAUDE.md"), "utf8"), v);
     actions.push({ kind: "write", path: join(repo, "CLAUDE.md"), detail: text });
     actions.push({ kind: "git-commit", path: repo, detail: REPO_COMMIT });
-  }
-
-  if (!existsSync(l.profileFile)) {
-    if (!existsSync(l.configRoot)) actions.push({ kind: "mkdir", path: l.configRoot });
-    const text = render(readFileSync(join(t, "profile.md"), "utf8"), v);
-    actions.push({ kind: "write", path: l.profileFile, detail: text });
   }
   return actions;
 }

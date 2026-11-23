@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { PROJECT_NAME } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
-import { applyInit } from "./apply.ts";
+import { InitFailed, applyInit } from "./apply.ts";
 import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
 import { initSettings, planInit, targets } from "./plan.ts";
 
@@ -59,7 +59,8 @@ export function parseInitArgs(argv: string[]): InitArgs {
 /**
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
  * `profile:`, `repo:` and the `check` lines; a check only reports. 64 on a usage error, 65 on a
- * refusal (nothing is changed then), 1 when an action fails.
+ * refusal (nothing is changed then), 1 when an action fails (what it made is removed then, and
+ * a `left behind:` line names whatever couldn't be).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: InitArgs;
@@ -72,10 +73,9 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   }
   try {
     const l = layout(env);
-    const o = args;
-    const actions = planInit(o, l, env);
-    const codeRoot = initSettings(o, l).values.get("sandbox.code-root")?.value;
-    const { repo } = targets(o, l);
+    const actions = planInit(args, l, env);
+    const codeRoot = initSettings(args, l, env).values.get("sandbox.code-root")?.value;
+    const { repo } = targets(args, l);
     const profileCreated = actions.some((a) => a.kind === "write" && a.path === l.profileFile);
     const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
     const out: string[] = actions.map((a) => `${a.kind} ${a.path}`);
@@ -102,6 +102,9 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   } catch (e) {
     const err = toFactoryError(e);
     process.stderr.write(`factory-init: ${err.code}: ${err.message}\n`);
+    if (e instanceof InitFailed && e.leftBehind.length > 0) {
+      process.stderr.write(`factory-init: left behind: ${e.leftBehind.join(", ")}\n`);
+    }
     return err.exitCode;
   }
 }

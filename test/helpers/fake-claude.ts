@@ -31,9 +31,10 @@ export interface FakeBehavior {
   probes?: { op: "read" | "write"; path: string }[];
   /**
    * What `claude auth status` prints and exits with (not logged in, exit 1, otherwise). With
-   * `onlyFor`, only when `CLAUDE_CONFIG_DIR` is that folder; logged out for any other.
+   * `onlyFor`, only when `CLAUDE_CONFIG_DIR` is that folder; logged out for any other. With
+   * `envFile`, it first writes its whole environment there, as JSON.
    */
-  authStatus?: { exit: number; out: string; onlyFor?: string };
+  authStatus?: { exit: number; out: string; onlyFor?: string; envFile?: string };
 }
 
 /** What the fake writes to `.factory-output/fake-record.json`. */
