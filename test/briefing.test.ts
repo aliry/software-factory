@@ -52,6 +52,30 @@ function briefing(args: string[], o: { cwd: string; env?: NodeJS.ProcessEnv; bas
   return { status: r.status, stdout: r.stdout ?? "", stderr: `${r.stderr ?? ""}${r.error ? r.error.message : ""}` };
 }
 
+/** Runs the briefing as `briefing` does, its output as bytes. */
+function rawBriefing(args: string[], cwd: string): Buffer {
+  return spawnSync(script, args, { cwd, env: ENV }).stdout;
+}
+
+/** The environment with a HOME of its own, whose list of workspaces holds `text` with mode `mode`. */
+function homeWith(t: TestContext, text: string, mode = 0o600): NodeJS.ProcessEnv {
+  const h = tempDir(t);
+  const list = join(h, ".config/software-factory/workspaces");
+  mkdirSync(dirname(list), { recursive: true });
+  writeFileSync(list, text);
+  chmodSync(list, mode);
+  return { ...ENV, HOME: h };
+}
+
+/** Makes `dir` look like a workspace, unregistered. */
+function lookalike(dir: string): void {
+  mkdirSync(join(dir, "ledger"), { recursive: true });
+  writeFileSync(join(dir, "factory.md"), "# Factory\n");
+  writeFileSync(join(dir, "ledger/progress.md"), entry("2026-11-22 09:00 — x", "y"));
+}
+
+const NOTHING = { status: 0, stdout: "", stderr: "" };
+
 function entry(heading: string, next: string): string {
   return `## ${heading}\n- run: none\n- result: synthetic\n- next: ${next}\n\n`;
 }
@@ -203,7 +227,7 @@ test("last three entries and the next step", (t) => {
   assert.equal(briefing([], { cwd: blank }).stdout, lines(`Factory workspace: ${blank}`, LAST_LINE));
 });
 
-test("ledger lines are cut at 200 characters, and control characters but tab become spaces", (t) => {
+test("ledger text is cut at 200 characters, and control characters but tab become spaces", (t) => {
   const long = `2026-11-22 09:00 — ${"é—".repeat(120)}`;
   const ws = workspace(t, entry(`a\u0001b\u001bc\u007fd\te\r`, "go") + entry(long, `x${"—".repeat(300)}`));
   const r = briefing([], { cwd: ws });
@@ -214,9 +238,9 @@ test("ledger lines are cut at 200 characters, and control characters but tab bec
       `Factory workspace: ${ws}`,
       STEPS,
       "  | a b c d\te ",
-      cut(`  | ${long}`),
+      `  | ${cut(long)}`,
       NEXT,
-      cut(`  | x${"—".repeat(300)}`),
+      `  | ${cut(`x${"—".repeat(300)}`)}`,
       LAST_LINE,
     ),
   );
@@ -296,9 +320,9 @@ test("runs: fields that don't match their shape show as ?, and no other run file
       "Needs attention:",
       "  r0001 ?: failed",
       "  r0002 ?: ?",
-      "  ? builder: stopped-limit, resets ?",
+      "  r0003 ?: id mismatch",
       "  r0004 ?: running, process gone",
-      "  ? builder: failed",
+      "  r0005 ?: id mismatch",
       NEXT,
       "  | intake",
       LAST_LINE,
@@ -444,7 +468,7 @@ test("workspace from CLAUDE_PROJECT_DIR, else cwd; --workspace wins", (t) => {
 
 test("usage errors exit 64 with the usage on stderr", (t) => {
   const ws = workspace(t);
-  for (const args of [["--bogus"], ["--workspace"], ["extra"]]) {
+  for (const args of [["--bogus"], ["--workspace"], ["--workspace="], ["extra"]]) {
     const r = briefing(args, { cwd: ws });
     assert.equal(r.status, 64, args.join(" "));
     assert.equal(r.stdout, "");
@@ -474,4 +498,179 @@ test("works under env -i PATH=", (t) => {
   const hook = briefing(["--hook"], { cwd: ws, env: { PATH: "", HOME: home } });
   assert.equal(hook.stderr, "");
   assert.equal((JSON.parse(hook.stdout) as Hook).hookSpecificOutput.additionalContext, want);
+  // With no HOME there is no list of workspaces, so nothing is briefed (bash leaves HOME unset).
+  assert.deepEqual(briefing([], { cwd: ws, env: { PATH: "" } }), { status: 0, stdout: "", stderr: "" });
+  assert.deepEqual(briefing([], { cwd: ws, env: {} }), { status: 0, stdout: "", stderr: "" });
+});
+
+test("a workspace path that holds a newline or another control character is never briefed", (t) => {
+  const ws = workspace(t);
+  // A sibling named `<registered>\n`: command substitution would drop the newline.
+  const sibling = `${ws}\n`;
+  lookalike(sibling);
+  t.after(() => rmSync(sibling, { recursive: true, force: true }));
+  for (const args of [[], ["--hook"]]) {
+    assert.deepEqual(briefing([...args, "--workspace", sibling], { cwd: ws }), NOTHING);
+  }
+  // Registered, but holding a control character, a C1 control, a line separator or a bidi control.
+  for (const name of ["a\u0001b", "a\u0085b", "a\u2028b", "a\u202eb", "a\u2066b", "a\ufeffb"]) {
+    const dir = join(ws, name);
+    lookalike(dir);
+    appendFileSync(registry, `${dir}\n`);
+    assert.deepEqual(briefing(["--workspace", dir], { cwd: ws }), NOTHING, JSON.stringify(name));
+  }
+});
+
+test("C1 controls, line and paragraph separators, bidi controls and BOM in the ledger become spaces", (t) => {
+  const marks = ["\u0085", "\u009b", "\u2028", "\u2029", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e"];
+  marks.push("\u2066", "\u2067", "\u2068", "\u2069", "\ufeff", "\u200e", "\u200f", "\u061c");
+  const ws = workspace(t, entry(marks.map((m) => `x${m}`).join(""), `go\u202eog`));
+  const r = briefing([], { cwd: ws });
+  assert.equal(
+    r.stdout,
+    lines(`Factory workspace: ${ws}`, STEPS, `  | ${"x ".repeat(marks.length)}`, NEXT, "  | go og", LAST_LINE),
+  );
+});
+
+test("bytes that aren't UTF-8 become ?, so the hook's output is always UTF-8", (t) => {
+  const ws = workspace(t, "");
+  const bad = Buffer.concat([
+    Buffer.from("## a"),
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from("b"),
+    Buffer.from([0xc3]), // a lead byte with no continuation
+    Buffer.from("c"),
+    Buffer.from([0xe0, 0x80, 0xaf]), // overlong
+    Buffer.from([0xed, 0xa0, 0x80]), // a surrogate
+    Buffer.from("é\n- next: n"),
+    Buffer.from([0x80]),
+    Buffer.from("\n"),
+  ]);
+  appendFileSync(join(ws, "ledger/progress.md"), bad);
+  const decode = (b: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(b);
+  const plain = decode(rawBriefing([], ws));
+  assert.equal(plain, lines(`Factory workspace: ${ws}`, STEPS, "  | a??b?c??????é", NEXT, "  | n?", LAST_LINE));
+  const hook = JSON.parse(decode(rawBriefing(["--hook"], ws))) as Hook;
+  assert.equal(hook.hookSpecificOutput.additionalContext, plain);
+});
+
+test("runs: the folder's name is printed; a record whose id differs is an id mismatch; a role is at most 40 characters", (t) => {
+  const ws = workspace(t);
+  writeRun(ws, "r0001", { state: "failed", id: "r0002" });
+  writeRun(ws, "r0002", { state: "failed", id: undefined });
+  writeRun(ws, "r0003", { state: "failed", role: "a".repeat(40) });
+  writeRun(ws, "r0004", { state: "failed", role: "a".repeat(41) });
+  writeRun(ws, "r00005", { state: "failed", id: "r00005" });
+  assert.equal(
+    briefing([], { cwd: ws }).stdout,
+    lines(
+      `Factory workspace: ${ws}`,
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  r0001 ?: id mismatch",
+      "  r0002 ?: id mismatch",
+      `  r0003 ${"a".repeat(40)}: failed`,
+      "  r0004 ?: failed",
+      "  r00005 builder: failed",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
+test("a run.json over 64 KB is unreadable, at once; the ledger is read to its last 64 KB", (t) => {
+  let ledger = "";
+  for (let i = 1; ledger.length < 2 * 1024 * 1024; i++) ledger += entry(`step ${i} ${"—".repeat(200)}`, `next ${i}`);
+  const ws = workspace(t, ledger);
+  const last = [...ledger.matchAll(/^## (.*)$/gm)].map((m) => m[1] ?? "").slice(-3);
+  const next = [...ledger.matchAll(/^- next: (.*)$/gm)].at(-1)?.[1];
+  writeRun(ws, "r0001", { state: "failed", reason: "x".repeat(2 * 1024 * 1024) });
+  writeRun(ws, "r0002", { state: "failed", reason: "x".repeat(65 * 1024) });
+  writeRun(ws, "r0003", { state: "failed", reason: "x".repeat(60 * 1024) });
+  const started = Date.now();
+  const r = briefing([], { cwd: ws });
+  const took = Date.now() - started;
+  const cut = (s: string): string => [...s].slice(0, 200).join("");
+  assert.equal(
+    r.stdout,
+    lines(
+      `Factory workspace: ${ws}`,
+      STEPS,
+      ...last.map((h) => `  | ${cut(h)}`),
+      "Needs attention:",
+      "  r0001 ?: unreadable",
+      "  r0002 ?: unreadable",
+      "  r0003 builder: failed",
+      NEXT,
+      `  | ${next ?? ""}`,
+      LAST_LINE,
+    ),
+  );
+  assert.ok(took < 2000, `took ${took} ms`);
+});
+
+test("a live pid whose start can't be checked is listed as pid unverified, not as running", (t) => {
+  const ws = workspace(t);
+  writeRun(ws, "r0001", { state: "running", pid: process.pid, startedAt: "yesterday" });
+  writeRun(ws, "r0002", { state: "running", pid: process.pid, startedAt: undefined });
+  writeRun(ws, "r0003", { state: "running", pid: process.pid });
+  assert.equal(
+    briefing([], { cwd: ws }).stdout,
+    lines(
+      `Factory workspace: ${ws}`,
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  r0001 builder: running, pid unverified",
+      "  r0002 builder: running, pid unverified",
+      "Still running: r0003 builder",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
+test("only ledger text and run fields are cut: a long workspace path and the Still running list are whole", (t) => {
+  const ws = join(tempDir(t), "d".repeat(120), "e".repeat(120));
+  mkdirSync(join(ws, "ledger"), { recursive: true });
+  writeFileSync(join(ws, "factory.md"), "# Factory\n");
+  writeFileSync(join(ws, "ledger/progress.md"), entry("2026-11-22 09:00 — x", "y"));
+  appendFileSync(registry, `${ws}\n`);
+  const ids: string[] = [];
+  for (let i = 1; i <= 12; i++) {
+    const id = `r${String(i).padStart(4, "0")}`;
+    writeRun(ws, id, { state: "running", role: "design-reviewer", pid: process.pid });
+    ids.push(`${id} design-reviewer`);
+  }
+  const out = briefing([], { cwd: ws }).stdout.split("\n");
+  assert.equal(out[0], `Factory workspace: ${ws}`);
+  assert.ok(out.includes(`Still running: ${ids.join(", ")}`), out.join("\n"));
+});
+
+test("a list of workspaces that others can write is ignored", (t) => {
+  const ws = workspace(t);
+  for (const mode of [0o620, 0o602, 0o660, 0o666]) {
+    assert.deepEqual(briefing([], { cwd: ws, env: homeWith(t, `${ws}\n`, mode) }), NOTHING, mode.toString(8));
+  }
+  for (const mode of [0o600, 0o644, 0o400]) {
+    const r = briefing([], { cwd: ws, env: homeWith(t, `${ws}\n`, mode) });
+    assert.match(r.stdout, /^Factory workspace: /, mode.toString(8));
+  }
+});
+
+test("a list's line names a workspace only exactly: not with CRLF or a trailing slash", (t) => {
+  const ws = workspace(t);
+  for (const text of [`${ws}\r\n`, `${ws}/\n`, ` ${ws}\n`, `${ws}\r`]) {
+    assert.deepEqual(briefing([], { cwd: ws, env: homeWith(t, text) }), NOTHING, JSON.stringify(text));
+  }
+  assert.match(briefing([], { cwd: ws, env: homeWith(t, `/a\r\n${ws}`) }).stdout, /^Factory workspace: /);
+});
+
+test("--workspace=<dir> is --workspace <dir>", (t) => {
+  const a = workspace(t);
+  const b = workspace(t);
+  assert.equal(briefing([`--workspace=${b}`], { cwd: a }).stdout.split("\n")[0], `Factory workspace: ${b}`);
 });

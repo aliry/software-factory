@@ -100,7 +100,7 @@ test("the SessionStart hook runs factory-briefing --hook at startup, resume, cle
   assert.ok(isRecord(entry));
   assert.equal(entry.matcher, "startup|resume|clear|compact");
   assert.deepEqual(entry.hooks, [
-    { type: "command", command: 'bash "${CLAUDE_PLUGIN_ROOT}/bin/factory-briefing" --hook' },
+    { type: "command", command: '/bin/bash "${CLAUDE_PLUGIN_ROOT}/bin/factory-briefing" --hook' },
   ]);
 });
 

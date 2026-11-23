@@ -96,8 +96,8 @@ function undo(made: Made[]): string[] {
  * - That commit adds exactly the files written there, with `git add -f`, so the owner's global
  *   excludes can't drop one.
  * - A write never replaces a file (`wx`).
- * - A register appends the workspace's line to the list of workspaces, creating the file with
- *   mode 0600, unless the line is there already; an undo takes the line out again.
+ * - A register appends the workspace's line to the list of workspaces, unless the line is there
+ *   already, and makes the list mode 0600; an undo takes the line out again.
  * - On any failure, everything this run made is removed (a folder made above those, such as
  *   `~/factories`, only when empty), and `InitFailed` names the failing step's final path and
  *   what couldn't be removed. Git's own stderr (a hook's words, say) goes to stderr as it is.
@@ -191,6 +191,8 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
           const add = `${text === "" || text.endsWith("\n") ? "" : "\n"}${line}\n`;
           fsStep("register", a.path, () => appendFileSync(a.path, add, { mode: 0o600 }));
           made.push({ kind: "line", path: a.path, line, created });
+          // The briefing ignores a list its group or others can write.
+          fsStep("register", a.path, () => chmodSync(a.path, 0o600));
         }
       } else if (a.kind === "git-init") {
         await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);

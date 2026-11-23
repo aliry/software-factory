@@ -150,7 +150,7 @@ test("new project: every workspace path exists; the workspace is a git repo with
   assert.match(r.stdout, new RegExp(`^register ${l.workspacesFile}$`, "m"));
 });
 
-test("init registers the workspace: appended to the list, as the file system spells it, once", (t) => {
+test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {
   const e = setup(t);
   const l = layout({ HOME: e.home });
   mkdirSync(l.configRoot, { recursive: true });
@@ -162,7 +162,7 @@ test("init registers the workspace: appended to the list, as the file system spe
   const r = init(e, ["demo", "--repo", join(e.home, "repos/demo"), "--workspace", given]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(l.workspacesFile, "utf8"), `/elsewhere/one\n${ws}\n`);
-  assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o644, "an existing list keeps its mode");
+  assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o600, "the list is made the owner's alone");
 });
 
 test("an init that fails or is undone leaves no line in the list of workspaces", async (t) => {
