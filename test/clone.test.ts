@@ -10,7 +10,7 @@ import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGitEnv, removeClone } from "../src/run/clone.ts";
-import { runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
+import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
@@ -764,6 +764,61 @@ describe("the worker clone", () => {
     process.kill(pid, "SIGKILL");
     for (let i = 0; i < 100 && runProcesses(runId).length > 0; i++) await new Promise((r) => setTimeout(r, 20));
     assert.ok(workerGone(leader.pid!, runId));
+  });
+
+  test("reapRun: ends the run's group and its marked escapees, then gives the proof", async (t) => {
+    const runId = TEST_RUN;
+    const pidFile = join(tempDir(t), "pids");
+    // The leader leaves one process in its group and one that left it (setsid) with the marker,
+    // then exits, as a worker does: the runner reaps once the worker itself has exited.
+    const away = `const { spawn } = require("child_process"); const sleep = ["-e", "setTimeout(() => {}, 30000)"];
+      const inGroup = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+      const left = spawn(process.execPath, sleep, { detached: true, stdio: "ignore" });
+      require("fs").writeFileSync(process.argv[1], inGroup.pid + " " + left.pid); process.exit(0);`;
+    const env = { PATH: "/usr/bin:/bin", ...workerEnv({ runTmp: tempDir(t) }, runId) };
+    const leader = spawn(process.execPath, ["-e", away, pidFile], { detached: true, stdio: "ignore", env });
+    await once(leader, "exit");
+    const pids = readFileSync(pidFile, "utf8").split(" ").map(Number);
+    t.after(() => {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    });
+    assertCode(() => workerGone(leader.pid!, runId), "worker-alive");
+    assert.ok(reapRun(leader.pid!, runId, 5000));
+    const gone = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code === "ESRCH";
+      }
+    };
+    // Killed ones are reaped by launchd, a moment later.
+    for (let i = 0; i < 100 && !pids.every(gone); i++) await new Promise((r) => setTimeout(r, 20));
+    for (const pid of pids) assert.ok(gone(pid), `${pid} is gone`);
+    // A pgid that isn't one process group's is refused before anything is killed (kill(-1) is everyone).
+    assertCode(() => reapRun(1, runId, 100), "bad-pgid");
+    assertCode(() => reapRun(0, runId, 100), "bad-pgid");
+  });
+
+  test("runOk's message shows a long or multi-line argument by its first line only", () => {
+    const profile = `(version 1)\n(allow default)\n${"x".repeat(200)}`;
+    const err = (() => {
+      try {
+        runOk("/bin/sh", ["-c", "exit 3", profile]);
+      } catch (e) {
+        return e as FactoryError;
+      }
+      return undefined;
+    })();
+    assert.ok(err);
+    assert.equal(err.code, "command-failed");
+    assert.ok(err.message.includes("(version 1)…"), err.message);
+    assert.ok(!err.message.includes("(allow default)"), err.message);
+    assert.ok(!err.message.includes("\n"), err.message);
   });
 
   test("takeClone: a link at the clone path to a sibling run's clone is refused, and nothing is touched", (t) => {

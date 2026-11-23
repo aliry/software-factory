@@ -27,9 +27,14 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): RunResult 
   return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr };
 }
 
-/** A command line for a message, with long arguments (a sandbox profile, say) cut short. */
+/**
+ * A command line for a message, with a long or multi-line argument (a sandbox profile, say) cut to
+ * its first line, at most 40 characters of it.
+ */
 function describe(cmd: string, args: string[]): string {
-  return [cmd, ...args].map((a) => (a.length > 120 ? `${a.slice(0, 40)}…` : a)).join(" ");
+  const short = (a: string): string =>
+    a.length > 120 || a.includes("\n") ? `${(a.split("\n")[0] ?? "").slice(0, 40)}…` : a;
+  return [cmd, ...args].map(short).join(" ");
 }
 
 /** `run`, but a non-zero exit (or a command that can't start) throws `command-failed`. */

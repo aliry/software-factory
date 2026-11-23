@@ -116,19 +116,23 @@ function pause(ms: number): void {
 }
 
 /**
- * `workerGone` for a sandboxed step that has returned: while it says `worker-alive`, kills the
- * step's group and every process with the run's marker, waits, and checks again, for at most 5 s.
+ * Ends what is left of a run's process that has returned (the worker, or a sandboxed step after
+ * it): kills its process group and every process carrying the run's marker, then checks with
+ * `workerGone`, every 50 ms, for at most `timeoutMs`. Returns the proof, or throws `worker-alive`.
+ * A `pgid` that isn't one group's (1 or less: `kill(-1)` is every process) throws `bad-pgid`, and
+ * nothing is killed.
  */
-function stepGone(pgid: number, runId: string): WorkerGone {
-  const deadline = Date.now() + 5000;
+export function reapRun(pgid: number, runId: string, timeoutMs: number): WorkerGone {
+  if (!Number.isInteger(pgid) || pgid <= 1) throw new FactoryError("bad-pgid", `not a process group id: ${pgid}`);
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
+    killQuietly(-pgid);
+    for (const pid of runProcesses(runId)) killQuietly(pid);
     try {
       return workerGone(pgid, runId);
     } catch (e) {
       if (!(e instanceof FactoryError) || e.code !== "worker-alive" || Date.now() >= deadline) throw e;
     }
-    killQuietly(-pgid);
-    for (const pid of runProcesses(runId)) killQuietly(pid);
     pause(50);
   }
 }
@@ -265,6 +269,38 @@ function checkTaken(clone: TakenClone): void {
 }
 
 /**
+ * Checks that `repo` can be cloned for a worker, and returns the realpath of its objects folder:
+ * a git repository (`bad-repo`), not a linked worktree (`repo-is-worktree`), whose objects are
+ * inside it (`objects-outside-repo`). Each refusal exits 65. `env` is the owner's git environment.
+ */
+export function checkRepo(repo: string, env: NodeJS.ProcessEnv): string {
+  const revParse = ["-C", repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
+  const dirs = run("git", revParse, { env });
+  if (dirs.status !== 0) throw new FactoryError("bad-repo", `not a git repository: ${repo}`, 65);
+  const [gitDirOfRepo = "", common = ""] = dirs.stdout.trim().split("\n");
+  // A linked worktree's objects live in its main worktree's .git, outside the repo, where the
+  // sandbox denies reading them (under the code root, say), so the clone's alternates would break.
+  if (realpathSync(gitDirOfRepo) !== realpathSync(common)) {
+    throw new FactoryError(
+      "repo-is-worktree",
+      `the repo is a linked worktree, whose objects live in ${common}: set repo to its main worktree`,
+      65,
+    );
+  }
+  const objects = realpathSync(join(common, "objects"));
+  // The profile reads back only the repo: objects elsewhere (the repo given as a subfolder, a
+  // separate git dir, a submodule's checkout) would be unreadable to the worker, or need more read.
+  if (!isWithin(objects, repo)) {
+    throw new FactoryError(
+      "objects-outside-repo",
+      `the repo's objects are in ${objects}, outside ${repo}: set repo to the repository's top folder`,
+      65,
+    );
+  }
+  return objects;
+}
+
+/**
  * Makes the clone at `dir`, which must not exist yet, on `branch` at `base`. The repo and the
  * base are checked first, so a bad one leaves nothing behind.
  */
@@ -279,29 +315,7 @@ export function createClone(o: {
   const git = (...args: string[]): string => runOk("git", args, { env }).stdout.trim();
   // A folder already there could hold a previous worker's hooks, which `checkout` would run.
   if (lstatOrNone(o.dir)) throw new FactoryError("clone-exists", `the clone's folder already exists: ${o.dir}`, 65);
-  const revParse = ["-C", o.repo, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
-  const dirs = run("git", revParse, { env });
-  if (dirs.status !== 0) throw new FactoryError("bad-repo", `not a git repository: ${o.repo}`, 65);
-  const [gitDirOfRepo = "", common = ""] = dirs.stdout.trim().split("\n");
-  // A linked worktree's objects live in its main worktree's .git, outside the repo, where the
-  // sandbox denies reading them (under the code root, say), so the clone's alternates would break.
-  if (realpathSync(gitDirOfRepo) !== realpathSync(common)) {
-    throw new FactoryError(
-      "repo-is-worktree",
-      `the repo is a linked worktree, whose objects live in ${common}: set repo to its main worktree`,
-      65,
-    );
-  }
-  const objects = realpathSync(join(common, "objects"));
-  // The profile reads back only the repo: objects elsewhere (the repo given as a subfolder, a
-  // separate git dir, a submodule's checkout) would be unreadable to the worker, or need more read.
-  if (!isWithin(objects, o.repo)) {
-    throw new FactoryError(
-      "objects-outside-repo",
-      `the repo's objects are in ${objects}, outside ${o.repo}: set repo to the repository's top folder`,
-      65,
-    );
-  }
+  const objects = checkRepo(o.repo, env);
   const base = run("git", ["-C", o.repo, "rev-parse", "--verify", "--quiet", `${o.base}^{commit}`], { env });
   if (base.status !== 0) throw new FactoryError("bad-base", `not a commit in the repo: ${o.base}`, 65);
 
@@ -330,8 +344,11 @@ export function createClone(o: {
   appendFileSync(exclude, `${before === "" || before.endsWith("\n") ? "" : "\n"}${INPUT}/\n${OUTPUT}/\n`);
 }
 
-/** Writes `.factory-input/role.md` and `brief.md`, and copies each input there by its basename. */
-export function stageInputs(clone: string, rolePrompt: string, brief: string, inputs: string[]): void {
+/**
+ * Checks the inputs before anything is staged: each exists (`missing-input`), and no two, nor an
+ * input and `role.md` or `brief.md`, share a basename (`input-collision`). Each refusal exits 65.
+ */
+export function checkInputs(inputs: string[]): void {
   const names = new Set(["role.md", "brief.md"]);
   for (const input of inputs) {
     if (!existsSync(input)) throw new FactoryError("missing-input", `no such input: ${input}`, 65);
@@ -339,6 +356,11 @@ export function stageInputs(clone: string, rolePrompt: string, brief: string, in
     if (names.has(name)) throw new FactoryError("input-collision", `two inputs would both be ${INPUT}/${name}`, 65);
     names.add(name);
   }
+}
+
+/** Writes `.factory-input/role.md` and `brief.md`, and copies each input there by its basename. */
+export function stageInputs(clone: string, rolePrompt: string, brief: string, inputs: string[]): void {
+  checkInputs(inputs);
   const dir = join(clone, INPUT);
   // The folder is never tracked; one the base commit brought (a symlink, say) is refused, not written through.
   if (lstatOrNone(dir)) throw new FactoryError("input-folder-exists", `${INPUT} already exists in the clone`, 65);
@@ -465,8 +487,8 @@ function checkBundleHeader(bundle: Buffer): void {
  * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
  * `clone.path` as the clone and `clone.tmp` as the run's temp folder. Each sandboxed step runs in a
  * process group of its own; what it leaves behind, in the group or with the run's marker (`runId`),
- * is killed, and must be gone within 5 s (`worker-alive` otherwise), and the taken clone is checked
- * again after it (`bad-clone`).
+ * is killed (`reapRun`), and must be gone within 5 s (`worker-alive` otherwise), and the taken
+ * clone is checked again after it (`bad-clone`).
  * The sandboxed `bundle create` writes the bundle to a pipe the runner reads, and the runner writes
  * it into its own file in the runner-only folder, so no bundle ever sits where a worker could write
  * and the step holds no file of the runner's. On the owner's side, git runs with
@@ -502,7 +524,7 @@ export function bringBranchBack(
       for (const pid of runProcesses(o.runId)) killQuietly(pid);
       throw e;
     }
-    stepGone(step.pid, o.runId);
+    reapRun(step.pid, o.runId, 5000);
     checkTaken(clone);
     return step.stdout;
   };
