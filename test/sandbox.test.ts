@@ -130,6 +130,33 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertDenied(probe(profile, home, 'ls "$1"', p.factoriesRoot), "listing the factories root");
   });
 
+  test("git, realpath and mkdir -p by absolute path work in the clone and the workers' folder", (t) => {
+    // Both sit under denied folders (the worktrees root, ~/.config/software-factory). git, Node's
+    // realpath and `cd` stat every folder above the one they resolve, so those stats must pass.
+    const { home, p, profile } = world(t);
+    const git = [
+      'cd "$1"',
+      "export GIT_CONFIG_NOSYSTEM=1",
+      "git init -q -b main",
+      "echo x > x",
+      "git add x",
+      "git -c user.name=Test -c user.email=test@example.invalid commit -q -m initial",
+      'git -C "$1" rev-parse --show-toplevel',
+    ].join(" && ");
+    const r = probe(profile, home, git, p.clone);
+    assertAllowed(r, "committing in the clone");
+    assert.equal(r.stdout.trim(), p.clone);
+    const realpath = `"${process.execPath}" -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$1"`;
+    for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
+      const rp = probe(profile, home, realpath, dir);
+      assertAllowed(rp, `realpath of ${dir}`);
+      assert.equal(rp.stdout.trim(), dir);
+      assertAllowed(probe(profile, home, 'mkdir -p "$1/a/b"', dir), `mkdir -p in ${dir}`);
+    }
+    assertDenied(probe(profile, home, 'ls "$1"', p.worktreesRoot), "listing the worktrees root");
+    assertDenied(probe(profile, home, 'ls "$1"', join(home, ".config/software-factory")), "listing the config root");
+  });
+
   test("another run's clone under the worktrees root: read denied", (t) => {
     const { home, p, profile } = world(t);
     assertDenied(read(profile, home, join(p.worktreesRoot, "demo/r0002/README.md")), "reading another run's clone");

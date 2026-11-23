@@ -61,6 +61,7 @@ test("rule order", (t) => {
     /^\(allow file-write\*$/m,
     /^\(deny file-read\* file-write\*$/m,
     /^\(allow file-read\* file-write\*$/m,
+    /^\(allow file-read-metadata$/m,
     /^\(deny file-write\* \(subpath /m,
     /^\(deny process-exec \(regex #"\/git-credential-\[\^\/\]\*\$"\)\)$/m,
   ];
@@ -94,6 +95,20 @@ test("the workers' config folder is allowed after the deny", (t) => {
   for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
     assert.ok(allow.includes(`(subpath ${sbplString(dir)})`), allow);
   }
+});
+
+test("the folders above the worker's own may be stat'd, not read", (t) => {
+  const home = tempDir(t);
+  const p = paths(home);
+  const profile = sandboxProfile(p);
+  const stat = block(profile, "(allow file-read-metadata");
+  for (const dir of [p.worktreesRoot, join(p.worktreesRoot, "demo"), join(home, ".config/software-factory"), home]) {
+    assert.ok(stat.includes(`(literal ${sbplString(dir)})`), `${dir} in:\n${stat}`);
+  }
+  assert.ok(!stat.includes("(subpath"), stat);
+  assert.ok(!stat.includes(`(literal ${sbplString(p.clone)})`), stat);
+  assert.ok(!stat.includes(`(literal "/")`), stat);
+  assert.equal(stat.split(`(literal ${sbplString(p.worktreesRoot)})`).length, 2, "each folder once");
 });
 
 test("each block holds its paths", (t) => {

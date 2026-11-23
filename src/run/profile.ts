@@ -1,4 +1,4 @@
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -35,8 +35,11 @@ export function claudeWritable(home: string): string[] {
 /**
  * The worker's sandbox profile. In SBPL later rules win, so the order is the point: writes are
  * denied, then allowed where a worker works; the owner's and the factory's private places are
- * denied outright; the worker's own folders are allowed back; the product repo is made read-only
- * (verified Q11 ran this order as test/fixtures/draft.sb).
+ * denied outright; the worker's own folders are allowed back, and the folders above them may be
+ * stat'd (not listed or read); the product repo is made read-only. Verified Q11 ran this order as
+ * test/fixtures/draft.sb, but with a clone outside every denied folder: under the real layout,
+ * git, Node's realpath and `cd` stat each folder above the clone and the workers' config folder,
+ * and fail when those stats are denied (test/sandbox.test.ts).
  */
 export function sandboxProfile(p: SandboxPaths): string {
   const real = (path: string): string => {
@@ -46,6 +49,10 @@ export function sandboxProfile(p: SandboxPaths): string {
   const subpath = (path: string): string => `(subpath ${real(path)})`;
   const literal = (path: string): string => `(literal ${real(path)})`;
   const home = (rel: string): string => join(p.home, rel);
+  const above = new Set<string>();
+  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
+    for (let d = dirname(realpathLoose(dir)); d !== dirname(d); d = dirname(d)) above.add(d);
+  }
   const rule = (head: string, items: string[]): string => `(${head}\n${items.map((i) => `  ${i}`).join("\n")})`;
 
   return [
@@ -86,6 +93,7 @@ export function sandboxProfile(p: SandboxPaths): string {
       literal(home(".netrc")),
     ]),
     rule("allow file-read* file-write*", [subpath(p.clone), subpath(p.runTmp), subpath(p.workerClaudeDir)]),
+    rule("allow file-read-metadata", [...above].map(literal)),
     `(deny file-write* ${subpath(p.repo)})`,
     `(deny process-exec (regex #"/git-credential-[^/]*$"))`,
     "",
