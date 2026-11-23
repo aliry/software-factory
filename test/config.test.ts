@@ -1,0 +1,390 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { FactoryError } from "../src/lib/errors.ts";
+import { expandHome, layout } from "../src/lib/paths.ts";
+import type { Layout } from "../src/lib/paths.ts";
+import { parseFactoryBlock } from "../src/config/parse.ts";
+import { ALLOWED_MODEL, gates, knownRoles, loadConfig, roleConfig, validate } from "../src/config/resolve.ts";
+import type { Effective } from "../src/config/resolve.ts";
+import { parseConfigArgs } from "../src/config/cli.ts";
+import { tempDir } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const cli = join(root, "bin/factory-config");
+
+/** A settings file: a line of prose, then one factory block. */
+function block(lines: string[]): string {
+  return `# Settings\n\nSome prose for people.\n\n\`\`\`factory\n${lines.join("\n")}\n\`\`\`\n`;
+}
+
+const VALID = ["project: demo", "repo: ~/code/demo", "stage: building", "shape: product"];
+
+interface Setup {
+  home: string;
+  workspace: string;
+  l: Layout;
+}
+
+/** A temp HOME and a temp workspace holding `project` as its factory block, plus a profile if given. */
+function setup(t: TestContext, project: string[], profile?: string[]): Setup {
+  const home = tempDir(t);
+  const workspace = tempDir(t);
+  writeFileSync(join(workspace, "factory.md"), block(project));
+  if (profile) {
+    mkdirSync(join(home, ".config/software-factory"), { recursive: true });
+    writeFileSync(join(home, ".config/software-factory/profile.md"), block(profile));
+  }
+  return { home, workspace, l: layout({ HOME: home }) };
+}
+
+function load(t: TestContext, project: string[], profile?: string[]): Effective {
+  const s = setup(t, project, profile);
+  return loadConfig(s.workspace, s.l);
+}
+
+function entry(c: Effective, key: string): { value: string; source: string } | undefined {
+  return c.values.get(key);
+}
+
+/** The problems `factory-config check` would report for `c`. */
+function problems(c: Effective): string[] {
+  return validate(c, knownRoles(c.workspace, layout({ HOME: c.workspace })));
+}
+
+function codes(problems: string[]): string[] {
+  return problems.map((p) => p.split(":")[0] ?? "");
+}
+
+function run(args: string[], home: string, cwd: string): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(cli, args, { cwd, env: { ...process.env, HOME: home }, encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+test("layout puts the factory's folders under HOME, realpathed", (t) => {
+  const home = tempDir(t);
+  const l = layout({ HOME: home });
+  assert.equal(l.home, home);
+  assert.equal(l.pluginRoot, root);
+  assert.equal(l.configRoot, join(home, ".config/software-factory"));
+  assert.equal(l.profileFile, join(home, ".config/software-factory/profile.md"));
+  assert.equal(l.workerClaudeDir, join(home, ".config/software-factory/claude"));
+  assert.equal(l.factoriesRoot, join(home, "factories"));
+  assert.equal(l.worktreesRoot, join(home, ".factory-worktrees"));
+  assert.throws(() => layout({}), FactoryError);
+});
+
+test("expandHome expands ~ and ~/ only", () => {
+  assert.equal(expandHome("~", "/h"), "/h");
+  assert.equal(expandHome("~/a/b", "/h"), "/h/a/b");
+  assert.equal(expandHome("~bob/a", "/h"), "~bob/a");
+  assert.equal(expandHome("/abs/~/x", "/h"), "/abs/~/x");
+  assert.equal(expandHome("rel", "/h"), "rel");
+});
+
+test("reads only the first factory block", () => {
+  const text = [
+    "# Title",
+    "```sh",
+    "stage: exploring",
+    "```",
+    "```factory",
+    "# a comment",
+    "",
+    "   project:   demo   ",
+    "parallel.builders: 2",
+    "guard.allow: one: two",
+    "push.remote: ",
+    "```",
+    "```factory",
+    "stage: hardening",
+    "```",
+  ].join("\n");
+  const layer = parseFactoryBlock(text, "project");
+  assert.equal(layer.source, "project");
+  assert.deepEqual(
+    [...layer.entries],
+    [
+      ["project", "demo"],
+      ["parallel.builders", "2"],
+      ["guard.allow", "one: two"],
+      ["push.remote", ""],
+    ],
+  );
+  assert.equal(parseFactoryBlock("no block here\n", "profile").entries.size, 0);
+});
+
+test("refuses a duplicate key", () => {
+  const text = "```factory\nproject: a\nstage: building\nproject: b\n```\n";
+  assert.throws(
+    () => parseFactoryBlock(text, "project"),
+    (e: unknown) => e instanceof FactoryError && e.code === "config-duplicate" && e.message.includes("project:4"),
+  );
+});
+
+test('refuses a line without ": "', () => {
+  for (const line of ["project=demo", "project:demo", "project"]) {
+    assert.throws(
+      () => parseFactoryBlock(`\`\`\`factory\n${line}\n\`\`\`\n`, "project"),
+      (e: unknown) => e instanceof FactoryError && e.code === "config-syntax" && e.message.includes("project:2"),
+      line,
+    );
+  }
+  assert.throws(
+    () => parseFactoryBlock("```factory\nproject: demo\n", "project"),
+    (e: unknown) => e instanceof FactoryError && e.code === "config-syntax",
+  );
+});
+
+test("project beats profile beats defaults", (t) => {
+  const s = setup(t, [...VALID, "parallel.builders: 3"], ["parallel.builders: 2", "scenarios.depth: deep"]);
+  const r = run(["show"], s.home, s.workspace);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.trimEnd().split("\n");
+  assert.ok(lines.includes("parallel.builders = 3  (project)"));
+  assert.ok(lines.includes("scenarios.depth = deep  (profile)"));
+  assert.ok(lines.includes("fix-rounds.cap = 5  (defaults)"));
+  const keys = lines.map((line) => line.split(" = ")[0] ?? "");
+  assert.deepEqual(keys, [...keys].sort());
+});
+
+test("role defaults match the role table", (t) => {
+  const c = load(t, VALID);
+  const table: [string, string, string][] = [
+    ["architect", "opus", "xhigh"],
+    ["design-checker", "opus", "high"],
+    ["design-reviewer", "fable", "high"],
+    ["builder", "opus", "high"],
+    ["task-reviewer", "opus", "high"],
+    ["architecture-reviewer", "fable", "high"],
+    ["security-reviewer", "fable", "high"],
+    ["scenario-writer", "opus", "xhigh"],
+    ["verifier", "opus", "high"],
+    ["stand-in-builder", "opus", "high"],
+    ["final-reviewer", "fable", "high"],
+  ];
+  for (const [name, model, effort] of table) {
+    assert.deepEqual(roleConfig(c, name), { name, enabled: true, model, effort });
+  }
+  assert.deepEqual(problems(c), []);
+});
+
+test("shape prototype disables the milestone reviewers", (t) => {
+  const c = load(t, ["project: demo", "repo: /tmp/demo", "shape: prototype"]);
+  assert.deepEqual(entry(c, "roles.security-reviewer.enabled"), { value: "false", source: "shape:prototype" });
+  for (const role of ["design-reviewer", "architecture-reviewer", "scenario-writer", "verifier", "final-reviewer"]) {
+    assert.equal(roleConfig(c, role).enabled, false, role);
+  }
+  assert.equal(roleConfig(c, "builder").enabled, true);
+  assert.equal(roleConfig(c, "task-reviewer").enabled, true);
+  assert.deepEqual(entry(c, "scenarios.depth"), { value: "none", source: "shape:prototype" });
+
+  const explicit = load(t, ["project: demo", "shape: prototype", "roles.security-reviewer.enabled: true"]);
+  assert.deepEqual(entry(explicit, "roles.security-reviewer.enabled"), { value: "true", source: "project" });
+});
+
+test("a layer's stage lines apply right after it", (t) => {
+  const c = load(t, ["project: demo", "stage: hardening", "scenarios.depth: standard"]);
+  assert.deepEqual(entry(c, "roles.security-reviewer.effort"), { value: "xhigh", source: "stage:hardening@defaults" });
+  assert.deepEqual(entry(c, "scenarios.depth"), { value: "standard", source: "project" });
+  assert.deepEqual(entry(c, "gates.new-feature"), { value: "owner", source: "stage:hardening@defaults" });
+
+  const fromProfile = load(t, ["project: demo", "stage: building"], ["stages.building.parallel.builders: 2"]);
+  assert.deepEqual(entry(fromProfile, "parallel.builders"), { value: "2", source: "stage:building@profile" });
+
+  const projectStage = load(t, [
+    "project: demo",
+    "stage: building",
+    "parallel.checks: 2",
+    "stages.building.parallel.checks: 4",
+  ]);
+  assert.deepEqual(entry(projectStage, "parallel.checks"), { value: "4", source: "stage:building@project" });
+
+  const otherStage = load(t, ["project: demo", "stage: building"]);
+  assert.deepEqual(entry(otherStage, "roles.security-reviewer.effort"), { value: "high", source: "defaults" });
+});
+
+test("autonomy presets", (t) => {
+  const defaults = load(t, ["project: demo"]);
+  assert.deepEqual(entry(defaults, "gates.design"), { value: "coordinator", source: "autonomy:autonomous@defaults" });
+
+  const guided = gates(load(t, ["project: demo", "autonomy: guided"]));
+  assert.deepEqual(guided, {
+    design: "owner",
+    plan: "owner",
+    scenarios: "owner",
+    intent: "ask",
+    "milestone-summary": "wait",
+    merge: "owner",
+    "new-feature": "coordinator",
+  });
+
+  const reset = load(t, ["project: demo", "autonomy: balanced"], ["gates.merge: coordinator"]);
+  assert.deepEqual(entry(reset, "gates.merge"), { value: "owner", source: "autonomy:balanced@project" });
+  assert.equal(gates(reset).plan, "coordinator");
+  assert.equal(gates(reset).scenarios, "owner-skim");
+
+  const override = load(t, ["project: demo", "autonomy: balanced", "gates.plan: owner"]);
+  assert.deepEqual(entry(override, "gates.plan"), { value: "owner", source: "project" });
+
+  const kept = load(t, ["project: demo"], ["gates.merge: owner"]);
+  assert.deepEqual(entry(kept, "gates.merge"), { value: "owner", source: "profile" });
+});
+
+test("floor", (t) => {
+  assert.equal(ALLOWED_MODEL.source, "^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$");
+  for (const model of ["sonnet", "haiku", "opus-lite", "claude-sonnet-4-5", "Opus"]) {
+    const c = load(t, [...VALID, `roles.builder.model: ${model}`]);
+    assert.deepEqual(codes(problems(c)), ["model-below-floor"], model);
+    assert.throws(
+      () => roleConfig(c, "builder"),
+      (e: unknown) => e instanceof FactoryError && e.code === "model-below-floor" && e.exitCode === 65,
+    );
+  }
+  for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1"]) {
+    const c = load(t, [...VALID, `roles.builder.model: ${model}`]);
+    assert.deepEqual(problems(c), [], model);
+    assert.equal(roleConfig(c, "builder").model, model);
+  }
+  const inStage = load(t, [...VALID, "stages.hardening.roles.builder.model: sonnet"]);
+  assert.deepEqual(codes(problems(inStage)), ["model-below-floor"]);
+});
+
+test("push.remote outside the project", (t) => {
+  const isCode = (code: string) => (e: unknown) => e instanceof FactoryError && e.code === code;
+  assert.throws(() => load(t, VALID, ["push.remote: origin"]), isCode("project-only-key"));
+  assert.throws(() => load(t, VALID, ["stages.building.push.remote: origin"]), isCode("project-only-key"));
+  assert.throws(() => load(t, [...VALID, "stages.building.push.remote: origin"]), isCode("project-only-key"));
+  assert.throws(() => load(t, VALID, ["repo: /tmp/elsewhere"]), isCode("project-only-key"));
+  assert.throws(() => load(t, [...VALID, "presets.guided.gates.plan: coordinator"]), isCode("defaults-only-key"));
+  assert.throws(() => load(t, VALID, ["shapes.tool.parallel.builders: 2"]), isCode("defaults-only-key"));
+
+  const s = setup(t, VALID, ["push.remote: origin"]);
+  const r = run(["check"], s.home, s.workspace);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^project-only-key: /);
+
+  const allowed = load(t, [...VALID, "push.remote: origin"]);
+  assert.deepEqual(entry(allowed, "push.remote"), { value: "origin", source: "project" });
+});
+
+test("unknown key", (t) => {
+  const c = load(t, [...VALID, "rolse.builder.model: opus", "roles.builder.colour: red", "gates.lunch: owner"]);
+  const found = problems(c);
+  assert.deepEqual(codes(found), ["unknown-key", "unknown-key", "unknown-key"]);
+  assert.ok(found.some((p) => p.includes("rolse.builder.model")));
+});
+
+test("bad values", (t) => {
+  const c = load(t, [
+    "project: Demo Project",
+    "repo: code/demo",
+    "stage: shipping",
+    "parallel.builders: 12",
+    "roles.builder.effort: extreme",
+    "gates.intent: owner",
+  ]);
+  const found = problems(c);
+  assert.equal(found.length, 6, found.join("\n"));
+  assert.ok(
+    found.every((p) => p.startsWith("bad-value: ")),
+    found.join("\n"),
+  );
+  assert.deepEqual(codes(problems(load(t, ["stage: building"]))), ["missing-key", "missing-key"]);
+});
+
+test("custom role", (t) => {
+  const lines = [...VALID, "roles.privacy-reviewer.model: opus", "roles.privacy-reviewer.effort: high"];
+  const s = setup(t, lines);
+  const c = loadConfig(s.workspace, s.l);
+  assert.deepEqual(codes(validate(c, knownRoles(s.workspace, s.l))), ["unknown-role", "unknown-role"]);
+  assert.equal(run(["check"], s.home, s.workspace).status, 1);
+
+  mkdirSync(join(s.workspace, "roles"));
+  writeFileSync(join(s.workspace, "roles/privacy-reviewer.md"), "# Privacy reviewer\n");
+  assert.deepEqual(validate(c, knownRoles(s.workspace, s.l)), []);
+  assert.equal(run(["check"], s.home, s.workspace).status, 0);
+  assert.deepEqual(roleConfig(c, "privacy-reviewer"), {
+    name: "privacy-reviewer",
+    enabled: true,
+    model: "opus",
+    effort: "high",
+  });
+
+  const noEffort = load(t, [...VALID, "roles.privacy-reviewer.model: opus"]);
+  assert.deepEqual(codes(validate(noEffort, [...knownRoles(s.workspace, s.l), "privacy-reviewer"])), ["missing-key"]);
+  assert.throws(() => roleConfig(noEffort, "privacy-reviewer"), FactoryError);
+});
+
+test("a missing profile is fine", (t) => {
+  const s = setup(t, VALID);
+  const c = loadConfig(s.workspace, s.l);
+  assert.ok([...c.values.values()].every((v) => !v.source.includes("profile")));
+  assert.deepEqual(validate(c, knownRoles(s.workspace, s.l)), []);
+  assert.equal(c.workspace, s.workspace);
+});
+
+test("repo with ~/ expands against the temp HOME", (t) => {
+  const s = setup(t, VALID);
+  const c = loadConfig(s.workspace, s.l);
+  assert.deepEqual(entry(c, "repo"), { value: join(s.home, "code/demo"), source: "project" });
+  assert.deepEqual(entry(c, "sandbox.deny-read"), {
+    value: join(s.home, "repos/software-factory"),
+    source: "defaults",
+  });
+});
+
+test("parseConfigArgs", () => {
+  assert.deepEqual(parseConfigArgs(["show", "--workspace", "/w"]), { command: "show", workspace: "/w" });
+  assert.deepEqual(parseConfigArgs(["get", "roles.builder.model", "--workspace", "/w"]), {
+    command: "get",
+    key: "roles.builder.model",
+    workspace: "/w",
+  });
+  assert.equal(parseConfigArgs(["check"]).workspace, process.cwd());
+  for (const argv of [[], ["get"], ["show", "extra"], ["frobnicate"], ["check", "--bogus"]]) {
+    assert.throws(
+      () => parseConfigArgs(argv),
+      (e: unknown) => e instanceof FactoryError && e.code === "usage" && e.exitCode === 64,
+      argv.join(" "),
+    );
+  }
+});
+
+test("CLI", (t) => {
+  const s = setup(t, VALID);
+  const elsewhere = tempDir(t);
+
+  const show = run(["show"], s.home, s.workspace);
+  assert.equal(show.status, 0, show.stderr);
+  assert.ok(show.stdout.split("\n").includes("roles.builder.model = opus  (defaults)"));
+  assert.ok(show.stdout.split("\n").includes("project = demo  (project)"));
+
+  const get = run(["get", "roles.builder.model", "--workspace", s.workspace], s.home, elsewhere);
+  assert.deepEqual([get.status, get.stdout], [0, "opus\n"]);
+  assert.equal(run(["get", "no.such.key", "--workspace", s.workspace], s.home, elsewhere).status, 1);
+
+  const clean = run(["check", "--workspace", s.workspace], s.home, elsewhere);
+  assert.deepEqual([clean.status, clean.stdout], [0, ""]);
+
+  writeFileSync(join(s.workspace, "factory.md"), block([...VALID, "roles.builder.model: sonnet", "fix-rounds.cap: 0"]));
+  const dirty = run(["check"], s.home, s.workspace);
+  assert.equal(dirty.status, 1);
+  assert.deepEqual(codes(dirty.stdout.trimEnd().split("\n")).sort(), ["bad-value", "model-below-floor"]);
+
+  writeFileSync(join(s.workspace, "factory.md"), block(["project: a", "project: b"]));
+  const broken = run(["check"], s.home, s.workspace);
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /^config-duplicate: /);
+
+  for (const command of [["show"], ["check"], ["get", "project"]]) {
+    assert.equal(run(command, s.home, elsewhere).status, 64, command.join(" "));
+  }
+  const usage = run([], s.home, s.workspace);
+  assert.equal(usage.status, 64);
+  assert.match(usage.stderr, /usage: factory-config/);
+});

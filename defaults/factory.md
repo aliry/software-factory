@@ -1,0 +1,188 @@
+# Software factory: defaults
+
+These are the plugin's default settings, the first layer of every project's factory. The settings themselves sit in the one fenced `factory` block at the end, as `key: value` lines with dotted keys. Lines in the block that start with `#` are comments, and blank lines are skipped. The prose around the block is for people.
+
+Settings are layered in this order, and a later line wins:
+
+1. these defaults, then their `stages.<current stage>.*` lines
+2. the owner's profile, `~/.config/software-factory/profile.md`, then its stage lines
+3. the project's shape, from the `shapes.<shape>.*` lines below
+4. the project's `factory.md`, then its stage lines
+
+A layer that sets `autonomy` resets every gate to that preset before its own `gates.*` lines apply. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
+
+## The owner's standing rules
+
+These hold in every project, and no setting, preference or retooling removes them:
+
+- never push, publish, run sudo, change system settings, create accounts or handle credentials without the owner
+- no real personal data in repos, tests or logs
+- logs carry ids, codes, counts and durations, never content
+- every feature leaves a trace (comprehensive logging)
+- no terms-of-service talk in design docs
+- use they/them for people
+
+## The keys
+
+Only the project's `factory.md` may set these:
+
+- `project`: the project's name, lowercase letters, digits and hyphens.
+- `repo`: where the product repo is, an absolute path or one starting with `~/`.
+- `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
+- `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
+- `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
+
+Any layer may set these:
+
+- `main-branch`: the product repo's main branch.
+- `autonomy`: `guided`, `balanced` or `autonomous`, the preset for the gates below.
+- `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
+- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `parallel.builders`: how many builders run at once (1 to 9).
+- `parallel.checks`: how many milestone checks run at once (1 to 9).
+- `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
+- `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
+- `security.review-designs`: `true` sends every design to the security reviewer too.
+- `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults deny the plugin's own source, which holds the role prompts workers mustn't see.
+- `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
+- `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
+
+Only these defaults may set `presets.<preset>.gates.<gate>` and `shapes.<shape>.<key>`.
+
+## The gates
+
+The default is `autonomous`, and each gate can be overridden on its own.
+
+| Gate key | `guided` | `balanced` | `autonomous` |
+|---|---|---|---|
+| `gates.design` | owner | owner | coordinator |
+| `gates.plan` | owner | coordinator | coordinator |
+| `gates.scenarios` | owner | owner-skim | coordinator |
+| `gates.intent` | ask | ask | decide |
+| `gates.milestone-summary` | wait | inform | inform |
+| `gates.merge` | owner | owner | coordinator |
+| `gates.new-feature` | coordinator | coordinator | coordinator |
+
+At every level, these always loop the owner in, and no setting changes that:
+
+- a push, a publish, a release, or anything else that leaves the owner's machine (unless the project's `factory.md` names a remote in `push.remote`)
+- sudo, system settings, accounts, credentials and secrets
+- spending money beyond the AI calls
+- deleting data or history (a force-push, a removed branch that holds unmerged work)
+- a change of the project's direction (its platform, its main technology, its scope, or a design decision the owner made), a change of stage included
+- anything the coordinator isn't sure belongs on this list
+
+## The shapes
+
+A project starts from the nearest shape, and its own lines adjust from there.
+
+| Shape | For | Starts with |
+|---|---|---|
+| `prototype` | learning or throwaway | builders and task reviews; no scenarios or milestone reviewers |
+| `tool` | small, for the owner | plus an architecture reviewer and a final review |
+| `product` | for others, or long-lived | every role, scenarios, stand-ins |
+| `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
+
+## The stages
+
+- `exploring`: no scenarios and no architecture reviews, for spikes.
+- `building`: the defaults as they are.
+- `hardening`: deeper security and scenario checks, and no new features without the owner.
+- `maintaining`: small changes with a lighter process.
+
+```factory
+# Roles (design §5.2). Fable reviews; it never implements.
+roles.architect.enabled: true
+roles.architect.model: opus
+roles.architect.effort: xhigh
+roles.design-checker.enabled: true
+roles.design-checker.model: opus
+roles.design-checker.effort: high
+roles.design-reviewer.enabled: true
+roles.design-reviewer.model: fable
+roles.design-reviewer.effort: high
+roles.builder.enabled: true
+roles.builder.model: opus
+roles.builder.effort: high
+roles.task-reviewer.enabled: true
+roles.task-reviewer.model: opus
+roles.task-reviewer.effort: high
+roles.architecture-reviewer.enabled: true
+roles.architecture-reviewer.model: fable
+roles.architecture-reviewer.effort: high
+roles.security-reviewer.enabled: true
+roles.security-reviewer.model: fable
+roles.security-reviewer.effort: high
+roles.scenario-writer.enabled: true
+roles.scenario-writer.model: opus
+roles.scenario-writer.effort: xhigh
+roles.verifier.enabled: true
+roles.verifier.model: opus
+roles.verifier.effort: high
+roles.stand-in-builder.enabled: true
+roles.stand-in-builder.model: opus
+roles.stand-in-builder.effort: high
+roles.final-reviewer.enabled: true
+roles.final-reviewer.model: fable
+roles.final-reviewer.effort: high
+
+# Process
+autonomy: autonomous
+main-branch: main
+parallel.builders: 1
+parallel.checks: 3
+fix-rounds.cap: 5
+scenarios.depth: standard
+security.review-designs: false
+sandbox.deny-read: ~/repos/software-factory
+promote.design-dir: docs/design
+promote.plan-dir: docs/plans
+
+# Autonomy presets (design §8)
+presets.guided.gates.design: owner
+presets.guided.gates.plan: owner
+presets.guided.gates.scenarios: owner
+presets.guided.gates.intent: ask
+presets.guided.gates.milestone-summary: wait
+presets.guided.gates.merge: owner
+presets.guided.gates.new-feature: coordinator
+presets.balanced.gates.design: owner
+presets.balanced.gates.plan: coordinator
+presets.balanced.gates.scenarios: owner-skim
+presets.balanced.gates.intent: ask
+presets.balanced.gates.milestone-summary: inform
+presets.balanced.gates.merge: owner
+presets.balanced.gates.new-feature: coordinator
+presets.autonomous.gates.design: coordinator
+presets.autonomous.gates.plan: coordinator
+presets.autonomous.gates.scenarios: coordinator
+presets.autonomous.gates.intent: decide
+presets.autonomous.gates.milestone-summary: inform
+presets.autonomous.gates.merge: coordinator
+presets.autonomous.gates.new-feature: coordinator
+
+# Shapes (design §8a). product turns nothing off.
+shapes.prototype.roles.design-reviewer.enabled: false
+shapes.prototype.roles.architecture-reviewer.enabled: false
+shapes.prototype.roles.security-reviewer.enabled: false
+shapes.prototype.roles.scenario-writer.enabled: false
+shapes.prototype.roles.verifier.enabled: false
+shapes.prototype.roles.final-reviewer.enabled: false
+shapes.prototype.roles.stand-in-builder.enabled: false
+shapes.prototype.scenarios.depth: none
+shapes.tool.roles.security-reviewer.enabled: false
+shapes.tool.roles.scenario-writer.enabled: false
+shapes.tool.roles.verifier.enabled: false
+shapes.tool.roles.stand-in-builder.enabled: false
+shapes.tool.scenarios.depth: none
+shapes.critical.security.review-designs: true
+shapes.critical.scenarios.depth: deep
+
+# Stages (design §8a)
+stages.exploring.scenarios.depth: none
+stages.exploring.roles.architecture-reviewer.enabled: false
+stages.hardening.roles.security-reviewer.effort: xhigh
+stages.hardening.scenarios.depth: deep
+stages.hardening.gates.new-feature: owner
+stages.maintaining.scenarios.depth: standard
+```

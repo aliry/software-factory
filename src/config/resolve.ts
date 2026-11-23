@@ -1,0 +1,314 @@
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { FactoryError } from "../lib/errors.ts";
+import { expandHome } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
+import { parseFactoryBlock } from "./parse.ts";
+import type { Layer } from "./parse.ts";
+
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export type Gate = "design" | "plan" | "scenarios" | "intent" | "milestone-summary" | "merge" | "new-feature";
+
+/** The resolved settings: each key's value, and the layer it came from. */
+export type Effective = { values: Map<string, { value: string; source: string }>; workspace: string };
+
+export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
+export const GATES: readonly Gate[] = [
+  "design",
+  "plan",
+  "scenarios",
+  "intent",
+  "milestone-summary",
+  "merge",
+  "new-feature",
+];
+export const GATE_VALUES: Readonly<Record<Gate, readonly string[]>> = {
+  design: ["owner", "coordinator"],
+  plan: ["owner", "coordinator"],
+  scenarios: ["owner", "owner-skim", "coordinator"],
+  intent: ["ask", "decide"],
+  "milestone-summary": ["wait", "inform"],
+  merge: ["owner", "coordinator"],
+  "new-feature": ["owner", "coordinator"],
+};
+export const ROLES: readonly string[] = [
+  "architect",
+  "design-checker",
+  "design-reviewer",
+  "builder",
+  "task-reviewer",
+  "architecture-reviewer",
+  "security-reviewer",
+  "scenario-writer",
+  "verifier",
+  "stand-in-builder",
+  "final-reviewer",
+];
+export const PRESETS: readonly string[] = ["guided", "balanced", "autonomous"];
+export const STAGES: readonly string[] = ["exploring", "building", "hardening", "maintaining"];
+export const SHAPES: readonly string[] = ["prototype", "tool", "product", "critical"];
+
+/** The floor: Opus or Fable, by alias or full name. Nothing smaller, ever (design §5.2, §8). */
+export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
+
+/** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
+const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "push.remote"]);
+const DEFINITION_KINDS = new Set(["presets", "shapes", "stages"]);
+const ROLE_ATTRS = new Set(["enabled", "model", "effort"]);
+const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
+
+function member<T extends string>(list: readonly T[], s: string): s is T {
+  return list.some((x) => x === s);
+}
+
+const isBool = (v: string): boolean => v === "true" || v === "false";
+const isDigit = (v: string): boolean => /^[1-9]$/.test(v);
+const isHomeOrAbsolute = (v: string): boolean => isAbsolute(v) || v.startsWith("~/");
+const isRepoRelative = (v: string): boolean =>
+  v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
+const pathList = (v: string): string[] =>
+  v
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p !== "");
+
+/** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
+const PLAIN = new Map<string, (v: string) => boolean>([
+  ["project", (v) => /^[a-z0-9][a-z0-9-]{0,40}$/.test(v)],
+  ["repo", isHomeOrAbsolute],
+  ["stage", (v) => member(STAGES, v)],
+  ["shape", (v) => v === "unset" || member(SHAPES, v)],
+  ["push.remote", (v) => v === "" || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)],
+  [
+    "main-branch",
+    (v) => /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock"),
+  ],
+  ["autonomy", (v) => member(PRESETS, v)],
+  ["parallel.builders", isDigit],
+  ["parallel.checks", isDigit],
+  ["fix-rounds.cap", isDigit],
+  ["scenarios.depth", (v) => ["none", "standard", "deep"].includes(v)],
+  ["security.review-designs", isBool],
+  ["sandbox.writable", (v) => pathList(v).every(isHomeOrAbsolute)],
+  ["sandbox.deny-read", (v) => pathList(v).every(isHomeOrAbsolute)],
+  ["guard.extra-phrases", () => true],
+  ["guard.allow", () => true],
+  ["promote.design-dir", isRepoRelative],
+  ["promote.plan-dir", isRepoRelative],
+]);
+
+/** `presets.<name>.<inner>`, `shapes.<name>.<inner>` or `stages.<name>.<inner>`; undefined for a plain key. */
+function definition(key: string): { kind: string; name: string; inner: string } | undefined {
+  const [kind = "", name = "", ...rest] = key.split(".");
+  if (!DEFINITION_KINDS.has(kind)) return undefined;
+  return { kind, name, inner: rest.join(".") };
+}
+
+/** Throws when a layer sets a key outside the layers its column in the key table allows. */
+function checkPlacement(layer: Layer): void {
+  for (const key of layer.entries.keys()) {
+    const def = definition(key);
+    if (def && def.kind !== "stages" && layer.source !== "defaults") {
+      throw new FactoryError(
+        "defaults-only-key",
+        `${layer.source}: ${key} may only be set in the plugin's defaults`,
+        65,
+      );
+    }
+    if (PROJECT_ONLY.has(def ? def.inner : key) && (def !== undefined || layer.source !== "project")) {
+      throw new FactoryError(
+        "project-only-key",
+        `${layer.source}: ${key} may only be set in the project's factory.md, outside any stage or shape`,
+        65,
+      );
+    }
+    if (def && definition(def.inner)) {
+      throw new FactoryError("unknown-key", `${layer.source}: ${key} nests one definition in another`, 65);
+    }
+  }
+}
+
+/** The lines under `prefix`, with the prefix taken off. */
+function under(entries: Map<string, string>, prefix: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [key, value] of entries) if (key.startsWith(prefix)) out.set(key.slice(prefix.length), value);
+  return out;
+}
+
+type Values = Effective["values"];
+type Presets = Map<string, Map<string, string>>;
+
+/** One layer's lines. An `autonomy` line first resets every gate to its preset, then the layer's own lines win. */
+function apply(values: Values, entries: Map<string, string>, source: string, presets: Presets): void {
+  const autonomy = entries.get("autonomy");
+  const preset = autonomy === undefined ? undefined : presets.get(autonomy);
+  if (preset) {
+    for (const [gate, value] of preset)
+      values.set(`gates.${gate}`, { value, source: `autonomy:${autonomy}@${source}` });
+  }
+  for (const [key, value] of entries) values.set(key, { value, source });
+}
+
+function readLayer(file: string, source: string): Layer {
+  return parseFactoryBlock(readFileSync(file, "utf8"), source);
+}
+
+/**
+ * Resolves a workspace's settings (R15): defaults, their stage lines, the profile, its stage lines,
+ * the project's shape, the project, its stage lines. The definition lines (`presets.*`, `shapes.*`,
+ * `stages.*`) stay in the result too, so `validate` and `show` see them. `repo` and the sandbox paths
+ * come back with `~/` expanded.
+ */
+export function loadConfig(workspace: string, l: Layout): Effective {
+  const file = join(workspace, "factory.md");
+  if (!existsSync(file)) throw new FactoryError("no-factory-md", `no factory.md in ${workspace}`, 64);
+  const defaults = readLayer(join(l.pluginRoot, "defaults/factory.md"), "defaults");
+  const profile = existsSync(l.profileFile) ? readLayer(l.profileFile, "profile") : undefined;
+  const project = readLayer(file, "project");
+  for (const layer of [defaults, profile, project]) if (layer) checkPlacement(layer);
+
+  const presets: Presets = new Map();
+  for (const [key, value] of defaults.entries) {
+    const def = definition(key);
+    if (def?.kind !== "presets" || !def.inner.startsWith("gates.")) continue;
+    const gates = presets.get(def.name) ?? new Map<string, string>();
+    gates.set(def.inner.slice("gates.".length), value);
+    presets.set(def.name, gates);
+  }
+
+  const stage = project.entries.get("stage");
+  const shape = project.entries.get("shape");
+  const values: Values = new Map();
+  const withStage = (layer: Layer): void => {
+    apply(values, layer.entries, layer.source, presets);
+    if (stage === undefined) return;
+    const lines = under(layer.entries, `stages.${stage}.`);
+    if (lines.size > 0) apply(values, lines, `stage:${stage}@${layer.source}`, presets);
+  };
+  withStage(defaults);
+  if (profile) withStage(profile);
+  if (shape !== undefined && member(SHAPES, shape)) {
+    const lines = under(defaults.entries, `shapes.${shape}.`);
+    if (lines.size > 0) apply(values, lines, `shape:${shape}`, presets);
+  }
+  withStage(project);
+
+  const repo = values.get("repo");
+  if (repo) values.set("repo", { ...repo, value: expandHome(repo.value, l.home) });
+  for (const key of PATH_LIST_KEYS) {
+    const entry = values.get(key);
+    if (!entry) continue;
+    const expanded = pathList(entry.value).map((p) => expandHome(p, l.home));
+    values.set(key, { ...entry, value: expanded.join(",") });
+  }
+  return { values, workspace: realpathSync(workspace) };
+}
+
+/** The problem code for a plain key's value, or undefined when it is fine. */
+function settingProblem(key: string, value: string, knownRoles: string[]): string | undefined {
+  const check = PLAIN.get(key);
+  if (check) return check(value) ? undefined : "bad-value";
+  const parts = key.split(".");
+  if (parts[0] === "gates" && parts.length === 2) {
+    const gate = parts[1] ?? "";
+    if (!member(GATES, gate)) return "unknown-key";
+    return GATE_VALUES[gate].includes(value) ? undefined : "bad-value";
+  }
+  if (parts[0] === "roles" && parts.length === 3) {
+    const role = parts[1] ?? "";
+    const attr = parts[2] ?? "";
+    if (!ROLE_ATTRS.has(attr)) return "unknown-key";
+    if (!knownRoles.includes(role)) return "unknown-role";
+    if (attr === "enabled") return isBool(value) ? undefined : "bad-value";
+    if (attr === "model") return ALLOWED_MODEL.test(value) ? undefined : "model-below-floor";
+    return member(EFFORTS, value) ? undefined : "bad-value";
+  }
+  return "unknown-key";
+}
+
+function problemOf(key: string, value: string, knownRoles: string[]): string | undefined {
+  const def = definition(key);
+  if (!def) return settingProblem(key, value, knownRoles);
+  const names = def.kind === "presets" ? PRESETS : def.kind === "shapes" ? SHAPES : STAGES;
+  if (!member(names, def.name) || definition(def.inner)) return "unknown-key";
+  if (def.kind === "presets" && !def.inner.startsWith("gates.")) return "unknown-key";
+  if (PROJECT_ONLY.has(def.inner)) return "project-only-key";
+  return settingProblem(def.inner, value, knownRoles);
+}
+
+/** Every built-in role and every role a resolved line names. */
+function rolesNamed(c: Effective): Set<string> {
+  const names = new Set(ROLES);
+  for (const key of c.values.keys()) {
+    const parts = key.split(".");
+    if (parts[0] === "roles" && parts.length === 3 && parts[1]) names.add(parts[1]);
+  }
+  return names;
+}
+
+/**
+ * One line per problem, as `<code>: <key> = <value>  (<source>)` or `missing-key: <key>`. `knownRoles`
+ * is every role that has a prompt (see `knownRoles`).
+ */
+export function validate(c: Effective, knownRoles: string[]): string[] {
+  const problems: string[] = [];
+  for (const [key, { value, source }] of c.values) {
+    const code = problemOf(key, value, knownRoles);
+    if (code) problems.push(`${code}: ${key} = ${value}  (${source})`);
+  }
+  const required = ["project", "repo", ...GATES.map((g) => `gates.${g}`)];
+  for (const role of rolesNamed(c)) required.push(`roles.${role}.model`, `roles.${role}.effort`);
+  for (const key of required) if (!c.values.has(key)) problems.push(`missing-key: ${key}`);
+  return problems;
+}
+
+/** The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files). */
+export function knownRoles(workspace: string, l: Layout): string[] {
+  const names = new Set(ROLES);
+  for (const dir of [join(l.pluginRoot, "roles"), join(workspace, "roles")]) {
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir)) {
+      if (file.endsWith(".md") && !file.startsWith("_")) names.add(file.slice(0, -".md".length));
+    }
+  }
+  return [...names].sort();
+}
+
+/** A role's settings for a run. Throws (exit 65) when the model is below the floor or a line is missing. */
+export function roleConfig(
+  c: Effective,
+  role: string,
+): { name: string; enabled: boolean; model: string; effort: Effort } {
+  const get = (attr: string): string | undefined => c.values.get(`roles.${role}.${attr}`)?.value;
+  const model = get("model");
+  const effort = get("effort");
+  const enabled = get("enabled") ?? "true";
+  if (model === undefined || effort === undefined) {
+    throw new FactoryError("role-unset", `roles.${role} has no model or no effort`, 65);
+  }
+  if (!ALLOWED_MODEL.test(model)) {
+    throw new FactoryError("model-below-floor", `roles.${role}.model is ${model}, below the floor`, 65);
+  }
+  if (!member(EFFORTS, effort)) throw new FactoryError("bad-value", `roles.${role}.effort is ${effort}`, 65);
+  if (!isBool(enabled)) throw new FactoryError("bad-value", `roles.${role}.enabled is ${enabled}`, 65);
+  return { name: role, enabled: enabled === "true", model, effort };
+}
+
+/** Every gate's value. Throws (exit 65) when one is unset or not one of its values. */
+export function gates(c: Effective): Record<Gate, string> {
+  const one = (gate: Gate): string => {
+    const value = c.values.get(`gates.${gate}`)?.value;
+    if (value === undefined) throw new FactoryError("gate-unset", `gates.${gate} is unset`, 65);
+    if (!GATE_VALUES[gate].includes(value)) throw new FactoryError("bad-value", `gates.${gate} is ${value}`, 65);
+    return value;
+  };
+  return {
+    design: one("design"),
+    plan: one("plan"),
+    scenarios: one("scenarios"),
+    intent: one("intent"),
+    "milestone-summary": one("milestone-summary"),
+    merge: one("merge"),
+    "new-feature": one("new-feature"),
+  };
+}
