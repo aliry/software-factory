@@ -44,8 +44,10 @@ export interface RunRecord {
    * in them): the clone, where it is, and its temp folder.
    */
   kept?: string[];
-  /** How many of the worker's output pipes were still held after its processes were gone, and cut off. */
+  /** How many of the worker's output pipes were still held after it ended and the reap, and cut off. */
   pipesCut?: number;
+  /** The run folder's files that failed while the worker wrote them, by name and error code (`log.jsonl: ENOSPC`). */
+  outputErrors?: string[];
 }
 
 /** R9's `status` line: `<state> <role> <pid> <resets-at|->`. */

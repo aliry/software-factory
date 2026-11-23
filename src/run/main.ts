@@ -81,6 +81,8 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
     try {
       claimPlaces(plan, p, io);
       owned = true;
+      // From here, a git error can name what a worker made (an entry of a base an earlier one committed).
+      r.detailsToLog();
       makeClone(plan, p, io);
       sandbox = sandboxFor(plan, io, p, p.clone, p.runTmp);
     } catch (e) {
@@ -91,14 +93,12 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
     try {
       worker = await runWorker(workerArgv(plan, p), { ...sandbox, cwd: p.clone, runDir: p.runDir });
     } catch (e) {
-      r.warn(toFactoryError(e));
-      return refused(new FactoryError("spawn-failed", "the worker could not be started"));
+      return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`));
     }
     if (worker.pid === undefined) {
       await worker.drain();
       return refused(new FactoryError("spawn-failed", "the worker could not be started"));
     }
-    r.workerStarted();
     let alive: FactoryError | undefined;
     try {
       gone = reapRun(worker.pid, p.marker, REAP_MS);
@@ -106,10 +106,9 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
       alive = toFactoryError(e);
     }
     const pipesCut = await worker.drain();
-    if (pipesCut > 0) {
-      const after = "after the run's processes were gone, and were cut off (an unseen process held them)";
-      r.note(`${pipesCut} output pipe(s) still held ${after}`);
-    }
+    if (pipesCut > 0) r.note(`${pipesCut} output pipe(s) still held after the worker ended and the reap, and cut off`);
+    const { outputErrors } = worker;
+    if (outputErrors.length > 0) r.note(`output not written, and dropped: ${outputErrors.join(", ")}`);
 
     // 9-10. The outputs and the branch (only with the proof), then the outcome.
     const got = gone ? collect(plan, p, io, gone) : { skipped: 0, failures: [] };
@@ -133,6 +132,7 @@ async function start(plan: Plan, args: RunArgs, io: RunIo): Promise<number> {
       ...(got.head !== undefined ? { head: got.head } : {}),
       fetched: got.head !== undefined,
       ...(pipesCut > 0 ? { pipesCut } : {}),
+      ...(outputErrors.length > 0 ? { outputErrors } : {}),
       ...kept(),
     });
   } catch (e) {

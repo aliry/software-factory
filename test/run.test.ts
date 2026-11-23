@@ -12,6 +12,7 @@ import { claudeArgs } from "../src/run/claude.ts";
 import { runnerDir } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { factoryRun } from "../src/run/main.ts";
+import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
 import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
 import { readRun } from "../src/run/status.ts";
@@ -112,7 +113,6 @@ function assertNothingCreated(f: Factory): void {
   assert.equal(existsSync(f.worktreesRoot), false, "the worktrees root was made");
   assert.equal(f.git("for-each-ref", "--format=%(refname)", "refs/heads/factory", "refs/heads/spike"), "");
 }
-
 
 /** Waits until `cond` holds, checking every 50 ms, for at most `ms`. */
 async function until(cond: () => boolean, ms = 30_000): Promise<void> {
@@ -484,6 +484,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
     assert.equal(fakeRecord(f, "r0001").inputs["notes.md"], "synthetic notes\n");
   });
+
   test("folders already at the run's places are refused (clone-exists), and left as they were", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const clone = f.clone("r0001");
@@ -689,7 +690,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     killListed(t, join(runDir(f, "r0001"), "output/escapee"));
     assert.equal(r.code, 0, r.stderr);
     assert.equal(record(f, "r0001").pipesCut, 2);
-    assert.match(r.stderr, /r0001: 2 output pipe\(s\) still held/);
+    assert.match(r.stderr, /r0001: 2 output pipe\(s\) still held after the worker ended and the reap, and cut off/);
   });
 
   test("processes that outlive the reap: worker-alive, the outcome kept (stopped-limit), the clone kept", async (t) => {
@@ -783,5 +784,39 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(lastLine(r.stdout), "run r0001: failed, worker missing, report runs/r0001/report.md");
     assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "clone/work.txt")), "the clone is kept");
     assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back all the same");
+  });
+  test("a clone step that fails on a worker-made base prints only its code", async (t) => {
+    // Run 1's worker commits an entry whose name, too long to check out, starts with a sentence.
+    const name = `Quenby hidden sentence ${"x".repeat(260)}`;
+    const shell = [
+      "blob=$(echo x | git hash-object -w --stdin)",
+      `git update-index --add --cacheinfo "100644,$blob,${name}"`,
+      "git commit -q -m long",
+    ].join(" && ");
+    const f = factory(t, { shell });
+    const first = await runIn(f, "builder");
+    assert.equal(first.code, 0, first.stderr);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+    // Run 2 starts from run 1's branch, and its checkout fails with git naming the entry.
+    const r = await runIn(f, "verifier", ["--base", "factory/r0001"]);
+    assert.equal(r.code, 1, r.stderr);
+    assert.deepEqual([record(f, "r0002").state, record(f, "r0002").reason], ["failed", "command-failed"]);
+    for (const text of [r.stdout, r.stderr]) assert.ok(!text.includes("Quenby"), text);
+    assert.match(r.stderr, /r0002: command-failed \(details in runs\/r0002\/failure\.log\)/);
+    assert.match(readFileSync(join(runDir(f, "r0002"), "failure.log"), "utf8"), /Quenby hidden sentence/);
+    const clone = f.clone("r0002");
+    for (const gone of [clone, `${clone}.tmp`, runnerDir(clone)]) assert.equal(existsSync(gone), false, gone);
+  });
+  test("a log file that fails keeps its pipe drained, and the error is kept", { timeout: 30_000 }, async (t) => {
+    const dir = tempDir(t);
+    writeFileSync(join(dir, "log.jsonl"), ""); // so its "wx" open fails, as a full disk would fail a write
+    // 2 MB on stdout: far past a pipe's buffer, so a pipe nobody reads would stop the worker.
+    const bin = installFakeClaude(t, { shell: "head -c 2000000 /dev/zero | tr '\\0' x" });
+    const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: tempDir(t) };
+    const w = await runWorker([], { profile: "(version 1)\n(allow default)\n", env, cwd: tempDir(t), runDir: dir });
+    assert.equal(w.code, 0);
+    assert.equal(await w.drain(), 0);
+    assert.deepEqual(w.outputErrors, ["log.jsonl: EEXIST"]);
+    assert.equal(readFileSync(join(dir, "log.jsonl"), "utf8"), "", "nothing written through the failed stream");
   });
 });

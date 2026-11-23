@@ -16,9 +16,9 @@ const EXIT: Readonly<Record<EndState, number>> = {
 
 /**
  * One run's record from its claimed id on: `run.json` and `status`, and what the run prints. Once
- * the worker has started, a failure's message may carry text the worker chose (git's error about
- * a config value it set, a file name), so it goes to `runs/<id>/failure.log` only, and stderr
- * gets its code.
+ * the run holds its places, a failure's message may carry text a worker chose (git's error about
+ * a config value it set, or a file name in a base commit an earlier worker made), so it goes to
+ * `runs/<id>/failure.log` only, and stderr gets its code.
  */
 export class RunRecorder {
   rec: RunRecord;
@@ -26,7 +26,7 @@ export class RunRecorder {
   readonly #started: Date;
   readonly #stdout: Writable;
   readonly #stderr: Writable;
-  #workerStarted = false;
+  #detailsToLog = false;
   #exitCode: number | undefined;
 
   constructor(runDir: string, rec: RunRecord, io: { stdout: Writable; stderr: Writable }) {
@@ -42,9 +42,9 @@ export class RunRecorder {
     writeStatus(this.#runDir, this.rec);
   }
 
-  /** From now on, failures' messages go to `failure.log`, not stderr. */
-  workerStarted(): void {
-    this.#workerStarted = true;
+  /** From now on, failures' messages go to `failure.log`, and stderr gets their codes. */
+  detailsToLog(): void {
+    this.#detailsToLog = true;
   }
 
   /** A line on stderr about the run: ids, codes and counts only. */
@@ -53,7 +53,7 @@ export class RunRecorder {
   }
 
   warn(e: FactoryError): void {
-    if (!this.#workerStarted) return this.note(`${e.code}: ${e.message}`);
+    if (!this.#detailsToLog) return this.note(`${e.code}: ${e.message}`);
     const log = `runs/${this.rec.id}/failure.log`;
     try {
       appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${e.message}\n`);

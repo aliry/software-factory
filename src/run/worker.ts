@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
+import type { WriteStream } from "node:fs";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { SANDBOX_EXEC } from "./setup.ts";
 
@@ -31,6 +33,24 @@ export interface Worker {
    * folder, then cuts off the pipes something still holds. Returns how many it cut off (0 to 2).
    */
   drain: () => Promise<number>;
+  /** The run folder's files that failed while the worker wrote (`log.jsonl: ENOSPC`, say). */
+  outputErrors: string[];
+}
+
+/**
+ * Carries `src` into the file `dst`. If the file fails (a full disk, say), the error's code is
+ * kept and `src` is still read to its end, its data dropped, so the worker never blocks on a full
+ * pipe. Settles once `src` has ended and the file is finished or failed.
+ */
+function carry(src: Readable, dst: WriteStream, name: string, errors: string[]): Promise<void> {
+  src.pipe(dst);
+  dst.once("error", (e: NodeJS.ErrnoException) => {
+    errors.push(`${name}: ${e.code ?? "error"}`);
+    src.unpipe(dst);
+    src.resume();
+  });
+  const ignore = (): undefined => undefined;
+  return Promise.all([finished(src).catch(ignore), finished(dst).catch(ignore)]).then(ignore);
 }
 
 /**
@@ -51,17 +71,14 @@ export async function runWorker(
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  child.stdout.pipe(out);
-  child.stderr.pipe(err);
-  const open = new Set(["stdout", "stderr"]);
-  const done = (name: string) => (): void => void open.delete(name);
-  const written = Promise.all([
-    finished(out).then(done("stdout"), done("stdout")),
-    finished(err).then(done("stderr"), done("stderr")),
-  ]);
+  const outputErrors: string[] = [];
+  const open = new Set(["log.jsonl", "stderr.log"]);
+  const pipe = (src: Readable, dst: WriteStream, name: string): Promise<void> =>
+    carry(src, dst, name, outputErrors).then(() => void open.delete(name));
+  const written = Promise.all([pipe(child.stdout, out, "log.jsonl"), pipe(child.stderr, err, "stderr.log")]);
   const drain = async (): Promise<number> => {
     if (await within(written, DRAIN_MS)) return 0;
-    // Something that outlived the run's processes (one the marker can't see) still holds a pipe.
+    // Something that outlived the worker (one the marker can't see, or one the reap couldn't end) still holds a pipe.
     const cut = open.size;
     child.stdout.destroy();
     child.stderr.destroy();
@@ -74,5 +91,5 @@ export async function runWorker(
     child.once("error", () => resolve(null));
     child.once("exit", (exit) => resolve(exit));
   });
-  return { pid: child.pid, code, drain };
+  return { pid: child.pid, code, drain, outputErrors };
 }
