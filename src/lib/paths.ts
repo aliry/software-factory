@@ -22,6 +22,29 @@ export function realpathLoose(p: string): string {
   return join(realpathLoose(parent), basename(p));
 }
 
+/** True when `path` is `folder` or inside it, after realpathing both (loosely). */
+export function isWithin(path: string, folder: string): boolean {
+  const p = realpathLoose(path);
+  const f = realpathLoose(folder);
+  return p === f || p.startsWith(f === "/" ? "/" : `${f}/`);
+}
+
+/**
+ * Why `repo` can't be a product repo, or undefined when it can: the profile reads the repo back
+ * before its denies, and a repo that held the home folder, a workspace or the factory's roots
+ * would make them readable to workers, or (denied) leave the clone without its objects.
+ */
+export function repoTooWide(
+  repo: string,
+  r: { home: string; workspace: string; factoriesRoot: string; worktreesRoot: string },
+): string | undefined {
+  if (isWithin(r.home, repo)) return "it is the home folder or a folder above it";
+  if (isWithin(r.workspace, repo)) return "it is or holds the factory's workspace";
+  if (isWithin(r.factoriesRoot, repo)) return "it is or holds the factories folder";
+  if (isWithin(r.worktreesRoot, repo)) return "it is or holds the workers' clones";
+  return undefined;
+}
+
 /** `~` and `~/…` against `home`; anything else unchanged. */
 export function expandHome(p: string, home: string): string {
   if (p === "~") return home;

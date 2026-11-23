@@ -27,7 +27,7 @@ These hold in every project, and no setting, preference or retooling removes the
 Only the project's `factory.md` may set these:
 
 - `project`: the project's name, lowercase letters, digits and hyphens.
-- `repo`: where the product repo is, an absolute path or one starting with `~/`.
+- `repo`: where the product repo is, an absolute path or one starting with `~/`. It can't be the home folder or a folder above it, or be or hold the workspace or the factory's folders: workers read the repo, and `factory-config check` refuses those.
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
 - `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
 - `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
@@ -44,7 +44,7 @@ Any layer may set these:
 - `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
 - `security.review-designs`: `true` sends every design to the security reviewer too.
 - `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself. It can't be the home folder or a folder above it: `factory-config check` refuses that, since workers couldn't then read Claude Code or their tools.
-- `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults deny the plugin's own source, which holds the role prompts workers mustn't see.
+- `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults deny the plugin's own source, which holds the role prompts workers mustn't see. A `sandbox.deny-read` path that is the product repo or above it still denies everything else there, but never the repo itself; one inside the repo denies that part.
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
 

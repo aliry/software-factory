@@ -396,13 +396,30 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the product repo");
   });
 
-  test("a sandbox.deny-read path holding the product repo: the repo stays readable, the rest denied", (t) => {
+  test("a sandbox.deny-read entry above the product repo: the repo stays readable, its neighbours denied", (t) => {
     const { home, p } = world(t);
-    const profile = sandboxProfile({ ...p, extraDenyRead: [p.codeRoot] });
-    assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the product repo");
-    assertAllowed(read(profile, home, join(p.repo, ".git/config")), "reading the repo's .git/config");
-    assertDenied(read(profile, home, join(p.codeRoot, "other/.env")), "reading another repo's .env");
-    assertDenied(write(profile, home, join(p.repo, "README.md")), "writing the product repo");
+    const neighbour = put(join(home, "work/other/.env"), "TOKEN=synthetic\n");
+    const repo = join(home, "work/demo");
+    put(join(repo, "README.md"));
+    const profile = sandboxProfile({ ...p, repo, extraDenyRead: [join(home, "work"), repo] });
+    assertAllowed(read(profile, home, join(repo, "README.md")), "reading the product repo");
+    assertDenied(read(profile, home, neighbour), "reading a neighbour under the entry");
+    assertDenied(write(profile, home, join(repo, "README.md")), "writing the product repo");
+  });
+
+  test("denied places inside the product repo stay denied", (t) => {
+    const { home, p } = world(t);
+    // A sandbox.deny-read entry inside the repo, and the workers' config folder planted under it.
+    const key = put(join(p.repo, "deploy/.ssh/id_x"));
+    const profile = sandboxProfile({ ...p, extraDenyRead: [join(p.repo, "deploy/.ssh")] });
+    assertDenied(read(profile, home, key), "reading the repo's deploy/.ssh");
+    assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the rest of the repo");
+    const nested = { ...p, repo: join(home, ".config"), codeRoot: join(home, "repos") };
+    put(join(home, ".config/software-factory/profile.md"));
+    put(join(home, ".config/gh/hosts.yml"));
+    const wide = sandboxProfile(nested);
+    assertDenied(read(wide, home, join(home, ".config/software-factory/profile.md")), "the factory's config in the repo");
+    assertDenied(read(wide, home, join(home, ".config/gh/hosts.yml")), "gh's token in the repo");
   });
 
   test("the clone still works with the product repo under the code root", (t) => {

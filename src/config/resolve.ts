@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { expandHome, realpathLoose } from "../lib/paths.ts";
+import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { parseFactoryBlock } from "./parse.ts";
 import type { Layer } from "./parse.ts";
@@ -9,8 +9,11 @@ import type { Layer } from "./parse.ts";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Gate = "design" | "plan" | "scenarios" | "intent" | "milestone-summary" | "merge" | "new-feature";
 
-/** The resolved settings: each key's value, and the layer it came from; the workspace and the home, realpathed. */
-export type Effective = { values: Map<string, { value: string; source: string }>; workspace: string; home: string };
+/** The resolved settings: each key's value and the layer it came from; the workspace and roots, realpathed. */
+export type Effective = {
+  values: Map<string, { value: string; source: string }>;
+  workspace: string;
+} & Pick<Layout, "home" | "factoriesRoot" | "worktreesRoot">;
 
 export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 export const GATES: readonly Gate[] = [
@@ -212,7 +215,8 @@ export function loadConfig(workspace: string, l: Layout): Effective {
     const expanded = pathList(entry.value).map((p) => expandHome(p, l.home));
     values.set(key, { ...entry, value: expanded.join(",") });
   }
-  return { values, workspace: realpathSync(workspace), home: l.home };
+  const { home, factoriesRoot, worktreesRoot } = l;
+  return { values, workspace: realpathSync(workspace), home, factoriesRoot, worktreesRoot };
 }
 
 /** The problem code for a plain key's value, or undefined when it is fine. */
@@ -257,15 +261,6 @@ function rolesNamed(c: Effective): Set<string> {
   return names;
 }
 
-/** True when `path` is `home` or a folder above it, after realpathing both. */
-function holdsHome(path: string, home: string): boolean {
-  const root = realpathLoose(path);
-  for (let d = realpathLoose(home); ; d = dirname(d)) {
-    if (d === root) return true;
-    if (d === dirname(d)) return false;
-  }
-}
-
 /**
  * One line per problem, as `<code>: <key> = <value>  (<source>)` (some add ` — <why>`) or
  * `missing-key: <key>`. `knownRoles` is every role that has a prompt (see `knownRoles`).
@@ -277,11 +272,19 @@ export function validate(c: Effective, knownRoles: string[]): string[] {
     if (code) problems.push(`${code}: ${key} = ${value}  (${source})`);
   }
   const codeRoot = c.values.get("sandbox.code-root");
-  if (codeRoot && isAbsolute(codeRoot.value) && holdsHome(codeRoot.value, c.home)) {
+  if (codeRoot && isAbsolute(codeRoot.value) && isWithin(c.home, codeRoot.value)) {
     problems.push(
       `code-root-holds-home: sandbox.code-root = ${codeRoot.value}  (${codeRoot.source}) — it is the home ` +
         "folder or above it, and workers can't read it, so they couldn't run Claude Code or their tools; " +
         "name the folder that holds the repos",
+    );
+  }
+  const repo = c.values.get("repo");
+  const why = repo && isAbsolute(repo.value) ? repoTooWide(repo.value, c) : undefined;
+  if (repo && why) {
+    problems.push(
+      `repo-too-wide: repo = ${repo.value}  (${repo.source}) — ${why}, which workers must never read; ` +
+        "name the product's own repo folder",
     );
   }
   const required = ["project", "repo", ...GATES.map((g) => `gates.${g}`)];

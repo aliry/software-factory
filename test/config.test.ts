@@ -405,6 +405,23 @@ test("a sandbox.code-root that is the home or above it is refused, with a reason
   assert.match(check.stdout, /^code-root-holds-home: sandbox\.code-root = /);
 });
 
+test("a repo that is the home or above, or is or holds the workspace or the factory's roots, is refused", (t) => {
+  const s = setup(t, VALID);
+  const problemsWith = (repo: string): string[] => {
+    writeFileSync(join(s.workspace, "factory.md"), block([...VALID.filter((l) => !l.startsWith("repo:")), `repo: ${repo}`]));
+    return validate(loadConfig(s.workspace, s.l), knownRoles(s.workspace, s.l));
+  };
+  const wide = ["~/", dirname(s.home), s.workspace, dirname(s.workspace), s.l.factoriesRoot, s.l.worktreesRoot];
+  for (const repo of wide) {
+    const found = problemsWith(repo);
+    assert.equal(found.length, 1, `${repo}: ${found.join("\n")}`);
+    assert.match(found[0]!, /^repo-too-wide: repo = .*  \(project\) — it /, found.join("\n"));
+  }
+  for (const repo of ["~/code/demo", join(s.l.factoriesRoot, "demo/repo")]) {
+    assert.deepEqual(problemsWith(repo), [], repo);
+  }
+});
+
 test("parseConfigArgs", () => {
   assert.deepEqual(parseConfigArgs(["show", "--workspace", "/w"]), { command: "show", workspace: "/w" });
   assert.deepEqual(parseConfigArgs(["get", "roles.builder.model", "--workspace", "/w"]), {

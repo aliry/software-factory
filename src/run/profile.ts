@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { realpathLoose } from "../lib/paths.ts";
+import { isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 
 /** Everything a worker's sandbox profile names. Paths are absolute; the profile realpaths them. */
@@ -104,13 +104,16 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
 /**
  * The worker's sandbox profile. It is only usable together with `workerEnv`: it denies the owner's
  * `~/.gitconfig` and `~/.config/git/config`, and git dies on a config file it can't read, so git
- * works only with `workerEnv`'s `GIT_CONFIG_GLOBAL`. In SBPL later rules win, so the order is the point:
+ * works only with `workerEnv`'s `GIT_CONFIG_GLOBAL`. A repo that is the home folder or above it, or
+ * that is or holds the workspace or the factory's roots, is refused (`repo-too-wide`). In SBPL later
+ * rules win, so the order is the point:
  * 1. Writes are denied, then allowed where a worker works. No owner-wide temp folder or cache is
  *    writable: `workerEnv` points them all into the run's temp folder.
- * 2. The owner's code root is read-denied.
- * 3. The owner's and the factory's private places are denied outright, `sandbox.deny-read` included.
- * 4. The product repo is read back, after every deny-read: it is the worker's by definition, and
- *    the clone's alternates point into it.
+ * 2. The owner's code root is read-denied, and so is each `sandbox.deny-read` entry that is the
+ *    repo or a folder above it, so it denies the repo's neighbours but can't hide the repo.
+ * 3. The product repo is read back, since the clone's alternates point into it.
+ * 4. The owner's and the factory's private places are denied outright, and the other
+ *    `sandbox.deny-read` entries, so they stay denied even inside the repo.
  * 5. The worker's own folders are allowed back. The folders above them and above the repo may be
  *    stat'd, not listed or read: git, Node's realpath and `cd` stat each of them.
  * 6. The product repo is made read-only.
@@ -126,6 +129,10 @@ export function sandboxProfile(p: SandboxPaths): string {
   const subpath = (path: string): string => `(subpath ${real(path)})`;
   const literal = (path: string): string => `(literal ${real(path)})`;
   const home = (rel: string): string => join(p.home, rel);
+  const tooWide = repoTooWide(p.repo, p);
+  if (tooWide) throw new FactoryError("repo-too-wide", `the product repo can't be ${p.repo}: ${tooWide}`, 65);
+  const aboveRepo = p.extraDenyRead.filter((dir) => isAbsolute(dir) && isWithin(p.repo, dir));
+  const otherDenyRead = p.extraDenyRead.filter((dir) => !aboveRepo.includes(dir));
   const log = claudeLogFolder(p.home, p.clone);
   // `~/.claude.json` and its siblings (`.backup`, `.lock`, …) by the realpathed home's name, and a
   // symlinked file's target too, since the sandbox matches the path a link resolves to.
@@ -154,7 +161,8 @@ export function sandboxProfile(p: SandboxPaths): string {
       `(regex #"^/dev/fd/")`,
       literal("/dev/ptmx"),
     ]),
-    `(deny file-read* ${subpath(p.codeRoot)})`,
+    rule("deny file-read*", [subpath(p.codeRoot), ...aboveRepo.map(subpath)]),
+    `(allow file-read* ${subpath(p.repo)})`,
     rule("deny file-read* file-write*", [
       subpath(p.workspace),
       subpath(p.factoriesRoot),
@@ -164,7 +172,7 @@ export function sandboxProfile(p: SandboxPaths): string {
       ...(claudeJsonTarget === claudeJson ? [] : [literal(claudeJsonTarget)]),
       subpath(home(".config/software-factory")),
       subpath(p.pluginRoot),
-      ...p.extraDenyRead.map(subpath),
+      ...otherDenyRead.map(subpath),
       subpath(home(".ssh")),
       literal(home(".git-credentials")),
       subpath(home(".config/git/credentials")),
@@ -188,7 +196,6 @@ export function sandboxProfile(p: SandboxPaths): string {
       subpath(home(".zsh_sessions")),
       subpath(claudeCacheRoot(p.home)),
     ]),
-    `(allow file-read* ${subpath(p.repo)})`,
     rule("allow file-read* file-write*", [
       subpath(p.clone),
       subpath(p.runTmp),

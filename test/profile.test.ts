@@ -64,9 +64,9 @@ test("rule order", (t) => {
     /^\(allow default\)$/m,
     /^\(deny file-write\*\)$/m,
     /^\(allow file-write\*$/m,
-    /^\(deny file-read\* \(subpath "[^"]*\/repos"\)\)$/m,
-    /^\(deny file-read\* file-write\*$/m,
+    /^\(deny file-read\*$/m,
     /^\(allow file-read\* \(subpath "[^"]*\/repos\/demo"\)\)$/m,
+    /^\(deny file-read\* file-write\*$/m,
     /^\(allow file-read\* file-write\*$/m,
     /^\(allow file-read-metadata$/m,
     /^\(deny file-write\* \(subpath /m,
@@ -160,17 +160,49 @@ test("each block holds its paths", (t) => {
   assert.ok(deny.includes(`(prefix ${sbplString(join(home, ".claude.json"))})`), deny);
 });
 
-test("the code root is read-denied, and the product repo read back after every deny-read", (t) => {
+test("the code root is read-denied, the repo read back, and then every private place denied", (t) => {
   const home = tempDir(t);
-  const p = { ...paths(home), extraDenyRead: [join(home, "repos")] };
+  const p = paths(home);
   const profile = sandboxProfile(p);
-  const deny = `(deny file-read* (subpath ${sbplString(p.codeRoot)}))`;
+  const early = block(profile, "(deny file-read*");
+  assert.ok(early.includes(`(subpath ${sbplString(p.codeRoot)})`), early);
   const back = `(allow file-read* (subpath ${sbplString(p.repo)}))`;
   const main = block(profile, "(deny file-read* file-write*");
-  assert.ok(main.includes(`(subpath ${sbplString(join(home, "repos"))})`), main);
-  assert.ok(profile.indexOf(deny) >= 0 && profile.indexOf(deny) < profile.indexOf(main), profile);
-  assert.ok(profile.indexOf(main) + main.length <= profile.indexOf(back), "the repo is read back after the deny-reads");
+  assert.ok(profile.indexOf(early) < profile.indexOf(back), profile);
+  assert.ok(profile.indexOf(back) < profile.indexOf(main), "the private places stay denied even inside the repo");
   assert.equal(profile.split(back).length, 2, "read back once");
+});
+
+test("a sandbox.deny-read entry at or above the repo moves before the read-back; one inside the repo stays after", (t) => {
+  const home = tempDir(t);
+  const p = paths(home);
+  const above = [home, join(home, "repos"), p.repo];
+  const inside = join(p.repo, "private");
+  const elsewhere = join(home, "notes");
+  const profile = sandboxProfile({ ...p, extraDenyRead: [...above, inside, elsewhere] });
+  const early = block(profile, "(deny file-read*");
+  const main = block(profile, "(deny file-read* file-write*");
+  for (const dir of above) {
+    assert.ok(early.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${early}`);
+    assert.ok(!main.includes(`(subpath ${sbplString(dir)})`), `${dir} not in:\n${main}`);
+  }
+  for (const dir of [inside, elsewhere]) {
+    assert.ok(main.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${main}`);
+    assert.ok(!early.includes(`(subpath ${sbplString(dir)})`), `${dir} not in:\n${early}`);
+  }
+});
+
+test("a repo that is the home or above, or is or holds the workspace or the factory's roots: repo-too-wide", (t) => {
+  const home = tempDir(t);
+  const p = paths(home);
+  for (const repo of [home, "/", p.workspace, p.factoriesRoot, p.worktreesRoot, join(home, "factories/..")]) {
+    assert.throws(() => sandboxProfile({ ...p, repo }), { name: "FactoryError", code: "repo-too-wide" }, repo);
+  }
+  const holder = join(home, "box");
+  assert.throws(() => sandboxProfile({ ...p, repo: holder, workspace: join(holder, "ws") }), {
+    code: "repo-too-wide",
+  });
+  assert.doesNotThrow(() => sandboxProfile({ ...p, repo: join(home, "repos/demo") }));
 });
 
 test("the worker's own log folder is allowed back by its exact name, a long one included", (t) => {
