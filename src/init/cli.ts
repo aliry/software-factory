@@ -4,11 +4,15 @@ import { parseArgs } from "node:util";
 import { PROJECT_NAME } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
 import { initSettings, planInit, targets } from "./plan.ts";
 
-export const USAGE = "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]";
+export const USAGE = [
+  "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]",
+  "       factory-init --check-login",
+].join("\n");
 
 export interface InitArgs {
   project: string;
@@ -17,6 +21,11 @@ export interface InitArgs {
   /** Absolute; `~/factories/<project>` when undefined. */
   workspace: string | undefined;
   dryRun: boolean;
+}
+
+/** `--check-login`: only the workers' login check, with no project. */
+export interface CheckLoginArgs {
+  checkLogin: true;
 }
 
 function usage(message: string): FactoryError {
@@ -29,18 +38,32 @@ function checkPath(flag: string, p: string): string {
   return resolve(p);
 }
 
-/** One project name (lowercase letters, digits, hyphens) and `--repo`. Throws `usage` (exit 64). */
-export function parseInitArgs(argv: string[]): InitArgs {
+/**
+ * One project name (lowercase letters, digits, hyphens) and `--repo`; or `--check-login` alone.
+ * Throws `usage` (exit 64).
+ */
+export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      options: { repo: { type: "string" }, workspace: { type: "string" }, "dry-run": { type: "boolean" } },
+      options: {
+        repo: { type: "string" },
+        workspace: { type: "string" },
+        "dry-run": { type: "boolean" },
+        "check-login": { type: "boolean" },
+      },
       strict: true,
       allowPositionals: true,
     });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const { "check-login": checkLogin, ...others } = parsed.values;
+  if (checkLogin === true) {
+    const alone = parsed.positionals.length === 0 && Object.keys(others).length === 0;
+    if (!alone) throw usage("--check-login takes nothing else");
+    return { checkLogin: true };
   }
   const [project, ...rest] = parsed.positionals;
   if (project === undefined) throw usage("no project name");
@@ -57,21 +80,37 @@ export function parseInitArgs(argv: string[]): InitArgs {
 }
 
 /**
+ * The `check worker-login:` line, and, unless the login is ok, the login command for the owner to
+ * run in a terminal of their own.
+ */
+function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
+  const login = workerLoggedIn(l, env);
+  const out = [`check worker-login: ${login}`];
+  if (login !== "ok") {
+    out.push("  the workers have a login of their own; the owner runs this in a terminal:");
+    out.push(`  ${loginCommand(l)}`);
+  }
+  return out;
+}
+
+/**
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
  * `profile:`, `repo:` and the `check` lines; a check only reports. 64 on a usage error, 65 on a
  * refusal (nothing is changed then), 1 when an action fails (what it made is removed then, and
  * a `left behind:` line names whatever couldn't be), 130 or 143 when SIGINT or SIGTERM stopped it
- * (cleaned up the same way).
+ * (cleaned up the same way). With `--check-login` it runs only the login check (`checkLoginOnly`).
  */
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  let args: InitArgs;
+  let parsed: InitArgs | CheckLoginArgs;
   try {
-    args = parseInitArgs(argv);
+    parsed = parseInitArgs(argv);
   } catch (e) {
     if (!(e instanceof FactoryError)) throw e;
     process.stderr.write(`factory-init: ${e.message}\n${USAGE}\n`);
     return e.exitCode;
   }
+  if ("checkLogin" in parsed) return checkLoginOnly(env);
+  const args = parsed;
   try {
     const l = layout(env);
     const actions = planInit(args, l, env);
@@ -87,12 +126,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const claudeMd = repoCreated || existsSync(join(repo, "CLAUDE.md"));
     out.push(`repo: ${repoCreated ? "created" : "adopted"}${claudeMd ? "" : ", no CLAUDE.md"}`);
     out.push(`check superpowers: ${superpowersInstalled(l) ? "installed" : "missing"}`);
-    const login = workerLoggedIn(l, env);
-    out.push(`check worker-login: ${login}`);
-    if (login === "missing") {
-      out.push("  the workers have a login of their own; the owner runs this in a terminal:");
-      out.push(`  ${loginCommand(l)}`);
-    }
+    out.push(...loginLines(l, env));
     if (codeRoot !== undefined && isWithin(repo, codeRoot)) out.push("check code-root: ok");
     else {
       out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
@@ -106,6 +140,22 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     if (e instanceof InitFailed && e.leftBehind.length > 0) {
       process.stderr.write(`factory-init: left behind: ${e.leftBehind.join(", ")}\n`);
     }
+    return err.exitCode;
+  }
+}
+
+/**
+ * `--check-login`: the workers' login check of a full run (`workerLoggedIn`, in the workers'
+ * environment, against the real workers' folder), and nothing else. Exits 0 whatever it finds;
+ * 65 only when HOME is unusable.
+ */
+function checkLoginOnly(env: NodeJS.ProcessEnv): number {
+  try {
+    process.stdout.write(loginLines(layout(env), env).map((line) => `${line}\n`).join(""));
+    return 0;
+  } catch (e) {
+    const err = toFactoryError(e);
+    process.stderr.write(`factory-init: ${err.code}: ${err.message}\n`);
     return err.exitCode;
   }
 }

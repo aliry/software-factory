@@ -28,7 +28,9 @@ if (argv[0] === "auth" && argv[1] === "status") {
   const loggedOut = { exit: 1, out: '{"loggedIn": false, "authMethod": "none"}\n' };
   const given = b.authStatus;
   if (given?.envFile !== undefined) writeFileSync(given.envFile, JSON.stringify(process.env));
-  const forThis = given?.onlyFor === undefined || given.onlyFor === process.env.CLAUDE_CONFIG_DIR;
+  const forThis =
+    (given?.onlyFor === undefined || given.onlyFor === process.env.CLAUDE_CONFIG_DIR) &&
+    (given?.onlyWithEnv === undefined || process.env[given.onlyWithEnv] !== undefined);
   const auth = given !== undefined && forThis ? given : loggedOut;
   process.stdout.write(auth.out);
   process.exit(auth.exit);

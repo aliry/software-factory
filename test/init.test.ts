@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -579,8 +579,7 @@ test("parseInitArgs: usage errors are 64; the workspace defaults to ~/factories/
   const a = parseInitArgs(["demo", "--repo", "/r", "--dry-run"]);
   assert.deepEqual(a, { project: "demo", repo: "/r", workspace: undefined, dryRun: true });
   const b = parseInitArgs(["demo", "--repo", "/r", "--workspace", "/w"]);
-  assert.equal(b.workspace, "/w");
-  assert.equal(b.dryRun, false);
+  assert.deepEqual(b, { project: "demo", repo: "/r", workspace: "/w", dryRun: false });
 });
 
 test("dry run lists the actions and creates nothing", (t) => {
@@ -689,6 +688,87 @@ test("checks: worker-login ok or missing, with the login command printed; never 
   const u = init(odd, args);
   assert.match(u.stdout, /^check worker-login: unknown$/m);
   assert.equal(workerLoggedIn(l, { ...ok.env, PATH: "/nonexistent" }), "unknown");
+});
+
+test("parseInitArgs: --check-login stands alone", () => {
+  assert.deepEqual(parseInitArgs(["--check-login"]), { checkLogin: true });
+  for (const argv of [
+    ["--check-login", "demo"],
+    ["--check-login", "--repo", "/r"],
+    ["--check-login", "--workspace", "/w"],
+    ["--check-login", "--dry-run"],
+    ["demo", "--repo", "/r", "--check-login"],
+  ]) {
+    assert.throws(
+      () => parseInitArgs(argv),
+      (err: unknown) => err instanceof FactoryError && err.exitCode === 64,
+      argv.join(" "),
+    );
+  }
+});
+
+test("factory-init --check-login prints only the workers' login check, with the login command unless ok", (t) => {
+  const secret = "someone@example.invalid";
+  const loggedIn = `${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: secret })}\n`;
+  const home = tempHome(t);
+  const l = layout({ HOME: home });
+  const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
+  const lines = (stdout: string): string[] => stdout.split("\n").filter((line) => line !== "").map((x) => x.trim());
+  const before = listing(home);
+
+  // No folder yet: missing, with the command, and nothing made.
+  const none = setup(t, { authStatus: { exit: 0, out: loggedIn } }, home);
+  const m = init(none, ["--check-login"]);
+  assert.equal(m.status, 0, m.stderr);
+  assert.equal(m.stderr, "");
+  assert.deepEqual(lines(m.stdout), [
+    "check worker-login: missing",
+    "the workers have a login of their own; the owner runs this in a terminal:",
+    command,
+  ]);
+  assert.deepEqual(listing(home), before);
+
+  mkdirSync(l.workerClaudeDir, { recursive: true });
+  const ok = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: l.workerClaudeDir } }, home);
+  const r = init(ok, ["--check-login"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "check worker-login: ok\n");
+  assert.equal((r.stdout + r.stderr).includes(secret), false);
+
+  const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
+  const u = init(odd, ["--check-login"]);
+  assert.equal(u.status, 0, u.stderr);
+  assert.deepEqual(lines(u.stdout), [
+    "check worker-login: unknown",
+    "the workers have a login of their own; the owner runs this in a terminal:",
+    command,
+  ]);
+
+  // A token in the caller's environment, or the caller's own config folder, never makes it ok.
+  const tokenOnly = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyWithEnv: "ANTHROPIC_API_KEY" } }, home);
+  const withToken = { ...tokenOnly.env, ANTHROPIC_API_KEY: "synthetic-key" };
+  const direct = spawnSync("claude", ["auth", "status"], { env: withToken, encoding: "utf8" });
+  assert.equal(direct.status, 0, "the fake signs in with the token when it reaches it");
+  const k = runBin("factory-init", ["--check-login"], { env: withToken, cwd: home });
+  assert.equal(k.status, 0, k.stderr);
+  assert.equal(lines(k.stdout)[0], "check worker-login: missing");
+  const ownerDir = join(home, "owner-claude");
+  const owners = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: ownerDir } }, home);
+  const ownerEnv = { ...owners.env, CLAUDE_CONFIG_DIR: ownerDir };
+  const o = runBin("factory-init", ["--check-login"], { env: ownerEnv, cwd: home });
+  assert.equal(lines(o.stdout)[0], "check worker-login: missing");
+});
+
+test("factory-init prints the login command when the login check is unknown too", (t) => {
+  const home = tempHome(t);
+  const l = layout({ HOME: home });
+  mkdirSync(l.workerClaudeDir, { recursive: true });
+  const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
+  const r = init(odd, ["demo", "--repo", join(home, "repos/demo"), "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
+  assert.match(r.stdout, /^check worker-login: unknown$/m);
+  assert.ok(r.stdout.split("\n").some((line) => line.trim() === command), r.stdout);
 });
 
 test("checks: code-root ok when the repo is under sandbox.code-root, else outside with what to set", (t) => {

@@ -32,9 +32,10 @@ export interface FakeBehavior {
   /**
    * What `claude auth status` prints and exits with (not logged in, exit 1, otherwise). With
    * `onlyFor`, only when `CLAUDE_CONFIG_DIR` is that folder; logged out for any other. With
-   * `envFile`, it first writes its whole environment there, as JSON.
+   * `envFile`, it first writes its whole environment there, as JSON. With `onlyWithEnv`, only when
+   * that variable is set (a stand-in for a token that would sign Claude Code in).
    */
-  authStatus?: { exit: number; out: string; onlyFor?: string; envFile?: string };
+  authStatus?: { exit: number; out: string; onlyFor?: string; envFile?: string; onlyWithEnv?: string };
 }
 
 /** What the fake writes to `.factory-output/fake-record.json`. */

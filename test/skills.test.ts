@@ -60,6 +60,9 @@ const SAMPLES: Record<string, string> = {
   key: "autonomy",
 };
 
+/** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
+const BRIEFING_USAGE = "usage: factory-briefing [--hook] [--workspace <dir>]";
+
 /** The factory's tools, each with the parser its CLI uses. A tool not listed here fails the check. */
 const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-run": (argv) => parseRunArgs(argv, "/samples/workspace"),
@@ -67,7 +70,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-guard": parseGuardArgs,
   "factory-config": parseConfigArgs,
   "factory-metrics": parseMetricsArgs,
-  // bash, with no parser to import: this mirrors its usage, `[--hook] [--workspace <dir>]`.
+  // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
     const { values } = parseArgs({
       args: argv,
@@ -159,7 +162,7 @@ function shellCommands(line: string): string[][] {
       }
       endCommand();
       if ((c === "&" || c === "|") && line[i + 1] === c) i++;
-    } else if (c === "<" && /^<[^<>\s][^<>]*>/.test(line.slice(i))) {
+    } else if (c === "<" && /^<[^<>\s]+>/.test(line.slice(i))) {
       // A `<name>` placeholder, kept whole in its word.
       const end = line.indexOf(">", i);
       word += line.slice(i, end + 1);
@@ -198,7 +201,7 @@ function toolOf(first: string): string | undefined {
  * Checks every command of the factory's tools in the fenced blocks of `files`: each `<name>`
  * placeholder is replaced by its sample, and the words go through the tool's own parser. Returns
  * how many commands were checked and one `<file>:<line>: <why>` per failure: an unknown tool, a
- * placeholder with no sample, or a line the parser refuses.
+ * placeholder with a space in it or with no sample, or a line the parser refuses.
  */
 function checkCommandLines(files: string[]): { checked: number; failures: string[] } {
   let checked = 0;
@@ -221,6 +224,12 @@ function checkCommandLines(files: string[]): { checked: number; failures: string
         const parse = PARSERS[tool];
         if (parse === undefined) {
           failures.push(`${where}:${n}: unknown tool ${head}`);
+          continue;
+        }
+        // A placeholder holds no space: the shell would split it, and the check would read a redirect.
+        const spaced = /<[^<>\s]*\s[^<>]*>/.exec(line)?.[0];
+        if (spaced !== undefined) {
+          failures.push(`${where}:${n}: a placeholder with a space: ${spaced}`);
           continue;
         }
         const unknown: string[] = [];
@@ -261,7 +270,7 @@ test("every command line in a fenced block of skills/ or roles/ parses", () => {
   assert.ok(checked > 0, "no command line was found in skills/ or roles/");
 });
 
-test("the command check catches a bad flag, an unknown tool, a placeholder with no sample and a bad value, and skips file names", (t) => {
+test("the command check catches a bad flag or value, an unknown tool and a bad placeholder, and skips file names", (t) => {
   const dir = tempDir(t);
   const file = join(dir, "bad.md");
   writeFileSync(
@@ -279,14 +288,15 @@ test("the command check catches a bad flag, an unknown tool, a placeholder with 
       "factory-init <project> \\",
       "  --repo <repo> --dry-run --force",
       "factory-changes.md",
+      "factory-run <role> --brief <brief file> --base <base>",
       "```",
       "",
     ].join("\n"),
   );
   const { checked, failures } = checkCommandLines([file]);
-  assert.equal(checked, 7);
+  assert.equal(checked, 8);
   const rel = relative(root, file);
-  assert.equal(failures.length, 5, failures.join("\n"));
+  assert.equal(failures.length, 6, failures.join("\n"));
   const first = failures[0] ?? "";
   assert.ok(first.startsWith(`${rel}:6: factory-run refuses it: `), first);
   assert.match(first, /bogus/);
@@ -294,6 +304,12 @@ test("the command check catches a bad flag, an unknown tool, a placeholder with 
   assert.match(failures[2] ?? "", /:8: no sample for <milestone-name>/);
   assert.match(failures[3] ?? "", /:9: factory-run refuses it: --run must look like r0001/);
   assert.match(failures[4] ?? "", /:10: factory-init refuses it: .*force/);
+  assert.match(failures[5] ?? "", /:13: a placeholder with a space: <brief file>$/);
+});
+
+test("the factory-briefing mirror follows bin/factory-briefing's usage line", () => {
+  const script = readFileSync(join(root, "bin/factory-briefing"), "utf8");
+  assert.equal(/^usage='([^']*)'$/m.exec(script)?.[1], BRIEFING_USAGE);
 });
 
 test("the command's frontmatter has description and argument-hint, and its body names the skill", () => {
@@ -332,7 +348,15 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "check worker-login: missing",
     "profile: created",
     "cd <workspace> && claude",
+    "factory-init --check-login",
+    "pwd -P",
+    "130",
+    "143",
   ]) {
     assert.ok(body.includes(anchor), `the setup skill doesn't say ${anchor}`);
+  }
+  // The login runs in the owner's own terminal, never through the session, and its check is init's.
+  for (const gone of ["! <command>", "env -i"]) {
+    assert.equal(body.includes(gone), false, `the setup skill still says ${gone}`);
   }
 });

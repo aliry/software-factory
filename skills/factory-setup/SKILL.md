@@ -11,7 +11,7 @@ The command is `/software-factory:factory-setup [<project>] [<repo path>] [--dry
 
 **Throughout:**
 - The factory's tools are on the Bash tool's `PATH`: run them as bare commands (`factory-init`, `factory-config`).
-- Never ask for, read or print a token, key or password. The workers' login is the owner's to do, in their own terminal.
+- Never ask for, read or print a token, key or password. The workers' login is the owner's to do, in a terminal of their own.
 - Ask one question at a time, and only what the arguments and the tools' output leave open.
 
 ## 1. The project name and the repo
@@ -42,7 +42,7 @@ Then run it for real:
 factory-init <project> --repo <repo>
 ```
 
-**When it refuses** (exit 65), nothing was changed. Say why, in the owner's terms, ask what to change, and run it again with the corrected arguments. Exit 64 means the arguments themselves are wrong. Exit 1 means an action failed: it removed what it had made, and a `left behind:` line names anything it couldn't remove.
+**When it refuses** (exit 65), nothing was changed. Say why, in the owner's terms, ask what to change, and run it again with the corrected arguments. Exit 64 means the arguments themselves are wrong. Exit 1 means an action failed: it removed what it had made, and a `left behind:` line names anything it couldn't remove. Exit 130 or 143 means a signal (Ctrl-C, or a stop) ended it, and it cleaned up the same way.
 
 **With `--dry-run`**, stop after the summary. Say that nothing was changed, and that the same command without `--dry-run` sets the project up.
 
@@ -63,14 +63,21 @@ When init printed `check code-root: outside <root>`, the product repo isn't unde
 
 1. Say why it matters, in one line: workers can't read the repos under the code root other than their own project's, so it should be the folder that holds this repo and the owner's others.
 2. Ask which folder holds their repos. It must hold the product repo and sit below the home folder: not the repo itself, and not the home folder.
-3. Offer to set `sandbox.code-root` in the profile, `~/.config/software-factory/profile.md`, to that folder. On a yes, change the `sandbox.code-root:` line in the profile's `factory` block (`~/…` is fine), and nothing else.
-4. Check the result from the workspace:
+3. Confirm that the repo is really inside that folder, by their real paths (`<folder>` as the owner named it, quoted):
+
+```sh
+r=$(cd <repo> && pwd -P) && c=$(cd <folder> && pwd -P) && case "$r" in "$c"/?*) echo inside ;; *) echo "not inside" ;; esac
+```
+
+On `not inside`, or an error, say so and ask again.
+4. Offer to set `sandbox.code-root` in the profile, `~/.config/software-factory/profile.md`, to that folder. On a yes, change the `sandbox.code-root:` line in the profile's `factory` block (`~/…` is fine), and nothing else.
+5. Check the settings from the workspace:
 
 ```sh
 factory-config check --workspace <workspace>
 ```
 
-Exit 0 with no output means it holds. Otherwise show the problem lines and settle them with the owner. If the owner keeps the code root as it is, go on.
+Exit 0 with no output means the settings are valid. That is all it confirms: whether the repo sits inside the code root is what step 3 checked. Otherwise show the problem lines and settle them with the owner. If the owner keeps the code root as it is, go on.
 
 ## 4. Superpowers
 
@@ -84,19 +91,17 @@ If it fails, show the owner its error and say that the coordinator needs superpo
 
 ## 5. The workers' login
 
-When init printed `check worker-login: missing`, the line after it is the login command, `CLAUDE_CONFIG_DIR=<folder> claude auth login --claudeai`.
+When init printed `check worker-login: missing` or `unknown`, it printed the login command below it, `CLAUDE_CONFIG_DIR=<folder> claude auth login --claudeai`.
 
-1. Give the owner that command exactly as printed, to run themselves: in this session as `! <command>`, or in a separate terminal. Never run it yourself.
+1. Give the owner that command exactly as printed, to run in a terminal of their own, outside this session. Never run it yourself, and never as a `!` command here: its output would land in this session's transcript, and it needs a real terminal for the code the owner pastes back.
 2. Say why in one line: workers sign in through a Claude config folder of their own, so they never see this session's transcripts, history, memory or the plugin's reviewer prompts.
-3. When they say it's done, check, with `<folder>` exactly as the login command gave it (quotes included):
+3. When they say it's done, check again with init's own check, which prints only the result:
 
 ```sh
-env -i HOME="$HOME" PATH="$PATH" USER="$USER" CLAUDE_CONFIG_DIR=<folder> claude auth status >/dev/null 2>&1; echo "exit $?"
+factory-init --check-login
 ```
 
-`exit 0` means the workers are logged in. `exit 1` means they aren't yet: offer the command again. The status's own output is thrown away, since it names the account.
-
-When init printed `check worker-login: unknown`, `claude auth status` gave no clear answer. Run the same check with `<folder>` as `"$HOME/.config/software-factory/claude"`. On `exit 1`, give the owner the login command `CLAUDE_CONFIG_DIR="$HOME/.config/software-factory/claude" claude auth login --claudeai` as in 1 and 2. On anything other than 0 or 1, tell them the login couldn't be checked, and that `factory-run` will say so if workers can't sign in.
+`check worker-login: ok` means the workers are logged in. `missing` means they aren't yet: offer the command it printed again. `unknown` means the check got no clear answer from `claude auth status`: tell the owner, and that `factory-run` will say so if workers can't sign in.
 
 ## 6. The profile
 
@@ -116,7 +121,7 @@ If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no 
 
 ## Common mistakes
 
-- Running `factory-init` again after a successful run. It refuses a workspace that isn't empty, so re-check a single item the way its step says instead.
-- Running the login command, or asking the owner to paste anything from it.
+- Running `factory-init <project> …` again after a successful run. It refuses a workspace that isn't empty, so re-check a single item the way its step says instead (`factory-init --check-login` for the login).
+- Running the login command, here or as a `!` command, or asking the owner to paste anything from it.
 - Editing more of the profile than the one `sandbox.code-root` line the owner agreed to.
 - Writing `factory.md` settings during setup. The factory's design is the coordinator's, with the owner.
