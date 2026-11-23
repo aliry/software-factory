@@ -146,7 +146,9 @@ The denials were read from the unified log with `/usr/bin/log show --last 6m --s
 
 That is the only one. Nothing else that Claude Code, its hook, the Bash tool or the Write tool did was denied. The Keychain read worked (`~/Library/Keychains` is writable in the draft). The `locks/` folder holds one `<version>#<pid>.lock` per running process (observed in Q11). That it marks a version as in use, so that another process's updater doesn't remove it, is inferred from the name and wasn't verified. The denial didn't stop the run.
 
-**Consequence (Task 4).** `claudeWritable(home)` returns `~/Library/Keychains`, `~/Library/Caches` and **`~/.local/state/claude/locks`**. The last is not where the binary lives (`~/.local/share/claude/versions/`, which stays read-only). Without it, a worker runs unlocked, and the owner's updater could remove the version mid-run.
+**Consequence (Task 4).** `claudeWritable(home)` includes **`~/.local/state/claude/locks`**, from the denial observed here. That is not where the binary lives (`~/.local/share/claude/versions/`, which stays read-only). If the lock does what its name suggests (inferred, not verified), a worker without it would run unlocked, and the owner's updater could remove the version mid-run.
+
+Task 4's profile goes past what this probe covered. It allows no owner-wide temp folder or cache, narrows `~/Library/Caches` to Claude Code's own folder (Q14), and allows only `file-read-metadata` on the folders above the clone and the workers' folder. That last allow exists because the probe's clone sat outside every denied folder. Under the real layout, git, Node's realpath and `cd` failed without it. So **Q11 is re-run during the trial** with the clone at its real location (`~/.factory-worktrees/<project>/<run-id>`), the generated profile, `workerEnv`, and `CLAUDE_CONFIG_DIR` set to the workers' folder.
 
 ## Q12. What does the usage-limit message say?
 
@@ -190,12 +192,36 @@ Either signal with `is_error: true` means `stopped-limit` (exit 3). Never parse 
 
 **Consequence (Task 17).** The coordinator creates its check-ins with CronCreate at session start (R19). The tool exists in `-p` sessions too, unless `CLAUDE_CODE_DISABLE_CRON` is set. The fallback (hook plus notices) stays for sessions without it. **(Task 20/21)** The trial runbook uses the two commands above, and `claude plugin validate <repo>` is a cheap structure check.
 
+## Q14. How does Claude Code reach its Keychain login, and where are its temp files and caches?
+
+These answers come from `strings` on the 2.1.330 binary and the code around each match. Claude Code itself wasn't run. Harmless commands were also run under Task 4's profile.
+
+- **The Keychain, through the `security` program.** Claude Code reads its login with `security find-generic-password -a "<user>" -w -s "<service>"`. It writes with `security -i`, feeding `add-generic-password -U -a … -s … -X <hex>` on stdin (on the command line when the payload is too long). It also has a `delete-generic-password` path. The write runs when the stored login changes, for example on a refresh or a login. `SecItemCopyMatching` appears once, among the Bun runtime's Security.framework imports, not in the login code (inferred from where it sits).
+  - So `/usr/bin/security` can't be denied (R30). `~/Library/Keychains` stays writable for the refresh: the file-based login keychain is written by the process that changes it (expected, not observed).
+  - Mach lookups aren't restricted. The Keychain goes through `securityd`, so restricting them would likely break sign-in.
+  - Two kinds of token are reachable through that program. One is the login in the worker's own config folder (`Claude Code-credentials-<hash>`, Q9). The other is any item in the owner's login keychain that opens without a prompt (R30).
+- **The temp root is `CLAUDE_CODE_TMPDIR`.** It defaults to the system temp folder, giving `/tmp/claude-<uid>`. When it is set, Claude Code uses `<CLAUDE_CODE_TMPDIR>/claude-<uid>`. Bun's own temp folder follows `TMPDIR`.
+- **The cache is `~/Library/Caches/claude-cli-nodejs`** on macOS, from the env-paths pattern `<name>-nodejs`. Only off macOS does `XDG_CACHE_HOME` move that folder.
+- **What ran cleanly.** These ran under the profile with `workerEnv`, and the unified log showed no sandbox denial for any of them:
+  - `/usr/bin/git` (the xcrun shim) and Homebrew's git
+  - Node
+  - `npm config get cache` and `npm init -y`
+  - `security find-generic-password` for an item that doesn't exist
+- **Plain `mktemp` fails.** macOS's `mktemp` ignores `TMPDIR` and uses the per-user temp folder under `/private/var/folders`, which the profile doesn't allow. `mktemp "$TMPDIR/x.XXXXXX"` works. Node's `os.tmpdir()` and Python's `tempfile` follow `TMPDIR`.
+
+**Consequence (Tasks 4, 6).** `claudeWritable(home)` is `~/Library/Keychains`, `~/Library/Caches/claude-cli-nodejs` and `~/.local/state/claude/locks`. `workerEnv(p)` in `src/run/profile.ts` gives the runner these:
+- `TMPDIR`, `CLAUDE_CODE_TMPDIR`, `XDG_CACHE_HOME`, and the npm, yarn and pip caches, all in the run's temp folder
+- npm's user config, pointed away from the owner's `~/.npmrc`
+- git's credential helper reset, and `GIT_TERMINAL_PROMPT=0`
+
+Role prompts should tell workers that temp files go in `$TMPDIR`, since plain `mktemp` fails.
+
 ## Consequences, by task
 
-- **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/Library/Caches`, `~/.local/state/claude/locks` (Q11). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
+- **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/Library/Caches/claude-cli-nodejs`, `~/.local/state/claude/locks` (Q11, Q14). `/usr/bin/security` stays runnable (Q14). Q11 is re-run during the trial with the clone at its real location (Q11's Task 4 consequence). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
 - **Task 6 (runner building blocks).**
   - Prompt flag: `--append-system-prompt-file <file>` (Q5).
-  - Environment: `HOME PATH LANG TERM USER` plus `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_AUTOUPDATER=1`, and a per-run `TMPDIR` (Q10, R6). Never `CLAUDE_CODE_RETRY_WATCHDOG` (Q12).
+  - Environment: `HOME PATH LANG TERM USER` plus `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_AUTOUPDATER=1`, and `workerEnv(p)`'s additions: the per-run `TMPDIR`, `CLAUDE_CODE_TMPDIR`, caches and git's helper reset (Q10, Q14, R6). Never `CLAUDE_CODE_RETRY_WATCHDOG` (Q12).
   - Limit: `rate_limit_event.rate_limit_info.status == "rejected"` with `resetsAt`, or the `You've hit your … limit · resets …` text (Q12).
   - Not logged in: `result` starts with `Not logged in`, with `is_error: true` and exit 1 (Q10).
   - Success or failure comes from `is_error`, never `subtype` (Q6).
