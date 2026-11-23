@@ -23,8 +23,20 @@ export interface SandboxPaths extends Pick<
 /** The variable that marks every process of a run, with the run's id, so `workerGone` finds one that left its group. */
 export const RUN_MARKER = "FACTORY_RUN";
 
-/** A run id the marker can carry: letters, digits, `.`, `_` and `-`, so it matches as one word. */
-export const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/**
+ * The id the marker carries: the run's id qualified by its project, `<project>.<run-id>`
+ * (`runMarker`). Run ids are numbered per factory, so `r0001` alone would be shared by every
+ * factory's first run, and one runner would wait on, or kill, another factory's worker. It is one
+ * word, so it matches as one.
+ */
+export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,40}\.r\d{4,}$/;
+
+/** The marker's value for run `runId` of `project`. Throws `bad-run-id` (exit 65) unless both are well formed. */
+export function runMarker(project: string, runId: string): string {
+  const id = `${project}.${runId}`;
+  if (!RUN_ID.test(id)) throw new FactoryError("bad-run-id", `not a project and run id: ${id}`, 65);
+  return id;
+}
 
 /** The neutral identity on every worker commit. */
 export const WORKER_IDENTITY = { name: "factory worker", email: "worker@factory.invalid" };
@@ -71,13 +83,14 @@ export function claudeLogFolder(home: string, clone: string): string {
 }
 
 /**
- * The worker's environment additions that go with the profile: the run's marker, every temp
+ * The worker's environment additions that go with the profile: the run's marker (`runId` is the
+ * qualified id, `runMarker(project, id)`; anything else throws `bad-run-id`), every temp
  * folder and cache in the run's own temp folder (the profile allows no owner-wide one), npm kept
  * off the owner's `~/.npmrc`, and git reading none of the owner's config (a run-local global file,
  * no system file), with no credential helper, no prompt, and the neutral worker identity.
  */
 export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Record<string, string> {
-  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a run id: ${runId}`, 65);
+  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a project and run id: ${runId}`, 65);
   const tmp = realpathLoose(p.runTmp);
   return {
     [RUN_MARKER]: runId,

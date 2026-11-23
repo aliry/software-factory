@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeCacheRoot, claudeLogFolder, claudeWritable, sandboxProfile, sbplString } from "../src/run/profile.ts";
-import { workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
+import { runMarker, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -192,15 +192,21 @@ test("a sandbox.deny-read entry at or above the repo moves before the read-back;
   }
 });
 
-test("a repo that is the home or above, or is or holds the workspace or the factory's roots: repo-too-wide", (t) => {
+test("a repo that is the home or above, or is or holds a workspace, root or the code root: repo-too-wide", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  for (const repo of [home, "/", p.workspace, p.factoriesRoot, p.worktreesRoot, join(home, "factories/..")]) {
+  // Another spelling of the home folder is the home folder on a case-insensitive volume.
+  const wide = [home, "/", p.workspace, p.factoriesRoot, p.worktreesRoot, join(home, "factories/..")];
+  for (const repo of [...wide, home.toUpperCase(), p.codeRoot]) {
     assert.throws(() => sandboxProfile({ ...p, repo }), { name: "FactoryError", code: "repo-too-wide" }, repo);
   }
   const holder = join(home, "box");
   assert.throws(() => sandboxProfile({ ...p, repo: holder, workspace: join(holder, "ws") }), {
     code: "repo-too-wide",
+  });
+  assert.throws(() => sandboxProfile({ ...p, codeRoot: join(home, "src/repos"), repo: join(home, "src") }), {
+    code: "repo-too-wide",
+    message: /code root/,
   });
   assert.doesNotThrow(() => sandboxProfile({ ...p, repo: join(home, "repos/demo") }));
 });
@@ -260,11 +266,19 @@ test("claudeWritable: the Keychains and the version locks, never the binary's fo
   }
 });
 
+test("runMarker: the run's id qualified by its project, and nothing else", () => {
+  assert.equal(runMarker("demo", "r0001"), "demo.r0001");
+  assert.equal(runMarker("my-app2", "r12345"), "my-app2.r12345");
+  for (const [project, id] of [["Demo", "r0001"], ["../x", "r0001"], ["demo", "0001"], ["demo", "r1"], ["", "r0001"]]) {
+    assert.throws(() => runMarker(project!, id!), { name: "FactoryError", code: "bad-run-id" }, `${project}.${id}`);
+  }
+});
+
 test("workerEnv: temp and caches in the run's temp folder, no git credential helper or prompt", (t) => {
   const home = tempDir(t);
   const runTmp = join(home, ".factory-worktrees/demo/r0001.tmp");
-  assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }, "r0001"), {
-    FACTORY_RUN: "r0001",
+  assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }, "demo.r0001"), {
+    FACTORY_RUN: "demo.r0001",
     TMPDIR: runTmp,
     CLAUDE_CODE_TMPDIR: runTmp,
     XDG_CACHE_HOME: join(runTmp, "cache"),
@@ -284,7 +298,8 @@ test("workerEnv: temp and caches in the run's temp folder, no git credential hel
     GIT_COMMITTER_EMAIL: WORKER_IDENTITY.email,
   });
   assert.deepEqual(WORKER_IDENTITY, { name: "factory worker", email: "worker@factory.invalid" });
-  for (const bad of ["", "r1 x", "-r1", "r1\nFACTORY_RUN=r2"]) {
+  // The id is qualified by the project: a bare run id is every factory's.
+  for (const bad of ["", "r1 x", "-r1", "r1\nFACTORY_RUN=r2", "r0001", "Demo.r0001", "demo.x0001", "demo.r1", ".r0001"]) {
     assert.throws(() => workerEnv({ runTmp }, bad), { name: "FactoryError", code: "bad-run-id" }, bad);
   }
 });

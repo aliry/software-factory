@@ -1,4 +1,5 @@
 import {
+  accessSync,
   appendFileSync,
   chmodSync,
   copyFileSync,
@@ -14,10 +15,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { constants } from "node:fs";
 import type { Stats } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { realpathLoose } from "../lib/paths.ts";
+import { isWithin, realpathLoose } from "../lib/paths.ts";
 import { run, runBytes, runOk } from "../lib/proc.ts";
 import { RUN_ID, RUN_MARKER } from "./profile.ts";
 
@@ -52,13 +54,14 @@ const GONE = Object.freeze({}) as WorkerGone;
 
 /**
  * The pids of the owner's processes whose environment carries the run's marker (`workerEnv` puts
- * it there), found with `ps -E`, which shows the environment of the caller's own processes. A
- * command line that holds the marker's text counts too, which errs on the side of waiting. macOS
+ * it there; `runId` is the qualified id, `runMarker(project, id)`), found with `ps -E`, which
+ * shows the environment of the caller's own processes. A command line that holds the marker's
+ * text counts too, which errs on the side of waiting. macOS
  * shows no environment for Apple's own binaries (`/bin/sleep`, `/usr/bin/perl`), so one of those
  * that left the group goes unseen: a net for a worker's stray server or tool, not a proof.
  */
 export function runProcesses(runId: string): number[] {
-  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a run id: ${runId}`);
+  if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a project and run id: ${runId}`);
   const ps = runOk("/bin/ps", ["-E", "-ww", "-ax", "-o", "pid=,command="], { env: { PATH: "/usr/bin:/bin" } });
   const marker = ` ${RUN_MARKER}=${runId}`;
   const pids: number[] = [];
@@ -77,7 +80,9 @@ export function runProcesses(runId: string): number[] {
  * Checks that no process of the run is left, and returns the proof the after-run steps take: the
  * run's process group (the worker was spawned detached, so its pid is the group id) is gone, and
  * no process carries the run's marker (one that left the group with `setsid` still does). Throws
- * `worker-alive` otherwise: kill the group and `runProcesses(runId)`, wait, and check again.
+ * `worker-alive` otherwise: kill the group and `runProcesses(runId)`, wait, and check again. `runId`
+ * is the qualified id (`runMarker(project, id)`), so what is found, and killed, is this factory's
+ * run, never another project's run of the same number.
  */
 export function workerGone(pgid: number, runId: string): WorkerGone {
   if (!Number.isInteger(pgid) || pgid <= 1) throw new FactoryError("bad-pgid", `not a process group id: ${pgid}`);
@@ -85,13 +90,47 @@ export function workerGone(pgid: number, runId: string): WorkerGone {
     process.kill(-pgid, 0);
     throw new FactoryError("worker-alive", `process group ${pgid} still has processes`);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    // EPERM: a member the owner can't signal, or (seen on macOS) one killed but not yet reaped.
+    if (code === "EPERM") throw new FactoryError("worker-alive", `process group ${pgid} still has processes`);
+    if (code !== "ESRCH") throw e;
   }
   const left = runProcesses(runId);
   if (left.length > 0) {
     throw new FactoryError("worker-alive", `${left.length} process(es) of run ${runId} left the group and live on`);
   }
   return GONE;
+}
+
+function killQuietly(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Gone already.
+  }
+}
+
+/** Waits `ms` without an event loop (the after-run steps are synchronous). */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * `workerGone` for a sandboxed step that has returned: while it says `worker-alive`, kills the
+ * step's group and every process with the run's marker, waits, and checks again, for at most 5 s.
+ */
+function stepGone(pgid: number, runId: string): WorkerGone {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      return workerGone(pgid, runId);
+    } catch (e) {
+      if (!(e instanceof FactoryError) || e.code !== "worker-alive" || Date.now() >= deadline) throw e;
+    }
+    killQuietly(-pgid);
+    for (const pid of runProcesses(runId)) killQuietly(pid);
+    pause(50);
+  }
 }
 
 /** The proof for a run whose worker never started (setting up the clone failed). */
@@ -122,6 +161,15 @@ export function ownerGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
+ * Sets mode 0700 on `path` itself with lchmod (`chmod -h`), so a link swapped in after the caller's
+ * lstat gets the mode, and its target is never touched. Node's `lchmodSync` can't do a folder (it
+ * opens the path for writing), and opening it to `fchmod` fails on a folder of mode 000.
+ */
+function lchmod700(path: string): void {
+  runOk("/bin/chmod", ["-h", "700", path], { env: { PATH: "/usr/bin:/bin" } });
+}
+
+/**
  * Makes a real folder (lstat'd, never a link) of the worker's movable and changeable by its owner:
  * clears the user immutable and append-only flags on it (not below it) and sets mode 0700. macOS
  * won't rename a folder its owner can't write, nor anything flagged immutable.
@@ -129,7 +177,7 @@ export function ownerGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function unlock(path: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
   runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
-  chmodSync(path, 0o700);
+  lchmod700(path);
 }
 
 /** Wraps a file-system error from the worker's files (its modes or flags) as a FactoryError with `code`. */
@@ -178,14 +226,15 @@ function realFolder(path: string): string | undefined {
 
 /**
  * Checks the clone folder at `dir` and moves it into the runner-only folder, before any step
- * reads it. `dir` must be absolute and under `worktreesRoot`, and what is there must be a real
+ * reads it. `dir` must be absolute, normalized and under `worktreesRoot`, and what is there must be a real
  * folder, not a symlink, whose realpath is its own path: a worker could have moved its clone aside
  * and planted a link. Anything else throws `bad-clone`, and nothing is touched. Taking a clone
  * that is already taken (the clone path empty, the moved copy there) returns it again.
  */
 export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string): TakenClone {
   const root = realpathLoose(worktreesRoot);
-  const origin = isAbsolute(dir) ? join(realpathLoose(dirname(dir)), basename(dir)) : "";
+  // A `.` or `..` part (or a trailing `/`) would make the last part something other than the clone.
+  const origin = isAbsolute(dir) && resolve(dir) === dir ? join(realpathLoose(dirname(dir)), basename(dir)) : "";
   if (!origin.startsWith(`${root}${sep}`)) {
     throw new FactoryError("bad-clone", `the clone is not a path under the worktrees root: ${dir}`);
   }
@@ -244,6 +293,15 @@ export function createClone(o: {
     );
   }
   const objects = realpathSync(join(common, "objects"));
+  // The profile reads back only the repo: objects elsewhere (the repo given as a subfolder, a
+  // separate git dir, a submodule's checkout) would be unreadable to the worker, or need more read.
+  if (!isWithin(objects, o.repo)) {
+    throw new FactoryError(
+      "objects-outside-repo",
+      `the repo's objects are in ${objects}, outside ${o.repo}: set repo to the repository's top folder`,
+      65,
+    );
+  }
   const base = run("git", ["-C", o.repo, "rev-parse", "--verify", "--quiet", `${o.base}^{commit}`], { env });
   if (base.status !== 0) throw new FactoryError("bad-base", `not a commit in the repo: ${o.base}`, 65);
 
@@ -290,7 +348,10 @@ export function stageInputs(clone: string, rolePrompt: string, brief: string, in
   for (const input of inputs) cpSync(input, join(dir, basename(input)), { recursive: true, dereference: true });
 }
 
-/** Moves a regular file with one link. Anything else (a link, hard link, device or flagged file) stays, as skipped. */
+/**
+ * Moves a regular file with one link. Anything else (a link, hard link, device or flagged file)
+ * stays, as skipped. A destination that refuses it is not the worker's doing: `collect-failed`.
+ */
 function moveFile(from: string, to: string, st: Stats): number {
   if (!st.isFile() || st.nlink !== 1) return 1;
   mkdirSync(dirname(to), { recursive: true });
@@ -298,7 +359,15 @@ function moveFile(from: string, to: string, st: Stats): number {
     renameSync(from, to);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
-    if (code === "EPERM" || code === "EACCES") return 1;
+    if (code === "EPERM" || code === "EACCES") {
+      try {
+        accessSync(dirname(to), constants.W_OK);
+      } catch {
+        const why = `${dirname(to)} isn't writable`;
+        throw new FactoryError("collect-failed", `the run folder refused ${basename(to)}: ${why}`);
+      }
+      return 1;
+    }
     if (code !== "EXDEV") throw e;
     copyFileSync(from, to);
     unlinkSync(from);
@@ -308,11 +377,13 @@ function moveFile(from: string, to: string, st: Stats): number {
 
 /**
  * Never brought into the workspace, at any depth: they would act there (a repo, Claude's settings,
- * instructions or MCP servers). Compared after NFC normalization and lower-casing, since the
- * macOS file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there).
+ * instructions or MCP servers). Compared after NFKC normalization, upper-casing, then lower-casing,
+ * since the macOS file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there), and so a look-alike
+ * (`ſ`, which upper-cases to `S`, or a full-width letter) folds onto the name it imitates.
  */
 const NEVER_COLLECTED = new Set([".git", ".claude", "claude.md", "claude.local.md", "agents.md", ".mcp.json"]);
-const neverCollected = (name: string): boolean => NEVER_COLLECTED.has(name.normalize("NFC").toLowerCase());
+const neverCollected = (name: string): boolean =>
+  NEVER_COLLECTED.has(name.normalize("NFKC").toUpperCase().toLowerCase());
 
 /**
  * Moves the regular files under `from` (a real folder in the runner-only folder) to the same
@@ -393,8 +464,9 @@ function checkBundleHeader(bundle: Buffer): void {
  * Brings the taken clone's `branch` into `repo` as a new ref, through a bundle. In the clone, git
  * runs only under `sandboxPrefix`, with the worker's `env`: build its profile and `workerEnv` with
  * `clone.path` as the clone and `clone.tmp` as the run's temp folder. Each sandboxed step runs in a
- * process group of its own and must leave no process behind, in the group or with the run's marker
- * (`runId`; `worker-alive` otherwise), and the taken clone is checked again after it (`bad-clone`).
+ * process group of its own; what it leaves behind, in the group or with the run's marker (`runId`),
+ * is killed, and must be gone within 5 s (`worker-alive` otherwise), and the taken clone is checked
+ * again after it (`bad-clone`).
  * The sandboxed `bundle create` writes the bundle to a pipe the runner reads, and the runner writes
  * it into its own file in the runner-only folder, so no bundle ever sits where a worker could write
  * and the step holds no file of the runner's. On the owner's side, git runs with
@@ -422,8 +494,15 @@ export function bringBranchBack(
   const repoEnv = ownerGitEnv(o.repoEnv);
   const inClone = (...args: string[]): Buffer => {
     const argv = [...o.sandboxPrefix, "git", "-C", clone.path, ...args];
-    const step = runBytes(argv[0]!, argv.slice(1), { env: o.env, timeoutMs: o.stepTimeoutMs ?? 10 * 60 * 1000 });
-    workerGone(step.pid, o.runId);
+    let step: { pid: number; stdout: Buffer };
+    try {
+      // runBytes kills what is left in the step's group on every path, a timeout included.
+      step = runBytes(argv[0]!, argv.slice(1), { env: o.env, timeoutMs: o.stepTimeoutMs ?? 10 * 60 * 1000 });
+    } catch (e) {
+      for (const pid of runProcesses(o.runId)) killQuietly(pid);
+      throw e;
+    }
+    stepGone(step.pid, o.runId);
     checkTaken(clone);
     return step.stdout;
   };
@@ -462,7 +541,7 @@ export function bringBranchBack(
 function makeWritable(path: string, root: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
   if (realpathSync(path) !== path || !path.startsWith(`${root}${sep}`)) return;
-  chmodSync(path, 0o700);
+  lchmod700(path);
   for (const name of readdirSync(path)) makeWritable(join(path, name), root);
 }
 
@@ -489,17 +568,17 @@ function removeTree(path: string, root: string): void {
 
 /**
  * Removes the clone, its temp folder and the runner-only folder (which holds the taken clone, if
- * any), all of which must be under `worktreesRoot` (`bad-path` otherwise). It needs no check of
- * the clone folder: whatever is at the clone's and the temp folder's paths, a planted symlink
- * included, is renamed into the runner-only folder and removed there, and nothing is followed.
- * Removing what is already gone is fine.
+ * any), all of which must be normalized absolute paths under `worktreesRoot` (`bad-path`
+ * otherwise). It needs no check of the clone folder: whatever is at the clone's and the temp
+ * folder's paths, a planted symlink included, is renamed into the runner-only folder and removed
+ * there, and nothing is followed. Removing what is already gone is fine.
  */
 export function removeClone(_gone: WorkerGone, dir: string, tmp: string, worktreesRoot: string): void {
   const root = realpathLoose(worktreesRoot);
   // Folders above are realpathed, the last part is not: a link there is moved, never followed.
   const real = (path: string): string => join(realpathLoose(dirname(path)), basename(path));
   for (const path of [dir, tmp]) {
-    if (!isAbsolute(path) || !real(path).startsWith(`${root}${sep}`)) {
+    if (!isAbsolute(path) || resolve(path) !== path || !real(path).startsWith(`${root}${sep}`)) {
       throw new FactoryError("bad-path", `not a path under the worktrees root: ${path}`);
     }
   }

@@ -49,7 +49,8 @@ const NEW_GROUP = 'use POSIX (); POSIX::setsid() or die "setsid: $!\\n"; exec { 
 /**
  * Runs `cmd` in a process group of its own, whose id is the returned pid (spawnSync has no
  * `detached`, so Apple's perl calls setsid and execs it), with no stdin; reads its stdout through
- * a pipe as bytes, and waits for it, at most `timeoutMs`. A non-zero exit, a signal or a timeout
+ * a pipe as bytes, and waits for it, at most `timeoutMs`. Whatever is left in its group when it
+ * returns, by any path (a timeout included), is killed. A non-zero exit, a signal or a timeout
  * throws `command-failed`.
  */
 export function runBytes(
@@ -64,6 +65,13 @@ export function runBytes(
     killSignal: "SIGKILL",
     maxBuffer: 2 * 1024 * 1024 * 1024,
   });
+  if (r.pid !== undefined && r.pid > 1) {
+    try {
+      process.kill(-r.pid, "SIGKILL");
+    } catch {
+      // The group is gone already.
+    }
+  }
   if (r.error || r.status !== 0 || r.pid === undefined) {
     const tail = (r.stderr?.toString("utf8") ?? "").trim().split("\n").slice(-5).join("\n");
     const how = r.error ? r.error.message : `exited ${r.status ?? r.signal}`;

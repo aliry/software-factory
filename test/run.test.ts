@@ -9,7 +9,8 @@ import { run, runOk } from "../src/lib/proc.ts";
 import { claudeArgs } from "../src/run/claude.ts";
 import { runnerDir } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
-import { factoryRun, runMarker } from "../src/run/main.ts";
+import { factoryRun } from "../src/run/main.ts";
+import { runMarker } from "../src/run/profile.ts";
 import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
 import { readRun } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
@@ -19,6 +20,9 @@ import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** The test factory's project, named after this process so its run markers are no other process's. */
+const PROJECT = `demo-${process.pid}`;
 
 const BUILDER_ROLE = "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
 const VERIFIER_ROLE = "---\nname: verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou verify.\n";
@@ -48,7 +52,7 @@ function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: string[]; re
   mkdirSync(join(workspace, "ledger"), { recursive: true });
   mkdirSync(join(workspace, "roles"));
   mkdirSync(join(workspace, "briefs"));
-  const block = ["project: demo", `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
+  const block = [`project: ${PROJECT}`, `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   writeFileSync(join(workspace, "ledger/progress.md"), "# Progress\n");
   writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
@@ -59,7 +63,7 @@ function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: string[]; re
   const env = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, SECRET_TOKEN: "synthetic" };
   const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env: gitEnv(home) }).stdout.trim();
   const worktreesRoot = join(home, ".factory-worktrees");
-  const clone = (id: string): string => join(worktreesRoot, "demo", id);
+  const clone = (id: string): string => join(worktreesRoot, PROJECT, id);
   return { home, repo, workspace, brief, env, git, clone, worktreesRoot };
 }
 
@@ -124,7 +128,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
       `clone: ${f.clone("r0001")}`,
       "branch: factory/r0001",
       `input: ${f.brief}`,
-      `env: FACTORY_RUN=${runMarker("demo", "r0001")}`,
+      `env: FACTORY_RUN=${runMarker(PROJECT, "r0001")}`,
       `env: TMPDIR=${f.clone("r0001")}.tmp`,
       "(version 1)",
     ]) {
@@ -210,7 +214,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const expected = workerSpawnEnv(f.env, {
       workerClaudeDir: join(f.home, ".config/software-factory/claude"),
       runTmp: `${clone}.tmp`,
-      runId: runMarker("demo", "r0001"),
+      runId: runMarker(PROJECT, "r0001"),
     });
     const keys = Object.keys(got.env).filter((k) => !ADDED_BELOW_RUNNER.includes(k));
     assert.deepEqual(keys.sort(), Object.keys(expected).sort());

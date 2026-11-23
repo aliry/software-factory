@@ -17,7 +17,7 @@ import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGit
 import { removeClone, runProcesses, stageInputs, takeClone, workerGone } from "./clone.ts";
 import type { TakenClone, WorkerGone } from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
-import { sandboxProfile } from "./profile.ts";
+import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { composePrompt, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
@@ -42,15 +42,6 @@ export interface RunIo {
   cwd: string;
   stdout: Writable;
   stderr: Writable;
-}
-
-/**
- * The run's marker, `FACTORY_RUN=<project>.<id>` in every worker process. Run ids are numbered per
- * workspace, so the project goes in too: a runner kills the processes that carry its marker, and
- * must never reach another factory's run of the same number.
- */
-export function runMarker(project: string, id: string): string {
-  return `${project}.${id}`;
 }
 
 /** Everything a run needs, settled before anything is made. */

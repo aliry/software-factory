@@ -280,7 +280,8 @@ export function validate(c: Effective, knownRoles: string[]): string[] {
     );
   }
   const repo = c.values.get("repo");
-  const why = repo && isAbsolute(repo.value) ? repoTooWide(repo.value, c) : undefined;
+  const root = codeRoot && isAbsolute(codeRoot.value) ? { codeRoot: codeRoot.value } : {};
+  const why = repo && isAbsolute(repo.value) ? repoTooWide(repo.value, { ...c, ...root }) : undefined;
   if (repo && why) {
     problems.push(
       `repo-too-wide: repo = ${repo.value}  (${repo.source}) — ${why}, which workers must never read; ` +

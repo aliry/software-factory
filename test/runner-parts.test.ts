@@ -190,10 +190,10 @@ test("workerEnv drops everything else", (t) => {
     FACTORY_RUN: "r9999",
   };
   const workerClaudeDir = "/Users/someone/.config/software-factory/claude";
-  const env = workerSpawnEnv(parent, { workerClaudeDir, runTmp, runId: "r0001" });
+  const env = workerSpawnEnv(parent, { workerClaudeDir, runTmp, runId: "demo.r0001" });
 
   assert.deepEqual([...PASSED_ENV], ["HOME", "PATH", "LANG", "TERM", "USER"]);
-  const expected = [...PASSED_ENV, ...CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "r0001"))];
+  const expected = [...PASSED_ENV, ...CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001"))];
   assert.deepEqual(Object.keys(env).sort(), [...new Set(expected)].sort());
   assert.equal(env.SECRET_TOKEN, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
@@ -207,17 +207,19 @@ test("workerEnv drops everything else", (t) => {
   assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
   assert.equal(env.DISABLE_AUTOUPDATER, "1");
   assert.equal(env.TMPDIR, runTmp);
-  assert.equal(env.FACTORY_RUN, "r0001");
+  assert.equal(env.FACTORY_RUN, "demo.r0001");
   assert.equal(env.GIT_CONFIG_GLOBAL, join(runTmp, "gitconfig"));
 });
 
 test("workerEnv: a variable the parent lacks is left out, but USER is filled in", (t) => {
   const runTmp = join(tempDir(t), "r0002.tmp");
-  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { workerClaudeDir: "/w", runTmp, runId: "r0002" });
+  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0002" });
   assert.equal("LANG" in env, false);
   assert.equal("TERM" in env, false);
   assert.ok(env.USER && env.USER.length > 0);
-  throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { workerClaudeDir: "/w", runTmp, runId: "../x" }), "bad-run-id", 65);
+  for (const runId of ["../x", "r0002"]) {
+    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { workerClaudeDir: "/w", runTmp, runId }), "bad-run-id", 65);
+  }
 });
 
 // ---------------------------------------------------------------------------------------------

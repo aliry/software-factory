@@ -19,7 +19,8 @@ export const CONTROL_ENV = ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMOR
  * `PASSED_ENV` from `parent` (a missing variable is left out, but a missing `USER` is filled in
  * from the account, so the login still works), the sandbox profile's `workerEnv` (the run marker,
  * the run's temp folder and caches, git's isolation and the worker identity), and R6's controls.
- * Nothing else from `parent` reaches the worker. Throws `bad-run-id` (exit 65) for a bad run id.
+ * Nothing else from `parent` reaches the worker. `runId` is the marker's qualified id,
+ * `runMarker(project, id)`; anything else throws `bad-run-id` (exit 65).
  */
 export function workerSpawnEnv(
   parent: NodeJS.ProcessEnv,

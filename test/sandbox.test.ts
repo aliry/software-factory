@@ -8,7 +8,7 @@ import type { TestContext } from "node:test";
 import { claudeCacheRoot, claudeLogFolder, sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import { createClone } from "../src/run/clone.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
-import { gitEnv, tempDir } from "./helpers/tmp.ts";
+import { gitEnv, TEST_RUN, tempDir } from "./helpers/tmp.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -124,7 +124,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
       mkdirSync(join(home, dir), { recursive: true });
       assertDenied(write(profile, home, join(home, dir, "x")), `writing ~/${dir}`);
     }
-    const env = { ...baseEnv(home), ...workerEnv(p, "r0001") };
+    const env = { ...baseEnv(home), ...workerEnv(p, TEST_RUN) };
     const r = probeEnv(profile, env, 'f=$(mktemp "$TMPDIR/x.XXXXXX") && echo x > "$f" && echo "$f"');
     assertAllowed(r, "mktemp under the worker's TMPDIR");
     assert.ok(r.stdout.startsWith(`${p.runTmp}/`), r.stdout);
@@ -143,7 +143,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     }
     const { home, p, profile } = world(t);
     put(join(home, ".npmrc"), "cache=/nowhere\n");
-    const env = { ...baseEnv(home), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...workerEnv(p, "r0001") };
+    const env = { ...baseEnv(home), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, ...workerEnv(p, TEST_RUN) };
     const r = probeEnv(profile, env, 'cd "$1" && npm config get cache && npm init -y >/dev/null', p.clone);
     assertAllowed(r, "npm in the clone");
     assert.equal(r.stdout.trim(), join(p.runTmp, "npm-cache"));
@@ -191,7 +191,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
       "git commit -q -m initial",
       'git -C "$1" rev-parse --show-toplevel',
     ].join(" && ");
-    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, "r0001") }, git, p.clone);
+    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, TEST_RUN) }, git, p.clone);
     assertAllowed(r, "committing in the clone");
     assert.equal(r.stdout.trim(), p.clone);
     const realpath = `"${process.execPath}" -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$1"`;
@@ -213,7 +213,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const bare = probe(profile, home, init, p.clone);
     assert.notEqual(bare.status, 0);
     assert.match(bare.stderr, /unable to access .*Operation not permitted/, bare.stderr);
-    assertAllowed(probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, "r0001") }, init, p.clone), "git with workerEnv");
+    assertAllowed(probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, TEST_RUN) }, init, p.clone), "git with workerEnv");
   });
 
   test("another run's clone under the worktrees root: read denied", (t) => {
@@ -278,7 +278,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const base = { ...baseEnv(home), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
     const control = spawnSync("/bin/sh", ["-c", fill, "sh", p.clone], { encoding: "utf8", env: base });
     assert.match(control.stdout, /password=sf-leaked/, `outside the sandbox it leaks: ${control.stderr}`);
-    const r = probeEnv(profile, { ...base, ...workerEnv(p, "r0001") }, fill, p.clone);
+    const r = probeEnv(profile, { ...base, ...workerEnv(p, TEST_RUN) }, fill, p.clone);
     assert.notEqual(r.status, 0);
     assert.doesNotMatch(r.stdout, /password/, r.stdout);
   });
@@ -306,7 +306,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const base = { ...baseEnv(home), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
     const control = spawnSync("/bin/sh", ["-c", fill, "sh", p.clone], { encoding: "utf8", env: base });
     assert.match(control.stdout, /password=sf-leaked/, `outside the sandbox it leaks: ${control.stderr}`);
-    const env = { ...baseEnv(home), ...workerEnv(p, "r0001") };
+    const env = { ...baseEnv(home), ...workerEnv(p, TEST_RUN) };
     const r = probeEnv(profile, env, fill, p.clone);
     assert.doesNotMatch(r.stdout, /password/, r.stdout);
     assertDenied(read(profile, home, join(home, ".gitconfig")), "reading ~/.gitconfig");
@@ -458,7 +458,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
       "git commit -q -m y",
       "git log --oneline | wc -l",
     ].join(" && ");
-    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, "r0001") }, script, clone);
+    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p, TEST_RUN) }, script, clone);
     assertAllowed(r, "reading and committing in the clone");
     assert.match(r.stdout, /synthetic\n\s*2\n$/, r.stdout);
   });

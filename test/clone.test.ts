@@ -14,7 +14,7 @@ import { runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
-import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+import { gitEnv, TEST_RUN, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const BRANCH = "factory/r0001";
 /** No test here starts a worker process. */
@@ -57,6 +57,7 @@ function commitIn(s: Setup, cwd: string, file: string): void {
 
 interface BackOptions {
   sandboxPrefix?: string[];
+  stepTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   repoEnv?: NodeJS.ProcessEnv;
 }
@@ -74,7 +75,8 @@ function back(s: Setup, o: BackOptions = {}): { head: string } | null {
     sandboxPrefix: o.sandboxPrefix ?? [],
     env: o.env ?? s.env,
     repoEnv: o.repoEnv ?? s.env,
-    runId: "r0001",
+    runId: TEST_RUN,
+    ...(o.stepTimeoutMs !== undefined ? { stepTimeoutMs: o.stepTimeoutMs } : {}),
   });
 }
 
@@ -185,9 +187,24 @@ describe("the worker clone", () => {
     assertCode(make, "repo-is-worktree");
     assert.throws(make, /linked worktree/);
     assert.equal(existsSync(s.dir), false);
-    // A folder inside the main worktree is still the main worktree.
+  });
+
+  test("a repo whose objects aren't inside it → objects-outside-repo, nothing made", (t) => {
+    const s = setup(t);
+    const make = (repo: string): void => createClone({ repo, dir: s.dir, branch: BRANCH, base: s.base, env: s.env });
+    // A subfolder of the repo: the sandbox would read back only the subfolder.
     mkdirSync(join(s.repo, "sub"));
-    createClone({ repo: join(s.repo, "sub"), dir: s.dir, branch: BRANCH, base: s.base, env: s.env });
+    assertCode(() => make(join(s.repo, "sub")), "objects-outside-repo");
+    // A separate git dir, and a submodule's checkout, whose objects are in the superproject's .git.
+    const separate = join(tempDir(t), "separate");
+    s.git(tempDir(t), "init", "-q", "-b", "main", `--separate-git-dir=${join(tempDir(t), "gitdir")}`, separate);
+    commitIn(s, separate, "a.txt");
+    assertCode(() => make(separate), "objects-outside-repo");
+    const sub = withSubmodule(t);
+    assertCode(() => make(join(sub.repo, "sub")), "objects-outside-repo");
+    assert.equal(existsSync(s.dir), false);
+    // The repo's top folder clones, under any spelling of its case.
+    make(s.repo.toUpperCase());
     assert.equal(s.git(s.dir, "rev-parse", "HEAD"), s.base);
   });
 
@@ -354,6 +371,13 @@ describe("the worker clone", () => {
     const locked = join(tempDir(t), "locked");
     mkdirSync(locked, { mode: 0o555 });
     assertCode(() => collectOutputs(take(s2), join(locked, "run")), "collect-failed");
+    // A run folder that refuses the report: never counted as the worker's leftover.
+    const s3 = cloned(t);
+    mkdirSync(join(s3.dir, ".factory-output"));
+    writeFileSync(join(s3.dir, ".factory-output/report.md"), "STATUS: DONE\n");
+    const readOnly = join(tempDir(t), "run");
+    mkdirSync(readOnly, { mode: 0o555 });
+    assertCode(() => collectOutputs(take(s3), readOnly), "collect-failed");
   });
 
   test("outputs: .git, .claude, CLAUDE.md, CLAUDE.local.md, AGENTS.md and .mcp.json are never collected, in any case, at any depth", (t) => {
@@ -362,6 +386,8 @@ describe("the worker clone", () => {
     // One spelling per folder: the macOS file system would make two spellings one file.
     const files = [".git/config", ".Claude/settings.json", "Claude.MD", "agents.MD", ".MCP.json"];
     files.push("deep/claude.md", "deep/CLAUDE.local.MD", "deep/AGENTS.md");
+    // Look-alikes that fold onto a name: a long s (upper-cases to S) and full-width letters (NFKC).
+    files.push("odd/agent\u017f.md", "odd/.mcp.j\u017fon", "wide/\uff23\uff2c\uff21\uff35\uff24\uff25.md");
     for (const file of files) {
       mkdirSync(dirname(join(out, file)), { recursive: true });
       writeFileSync(join(out, file), "synthetic\n");
@@ -369,7 +395,7 @@ describe("the worker clone", () => {
     writeFileSync(join(out, "deep/notes.md"), "synthetic\n");
     const runDir = join(tempDir(t), "runs/r0001");
     mkdirSync(runDir, { recursive: true });
-    assert.deepEqual(collectOutputs(take(s), runDir), { skipped: 8 });
+    assert.deepEqual(collectOutputs(take(s), runDir), { skipped: 11 });
     assert.deepEqual(tree(runDir), ["output/", "output/deep/", "output/deep/notes.md"]);
   });
 
@@ -456,21 +482,62 @@ describe("the worker clone", () => {
     assert.ok(back(s, tamper(s, `${check}; exec "$@"`)));
   });
 
-  test("a bundle step that leaves a process behind in its group → worker-alive, no ref", (t) => {
+  /** Whether `pid` (read from `file`) is still alive. */
+  const alive = (file: string): boolean => {
+    try {
+      process.kill(Number(readFileSync(file, "utf8")), 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const killLater = (t: TestContext, file: string): void =>
+    t.after(() => {
+      try {
+        process.kill(Number(readFileSync(file, "utf8")), "SIGKILL");
+      } catch {}
+    });
+
+  test("a bundle step that leaves a process behind in its group: it is killed, and the branch comes back", (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const pidFile = join(tempDir(t), "pid");
-    t.after(() => {
-      try {
-        process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
-      } catch {}
-    });
-    const before = s.git(s.repo, "for-each-ref");
+    killLater(t, pidFile);
     const o = tamper(s, '"$@"; /bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$SF_PID"');
     o.env = { ...o.env, SF_PID: pidFile };
-    assertCode(() => back(s, o), "worker-alive");
+    assert.ok(back(s, o));
+    assert.equal(alive(pidFile), false, "the leftover in the step's group was killed");
+  });
+
+  test("a bundle step that leaves a marked process outside its group: it is killed, the branch comes back", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    const pidFile = join(tempDir(t), "pid");
+    killLater(t, pidFile);
+    // Node, not an Apple binary, so `ps -E` shows its marker; `detached` calls setsid.
+    const away = `const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"],
+      { detached: true, stdio: "ignore" }); require("fs").writeFileSync(process.env.SF_PID, String(c.pid)); c.unref();`;
+    const o = tamper(s, `"$@"; ${JSON.stringify(process.execPath)} -e '${away}'`);
+    o.env = { ...o.env, ...workerEnv({ runTmp: tempDir(t) }, TEST_RUN), SF_PID: pidFile };
+    assert.ok(back(s, o));
+    assert.equal(alive(pidFile), false, "the marked process that left the group was killed");
+  });
+
+  test("a bundle step that times out: its group is killed, command-failed, no ref", (t) => {
+    const s = cloned(t);
+    commitIn(s, s.dir, "one.txt");
+    const pidFile = join(tempDir(t), "pid");
+    killLater(t, pidFile);
+    const before = s.git(s.repo, "for-each-ref");
+    // The leftover holds the pipe open, so the step only ends at its timeout.
+    const o = tamper(s, '"$@"; /bin/sleep 30 & echo $! > "$SF_PID"');
+    o.env = { ...o.env, SF_PID: pidFile };
+    const started = Date.now();
+    assertCode(() => back(s, { ...o, stepTimeoutMs: 1000 }), "command-failed");
+    assert.ok(Date.now() - started < 10_000);
+    assert.equal(alive(pidFile), false, "the step's group was killed at the timeout");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
-    assert.equal(existsSync(takenBundle(s)), false, "nothing written before the step is proven gone");
+    assert.equal(existsSync(takenBundle(s)), false);
   });
 
   test("the taken clone swapped for a link during a sandboxed step → bad-clone, no ref", (t) => {
@@ -661,17 +728,19 @@ describe("the worker clone", () => {
     t.after(() => child.kill("SIGKILL"));
     await once(child, "spawn");
     const pgid = child.pid!;
-    assertCode(() => workerGone(pgid, "r0001"), "worker-alive");
+    assertCode(() => workerGone(pgid, TEST_RUN), "worker-alive");
     process.kill(-pgid, "SIGKILL");
     await once(child, "exit");
-    assert.ok(workerGone(pgid, "r0001"));
-    assertCode(() => workerGone(1, "r0001"), "bad-pgid");
-    assertCode(() => workerGone(0, "r0001"), "bad-pgid");
-    assertCode(() => workerGone(pgid, "r0001 x"), "bad-run-id");
+    assert.ok(workerGone(pgid, TEST_RUN));
+    assertCode(() => workerGone(1, TEST_RUN), "bad-pgid");
+    assertCode(() => workerGone(0, TEST_RUN), "bad-pgid");
+    assertCode(() => workerGone(pgid, `${TEST_RUN} x`), "bad-run-id");
+    // A bare run id is every factory's: only the qualified one names this run.
+    assertCode(() => workerGone(pgid, "r0001"), "bad-run-id");
   });
 
   test("workerGone: a process that left the group (setsid) is found by the run's marker", async (t) => {
-    const runId = `r${process.pid}`;
+    const runId = TEST_RUN;
     const pidFile = join(tempDir(t), "pid");
     // The leader starts a process that leaves the group (Node's `detached` calls setsid) and lives
     // on, then exits. Node, not an Apple binary: `ps -E` shows no environment for those.
@@ -690,6 +759,7 @@ describe("the worker clone", () => {
     assert.throws(() => process.kill(-leader.pid!, 0), { code: "ESRCH" }, "the group itself is gone");
     assert.deepEqual(runProcesses(runId), [pid]);
     assert.deepEqual(runProcesses(`${runId}0`), [], "another run's id is a different word");
+    assert.deepEqual(runProcesses(`u${process.pid}.r0001`), [], "another project's run of the same number");
     assertCode(() => workerGone(leader.pid!, runId), "worker-alive");
     process.kill(pid, "SIGKILL");
     for (let i = 0; i < 100 && runProcesses(runId).length > 0; i++) await new Promise((r) => setTimeout(r, 20));
@@ -728,6 +798,18 @@ describe("the worker clone", () => {
     assertCode(() => takeClone(GONE, "r0001", s.root), "bad-clone");
     assertCode(() => takeClone(GONE, join(s.root, "demo/r0009"), s.root), "bad-clone");
   });
+
+  test("takeClone and removeClone refuse a path with a . or .. part, or a trailing /, and touch nothing", (t) => {
+    const s = cloned(t);
+    const odd = [`${s.root}/demo/../demo/r0001`, `${s.dir}/.`, `${s.dir}/`, `${s.dir}/../r0001`];
+    for (const dir of odd) {
+      assertCode(() => takeClone(GONE, dir, s.root), "bad-clone");
+      assertCode(() => removeClone(GONE, dir, s.tmp, s.root), "bad-path");
+      assertCode(() => removeClone(GONE, s.dir, `${dir}.tmp/.`, s.root), "bad-path");
+    }
+    assert.equal(s.git(s.dir, "rev-parse", "HEAD"), s.base);
+    assert.equal(existsSync(runnerDir(s.dir)), false);
+  });
 });
 
 describe("the worker clone under the sandbox profile", { skip: process.platform !== "darwin" }, () => {
@@ -750,7 +832,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     };
     mkdirSync(p.workerClaudeDir, { recursive: true });
     const prefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(p)];
-    const env = { HOME: s.home, PATH: "/usr/bin:/bin", LANG: "C", GIT_CONFIG_NOSYSTEM: "1", ...workerEnv(p, "r0001") };
+    const env = { HOME: s.home, PATH: "/usr/bin:/bin", LANG: "C", GIT_CONFIG_NOSYSTEM: "1", ...workerEnv(p, TEST_RUN) };
     stageInputs(s.dir, "role\n", "brief\n", []);
 
     // The worker's side: a commit in the clone, inside the sandbox.
@@ -770,7 +852,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     const taken = take(s);
     const q: SandboxPaths = { ...p, clone: taken.path, runTmp: taken.tmp };
     const stepPrefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(q)];
-    const stepEnv = { ...env, ...workerEnv(q, "r0001") };
+    const stepEnv = { ...env, ...workerEnv(q, TEST_RUN) };
     const got = bringBranchBack(taken, {
       repo: s.repo,
       branch: BRANCH,
@@ -778,7 +860,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       sandboxPrefix: stepPrefix,
       env: stepEnv,
       repoEnv: s.env,
-      runId: "r0001",
+      runId: TEST_RUN,
     });
     assert.deepEqual(got, { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);

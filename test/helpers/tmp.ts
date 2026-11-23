@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+/**
+ * A qualified run id (`<project>.<run-id>`) of a project named after this test process, which no
+ * other process's run carries: tests that look for a run's processes run side by side.
+ */
+export const TEST_RUN = `t${process.pid}.r0001`;
+
 /** A fresh folder, realpathed (so /var resolves to /private/var), removed after the test. */
 export function tempDir(t: TestContext): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "sf-test-")));
@@ -28,13 +34,15 @@ const GIT_LOCATION_VARS = [
 ];
 
 /**
- * The environment for git under a temp HOME: no system config, no XDG config, and none of the
- * parent's repo locations or author and committer identities.
+ * The environment for git under a temp HOME: no system config, no XDG config, none of the
+ * parent's repo locations or author and committer identities, and no run marker (so the suite
+ * behaves the same when it runs inside a worker).
  */
 export function gitEnv(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   delete env.XDG_CONFIG_HOME;
   delete env.GIT_CONFIG_GLOBAL;
+  delete env.FACTORY_RUN;
   for (const key of Object.keys(env)) {
     if (GIT_LOCATION_VARS.includes(key) || key.startsWith("GIT_AUTHOR_") || key.startsWith("GIT_COMMITTER_")) {
       delete env[key];
