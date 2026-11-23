@@ -330,9 +330,10 @@ test("bad values", (t) => {
     "parallel.builders: 12",
     "roles.builder.effort: extreme",
     "gates.intent: owner",
+    "sandbox.code-root: repos",
   ]);
   const found = problems(c);
-  assert.equal(found.length, 6, found.join("\n"));
+  assert.equal(found.length, 7, found.join("\n"));
   assert.ok(
     found.every((p) => p.startsWith("bad-value: ")),
     found.join("\n"),
@@ -379,6 +380,7 @@ test("repo with ~/ expands against the temp HOME", (t) => {
     value: join(s.home, "repos/software-factory"),
     source: "defaults",
   });
+  assert.deepEqual(entry(c, "sandbox.code-root"), { value: join(s.home, "repos"), source: "defaults" });
 });
 
 test("parseConfigArgs", () => {

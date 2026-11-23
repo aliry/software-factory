@@ -43,6 +43,7 @@ Any layer may set these:
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
 - `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
 - `security.review-designs`: `true` sends every design to the security reviewer too.
+- `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself.
 - `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults deny the plugin's own source, which holds the role prompts workers mustn't see.
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
@@ -134,6 +135,7 @@ parallel.checks: 3
 fix-rounds.cap: 5
 scenarios.depth: standard
 security.review-designs: false
+sandbox.code-root: ~/repos
 sandbox.deny-read: ~/repos/software-factory
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans

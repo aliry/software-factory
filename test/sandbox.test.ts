@@ -5,9 +5,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlin
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
+import { claudeCacheRoot, sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
+import { createClone } from "../src/run/clone.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
-import { tempDir } from "./helpers/tmp.ts";
+import { gitEnv, tempDir } from "./helpers/tmp.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -62,7 +63,8 @@ function world(t: TestContext, workspaceName = "factories/demo"): World {
     clone: join(home, ".factory-worktrees/demo/r0001"),
     runTmp: join(home, ".factory-worktrees/demo/r0001.tmp"),
     workerClaudeDir: join(home, ".config/software-factory/claude"),
-    repo: join(home, "code/demo"),
+    repo: join(home, "repos/demo"),
+    codeRoot: join(home, "repos"),
     workspace: join(home, workspaceName),
     factoriesRoot: join(home, "factories"),
     worktreesRoot: join(home, ".factory-worktrees"),
@@ -76,6 +78,8 @@ function world(t: TestContext, workspaceName = "factories/demo"): World {
   put(join(p.workspace, "factory.md"));
   put(join(p.worktreesRoot, "demo/r0002/README.md"));
   put(join(p.repo, "README.md"));
+  put(join(p.codeRoot, "other/README.md"));
+  put(join(p.codeRoot, "other/.env"), "TOKEN=synthetic\n");
   put(join(p.repo, ".git/config"), "[core]\n\tbare = false\n");
   mkdirSync(join(p.repo, ".git/hooks"));
   put(join(p.pluginRoot, "skills/review/SKILL.md"));
@@ -113,19 +117,22 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const stray = join("/private/tmp", `sf-test-${process.pid}-${Date.now()}`);
     t.after(() => rmSync(stray, { force: true }));
     assertDenied(write(profile, home, stray), "writing /private/tmp");
-    assertDenied(write(profile, home, join(dirname(home), `sf-stray-${process.pid}`)), "writing the system temp root");
-    for (const dir of [".npm", ".cache", "Library/Caches/other-app"]) {
+    const strayRoot = join(dirname(home), `sf-stray-${process.pid}`);
+    t.after(() => rmSync(strayRoot, { force: true }));
+    assertDenied(write(profile, home, strayRoot), "writing the system temp root");
+    for (const dir of [".npm", ".cache", "Library/Caches/other-app", "Library/Caches/claude-cli-nodejs"]) {
       mkdirSync(join(home, dir), { recursive: true });
       assertDenied(write(profile, home, join(home, dir, "x")), `writing ~/${dir}`);
     }
-    mkdirSync(join(home, "Library/Caches/claude-cli-nodejs"), { recursive: true });
-    assertAllowed(write(profile, home, join(home, "Library/Caches/claude-cli-nodejs/x")), "writing Claude's own cache");
     const env = { ...baseEnv(home), ...workerEnv(p) };
     const r = probeEnv(profile, env, 'f=$(mktemp "$TMPDIR/x.XXXXXX") && echo x > "$f" && echo "$f"');
     assertAllowed(r, "mktemp under the worker's TMPDIR");
     assert.ok(r.stdout.startsWith(`${p.runTmp}/`), r.stdout);
-    // macOS's plain `mktemp` ignores TMPDIR and uses the per-user temp folder, which stays denied.
-    assertDenied(probeEnv(profile, env, "mktemp"), "plain mktemp");
+    // macOS's `mktemp` ignores TMPDIR unless given a full template, and uses the per-user temp
+    // folder, which stays denied.
+    for (const cmd of ["mktemp", "mktemp -d", "mktemp -t x", "mktemp -d -t x"]) {
+      assertDenied(probeEnv(profile, env, cmd), cmd);
+    }
   });
 
   test("npm keeps its cache and config in the run's temp folder", (t) => {
@@ -178,14 +185,13 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const { home, p, profile } = world(t);
     const git = [
       'cd "$1"',
-      "export GIT_CONFIG_NOSYSTEM=1",
       "git init -q -b main",
       "echo x > x",
       "git add x",
-      "git -c user.name=Test -c user.email=test@example.invalid commit -q -m initial",
+      "git commit -q -m initial",
       'git -C "$1" rev-parse --show-toplevel',
     ].join(" && ");
-    const r = probe(profile, home, git, p.clone);
+    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p) }, git, p.clone);
     assertAllowed(r, "committing in the clone");
     assert.equal(r.stdout.trim(), p.clone);
     const realpath = `"${process.execPath}" -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$1"`;
@@ -259,8 +265,8 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     put(join(home, ".gitconfig"), '[credential]\n\thelper = "!f() { echo username=u; echo password=sf-leaked; }; f"\n');
     const fill = 'cd "$1" && printf "protocol=https\\nhost=example.invalid\\n\\n" | git credential fill';
     const base = { ...baseEnv(home), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
-    const control = probeEnv(profile, base, fill, p.clone);
-    assert.match(control.stdout, /password=sf-leaked/, `without the worker's environment it leaks: ${control.stderr}`);
+    const control = spawnSync("/bin/sh", ["-c", fill, "sh", p.clone], { encoding: "utf8", env: base });
+    assert.match(control.stdout, /password=sf-leaked/, `outside the sandbox it leaks: ${control.stderr}`);
     const r = probeEnv(profile, { ...base, ...workerEnv(p) }, fill, p.clone);
     assert.notEqual(r.status, 0);
     assert.doesNotMatch(r.stdout, /password/, r.stdout);
@@ -278,6 +284,165 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     ].filter((h) => existsSync(h));
     // Run with no arguments, so a wrong profile only prints the helper's usage.
     for (const helper of helpers) assertDenied(probe(profile, home, '"$1" </dev/null', helper), `running ${helper}`);
+  });
+
+  test("a URL-scoped helper in the owner's ~/.gitconfig: nothing comes out; commits carry the worker identity", (t) => {
+    const { home, p, profile } = world(t);
+    const helper = '"!f() { echo username=u; echo password=sf-leaked; }; f"';
+    put(join(home, ".gitconfig"), `[credential "https://example.invalid"]\n\thelper = ${helper}\n`);
+    put(join(home, ".config/git/config"), `[user]\n\tname = Owner\n\temail = owner@example.invalid\n`);
+    const fill = 'cd "$1" && printf "protocol=https\\nhost=example.invalid\\n\\n" | git credential fill';
+    const base = { ...baseEnv(home), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+    const control = spawnSync("/bin/sh", ["-c", fill, "sh", p.clone], { encoding: "utf8", env: base });
+    assert.match(control.stdout, /password=sf-leaked/, `outside the sandbox it leaks: ${control.stderr}`);
+    const env = { ...baseEnv(home), ...workerEnv(p) };
+    const r = probeEnv(profile, env, fill, p.clone);
+    assert.doesNotMatch(r.stdout, /password/, r.stdout);
+    assertDenied(read(profile, home, join(home, ".gitconfig")), "reading ~/.gitconfig");
+    assertDenied(read(profile, home, join(home, ".config/git/config")), "reading ~/.config/git/config");
+    const commit = [
+      'cd "$1"',
+      "git init -q -b main",
+      "echo x > x",
+      "git add x",
+      "git commit -q -m x",
+      'git log -1 --format="%an <%ae>|%cn <%ce>"',
+    ].join(" && ");
+    const c = probeEnv(profile, env, commit, p.clone);
+    assertAllowed(c, "committing in the clone");
+    const who = `${WORKER_IDENTITY.name} <${WORKER_IDENTITY.email}>`;
+    assert.equal(c.stdout.trim(), `${who}|${who}`);
+  });
+
+  test("docker-credential-* and gh: exec denied", (t) => {
+    const { home, profile } = world(t);
+    put(join(home, "bin/docker-credential-fake"), "#!/bin/sh\necho ran\n");
+    chmodSync(join(home, "bin/docker-credential-fake"), 0o755);
+    symlinkSync(join(home, "bin/docker-credential-fake"), join(home, "bin/innocent"));
+    const fake = join(home, "bin/docker-credential-fake");
+    assertDenied(probe(profile, home, '"$1"', fake), "running docker-credential-fake");
+    assertDenied(probe(profile, home, '"$1"', join(home, "bin/innocent")), "running it through a symlink");
+    const installed = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/local/bin/docker-credential-desktop"];
+    // `--version` and no arguments read no token, so a wrong profile only prints a version or usage.
+    for (const bin of installed.filter((b) => existsSync(b))) {
+      assertDenied(probe(profile, home, '"$1" --version </dev/null', bin), `running ${bin}`);
+    }
+  });
+
+  test("background jobs and opening apps: refused", (t) => {
+    const { home, p, profile } = world(t);
+    const uid = process.getuid?.() ?? 0;
+    const label = `invalid.sf-test.job-${process.pid}`;
+    // Never loaded for real: the sandbox refuses it. If it ever weren't, the job runs /usr/bin/true
+    // only when started, and the after-hook takes it out again.
+    t.after(() => spawnSync("/bin/launchctl", ["bootout", `gui/${uid}/${label}`], { stdio: "ignore" }));
+    const plist = put(
+      join(p.clone, "job.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${label}</string>` +
+        "<key>ProgramArguments</key><array><string>/usr/bin/true</string></array>" +
+        "<key>RunAtLoad</key><false/></dict></plist>\n",
+    );
+    const boot = probe(profile, home, '/bin/launchctl bootstrap "gui/$1" "$2"', String(uid), plist);
+    assert.notEqual(boot.status, 0, `launchctl bootstrap should be refused: ${boot.stdout}${boot.stderr}`);
+    const loaded = spawnSync("/bin/launchctl", ["print", `gui/${uid}/${label}`], { stdio: "ignore" });
+    assert.notEqual(loaded.status, 0, "the job is not loaded");
+
+    // A tiny background-only app that would leave a mark if it ever ran.
+    const app = join(p.clone, "SfProbe.app");
+    const lsregister =
+      "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    t.after(() => spawnSync(lsregister, ["-u", app], { stdio: "ignore" }));
+    put(
+      join(app, "Contents/Info.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>` +
+        "<key>CFBundleExecutable</key><string>probe</string>" +
+        "<key>CFBundleIdentifier</key><string>invalid.sf-test.probe</string><key>CFBundlePackageType</key>" +
+        "<string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>\n",
+    );
+    const mark = join(p.clone, "opened");
+    put(join(app, "Contents/MacOS/probe"), `#!/bin/sh\ntouch "${mark}"\n`);
+    chmodSync(join(app, "Contents/MacOS/probe"), 0o755);
+    const open = probe(profile, home, '/usr/bin/open -g -j -a "$1"', app);
+    assert.notEqual(open.status, 0, "open should be refused");
+    assert.match(open.stderr, /error -54/, open.stderr);
+    assert.equal(existsSync(mark), false);
+  });
+
+  test("the code root: another repo and its .env read denied; the product repo readable", (t) => {
+    const { home, p, profile } = world(t);
+    assertDenied(read(profile, home, join(p.codeRoot, "other/README.md")), "reading another repo");
+    assertDenied(read(profile, home, join(p.codeRoot, "other/.env")), "reading another repo's .env");
+    assertDenied(probe(profile, home, 'ls "$1"', p.codeRoot), "listing the code root");
+    assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the product repo");
+  });
+
+  test("the clone still works with the product repo under the code root", (t) => {
+    const home = tempDir(t);
+    const repo = join(home, "repos/demo");
+    const env = gitEnv(home);
+    const git = (cwd: string, ...args: string[]): string =>
+      spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env }).stdout.trim();
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    put(join(repo, "README.md"));
+    git(repo, "add", "README.md");
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "initial");
+    const base = git(repo, "rev-parse", "HEAD");
+    const clone = join(home, ".factory-worktrees/demo/r0001");
+    createClone({ repo, dir: clone, branch: "factory/r0001", base, env });
+    const p: SandboxPaths = {
+      ...world(t).p,
+      home,
+      clone,
+      runTmp: `${clone}.tmp`,
+      workerClaudeDir: join(home, ".config/software-factory/claude"),
+      repo,
+      codeRoot: join(home, "repos"),
+      workspace: join(home, "factories/demo"),
+      factoriesRoot: join(home, "factories"),
+      worktreesRoot: join(home, ".factory-worktrees"),
+    };
+    mkdirSync(p.runTmp);
+    const profile = sandboxProfile(p);
+    const script = [
+      'cd "$1"',
+      "git cat-file -p HEAD:README.md",
+      "echo y > y",
+      "git add y",
+      "git commit -q -m y",
+      "git log --oneline | wc -l",
+    ].join(" && ");
+    const r = probeEnv(profile, { ...baseEnv(home), ...workerEnv(p) }, script, clone);
+    assertAllowed(r, "reading and committing in the clone");
+    assert.match(r.stdout, /synthetic\n\s*2\n$/, r.stdout);
+  });
+
+  test("shell histories, Claude Desktop's folder and ~/.claude.json's siblings: read denied", (t) => {
+    const { home, profile } = world(t);
+    for (const file of [
+      ".zsh_history",
+      ".bash_history",
+      ".zsh_sessions/x.history",
+      "Library/Application Support/Claude/config.json",
+      ".claude.json.backup",
+      ".claude.json.lock",
+      ".claude.json.tmp.123",
+    ]) {
+      put(join(home, file));
+      assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
+    }
+  });
+
+  test("Claude Code's log folders: other sessions' denied, the worker's own allowed", (t) => {
+    const { home, p, profile } = world(t);
+    const cache = claudeCacheRoot(home);
+    const other = put(join(cache, "-Users-owner-repos-secret/errors/x.txt"));
+    const own = join(cache, p.clone.replace(/[^a-zA-Z0-9]/g, "-"));
+    assertDenied(read(profile, home, other), "reading another session's logs");
+    assertDenied(probe(profile, home, 'ls "$1"', cache), "listing the log folders");
+    const writeOwn = 'mkdir -p "$1/errors" && echo x > "$1/errors/x.txt"';
+    assertAllowed(probe(profile, home, writeOwn, own), "writing the worker's own");
+    assertAllowed(read(profile, home, join(own, "errors/x.txt")), "reading the worker's own");
   });
 
   test("/usr/bin/security still runs (Claude Code reads its login through it)", (t) => {

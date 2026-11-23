@@ -89,6 +89,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["fix-rounds.cap", isDigit],
   ["scenarios.depth", (v) => ["none", "standard", "deep"].includes(v)],
   ["security.review-designs", isBool],
+  ["sandbox.code-root", isHomeOrAbsolute],
   ["sandbox.writable", (v) => pathList(v).every(isHomeOrAbsolute)],
   ["sandbox.deny-read", (v) => pathList(v).every(isHomeOrAbsolute)],
   ["guard.extra-phrases", () => true],
@@ -201,8 +202,10 @@ export function loadConfig(workspace: string, l: Layout): Effective {
   withStage(project);
   fillGates(values, presets);
 
-  const repo = values.get("repo");
-  if (repo) values.set("repo", { ...repo, value: expandHome(repo.value, l.home) });
+  for (const key of ["repo", "sandbox.code-root"]) {
+    const entry = values.get(key);
+    if (entry) values.set(key, { ...entry, value: expandHome(entry.value, l.home) });
+  }
   for (const key of PATH_LIST_KEYS) {
     const entry = values.get(key);
     if (!entry) continue;

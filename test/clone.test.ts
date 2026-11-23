@@ -296,6 +296,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       runTmp: s.tmp,
       workerClaudeDir: join(s.home, ".config/software-factory/claude"),
       repo: s.repo,
+      codeRoot: join(s.home, "repos"),
       workspace: join(s.home, "factories/demo"),
       factoriesRoot: join(s.home, "factories"),
       worktreesRoot: join(s.home, ".factory-worktrees"),
