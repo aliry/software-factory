@@ -91,6 +91,9 @@ function sessionOf(e: Json | undefined): string | undefined {
   return typeof id === "string" && SESSION_ID.test(id) ? id : undefined;
 }
 
+/** The largest distance from the epoch, in ms, that a Date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
 function finiteNumber(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
@@ -128,7 +131,9 @@ export function classify(exit: number | null, logLines: string[], stderr: string
     const rejected = rateLimit?.status === "rejected";
     if (rejected || LIMIT_PATTERNS.some((p) => p.test(text))) {
       const epoch = rejected ? finiteNumber(rateLimit?.resetsAt) : undefined;
-      const resetsAt = epoch !== undefined ? isoInZone(epoch * 1000, localZone()) : parseReset(text, now);
+      // An epoch outside what a Date can hold counts as absent (Intl would throw on it).
+      const ms = epoch !== undefined && Math.abs(epoch * 1000) <= MAX_DATE_MS ? epoch * 1000 : undefined;
+      const resetsAt = ms !== undefined ? isoInZone(ms, localZone()) : parseReset(text, now);
       return { state: "stopped-limit", reason: "usage-limit", ...(resetsAt ? { resetsAt } : {}), ...details };
     }
     const named = result.subtype !== "success" ? result.subtype : result.terminal_reason;

@@ -71,7 +71,7 @@ export function readRun(runDir: string): RunRecord {
     v === null ||
     !("id" in v && typeof v.id === "string") ||
     !("role" in v && typeof v.role === "string") ||
-    !("pid" in v && typeof v.pid === "number") ||
+    !("pid" in v && isPid(v.pid)) ||
     !("state" in v && RUN_STATES.some((s) => s === v.state))
   ) {
     throw new FactoryError("bad-run-record", `${path} is not a run record`);
@@ -105,8 +105,14 @@ export function allocateRunId(runsDir: string): string {
   }
 }
 
-/** True while a process with this pid exists (one owned by another user included). */
+/** A pid that names one process: a positive integer (`kill` reads 0 and negatives as process groups). */
+function isPid(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v > 0;
+}
+
+/** True while a process with this pid exists (one owned by another user included). Only a positive integer counts. */
 export function pidAlive(pid: number): boolean {
+  if (!isPid(pid)) return false;
   try {
     process.kill(pid, 0);
     return true;

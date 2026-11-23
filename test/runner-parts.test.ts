@@ -11,7 +11,7 @@ import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
 import { CONTROL_ENV, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { workerEnv } from "../src/run/profile.ts";
 import { claudeArgs, classify, LIMIT_PATTERNS, NOT_LOGGED_IN, parseReset } from "../src/run/claude.ts";
-import { allocateRunId, liveRuns, readRun, workerStatusOf, writeStatus } from "../src/run/status.ts";
+import { allocateRunId, liveRuns, pidAlive, readRun, workerStatusOf, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -365,6 +365,16 @@ test("classify: a rejected rate_limit_event with an error result → stopped-lim
   assert.equal(later.state, "failed");
 });
 
+test("classify: an epoch resetsAt outside Date's range is absent, and the text's time is used", () => {
+  for (const epoch of [1e13, -1e13, 1e300]) {
+    const bare = classify(1, [rateLimit("rejected", epoch), result({ is_error: true, result: "x" })], "", NOW);
+    assert.deepEqual([bare.state, bare.resetsAt], ["stopped-limit", undefined], String(epoch));
+    const text = result({ is_error: true, result: "You've hit your session limit · resets 3:45pm" });
+    const fallback = classify(1, [rateLimit("rejected", epoch), text], "", NOW);
+    assert.match(fallback.resetsAt ?? "", /^\d{4}-\d{2}-\d{2}T15:45:00[+-]\d{2}:\d{2}$/, String(epoch));
+  }
+});
+
 test("classify: not-logged-in text → failed not-logged-in", () => {
   const text = "Not logged in · Please run /login";
   assert.ok(NOT_LOGGED_IN.test(text));
@@ -490,6 +500,18 @@ test("writeStatus writes one status line and parseable run.json", (t) => {
   throwsCode(() => readRun(runDir), "bad-run-record", 1);
   writeFileSync(join(runDir, "run.json"), JSON.stringify({ id: "r1", state: "sleeping" }));
   throwsCode(() => readRun(runDir), "bad-run-record", 1);
+  for (const pid of [0, -1, 1.5]) {
+    writeFileSync(join(runDir, "run.json"), JSON.stringify(record("r0012", { pid })));
+    throwsCode(() => readRun(runDir), "bad-run-record", 1);
+  }
+});
+
+test("pidAlive: only a positive integer pid can be alive", () => {
+  assert.equal(pidAlive(process.pid), true);
+  // kill(0) and kill(-1) would signal a whole process group, and both succeed.
+  assert.equal(pidAlive(0), false);
+  assert.equal(pidAlive(-1), false);
+  assert.equal(pidAlive(1.5), false);
 });
 
 test("liveRuns skips a running record whose pid is dead", (t) => {
