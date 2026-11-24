@@ -1,14 +1,16 @@
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { foldName } from "../lib/paths.ts";
 import { isUtf8, printableStrings } from "../guard/patch.ts";
+import { prosePieces } from "../guard/patterns.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
+import { shingles, tokens } from "../guard/text.ts";
 import { RUN_ID_FORM } from "./args.ts";
-import { resolveRole } from "./roles.ts";
+import { parseRoleFile, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
 import { readRun } from "./status.ts";
 
@@ -32,6 +34,49 @@ const RUNS = "runs";
  */
 export function briefPatterns(set: PatternSet): PatternSet {
   return { ...set, folders: [], roleShingles: new Set() };
+}
+
+/** The 10-word runs of a role file's prose, outside its code (`prosePieces`). */
+function proseShingles(text: string): Set<string> {
+  return new Set(prosePieces(text).flatMap((piece) => [...shingles(tokens(piece))]));
+}
+
+/**
+ * The 10-word runs of the hidden-clearance role files' prose, the plugin's and the workspace's
+ * (`roles/*.md`), less those anywhere in the plugin's other role files (its open roles and
+ * `_common.md`), code included: every open worker is given that wording anyway. An open role's
+ * prompt that holds one has copied a hidden role's text. A file that isn't a role file is skipped;
+ * one that can't be read is refused (`bad-role`).
+ */
+export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<string> {
+  const hidden = new Set<string>();
+  const given = new Set<string>();
+  for (const [dir, fromPlugin] of [
+    [join(pluginRoot, "roles"), true],
+    [join(workspace, "roles"), false],
+  ] as const) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).sort()) {
+      const path = join(dir, name);
+      if (!name.endsWith(".md") || !lstatSync(path).isFile()) continue;
+      let text: string;
+      try {
+        text = readFileSync(path, "utf8");
+      } catch (e) {
+        const why = (e as NodeJS.ErrnoException).code ?? "error";
+        throw refuse("bad-role", `role file ${path} can't be read (${why})`);
+      }
+      let isHidden = false;
+      try {
+        isHidden = parseRoleFile(text, path).clearance === "hidden";
+      } catch {
+        isHidden = false;
+      }
+      if (isHidden) for (const x of proseShingles(text)) hidden.add(x);
+      else if (fromPlugin) for (const x of shingles(tokens(text))) given.add(x);
+    }
+  }
+  return new Set([...hidden].filter((x) => !given.has(x)));
 }
 
 function refuse(code: string, message: string): FactoryError {
@@ -89,9 +134,10 @@ function partsBelow(path: string, folder: string): string[] | undefined {
 /**
  * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
  * and returns each input's real path, which staging copies from:
- * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`), for an open
- *   role, as when a role file of the workspace's is marked open but holds a hidden role's text.
- *   The refusal names each hit's file and line, by `prompt.sources` (`promptSources`)
+ * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`) or a hidden
+ *   role file's prose (`hiddenRoleShingles`, found as `role-text`), for an open role, as when a
+ *   role file of the workspace's is marked open but holds a hidden role's text. The refusal names
+ *   each hit's file and line, by `prompt.sources` (`promptSources`)
  * - `brief-leak`: the brief holds hidden material (`briefPatterns`), for an open role
  * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
  *   outside both the workspace and the repo, for every role
@@ -119,7 +165,8 @@ export function preflight(o: {
   }
   const set = open && o.set ? briefPatterns(o.set) : undefined;
   if (set) {
-    const inPrompt = scanText(o.prompt.text, "prompt", set);
+    const promptSet = { ...set, roleShingles: hiddenRoleShingles(o.workspace, o.pluginRoot) };
+    const inPrompt = scanText(o.prompt.text, "prompt", promptSet);
     if (inPrompt.length > 0) {
       const where = saidOfPrompt(inPrompt, o.prompt.sources);
       throw refuse("prompt-leak", `the role's prompt holds hidden material, which an open role never gets: ${where}`);

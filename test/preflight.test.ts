@@ -211,6 +211,21 @@ describe("preflight: the role's prompt", () => {
     refused(() => preflight({ ...o, role: standIn, prompt: promptOf(standIn) }), "prompt-leak", at, ["triage"]);
   });
 
+  test("an open role that copies a hidden role file's prose → 65 prompt-leak (role-text), plugin's or workspace's", (t) => {
+    const p = setup(t);
+    const front = "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\n";
+    const arch = resolveRole("architecture-reviewer", root, root).body.replace(/\bARCH-[A-Za-z0-9<>]+-[0-9<>n]+/g, "");
+    const path = p.file("roles/builder.md", `${front}${arch}`);
+    const builder = resolveRole("builder", p.workspace, root);
+    refused(() => p.check(builder, BRIEF), "prompt-leak", new RegExp(`role-text at line \\d+ of ${literal(path)}`));
+
+    const prose = "Weigh each quarterly ledger against the vendor list before you sign anything off.";
+    p.file("roles/security-reviewer.md", SECURITY_ROLE.replace("You review security.", prose));
+    p.file("roles/builder.md", `${front}You build one task.\n${prose}\n`);
+    const copied = resolveRole("builder", p.workspace, root);
+    refused(() => p.check(copied, BRIEF), "prompt-leak", new RegExp(`role-text at line 9 of ${literal(path)}$`), ["vendor"]);
+  });
+
   test("the plugin's open roles pass, composed as a run composes them; a hidden role's prompt isn't scanned", (t) => {
     const p = setup(t);
     writeFileSync(join(p.workspace, "reviews/M1/architecture.md"), "## ARCH-M1-1\n\nThe list command has no limit.\n");

@@ -58,7 +58,8 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   if (commits !== "true" && commits !== "false") throw badRole(path, "commits must be true or false");
   const ext = fields.get("extends");
   if (ext !== undefined && !ROLE_NAME.test(ext)) throw badRole(path, "extends is not a role name");
-  const body = text.slice(m[0].length).replace(/^(?:[ \t]*\r?\n)+/, "");
+  // Leading lines of whitespace alone (a form feed or a no-break space included), as trim() sees it.
+  const body = text.slice(m[0].length).replace(/^(?:[^\S\n]*\n)+/, "");
   const bodyLine = text.slice(0, text.length - body.length).split("\n").length;
   const prompt: RolePrompt = { name, path, kind, clearance, commits: commits === "true", body, bodyLine };
   if (ext !== undefined) prompt.extends = ext;
@@ -98,23 +99,41 @@ export function resolveRole(role: string, workspace: string, pluginRoot: string)
   return { ...prompt, base };
 }
 
-/** `resolveRole`, without following `extends`. */
+/** The role file at `path`, read and parsed; `bad-role` (65) when it can't be read or names another role. */
+function readRole(path: string, role: string): RolePrompt {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw badRole(path, `it can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})`);
+  }
+  const prompt = parseRoleFile(text, path);
+  if (prompt.name !== role) throw badRole(path, `it names the role ${prompt.name}`);
+  return prompt;
+}
+
+/**
+ * `resolveRole`, without following `extends`. A workspace file that overrides one of the plugin's
+ * roles keeps that role's clearance (`clearance-changed`, 65): an open role turned hidden would get
+ * hidden inputs, and a hidden one turned open would lose its own.
+ */
 function findRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
   if (!ROLE_NAME.test(role)) throw new FactoryError("unknown-role", `not a role name: ${role}`, 65);
-  for (const dir of [workspace, pluginRoot]) {
-    const path = join(dir, "roles", `${role}.md`);
-    if (!existsSync(path)) continue;
-    let text: string;
-    try {
-      text = readFileSync(path, "utf8");
-    } catch (e) {
-      throw badRole(path, `it can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})`);
-    }
-    const prompt = parseRoleFile(text, path);
-    if (prompt.name !== role) throw badRole(path, `it names the role ${prompt.name}`);
-    return prompt;
+  const own = join(workspace, "roles", `${role}.md`);
+  const plugin = join(pluginRoot, "roles", `${role}.md`);
+  const pluginRole = (): RolePrompt | undefined => (existsSync(plugin) ? readRole(plugin, role) : undefined);
+  if (!existsSync(own) || own === plugin) {
+    const found = pluginRole();
+    if (found) return found;
+    throw new FactoryError("unknown-role", `no role file for ${role} in the workspace's or the plugin's roles/`, 65);
   }
-  throw new FactoryError("unknown-role", `no role file for ${role} in the workspace's or the plugin's roles/`, 65);
+  const prompt = readRole(own, role);
+  const original = pluginRole();
+  if (original && original.clearance !== prompt.clearance) {
+    const why = `it makes the plugin's ${original.clearance} role ${role} ${prompt.clearance}`;
+    throw new FactoryError("clearance-changed", `role file ${own}: ${why}; an override keeps its clearance`, 65);
+  }
+  return prompt;
 }
 
 /**

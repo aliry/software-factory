@@ -23,7 +23,6 @@ Your brief gives:
 - **Report; don't fix.** Change no tracked file, make no commits, and leave HEAD, the index and the branches as they are. Your findings go in your report only.
 - **Your tests stay out of the history.** Write your own tests and probes in untracked files in the clone, or under `$TMPDIR`, and never commit them. To read an older revision, use `git show <commit>:<path>`, or extract it with `git archive <commit> | tar -x -C "$(mktemp -d "$TMPDIR/x.XXXXXX")"`. Never check it out here.
 - **Test only on this machine, against the stand-ins.** Never test against a real service, a real account, a real device or anything beyond this machine, and never go looking for credentials.
-- **Install nothing system-wide, and nothing that needs sudo.** A tool you fetch for this review lives under `$TMPDIR` (see Tools to run).
 - **The network** is for fetching the project's dependencies, your tools and their rule sets, nothing else.
 - **Quote the repo in code spans or fenced blocks**, and write the rest in your own words.
 

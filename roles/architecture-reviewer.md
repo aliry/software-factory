@@ -62,6 +62,7 @@ Your brief gives:
    - Consistency with the rest of the codebase and with its `CLAUDE.md`.
 4. **Tests.**
    - Run the build, the full test suite and the other checks `CLAUDE.md` names (type checks, linters), with its commands, and report each command and its result. A failing build or suite is a Blocker.
+   - A failure the sandbox causes is reported on its own, as "Running the product and its tests" above says, naming the tests it stopped: it is not a Blocker by itself.
    - The tests cover the milestone's behaviour, test behaviour rather than internals, and use the stand-ins the design describes. Checks against real services stay out of the default run, and you don't run them.
    - Name the important paths that have no test, and any warnings or noise in the test output.
 5. **Operations.**

@@ -45,6 +45,7 @@ Cover the milestone's main paths first, then the edge and failure cases a person
 Every scenario has a `Guard:` line with at least one value, several separated by `;`. A guard value is a distinctive phrase, made up, that the product would never contain unless the scenario's text reached the people who build it.
 
 - Make each one two words or more, with at least one invented word, such as a made-up name, so it can't occur by chance.
+- Write it in plain ASCII letters and digits, each word four characters or more. Accents and other scripts go in other input, never in a guard value.
 - Never a word or phrase that occurs in the design, the plan, the code or the words you were given, and nothing real: no real people, places, brands or products.
 - A different value in every scenario, and never the example's.
 - No `;` inside a value.

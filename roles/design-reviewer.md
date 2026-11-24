@@ -22,7 +22,7 @@ Your brief gives:
 
 - **Read-only.** Change nothing in the clone but your report, and commit nothing. Your findings go in your report only.
 - **Read the repo** as far as it helps you judge: its `CLAUDE.md`, its code, its docs. A gap the code or the docs already fill is not a finding.
-- **Check claims you can check.** When the document says how a platform, a library or a tool behaves, and a quick probe can show it, probe it, in `$TMPDIR`, and say what you ran. Never install anything system-wide, and never call a real service with real credentials.
+- **Check claims you can check.** When the document says how a platform, a library or a tool behaves, and a quick probe can show it, probe it, in `$TMPDIR`, and say what you ran. Never call a real service with real credentials.
 - **Quote the document and the repo in code spans or fenced blocks**, and write the rest in your own words.
 
 ## What to check in a design

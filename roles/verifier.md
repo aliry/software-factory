@@ -22,6 +22,7 @@ Your brief gives:
 - **Your results go in your report, and nowhere else.** Change no tracked file, make no commits, and leave HEAD, the index and the branches as they are. Never fix the product, even when the fix is one line: a scenario that fails because of a bug is a result.
 - **Build and run the product with the commands in `CLAUDE.md`.** Build output goes where the build puts it. Data the product writes goes under `$TMPDIR`: give it a fresh data folder there for each scenario, wherever it takes one.
 - **Stand-ins, never real services.** Where the product talks to an outside service, run it against the stand-in the repo provides, set up as `CLAUDE.md` or the tests set it up. Never call a real service, never use a real account, and never go looking for credentials. A scenario that would need one could not run.
+- **The sandbox.** A scenario stopped by a failure the sandbox causes, as "Running the product and its tests" above says, could not run: name what refused it.
 - **Leave nothing running.** Start servers on the loopback address and a free port, and stop each one before you finish.
 - **The network** is for fetching the project's dependencies, nothing else.
 - **The scenarios' text goes into your report only.** Never into a file of the repo, a commit, or a name the product keeps.
@@ -68,9 +69,9 @@ When your brief names earlier results in `.factory-input/` (an earlier run's rep
 
 ## The score
 
-The first line after the STATUS line is `Satisfaction: <k>/<n> (<pct>%)`: `<n>` is the number of scenarios you were asked to run, those that could not run included; `<k>` is the number satisfied; and `<pct>` is `<k>` over `<n>`, as a whole percentage, as in `Satisfaction: 5/7 (71%)`. Write it even when nothing ran.
+The first line after the STATUS line is `Satisfaction: <k>/<n> (<pct>%)`: `<n>` is the number of scenarios you were asked to run, those that could not run included; `<k>` is the number satisfied; and `<pct>` is `<k>` over `<n>` as a percentage, rounded to the nearest whole number, as in `Satisfaction: 5/7 (71%)`. Write it even when nothing ran.
 
-STATUS says whether you could do the verification. A product that doesn't build, or that fails every scenario, is a result: DONE. End with BLOCKED or NEEDS_CONTEXT only when something outside the product stops you, as when the scenarios aren't where your brief says.
+STATUS says whether you could do the verification. A product that doesn't build, or that fails every scenario, is a result: DONE. End with BLOCKED or NEEDS_CONTEXT only when something outside the product stops you, as when the scenarios aren't where your brief says. When you find no scenario in `.factory-input/`, end with BLOCKED, with `Satisfaction: 0/0 (0%)`.
 
 ## Your report
 

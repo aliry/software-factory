@@ -126,9 +126,10 @@ function pathForms(workspace: string, c: Effective): string[] {
 /**
  * Refuses a scenario file the parser can't fully read (R16): one with no `## SC-…` section (its
  * ids in another form, say), a `##` to `####` heading that isn't a scenario's, a field line outside
- * every section, or a section without Who, Does, Sees or a Guard value. Otherwise its guard
- * values and story text would drop out of the guard without a word. The message names the file
- * and counts, never the text.
+ * every section, a section without Who, Does, Sees or a Guard value, or a guard value that gives
+ * no tokens (`tokens`: no ASCII letter or digit, even after NFKC, as `Щука Ёжик`). Otherwise its
+ * guard values and story text would drop out of the guard without a word. The message names the
+ * file and counts, never the text.
  */
 function checkScenarioFormat(file: string, text: string): void {
   const { scenarios, stray, otherHeadings } = readScenarios(text);
@@ -146,6 +147,11 @@ function checkScenarioFormat(file: string, text: string): void {
   const short = scenarios.filter((s) => s.who === "" || s.does === "" || s.sees === "" || s.guard.length === 0);
   if (short.length > 0) {
     const what = `${short.length} of ${scenarios.length} scenario(s) lack Who, Does, Sees or a Guard value`;
+    throw new FactoryError("scenario-format", `${name}: ${what}`, 65);
+  }
+  const blank = scenarios.flatMap((s) => s.guard).filter((v) => tokens(v).length === 0).length;
+  if (blank > 0) {
+    const what = `${blank} guard value(s) that give no pattern: no ASCII letter or digit to match`;
     throw new FactoryError("scenario-format", `${name}: ${what}`, 65);
   }
 }

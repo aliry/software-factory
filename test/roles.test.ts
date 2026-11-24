@@ -353,3 +353,90 @@ test("no hidden prompt names another hidden role", () => {
     }
   }
 });
+
+/** The install rule, in `_common.md` once, so every role's prompt holds it. */
+const INSTALL_RULE = "Install nothing system-wide, and nothing that needs sudo; project dependencies go inside your folder.";
+
+test("every composed prompt holds the install rule, from _common.md; no role file repeats it", () => {
+  assert.equal(common().split(INSTALL_RULE).length, 2, "_common.md holds the rule once");
+  for (const name of defaultRoles()) {
+    assert.ok(composePrompt(common(), role(name)).includes(INSTALL_RULE), name);
+    assert.doesNotMatch(readFileSync(join(root, "roles", `${name}.md`), "utf8"), /system-wide|\bsudo\b/i, name);
+  }
+});
+
+const RUNNING = "Running the product and its tests";
+
+test("_common.md says how to run the product beside the sandbox; the roles that run it refer to that", () => {
+  const section = new RegExp(`^## ${RUNNING}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(common())?.[1];
+  assert.ok(section !== undefined, `_common.md has no "## ${RUNNING}"`);
+  for (const s of ["`HOME`", "`XDG_CONFIG_HOME`", "`$TMPDIR`", "nested sandbox", "separately"]) {
+    assert.ok(section.includes(s), `the section lacks ${s}`);
+  }
+  const consequence: Record<string, string> = {
+    builder: "never",
+    "architecture-reviewer": "not a Blocker",
+    "final-reviewer": "Test Run",
+    verifier: "could not run",
+  };
+  for (const [name, says] of Object.entries(consequence)) {
+    const line = role(name)
+      .body.split("\n")
+      .find((l) => l.includes(`"${RUNNING}"`));
+    assert.ok(line !== undefined, `${name}.md doesn't refer to "${RUNNING}"`);
+    assert.ok(line.includes(says), `${name}.md: the sandbox line doesn't say ${says}`);
+  }
+  assert.match(role("final-reviewer").body, /dependencies/, "the final reviewer fetches the dependencies first");
+});
+
+test("the scenario writer's guard values are plain ASCII; the verifier rounds and blocks on no scenarios", () => {
+  assert.ok(role("scenario-writer").body.includes("plain ASCII letters and digits"));
+  const verifier = role("verifier").body;
+  assert.ok(verifier.includes("rounded to the nearest whole number"));
+  assert.match(verifier, /no scenario[^.]*\.factory-input\/[^.]*BLOCKED/);
+});
+
+test("in every reviewer's scoped re-review, new ids continue after the highest the inputs use", () => {
+  for (const name of Object.keys(REVIEWERS)) {
+    const body = role(name).body;
+    const reReview = body.slice(body.indexOf("## Scoped re-review"));
+    const earlier = /^## Earlier findings\n([\s\S]*?)(?=^## )/m.exec(body)?.[1] ?? "";
+    const rule = /after the highest `<n>`/;
+    assert.ok(rule.test(reReview) || (name !== "final-reviewer" && rule.test(earlier)), name);
+  }
+  const final = role("final-reviewer").body;
+  assert.match(final.slice(final.indexOf("## Scoped re-review")), /after the highest `<n>`/);
+});
+
+test("bodyLine counts every leading line trim() removes: a form feed's, a no-break space's", () => {
+  const text = "---\nname: x\nkind: writer\nclearance: open\ncommits: false\n---\n\n\f\n \n  Text.\nMore.\n";
+  const r = parseRoleFile(text, "/p/roles/x.md");
+  assert.equal(r.bodyLine, 10);
+  const lines = composePrompt("Common.", r).split("\n");
+  const sources = promptSources("/p/roles/_common.md", "Common.", r);
+  assert.equal(sources[lines.indexOf("Text.")], "/p/roles/x.md:10");
+  assert.equal(sources[lines.indexOf("More.")], "/p/roles/x.md:11");
+});
+
+test("a workspace role file may not change the clearance of the plugin's role it overrides → 65 clearance-changed", (t) => {
+  const { plugin, workspace, put } = roleDirs(t);
+  put(plugin, "builder", roleText("builder", "Plugin builder."));
+  put(plugin, "verifier", roleText("verifier", "Plugin verifier.", [], "hidden"));
+  put(workspace, "builder", roleText("builder", "Project builder.", [], "hidden"));
+  put(workspace, "verifier", roleText("verifier", "Project verifier.", [], "open"));
+  for (const name of ["builder", "verifier"]) {
+    assert.throws(() => resolveRole(name, workspace, plugin), (e: unknown) => {
+      assert.ok(e instanceof Error && "code" in e && "exitCode" in e, String(e));
+      assert.equal(e.code, "clearance-changed");
+      assert.equal(e.exitCode, 65);
+      return true;
+    });
+  }
+  put(workspace, "builder", roleText("builder", "Project builder."));
+  assert.equal(resolveRole("builder", workspace, plugin).body, "Project builder.\n");
+  put(workspace, "custom", roleText("custom", "A role of the project's own.", [], "hidden"));
+  assert.equal(resolveRole("custom", workspace, plugin).clearance, "hidden");
+  put(plugin, "stand-in-builder", roleText("stand-in-builder", "Stand-in.", ["extends: builder"]));
+  put(workspace, "builder", roleText("builder", "Project builder.", [], "hidden"));
+  assert.throws(() => resolveRole("stand-in-builder", workspace, plugin), { code: "clearance-changed" });
+});

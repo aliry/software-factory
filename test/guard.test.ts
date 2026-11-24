@@ -516,6 +516,7 @@ test("a scenario file the guard can't fully read is refused, by counts", (t) => 
     [fixture.replace("```steps", "### Steps\n\n```steps"), /1 heading\(s\) that aren't "## SC-…"/],
     [fixture.replace("# M1 scenarios\n", "# M1 scenarios\n\nWho: someone stray\n"), /1 field line\(s\) outside/],
     ["# M1\n\nNo scenarios yet.\n", /no "## SC-…" section/],
+    [fixture.replace("Guard: Pellam tin whistle", "Guard: Щука Ёжик"), /1 guard value\(s\) that give no pattern/],
   ];
   for (const [scenarios, message] of forms) {
     const g = setup(t, { scenarios });
@@ -525,6 +526,7 @@ test("a scenario file the guard can't fully read is refused, by counts", (t) => 
     assert.equal(r.status, 65);
     assert.equal(r.stdout, "");
     assert.ok(!r.stderr.includes("Pellam") && !r.stderr.includes("the new note"), r.stderr);
+    assert.ok(!r.stderr.includes("Щука") && !r.stderr.includes("Ёжик"), r.stderr);
   }
 });
 

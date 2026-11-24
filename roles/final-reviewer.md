@@ -36,7 +36,9 @@ Write long output to a temp file and read that. Read the code around the changes
 
 ## Run the full suite
 
-Run the full test suite at HEAD, and the other checks `CLAUDE.md` names (type checks, linters), with its commands. Report each exact command and its result: the counts passed, failed and skipped, and the name of each failure. The merge relies on this run as its evidence. Never take a result from an earlier report, never soften one, and if the suite fails or doesn't finish, say so plainly. Checks against real services stay out of it: run the default suite only.
+Fetch the project's dependencies first, with `CLAUDE.md`'s commands: the network is for that, and nothing else. Then run the full test suite at HEAD, and the other checks `CLAUDE.md` names (type checks, linters), with its commands. Report each exact command and its result: the counts passed, failed and skipped, and the name of each failure. The merge relies on this run as its evidence. Never take a result from an earlier report, never soften one, and if the suite fails or doesn't finish, say so plainly. Checks against real services stay out of it: run the default suite only.
+
+A failure the sandbox causes, as "Running the product and its tests" above says, goes in the Test Run on its own, naming the tests it stopped, so the evidence says plainly which tests did not run here.
 
 ## The spec is a vision document
 
@@ -165,7 +167,7 @@ git diff -U10 <FIX_BASE>..<HEAD>
 ```
 
 - Give every finding a verdict. "Attempted" is not addressed: the defect itself must be gone.
-- Inspect the fix diff for new problems the fixes brought in, each with an id and a severity.
+- Inspect the fix diff for new problems the fixes brought in, each with an id and a severity, numbered after the highest `<n>` your inputs use.
 - Run the full suite at HEAD again, as above: this run is now the merge's evidence.
 - Anything you notice entirely outside the fix diff goes under Out-of-Scope Observations. It blocks nothing.
 
