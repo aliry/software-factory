@@ -59,6 +59,7 @@ const SAMPLES: Record<string, string> = {
   effort: "high",
   key: "autonomy",
   slug: "sample-work",
+  "main-branch": "main",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -430,6 +431,77 @@ test("the coordinator's references for runs, briefs and the ledger exist and are
   for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
     coordinatorFile(`references/${ref}`);
     assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
+  }
+});
+
+/** The lifecycle references, each with words it must hold (plan Task 18). */
+const LIFECYCLE: [ref: string, anchors: string[]][] = [
+  [
+    "design-phase.md",
+    [
+      "brainstorming",
+      "docs: <slug> design",
+      "factory-guard <base>..work/<slug>",
+      "promoted <sha7>",
+      "security.review-designs",
+      "scenarios.depth: none",
+      "scenario-format",
+      "gates.design",
+      "gates.scenarios",
+      "gates.plan",
+      "gates.intent",
+      "reviews/design/<run-id>-<role>.md",
+    ],
+  ],
+  [
+    "milestones.md",
+    [
+      "factory-guard",
+      "factory-guard work/<slug>..factory/<run-id>",
+      "--no-ff",
+      "fix-rounds.cap",
+      "parallel.builders",
+      "factory-metrics --milestone <milestone>",
+      "gates.milestone-summary",
+      "reviews/<m>/<run-id>-<role>.md",
+      "earlier-ARCH.md",
+      "this is a re-run",
+      "not-descendant",
+    ],
+  ],
+  [
+    "final-and-merge.md",
+    [
+      "--ff-only",
+      "gates.merge",
+      "push.remote",
+      "reviews/final/<run-id>-<role>.md",
+      "branch -d work/<slug>",
+      "this is a re-review",
+      "escaped bug",
+    ],
+  ],
+];
+
+test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
+  const body = coordinatorFile("SKILL.md");
+  for (const [ref, anchors] of LIFECYCLE) {
+    const text = coordinatorFile(`references/${ref}`);
+    assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
+    for (const anchor of anchors) assert.ok(text.includes(anchor), `${ref} doesn't say ${anchor}`);
+  }
+});
+
+test("runs.md answers NEEDS_CONTEXT with a fresh run, and a restart keeps one continue line", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of ["ends `done`", "replace that line"]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+});
+
+test("the earlier-findings files' summary lines never go into a brief", () => {
+  for (const rel of ["references/ledger.md", "references/briefs.md"]) {
+    assert.ok(coordinatorFile(rel).includes("never reuse"), `${rel} doesn't say the summaries are never reused`);
   }
 });
 

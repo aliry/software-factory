@@ -1,0 +1,154 @@
+# Milestones: tasks, checks, fixes and the summary
+
+Each milestone of the promoted plan runs as below, on the work branch `work/<slug>` in your integration worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` here. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+
+## Milestone ids
+
+- **`M1`, `M2`, …** in the plan's order. An id is never used twice in the workspace: `reviews/<m>/`, `scenarios/<m>.md` and the metrics are keyed by it. So a later piece of work goes on counting: after `M3`, its plan's first milestone is `M4`.
+- **Never `design` or `final`:** those folders of `reviews/` hold the reviews that have no milestone, and the runner refuses both as milestone ids.
+- **Every run of the milestone passes `--milestone <m>`**, the scenario writer's, the checks' and the fixes' included: `factory-metrics` counts the runs by it.
+
+## Starting a milestone
+
+1. **Record its base,** the work branch's head as the milestone starts, in full, in the ledger. Its checks' briefs give it as BASE.
+
+   ```sh
+   git -C <integration> rev-parse HEAD
+   ```
+
+   ```text
+   ## 2026-11-24 09:10 — M2: started
+   - run: none
+   - result: base 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432 on work/notesexport
+   - next: scenarios of M2
+   ```
+
+2. **Its scenarios,** unless they are skipped ([design-phase.md](design-phase.md)).
+
+## Each task
+
+1. **A builder run,** at the work branch's head, with the brief [briefs.md](briefs.md) gives: the task's text from the plan, extracted with `task-brief` from the integration worktree. A task that builds a stand-in for an outside service goes to `stand-in-builder` the same way.
+
+   ```sh
+   factory-run builder --brief briefs/<milestone>-T3-builder.md --base work/<slug> --milestone <milestone>
+   ```
+
+2. **A task-reviewer run** on the builder's branch, with the builder's report as its input. BASE is `base` in the task's first `run.json`, and HEAD is `head` in its latest, both in full.
+
+   ```sh
+   factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
+   ```
+
+3. **Fix rounds,** when the review has a ❌ under Spec Compliance, a Critical or Important finding, or a ⚠️ item you confirm as a real gap. Adapted from superpowers' subagent-driven-development (`references/fix-loop.md`):
+   - **Minor findings never enter the loop.** Note each in the review's ledger entry as `- deferred minor: <file:line> <one line in your words>`, for the final review.
+   - **A finding labelled plan-mandated** is yours to rule on, with the design as the authority, before anything is sent.
+   - **Each round is a fresh run (R11):** a builder run on the latest branch of the task, whose brief "lists findings from a review of your earlier work" and gives the open findings, with the builder's latest report as its input. The task reviewer is an open role, so its findings may go as written.
+   - **Then a scoped re-review** by the task reviewer: its brief says "this is a re-review" and gives the findings under verification, FIX_BASE (the head the last review saw) and HEAD; its input is the builder's new report, with the fix reports at its end. First check that the fix report holds the covering tests, the command and the output.
+   - **Up to `fix-rounds.cap` rounds** (5 by default). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12).
+
+     ```sh
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --effort xhigh --input runs/<run-id>/report.md
+     ```
+
+   - **After each round,** ledger it (`M1 T3: fix round 2/5`, with how many findings are addressed and how many open). New Critical or Important breakage in the fix diff joins the open findings. Out-of-scope observations become deferred minors: they never extend the loop.
+4. **At the cap,** stop sending rounds and settle each open finding with superpowers' breaker rules, each as a ruling (context `M1 T3`):
+   - the reviewer is wrong, or the point is contestable: park it, with why the code stands
+   - real, but nothing downstream builds on it: park it, as real and deferred
+   - real and load-bearing (a later task builds on it, or it shows a defect in the plan): rule on the smallest change that unblocks the work, and carry it into the next task's brief. When every path forward is a guess, take it to the owner.
+
+   Settle findings this way only at the cap, never earlier to end a loop. Parked findings go to the final review with both sides, and each task parked at the cap counts in the metrics.
+5. **The guard,** on the task's latest branch, from this folder:
+
+   ```sh
+   factory-guard work/<slug>..factory/<run-id>
+   ```
+
+   On exit 0, merge. A hit blocks the merge: a false positive (the product's own word) goes in `guard.allow` as a ruling; a scenario's guard value or wording in the product goes back to the scenario writer as a revision; anything else is removed by a builder fix run whose brief says what to take out and where, in your words. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
+6. **The merge,** in the integration worktree, then the task's branches, the latest one and its earlier rounds', each deleted with `-d`:
+
+   ```sh
+   git -C <integration> merge --no-ff --no-edit factory/<run-id>
+   git -C <integration> branch -d factory/<run-id>
+   ```
+
+   `-d` refuses a branch that isn't merged: leave that one, and never use `-D`. Ledger the merge with its commit.
+7. **On a conflict,** `git -C <integration> merge --abort`, and send a builder a rebase task. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rebases its old branch: it starts at the work branch's head and applies the task's commits there. Its brief holds the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) with `git cherry-pick`, resolve the conflicts so that the task's requirements still hold, and run the full suite. Its branch then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: list it for the owner at the end of the work.
+
+## Parallel tasks
+
+- Only when the plan says the tasks' files don't overlap, and never more builders at once than `parallel.builders` (the runner refuses the next one with `parallel-cap`, exit 75).
+- Each starts at the same head of the work branch and is reviewed on its own. Merge them one at a time, each through the guard first. A conflict is handled as above.
+
+## Milestone checks
+
+Once every task is merged, at the milestone's head (the work branch's head, in full), the architecture reviewer, the security reviewer and the verifier run in parallel, each only if this factory has it, and the verifier only with scenarios. `parallel.checks` caps how many run at once.
+
+```sh
+factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-ARCH.md
+factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-SEC.md
+factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md
+```
+
+- **Briefs** per [briefs.md](briefs.md). `earlier-ARCH.md` and `earlier-SEC.md` are passed only when there are earlier findings of that kind; without any, pass none, and the brief says so. The verifier gets every scenario file so far.
+- **File each report as soon as its run ends,** as `reviews/<m>/<run-id>-<role>.md`, the verifier's results included.
+
+## Triage
+
+Into `reviews/<m>/triage.md`, one row per finding ([ledger.md](ledger.md)):
+
+- **Blocker, Critical, High, Major or Medium:** fix now, unless the design defers it (`deferred`, with where), it is wrong (`won't fix`, with why), or it needs the owner (`ask the owner`).
+- **Minor and Low:** deferred to the final review, as `deferred (Minor, for the final review)`, unless it is cheap and in this milestone's code.
+- **A scenario not satisfied:** fix now. When the scenario asks for what the design leaves out, `won't fix`; when it shows the design missed what the owner wants, `ask the owner`. A scenario that could not run: find out why. A missing stand-in is a fix task; a limit of the sandbox is a ruling, or the owner's.
+- **A finding that questions what the owner decided:** `ask the owner`, always.
+- **Each `won't fix`,** and each deferral the design doesn't make itself, is a ruling.
+
+The verifier's `Satisfaction:` line is the milestone's score.
+
+## Fixes
+
+- **Fix tasks.** Group the fix-now rows into tasks, `M2 F1`, `M2 F2`, …, and fill in the triage's `task` column. Each is an ordinary task, as above: a builder run, a full task review, fix rounds, the guard and the merge.
+- **The fix brief** is the task's text, in your own words: what's wrong, where (file and line), the expected behaviour, and the design section it follows from, then the global constraints. Never a finding's id, its reviewer, its report's words, or a scenario. A failed scenario becomes the behaviour the user expects, in your words ([briefs.md](briefs.md)). Never reuse the summary lines of `earlier-ARCH.md`, `earlier-SEC.md` or the triage: the guard reads every file under `reviews/` as report wording.
+- **Scoped re-reviews (R12).** Once a reviewer's fix tasks are merged, the reviewer that raised the findings re-reviews them, at the work branch's head: its brief says "this is a re-review" and gives its own findings under verification, with their ids, FIX_BASE (the head it reviewed) and HEAD.
+- **The verifier re-runs only the scenarios that failed:** its brief says "this is a re-run" and lists their ids; its inputs are the scenario files that hold them and its filed report.
+
+  ```sh
+  factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M2.md --input reviews/<milestone>/<run-id>-verifier.md
+  ```
+
+- **File each re-review** as above. Findings still open, and new problems in the fixes, go into the same triage: another fix task and re-review, up to `fix-rounds.cap` rounds for a finding, then the breaker rules, as at a task's cap.
+
+## Metrics
+
+```sh
+factory-metrics --milestone <milestone>
+```
+
+It prints the milestone's runs by role, its limit stops, its failed and stopped runs, their total duration and their reported cost. With the ledger's counts, it makes the milestone's row in `metrics.md` ([ledger.md](ledger.md)):
+
+- satisfaction: the verifier's first score, then the score after its re-runs when they changed it, as `6/8 (75%) → 8/8 (100%)`
+- findings by reviewer and severity, from the triage
+- fix rounds per task, average and most, and the tasks parked at the cap, from the ledger
+- escaped bugs: 0 for now ([final-and-merge.md](final-and-merge.md))
+- runs by role and limit stops, from `factory-metrics`
+
+## The summary
+
+Then tell the owner, in a few lines:
+
+- the findings by severity, per reviewer
+- what was fixed, deferred or ruled
+- the satisfaction score, and the metrics row
+- the new rulings: every ruling since the last summary
+- the factory changes since the last summary (`factory-changes.md`)
+- any tentative preference to confirm (`learning.md`)
+
+It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.
+
+## The retrospective
+
+Then the retrospective, as `learning.md` says. After it, the next milestone, or after the last one, the final review ([final-and-merge.md](final-and-merge.md)).
+
+## What goes to the owner
+
+Whatever the gates say: giving up a task, leaving a branch with unmerged work behind, deleting anything the owner might want (a kept clone, a branch `-d` refuses), and any change of what the owner decided.

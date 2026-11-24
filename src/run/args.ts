@@ -37,9 +37,10 @@ export const ROLE_NAME = /^[a-z][a-z0-9-]*$/;
 /**
  * A milestone id, which may name a folder (`reviews/<milestone>/`): an alphanumeric first (so never
  * `.`, `..` or an option-like `-x`), then letters, digits, `.`, `_` and `-`, 40 characters at most.
- * Shared by `factory-run` and `factory-metrics`.
+ * Never `design` or `final`, in any case: `reviews/design/` and `reviews/final/` hold the reviews
+ * that have no milestone. Shared by `factory-run` and `factory-metrics`.
  */
-export const MILESTONE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+export const MILESTONE_ID = /^(?!(?:design|final)$)[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/i;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);

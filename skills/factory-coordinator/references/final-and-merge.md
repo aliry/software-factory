@@ -1,0 +1,126 @@
+# The final review and the merge
+
+Once the last milestone's summary and retrospective are done, the whole work branch is reviewed, fixed in one wave, and merged into the main branch. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+
+## The final review
+
+1. **Gather the deferred findings** into one file, `reviews/final/deferred.md`. The triage files can't go as they are: they share one file name (`input-collision`). One row per finding, each with its id, where it is (file and line), a one-line summary in your own words, and what was decided:
+   - every `- deferred minor:` line of the ledger's task reviews, with an id of your own, as `M1-T3-m1`
+   - every triage row decided `deferred`
+   - every finding parked at a cap, with its ruling
+
+   With none, pass no file, and the brief says there are none. Like `earlier-*.md`, its lines are for the reviewer only: never reuse them in a brief.
+2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes no `--milestone`.
+
+   ```sh
+   factory-run final-reviewer --brief <brief> --base work/<slug> --input reviews/final/deferred.md
+   ```
+
+3. **File its report** as soon as it ends, as `reviews/final/<run-id>-<role>.md`.
+
+When this factory has no final reviewer, there is no review and no fix wave. The merge's test evidence then comes from a builder run that only runs the suite, as in step 3 of the merge (below).
+
+## Triage
+
+Into `reviews/final/triage.md`, with the same table as a milestone's ([ledger.md](ledger.md)):
+
+- **Critical and Important issues:** fix now, unless one is wrong (`won't fix`, as a ruling) or needs the owner.
+- **Minor issues:** fix now, unless you park one with a ruling.
+- **Deferred findings it marked "must fix before merge":** fix now. Those it marked "can wait" stay deferred, with where they will be picked up.
+- **Its "Declined to Judge" lines:** rule on each, one ruling each, or take it to the owner.
+- **A test run that failed or didn't finish:** fix now, with the cause in your words. A failure the sandbox caused goes to the owner.
+
+## The fix wave
+
+1. **One builder run with the whole list,** never a fixer per finding. Its brief is an ordinary task: one line of context, then every fix in your own words (what's wrong, where, the expected behaviour, the design section), then the global constraints. Never a finding's id, its reviewer, its report's words, or a line of `deferred.md` or the triage files: the guard reads every file under `reviews/`.
+
+   ```sh
+   factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug>
+   ```
+
+2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`.
+3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
+
+   ```sh
+   factory-run final-reviewer --brief <brief> --base work/<slug>
+   ```
+
+4. **There is no second wave.** For each finding left open, and each new problem in the fixes, use superpowers' breaker rules:
+   - wrong or contestable, or real but nothing builds on it: park it, with a ruling
+   - real and load-bearing: take it to the owner, with what it is, what leaving it costs, and what fixing it would take
+
+   A test run that fails: no merge, and the owner decides.
+
+## The merge
+
+### The `gates.merge` gate
+
+- **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
+- **`coordinator`:** merge only after a clean final review and passing tests: the re-review says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full. The merge is a ruling.
+- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, tests that failed or didn't all run, a main checkout that isn't ready (below), and anything but a fast-forward.
+
+### The steps (R27)
+
+Merge with no run going: the merge changes the main checkout, which every run checks (exit 2).
+
+1. **The main checkout is ready:** on the main branch (`factory-config get main-branch`), with nothing uncommitted. The first command prints that branch's name, and the second prints nothing:
+
+   ```sh
+   git -C <repo> symbolic-ref --short HEAD
+   git -C <repo> status --porcelain
+   ```
+
+   Otherwise, tell the owner and wait: it is their checkout. Never stash, switch, reset or clean it.
+2. **Has the main branch moved?**
+
+   ```sh
+   git -C <repo> merge-base --is-ancestor <main-branch> work/<slug>
+   ```
+
+   Exit 0: the work branch already holds it, so go to step 4. Exit 1: it moved, so step 3. Anything else: read the error, and decide nothing.
+3. **Bring it in,** on the work branch: `git -C <integration> merge --no-ff --no-edit <main-branch>`.
+   - **On a conflict,** `git -C <integration> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Then the guard and the merge, as for any task. A guard hit in the owner's own commits is theirs: tell them.
+   - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure is a fix task with its task review, or the owner's.
+
+     ```sh
+     factory-run builder --brief briefs/<slug>-merge-check.md --base work/<slug>
+     ```
+
+   - Then step 1 again.
+4. **Fast-forward the main branch,** in the main checkout:
+
+   ```sh
+   git -C <repo> merge --ff-only work/<slug>
+   ```
+
+   The commit that lands is exactly the commit that was tested. If git refuses, the main branch moved again: back to step 1. Never another kind of merge here.
+5. **Ledger it:** `merge: work/<slug> fast-forwarded`, with the main branch's new head in the result line. Commit this folder.
+
+### A push
+
+- Only as the floor allows. With `push.remote` empty or absent (`factory-config get push.remote`), every push goes to the owner: tell them the main branch is merged and ready, and push only at their yes.
+- When `push.remote` names a remote, push the main branch to it, and nothing else: `git -C <repo> push <remote> <main-branch>`. A force-push, another branch, a tag or a release goes to the owner.
+
+## After the merge
+
+- **The work branch.** Move the integration worktree off it, then delete it with `-d`, which refuses a branch that holds unmerged work:
+
+  ```sh
+  git -C <integration> switch --detach
+  git -C <repo> branch -d work/<slug>
+  ```
+
+  List the branches left over, `git -C <repo> branch --list 'factory/*' 'spike/*'`, for the owner: deleting a branch that holds unmerged work is theirs to decide. Never `-D`. The workspace keeps everything: proposals, reviews, scenarios, runs and the ledger are the factory's record.
+- **Escaped bugs.** A problem found after the merge, reported by the owner or found by a later milestone, is an escaped bug. Find the milestone that shipped it (the commit that brought it in, against the milestone bases in the ledger), and add it to that milestone's `escaped bugs` in `metrics.md`. Its kind goes to the next retrospective (`learning.md`). Its fix is new work: a task of the current piece of work, or a new intake.
+- **The next piece of work** starts at intake ([design-phase.md](design-phase.md)), with a slug and a work branch of its own. Its milestone ids go on from the last ([milestones.md](milestones.md)).
+- **Stopping a piece of work** before its merge is the owner's call, never yours: bring it to them with what is on `work/<slug>`.
+
+## The end-of-work message
+
+When the work is merged, or the owner stops it, tell the owner:
+
+- what was built, and where it landed: the main branch's new head, and whether it was pushed
+- what is parked, and what waits on them, the leftover branches included
+- **Rulings I made:** every ruling of this piece of work, in the order made, each with its cost if wrong. They are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The list is complete: if the ledger holds a ruling of this work, the message lists it.
+
+Ledger the message, and commit this folder.

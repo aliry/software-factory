@@ -20,6 +20,10 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 
 A run that is started gets an entry too (`M1 T3: builder started`, with its run id).
 
+Two more lines may come before `- next:`:
+- **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
+- **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
+
 **A run that didn't end `done`** stays listed by the briefing for good. Once you have dealt with it, its entry's heading says so, in one of two fixed forms:
 
 ```text
@@ -64,7 +68,7 @@ The runner's check of an open role's brief takes finding ids and wording only fr
 The folders:
 - **`reviews/<m>/`:** a milestone's reports, and its `triage.md`
 - **`reviews/design/`:** design and plan reviews, which have no milestone
-- **`reviews/final/`:** the final review, and its triage
+- **`reviews/final/`:** the final review, its triage, and `deferred.md`, the deferred findings gathered for it ([final-and-merge.md](final-and-merge.md))
 
 ### `reviews/<m>/`
 
@@ -79,10 +83,10 @@ The folders:
   | VER-M2-2 | Major | won't fix (the scenario asks for what the design leaves out; ruling of 2026-11-23) | |
   ```
 
-  - **`decision`** is one of the four, with its reason in brackets: where the design defers it, or why it won't be fixed.
+  - **`decision`** is one of the four, with its reason in brackets: where the design defers it, or why it won't be fixed. A Minor finding the design doesn't defer waits for the final review: `deferred (Minor, for the final review)`.
   - **`task`** is the fix task's id. Fill it in when the task is made.
   - An `ask the owner` row stays open until the owner answers. Then change the decision, and keep a ruling with their answer.
-- **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, each with a one-line summary of the finding in your own words, gathered for the next check when there are any ([briefs.md](briefs.md)).
+- **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, each with a one-line summary of the finding in your own words, gathered for the next check when there are any ([briefs.md](briefs.md)). Being under `reviews/`, their summaries count as report wording for the guard: never reuse them in a brief, where the guard would refuse them in an open role's (`brief-leak`), and they would carry a hidden report to anyone else.
 
 ## `scenarios/`
 
@@ -112,7 +116,7 @@ plan-v1: under review
 ```
 
 - A promoted version names the repo commit that holds its copy.
-- A superseded or rejected version stays in the folder, and is never given to a worker.
+- A superseded or rejected version stays in the folder, and is never given to a worker. The one exception is the design reviewer's re-review, which compares the version it reviewed with the revision ([design-phase.md](design-phase.md)).
 
 ## `preferences.md`
 

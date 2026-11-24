@@ -139,15 +139,15 @@ Never put factory matters into the product repo's memory or files: not the works
 | Step | What happens | Reference |
 |---|---|---|
 | Setup | `/software-factory:factory-setup` made this workspace and the repo | |
-| Intake | superpowers' brainstorming, with the owner, in this session only. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | `design-phase.md` |
+| Intake | superpowers' brainstorming, with the owner, in this session only. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
 | The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | `learning.md` |
-| Design | architect, design checker, design reviewer, the `gates.design` gate, then promotion | `design-phase.md` |
-| Scenarios | the scenario writer, then the `gates.scenarios` gate | `design-phase.md` |
-| Plan | architect, design reviewer, the `gates.plan` gate, then promotion | `design-phase.md` |
-| Milestones | tasks, task reviews, fix rounds, merges, checks, triage, fixes, metrics, the summary | `milestones.md` |
+| Design | architect, design checker, design reviewer, the `gates.design` gate, then promotion | [design-phase.md](references/design-phase.md) |
+| Plan | architect, design reviewer, the `gates.plan` gate, then promotion | [design-phase.md](references/design-phase.md) |
+| Scenarios | per milestone, once the plan is promoted and before the milestone's first task: the scenario writer, then the `gates.scenarios` gate | [design-phase.md](references/design-phase.md) |
+| Milestones | tasks, task reviews, fix rounds, merges, checks, triage, fixes, metrics, the summary | [milestones.md](references/milestones.md) |
 | Retrospective | at each milestone's end: what to change in the factory | `learning.md` |
-| Final review | the whole branch, one fix wave | `final-and-merge.md` |
-| Merge | the `gates.merge` gate, then what follows | `final-and-merge.md` |
+| Final review | the whole branch, one fix wave | [final-and-merge.md](references/final-and-merge.md) |
+| Merge | the `gates.merge` gate, then what follows | [final-and-merge.md](references/final-and-merge.md) |
 
 The references are in this skill's `references` folder. For every step:
 - Each run, its result, the caps and spikes: [runs.md](references/runs.md).

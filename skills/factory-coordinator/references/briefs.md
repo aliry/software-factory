@@ -88,7 +88,7 @@ The architecture reviewer and the security reviewer:
 1. **The milestone:** its id (as `--milestone` takes it, and as `M2` in finding ids) and its title.
 2. **BASE and HEAD:** the milestone's base, from the ledger, and its head on the work branch. `--base` is the head.
 3. **The design and the plan:** their paths in the repo.
-4. **Earlier findings of the same kind,** with what was decided about each, when there are any. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input. Give each row a one-line summary of the finding, in your own words, since a triage row alone doesn't say what was found. With no earlier findings, pass no such file, and the brief says there are none.
+4. **Earlier findings of the same kind,** with what was decided about each, when there are any. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input. Give each row a one-line summary of the finding, in your own words, since a triage row alone doesn't say what was found. With no earlier findings, pass no such file, and the brief says there are none. Those summary lines are for that reviewer only: never reuse them in a brief to anyone else. The file is under `reviews/`, so the guard treats its words as report wording, and an open role's brief that repeats them is refused (`brief-leak`). The same holds for `reviews/final/deferred.md` ([final-and-merge.md](final-and-merge.md)).
 
 ## The verifier
 
@@ -100,9 +100,9 @@ The verifier runs the product. Its brief says nothing about how the product is b
 
 ## The other roles
 
-- **Architect, design:** the intake's decisions in the owner's words, and the constraints (`design-phase.md`).
+- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)).
 - **Architect, plan:** the approved design's path in the repo, and the decisions since.
 - **Design checker:** the domain, and the draft's file name.
 - **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path.
 - **Scenario writer:** the milestone's id, title and what it delivers; the design and plan paths; the owner's words; the depth (`scenarios.depth`).
-- **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD (`final-and-merge.md`).
+- **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).

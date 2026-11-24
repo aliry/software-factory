@@ -45,7 +45,7 @@ factory-run builder --brief <brief> --base <base> --spike
   - task reviewer: the builder's latest report
   - milestone reviewers: their kind's earlier findings, when there are any
   - verifier: every scenario file so far
-  - final reviewer: the deferred findings (`final-and-merge.md`)
+  - final reviewer: the deferred findings ([final-and-merge.md](final-and-merge.md))
 - **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**
   - `--model` and `--effort` override the role's settings for one run. Use them only as [the coordinator skill](../SKILL.md) allows.
@@ -113,7 +113,7 @@ Adapted from superpowers' subagent-driven-development (`references/handling-repo
 - **DONE_WITH_CONCERNS:** read the concerns first.
   - Concerns about correctness or scope: settle them before the review, with a new run whose brief says what to change.
   - Observations ("this file is getting large"): note them in the ledger and go on.
-- **NEEDS_CONTEXT:** answer the questions from the design, the plan, the repo, `preferences.md` and the settings. Then start it again as "Starting a run again" says (below), with the answers added to the brief.
+- **NEEDS_CONTEXT:** the run ends `done`: it finished, with questions. Answer them from the design, the plan, the repo, `preferences.md` and the settings. Then answer the run with a fresh run, built as "Starting a run again" says (below), with the answers added to the brief.
   - Ask the owner only what those can't answer, and what `gates.intent` leaves to them. A question about the product's intent at `ask` always goes to the owner.
 - **BLOCKED:** assess the blocker:
   1. Missing context: give it, and run again with the same model and effort.
@@ -151,14 +151,19 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 ## Starting a run again
 
-A run that stopped before it finished (a usage limit, a signal, a process gone, or NEEDS_CONTEXT) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`.
+A run that stopped before it finished (a usage limit, a signal, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`.
+
+A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists it. It is answered the same way, with a fresh run built as below and the answers added to its brief. Ledger the new run's start as usual; it needs no `replaced by` entry.
 
 - **The branch came back** (`fetched: true` in `run.json`, for a role that commits):
   - `--base factory/<old-run-id>`.
   - **The brief** is the stopped run's own brief (`runs/<old-run-id>/brief.md`: the task text, or a fix round's findings, with everything else it held). Copy it into a new file in `briefs/` and add this line at the top, in these words: "continue from your branch `factory/<old-run-id>`; read the previous report".
+  - If that brief already starts with a continue line (the stopped run was itself a continue run), replace that line with the new one rather than adding a second: a brief holds one continue line, naming the latest branch.
   - **Exactly one report as input:** the stopped run's own `runs/<old-run-id>/report.md` if it wrote one. Otherwise, the report the stopped run was given, as a fix round's earlier report. Otherwise, none. One report, never two `report.md` files: the runner would refuse the second (`input-collision`).
 - **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief, base and inputs, unchanged.
 - **After NEEDS_CONTEXT,** the brief also carries the answers.
+
+The run's `--milestone`, if it had one, goes on the new run too, so the milestone's metrics count it.
 
 ## stopped, and "process gone"
 

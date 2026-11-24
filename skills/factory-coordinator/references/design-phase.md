@@ -1,0 +1,150 @@
+# Design phase: from intake to an approved plan
+
+Each piece of work starts here: the intake, the design and its promotion, the plan and its promotion, then each milestone's scenarios. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md). The milestones themselves are in [milestones.md](milestones.md).
+
+## Intake
+
+- **With the owner, in this session only.** Use superpowers' brainstorming skill for the conversation: find out what they want and why, cover the goals, non-goals and anti-goals, lay out the approaches, and play each part back. No worker ever brainstorms or talks to the owner.
+- **Where the factory departs from that skill.** Brainstorming ends with a design doc written into the repo, a builder check by a subagent, and superpowers' writing-plans. Here those are workers' jobs: the architect writes the design and the plan, and the design checker does the builder check. So stop once the decisions are settled and the owner has picked an approach. Write no design doc, start no subagent, and don't invoke writing-plans.
+- **A spike** the conversation calls for is a `--spike` run ([runs.md](runs.md)). Its findings come back into the intake in your words.
+- **The sandbox's code root.** Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo.
+- **Name the work** with a slug: lowercase letters and digits only, as `notesexport`. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
+- **Record it:**
+  - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's rulings are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
+  - When it ends, draft the architect's brief (below) in `briefs/`. It holds the decisions in the owner's own words, so a later session resumes from it, not from memory.
+- **New work you propose** yourself, rather than the owner asking for it, follows `gates.new-feature`: at `owner` (the `hardening` stage sets it) it waits for their yes; at `coordinator` it is a ruling.
+
+## The first intake: the factory's design
+
+After a project's first intake, and before its first design, design this project's factory with the owner: its shape, roles, checks, gates and stage, as `learning.md` says. Later pieces of work use that factory as it stands.
+
+## Design
+
+1. **The draft.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
+
+   ```sh
+   factory-run architect --brief briefs/<slug>-design-v1-architect.md --base <main-branch>
+   mkdir -p proposals/<slug> && cp runs/<run-id>/output/design.md proposals/<slug>/design-v1.md
+   ```
+
+2. **The checks.** Each reads the current version, passed as the one file, never the folder. They may run at once, within `parallel.checks`:
+   - **The design checker:** the domain and the draft's file name. It returns ranked questions, or `nothing important left`.
+   - **The design reviewer:** the decisions in the owner's words, the constraints, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`.
+   - **The security reviewer too,** where `security.review-designs` is `true`: its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
+
+   ```sh
+   factory-run design-checker --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   factory-run design-reviewer --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   factory-run security-reviewer --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   ```
+
+   File each hidden report as soon as its run ends, as `reviews/design/<run-id>-<role>.md` ([ledger.md](ledger.md)), before you draft anything that follows from it.
+3. **Settle what you can, with rulings.** For each question and finding:
+   - answered by the intake, the repo, `preferences.md` or the settings: the answer is a decision for the revision
+   - a finding you accept: a decision for the revision
+   - a finding you turn down: a ruling, with why
+   - a question about the product's intent that none of those answer: step 4
+   - a finding marked `decided`, which questions a decision the owner made: the owner's, always
+
+   The revision goes back to the architect as decisions, never as review text. Its brief asks it to "revise", lists the decisions in your words, with no finding's id, reviewer or wording, and names the draft's file; the draft is its input. The design reviewer's report is filed under `reviews/design/` by then, so a brief that repeats its words is refused (`brief-leak`): rephrase. Copy the output to `design-v2.md`, and in `STATUS.md` add `design-v1: superseded by v2` and `design-v2: under review`.
+
+   ```sh
+   factory-run architect --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   ```
+
+   After each revision:
+   - **The design reviewer** re-reviews in its scoped mode: its brief says "this is a re-review" and gives the findings under verification, copied from its own report with their ids, and both versions are its inputs: the version it reviewed and the revision. It is the one worker that is ever given a superseded version.
+   - **The security reviewer,** if it reviewed, reviews the new version afresh, with its filed report as an input and what was decided about each finding in its brief.
+   - **The design checker** reads it again only when the revision changed the approach or added sections.
+   - Revise until no Blocker or Major is open. A finding still open after two revisions goes to the owner, with both sides in your words.
+4. **Intent questions** follow `gates.intent`:
+   - `ask`: every question about what the product is for goes to the owner, one at a time.
+   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a ruling, and ask the owner the rest.
+
+   Whatever the gate, the floor decides what must go to the owner: a change of the platform, the main technology or the scope, or of a decision they made.
+5. **The `gates.design` gate:**
+   - `owner`: show the owner the current version (its path in this folder), the rulings made on it and the questions left. Their changes go back to the architect as a revision, in their words. Their yes approves it.
+   - `coordinator`: approve it once the design checker's questions are answered and no Blocker or Major of the reviewers is open. The approval is a ruling.
+
+## Promotion
+
+The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge.
+
+1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second:
+
+   ```sh
+   git -C <repo> worktree add -b work/<slug> ~/.factory-worktrees/<project>/integration <main-branch>
+   git -C <integration> switch -c work/<slug> <main-branch>
+   ```
+
+2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:
+
+   ```sh
+   mkdir -p <integration>/docs/design && cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md
+   git -C <integration> add docs/design/<slug>.md && git -C <integration> commit -q -m "docs: <slug> design"
+   ```
+
+3. **The guard,** from this folder. The range is read in the product repo, where `HEAD` is the owner's main checkout, so name the branch:
+
+   ```sh
+   factory-guard <base>..work/<slug>
+   ```
+
+   - **Exit 0,** `guard: clean (<n> commits)`: go on.
+   - **Exit 1:** one `<kind>  <where>` line per hit, never the matched text.
+     - A false positive (the product's own word that looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going (`factory.md` is a control file), and run the guard again.
+     - Hidden material in the text itself: take it out of the copy, `git -C <integration> commit -q --amend --no-edit`, and run the guard again until it is clean. Make the same change in the proposal, so the two stay the same, and record it as a ruling. A change to what the design says is a revision instead: back to the architect, then amend the commit with the approved revision.
+   - **Exit 65,** `scenario-format`: a file in `scenarios/` isn't a scenario file (Scenarios, below). **Exit 64** is a bad range, and **70** a failure of git or the guard: read the message.
+4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
+
+## Plan
+
+1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo and the decisions since. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`:
+
+   ```sh
+   factory-run architect --brief <brief> --base work/<slug>
+   cp runs/<run-id>/output/plan.md proposals/<slug>/plan-v1.md
+   ```
+
+2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions and the constraints; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4). The design checker doesn't read plans.
+
+   ```sh
+   factory-run design-reviewer --brief <brief> --base work/<slug> --input proposals/<slug>/plan-v1.md
+   ```
+
+3. **The `gates.plan` gate:** `owner` or `coordinator`, as for the design.
+4. **Promotion,** as for the design, on the work branch as it stands: the copy goes to `<promote.plan-dir>/<slug>.md` (`docs/plans/<slug>.md` by default), committed alone as `docs: <slug> plan`, then `factory-guard <base>..work/<slug>` and `plan-v1: promoted <sha7>`.
+
+The plan's milestones become the workspace's milestone ids ([milestones.md](milestones.md)).
+
+## Scenarios
+
+- **Skipped** at `scenarios.depth: none`, or when this factory has no scenario writer. The milestones then have no verifier run.
+- **When.** The scenario writer works one milestone at a time, and its brief needs the milestone's id, title and what it delivers, and the plan's path. So each milestone's scenarios are written once the plan is promoted, before that milestone's first task: from the design, the plan and the owner's words, before any of its code exists.
+- **The run.** The brief follows [briefs.md](briefs.md): the milestone, the design and plan paths, the owner's words, and the depth. Every earlier `scenarios/<m>.md` is an input:
+
+  ```sh
+  factory-run scenario-writer --brief <brief> --base work/<slug> --milestone <milestone> --input scenarios/M1.md
+  ```
+
+- **The copy.** Copy its output to `scenarios/<m>.md`, as it is: the writer's `#` title and its `## SC-…` sections, and nothing else. Notes, results and anything of yours never go in `scenarios/`.
+
+  ```sh
+  cp runs/<run-id>/output/scenarios.md scenarios/<milestone>.md
+  ```
+
+- **The check.** `factory-guard` reads every file in `scenarios/` and refuses one it can't parse (`factory-config` doesn't read them). Run it at once, on the work so far:
+
+  ```sh
+  factory-guard <main-branch>..work/<slug>
+  ```
+
+  - **Exit 65,** `scenario-format`: the copy isn't a scenario file. Remove it from `scenarios/` at once, since every open role's run is refused while it is there (`scenario-format`); the writer's original stays in its run folder. Then a revision: the brief asks the writer to "revise", says what to fix, and the draft, `runs/<run-id>/output/scenarios.md`, is its input.
+  - **Exit 1:** the work branch already holds a scenario's guard value or a run of its words, taken from the design, the plan or the code. A revision, with new guard values or the story in other words.
+  - **Exit 0:** the gate.
+- **The `gates.scenarios` gate:**
+  - `owner`: the owner reads the file, and approves it or asks for changes, which go to the writer as a revision in their words.
+  - `owner-skim`: show the owner each scenario's id, title and `Sees:` line, and go on at their yes, or revise.
+  - `coordinator`: read the file against the design, the plan and the owner's words: the main paths covered, the edge and failure cases a person would meet, nothing the design leaves out. Approve it as a ruling, or revise.
+
+  Ledger the approval, and commit this folder.

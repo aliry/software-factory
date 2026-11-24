@@ -109,6 +109,15 @@ test("args: --milestone takes the shared milestone form (an alphanumeric, then u
   }
 });
 
+test("args: --milestone refuses design and final, in any case: they name review folders", () => {
+  for (const id of ["design", "final", "Design", "FINAL", "fInAl"]) {
+    throwsCode(() => parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws"), "usage", 64);
+  }
+  for (const id of ["design1", "final2", "designs", "M-final", "pre-design"]) {
+    assert.equal(parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws").milestone, id);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // Roles
 
