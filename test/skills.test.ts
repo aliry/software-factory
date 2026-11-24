@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseConfigArgs } from "../src/config/cli.ts";
 import { PROJECT_NAME, knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
+import type { Effective } from "../src/config/resolve.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
@@ -505,9 +506,37 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "`tool`",
       "`product`",
       "`critical`",
+      "guard.extra-phrases: privacy reviewer; PRVX",
+      "`PRVX-<m>-<n>`",
+      "separated by `;`",
+      "`kind: builder`",
+      "the test kinds and stand-ins",
+      "one open and one hidden",
+      "unless the owner's profile pins",
+      "Commit any pending work",
     ],
   ],
 ];
+
+/** What learning.md no longer says (Task 19 fix round 1): the old model rule, a one-step raise, the old id prefix. */
+const LEARNING_GONE = ["Any model change", "one step", "PRIV-"];
+
+test("learning.md lets raises follow autonomy, with no step limit, and gives hidden reviewers a made-up id prefix", () => {
+  const text = coordinatorFile("references/learning.md");
+  for (const gone of LEARNING_GONE) assert.equal(text.includes(gone), false, `learning.md still says ${gone}`);
+  const anchors = ["Raising a model or an effort", "Lowering a model or an effort", "never puts `fable` on a role of `kind: builder`"];
+  for (const anchor of anchors) {
+    assert.ok(text.includes(anchor), `learning.md doesn't say ${anchor}`);
+  }
+});
+
+test("runs.md caps builders by kind, and limits the shared-text rule to an open role and a hidden one", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of ["`kind: builder`", "an open role and a hidden role"]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+  assert.equal(text.includes("counts builder and stand-in-builder runs"), false, "runs.md still caps builders by name");
+});
 
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
   const body = coordinatorFile("SKILL.md");
@@ -775,7 +804,7 @@ function sampleWorkspace(
   t: TestContext,
   lines: string[],
   roleFiles: string[],
-): { problems: string[]; workspace: string; repo: string; home: string } {
+): { problems: string[]; workspace: string; repo: string; c: Effective } {
   const home = tempDir(t);
   const workspace = tempDir(t);
   const repo = tempDir(t);
@@ -797,7 +826,7 @@ function sampleWorkspace(
   writeFileSync(join(workspace, "factory.md"), `# Sample\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   const l = layout({ HOME: home });
   const c = loadConfig(workspace, l);
-  return { problems: validate(c, knownRoles(c.workspace, l)), workspace: c.workspace, repo, home };
+  return { problems: validate(c, knownRoles(c.workspace, l)), workspace: c.workspace, repo, c };
 }
 
 test("learning.md's settings lines and sample role files pass factory-config check and the runner's checks", (t) => {
@@ -820,9 +849,9 @@ test("learning.md's settings lines and sample role files pass factory-config che
     assert.deepEqual(problems, [], `learning.md's \`${span}\` fails the check`);
   }
 
-  const { workspace, repo } = sampleWorkspace(t, [], roleFiles);
-  const l = layout({ HOME: tempDir(t) });
-  const set = loadPatterns(workspace, loadConfig(workspace, l), "");
+  // The open samples are checked under the first block's settings, its guard.extra-phrases included.
+  const { workspace, repo, c } = sampleWorkspace(t, (blocks[0] ?? "").split("\n"), roleFiles);
+  const set = loadPatterns(workspace, c, "");
   const commonPath = join(root, "roles/_common.md");
   const common = readFileSync(commonPath, "utf8");
   let open = 0;

@@ -204,7 +204,7 @@ So that this doesn't happen, don't edit `factory.md`, `roles/` or `.claude/` whi
 
 Nothing was made.
 
-- **`parallel-cap`:** `parallel.builders` counts builder and stand-in-builder runs, and `parallel.checks` every other role. Wait for a run's completion notice, then start it again.
+- **`parallel-cap`:** `parallel.builders` counts the runs of roles of `kind: builder` (the builder, the stand-in builder, a project's own builder), and `parallel.checks` every other role. Wait for a run's completion notice, then start it again.
 - **`lock-busy`:** `runs/.lock` was held for longer than the runner waits. Start it again once. If it is refused again, tell the owner what the code says: if no `factory-run` is starting, remove `runs/.lock` (and any `runs/.lock.*.takeover` folder). Never remove it yourself.
 
 A higher cap is a change to the factory, made with the owner as [learning.md](learning.md) says, never a way past a busy moment.
@@ -223,7 +223,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | Code | Means | Fix |
 |---|---|---|
 | `brief-leak` | An open role's brief holds hidden material: a hidden role's name, a scenario's id or guard value or words, a finding id, a report's words, or the workspace path. | Rephrase the brief in your own words. A phrase that only looks hidden (the product's own word) may go in `guard.allow`, as a ruling. |
-| `prompt-leak` | An open role's prompt holds hidden material, or words of a hidden role's prompt. Usually a role file of the workspace's. | Reword that role file, at the line the message names. Two of the project's own roles that share a 10-word run can't both stand: reword one. |
+| `prompt-leak` | An open role's prompt holds hidden material, or words of a hidden role's prompt. Usually a role file of the workspace's. | Reword that role file, at the line the message names. Of the project's own roles, an open role and a hidden role that share a 10-word run can't both stand: reword one. Two open roles, or two hidden ones, may share wording. |
 | `hidden-input` | An open role's input comes from a closed place of the workspace (anything but `proposals/` and open roles' run folders), is a workspace file with another hard link, or holds hidden material. | Give only what [briefs.md](briefs.md) allows: from `proposals/`, the one current file, never the folder. Material a worker truly needs is promoted to the repo first, or said in the brief in your own words. |
 | `input-outside` | An input, or a link in it, leads outside both the workspace and the repo. | Bring it in as a proposal, one current file in `proposals/<slug>/` passed by itself (never the folder), or promote it to the repo first. |
 | `input-collision` | Two inputs, or an input and `brief.md` or `role.md`, share a file name. | Pass a folder, or gather the material into one file. |

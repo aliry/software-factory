@@ -4,7 +4,7 @@ Your settings for every project, between the plugin's defaults and each project'
 
 - `autonomy` is how much the coordinator decides alone: `guided`, `balanced` or `autonomous`.
 - `sandbox.code-root` is the folder that holds your repos. Workers can't read it, except the product repo they work on, so set it to the folder where your code lives.
-- Each `roles.<role>.model` and `.effort` line is the model and effort that role's runs get. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name, and nothing smaller.
+- The `roles.<role>.model` and `.effort` lines are commented out: they show the plugin's defaults, which already apply. Remove the `# ` of a line only to pin that model or effort for every project. A pinned line beats the stages' lines of the defaults, so the `hardening` stage's raise of a role's effort no longer reaches a role whose effort you pin. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name, and nothing smaller.
 
 A project's `factory.md` can still set any of these for itself. `factory-config show`, run in a project's folder, prints every value with the layer it came from.
 
@@ -12,26 +12,27 @@ A project's `factory.md` can still set any of these for itself. `factory-config 
 autonomy: autonomous
 sandbox.code-root: ~/repos
 
-roles.architect.model: opus
-roles.architect.effort: xhigh
-roles.design-checker.model: opus
-roles.design-checker.effort: high
-roles.design-reviewer.model: fable
-roles.design-reviewer.effort: high
-roles.builder.model: opus
-roles.builder.effort: high
-roles.task-reviewer.model: opus
-roles.task-reviewer.effort: high
-roles.architecture-reviewer.model: fable
-roles.architecture-reviewer.effort: high
-roles.security-reviewer.model: fable
-roles.security-reviewer.effort: high
-roles.scenario-writer.model: opus
-roles.scenario-writer.effort: xhigh
-roles.verifier.model: opus
-roles.verifier.effort: high
-roles.stand-in-builder.model: opus
-roles.stand-in-builder.effort: high
-roles.final-reviewer.model: fable
-roles.final-reviewer.effort: high
+# Examples: remove the "# " of a line to pin it for every project.
+# roles.architect.model: opus
+# roles.architect.effort: xhigh
+# roles.design-checker.model: opus
+# roles.design-checker.effort: high
+# roles.design-reviewer.model: fable
+# roles.design-reviewer.effort: high
+# roles.builder.model: opus
+# roles.builder.effort: high
+# roles.task-reviewer.model: opus
+# roles.task-reviewer.effort: high
+# roles.architecture-reviewer.model: fable
+# roles.architecture-reviewer.effort: high
+# roles.security-reviewer.model: fable
+# roles.security-reviewer.effort: high
+# roles.scenario-writer.model: opus
+# roles.scenario-writer.effort: xhigh
+# roles.verifier.model: opus
+# roles.verifier.effort: high
+# roles.stand-in-builder.model: opus
+# roles.stand-in-builder.effort: high
+# roles.final-reviewer.model: fable
+# roles.final-reviewer.effort: high
 ```

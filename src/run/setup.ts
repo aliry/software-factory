@@ -19,8 +19,9 @@ import { snapshot } from "./integrity.ts";
 import type { Snapshot } from "./integrity.ts";
 import { preflight } from "./preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "./roles.ts";
-import type { RolePrompt } from "./roles.ts";
+import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
+import type { RunRecord } from "./status.ts";
 
 /*
  * Steps 1-7 of a run: the settings, the role, the base, the brief and the inputs (`prepare`), and
@@ -66,9 +67,26 @@ export interface Plan {
 
 type CapKey = "parallel.builders" | "parallel.checks";
 
-/** R20: the roles `parallel.builders` caps; every other role counts under `parallel.checks`. */
-const BUILDER_ROLES: ReadonlySet<string> = new Set(["builder", "stand-in-builder"]);
-const capKey = (role: string): CapKey => (BUILDER_ROLES.has(role) ? "parallel.builders" : "parallel.checks");
+/**
+ * R20, by the role file's `kind` (the controller's ruling on Task 19): a role of kind `builder`
+ * (the builder, the stand-in builder, a project's own builder) counts under `parallel.builders`;
+ * every other role under `parallel.checks`.
+ */
+const capKey = (kind: RoleKind): CapKey => (kind === "builder" ? "parallel.builders" : "parallel.checks");
+
+/**
+ * The caps a live run counts under: its recorded kind's; for a record without one (an older run),
+ * the kind of its role file today; and when that can't be told either, every cap, so the check
+ * fails closed.
+ */
+function capsOf(r: RunRecord, workspace: string, pluginRoot: string): CapKey[] {
+  if (r.kind !== undefined) return [capKey(r.kind)];
+  try {
+    return [capKey(resolveRole(r.role, workspace, pluginRoot).kind)];
+  } catch {
+    return ["parallel.builders", "parallel.checks"];
+  }
+}
 
 /** Where one run's things go. */
 export interface Placed {
@@ -188,7 +206,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable: paths(c, "sandbox.writable"),
     extraDenyRead: paths(c, "sandbox.deny-read"),
-    cap: { key: capKey(args.role), max: Number(setting(c, capKey(args.role))) },
+    cap: { key: capKey(role.kind), max: Number(setting(c, capKey(role.kind))) },
     before,
   };
 }
@@ -199,7 +217,9 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
  * the id's claim and first record, so two runners starting at once can't both pass it.
  */
 export function checkCap(plan: Plan): void {
-  const live = liveRuns(plan.runsDir).filter((r) => capKey(r.role) === plan.cap.key).length;
+  const live = liveRuns(plan.runsDir).filter((r) =>
+    capsOf(r, plan.workspace, plan.l.pluginRoot).includes(plan.cap.key),
+  ).length;
   if (live >= plan.cap.max) {
     const why = `${live} live run(s) under ${plan.cap.key}: ${plan.cap.max}; start it again once one ends`;
     throw new FactoryError("parallel-cap", why, 75);

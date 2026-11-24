@@ -27,7 +27,7 @@ Every change to the factory, whoever asked for it, goes the same way:
    - an entry in `factory-changes.md`: what, why, the evidence, and who approved it
    - a ruling in `ledger/rulings.md` when you approved it
    - a ledger entry, as any step
-5. **Commit the workspace,** with the change in a commit of its own, so `git show` of that commit is the whole change:
+5. **Commit the workspace.** Commit any pending work first (the ledger, a ruling, a brief), then the change, so the change is a commit of its own and `git show` of it is the whole change:
 
    ```sh
    git add -A && git commit -q -m "factory: builder effort raised to xhigh"
@@ -38,16 +38,16 @@ Every change to the factory, whoever asked for it, goes the same way:
 ### Who approves
 
 **Always the owner, at every autonomy level** (design §8a):
-- **Removing a check:** a role turned off, a lower effort, a shallower `scenarios.depth`, `security.review-designs: false`, a lower `fix-rounds.cap`, or a role file that checks less.
+- **Removing a check:** a role turned off, a shallower `scenarios.depth`, `security.review-designs: false`, a lower `fix-rounds.cap`, or a role file that checks less.
+- **Lowering a model or an effort,** whatever the role.
 - **Adding a role:** a library role this factory doesn't have (its `.enabled` line from `false` to `true`), or a custom role.
 - **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
-- **Any model change.** The models follow the owner's own rule (design §5.2): Fable for security and complex reviews, never for implementing. Never below the floor.
 - **Anything you aren't sure is small.**
 
 **Small changes follow `autonomy`** (`factory-config get autonomy`): at `guided`, propose each to the owner and make it at their yes; at `balanced` or `autonomous`, make it as a ruling, and the next milestone summary names it. Small means the factory checks more, or asks the owner more:
-- an effort raised one step, as `roles.builder.effort: xhigh`
+- **Raising a model or an effort,** by any number of steps, as `roles.builder.effort: xhigh` or `roles.task-reviewer.model: fable`. A raise never puts `fable` on a role of `kind: builder` (the builder, the stand-in builder, a project's own builder): Fable reviews; it never implements (the plugin's defaults).
 - deeper scenarios, as `scenarios.depth: deep`, while this factory has the scenario writer and the verifier
 - `security.review-designs: true`, while it has the security reviewer
 - a gate moved toward the owner
@@ -81,6 +81,7 @@ After the project's first intake, and before its first design ([design-phase.md]
    - **gates:** `autonomy`, or one gate, as `gates.design: owner`
    - **parallelism:** `parallel.builders` and `parallel.checks`
    - **the stage:** `stage: building` as setup wrote it, or `stage: exploring` for a project that starts with spikes
+   - **in the prose of `factory.md`,** above the block, since no setting holds them: the test kinds and stand-ins the project needs, and its own rules
 4. **Ask only what those sources can't answer,** one question at a time: who will use it, when the intake didn't say; whether it holds personal data; how involved the owner wants to be in this project, when it differs from their profile.
 5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, the stage, and only the overrides. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
 
@@ -93,8 +94,10 @@ After the project's first intake, and before its first design ([design-phase.md]
    roles.privacy-reviewer.enabled: true
    roles.privacy-reviewer.model: fable
    roles.privacy-reviewer.effort: high
-   guard.extra-phrases: privacy reviewer
+   guard.extra-phrases: privacy reviewer; PRVX
    ```
+
+   `guard.extra-phrases` and `guard.allow` each hold phrases separated by `;`. Add a phrase to the line that is there: a key set twice is refused (`config-duplicate`).
 
 6. **Check, record and commit,** as in "Making a change": `factory-config check`, then one entry in `factory-changes.md` (`factory designed: <shape>`, approved by the owner), a ledger entry (`intake: factory designed`), and the commit. Later pieces of work use the factory as it stands.
 
@@ -126,7 +129,7 @@ After the milestone's summary ([milestones.md](milestones.md)), and with no run 
 
 | Signal | Change | Approved by |
 |---|---|---|
-| fix rounds past the third, or tasks parked at the cap | the builder's effort up one step | autonomy |
+| fix rounds past the third, or tasks parked at the cap | the builder's effort raised | autonomy |
 | an escaped bug a reviewer should have caught | that reviewer's effort up, or deeper scenarios | autonomy |
 | an escaped bug no check covers | a role turned on, or a custom role | the owner |
 | a reviewer whose findings never matter | narrowed: a lower effort, or less in its role file | the owner |
@@ -149,7 +152,7 @@ A raised effort never replaces a split task or a corrected plan: when a task fai
 - **`hardening`:** deeper scenarios (`scenarios.depth: deep`), the security reviewer at `xhigh`, and new features wait for the owner (`gates.new-feature: owner`).
 - **`maintaining`:** standard scenarios (`scenarios.depth: standard`), for small changes with a lighter process.
 
-Those lines are the defaults' own, so a later layer wins over them: the profile's `roles.security-reviewer.effort` line, for one, keeps that reviewer's effort under `hardening`, and the `tool` shape keeps scenarios off. `factory-config show` says which hold: a value from `stage:hardening@defaults` is the stage's. To make a stage do something for this project whatever the other layers say, give the project its own stage line, as `stages.hardening.roles.security-reviewer.effort: xhigh`. A project's stage line is a change like any other, approved by what it does: `stages.exploring.gates.design: coordinator` is less owner involvement.
+Those lines are the defaults' own, so a later layer wins over them. They apply unless the owner's profile pins that role or key (setup writes the profile's role lines commented out, so none is pinned until the owner uncomments one), and a shape's line wins too: the `tool` shape keeps scenarios off. `factory-config show` says which hold: a value from `stage:hardening@defaults` is the stage's. To make a stage do something for this project whatever the other layers say, give the project its own stage line, as `stages.hardening.roles.security-reviewer.effort: xhigh`. A project's stage line is a change like any other, approved by what it does: `stages.exploring.gates.design: coordinator` is less owner involvement.
 
 **When to propose a change of stage,** at a milestone summary or the end of a piece of work:
 - `exploring` to `building`: the spikes have settled the approach, and the owner wants it built for real
@@ -169,8 +172,8 @@ A project can add a role the library lacks: an accessibility reviewer, a data-mi
    - **A clearance.** `open` for a role that works beside the builders: the task text, the repo, and findings that go to the builder as written. It gets only what an open role may get ([briefs.md](briefs.md)). `hidden` for a role that judges what the builders must not tune their work toward: a milestone check, whose report is filed under `reviews/<m>/` and triaged.
    - **A report format:** what follows the `STATUS:` line. For findings: a severity, the file and line, what is wrong, and what is expected.
    - **Then what it is given** (its brief and inputs), and its job, step by step.
-2. **Add its settings:** `roles.<name>.model`, `.effort` and `.enabled`, then `factory-config check`.
-3. **Say where it runs in the lifecycle:** in the prose of `factory.md`, above the block, one line per custom role (as "`privacy-reviewer`: a hidden milestone check, beside the security reviewer, filed under `reviews/<m>/` and triaged"). `factory-config show` lists every role's `roles.<name>.*` lines, so a session that meets one it doesn't know reads its place there. Its brief follows the nearest built-in role's in [briefs.md](briefs.md), and its run is a `factory-run` like any other. Every role but the builder and the stand-in builder counts under `parallel.checks`.
+2. **Add its settings:** `roles.<name>.model`, `.effort` and `.enabled`. A hidden role also gets its name and its id prefix in `guard.extra-phrases` (below). Then `factory-config check`.
+3. **Say where it runs in the lifecycle:** in the prose of `factory.md`, above the block, one line per custom role (as "`privacy-reviewer`: a hidden milestone check, beside the security reviewer, filed under `reviews/<m>/` and triaged"). `factory-config show` lists every role's `roles.<name>.*` lines, so a session that meets one it doesn't know reads its place there. Its brief follows the nearest built-in role's in [briefs.md](briefs.md), and its run is a `factory-run` like any other. A role of `kind: builder` counts under `parallel.builders`, whatever its name, and every other role under `parallel.checks`.
 
    ```sh
    factory-run accessibility-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone>
@@ -231,13 +234,13 @@ Read the milestone's diff and the design. Check that personal data is kept only 
 
 ## Your report
 
-After the STATUS line, one section per finding, the worst first: its id, `PRIV-<m>-<n>`; High, Medium or Low; the file and line; what is wrong; and what the design expects. End with `Findings: <n>`.
+After the STATUS line, one section per finding, the worst first: its id, `PRVX-<m>-<n>`; High, Medium or Low; the file and line; what is wrong; and what the design expects. End with `Findings: <n>`.
 ```
 
 **What the runner holds a custom role to:**
 - **An open role's prompt is scanned before each run** (`prompt-leak`), so it must not carry hidden material: a hidden role's name or a phrase of `guard.extra-phrases`, a scenario's id, guard values or words, a finding id or a filed report's wording, the workspace's path, or a 10-word run of a hidden role file's prose. A role that passed once can be refused later, when a new scenario or report shares its words: reword it then, at the line the refusal names.
-- **Two project-own roles that share a 10-word run can't both stand:** reword one.
-- **A hidden role's name** isn't one of the guard's phrases. Add it to `guard.extra-phrases`, as `guard.extra-phrases: privacy reviewer`, so that an open brief naming it is refused (`brief-leak`). Its finding ids aren't a form the guard knows (it knows `ARCH`, `SEC`, `VER`, `FINAL` and `DREV`), so the check won't catch one in a brief: keep them out yourself, as you do a paraphrase. Its report's wording is caught once filed under `reviews/`.
+- **An open role can't share a 10-word run with a hidden role file,** the project's or the plugin's, except wording the plugin's own open roles and common text hold as well: the open one is refused. So two project-own roles, one open and one hidden, that share a 10-word run can't both stand: reword one. Two open roles, or two hidden ones, may share wording.
+- **A hidden role's name and id prefix** aren't among the guard's phrases or id forms (it knows `ARCH`, `SEC`, `VER`, `FINAL` and `DREV` ids). Give the role a made-up id prefix, chosen like a guard value: four letters or more, and no word the product would ever hold, as `PRVX` (not `PRIV`, which code uses for "private"). Add the name and the prefix to `guard.extra-phrases`, as `guard.extra-phrases: privacy reviewer; PRVX`. A one-word phrase matches the id's first word, `PRVX` of `PRVX-M2-1`, so an open brief that names the role or one of its finding ids is refused (`brief-leak`), and so is a product commit that holds one. Its report's wording is caught once filed under `reviews/`.
 - **Overriding a plugin role.** A workspace file named for a plugin role replaces the plugin's whole file for this project. It keeps that role's `name` and clearance: the runner refuses another clearance (`clearance-changed`). A role with another clearance is a custom role with a name of its own.
 - **`extends`** puts another role's text before this one's, to add to a role rather than replace it (an `ios-builder` that `extends: builder`). It is one level: a role can't extend one that extends another, so never `stand-in-builder`. An open role can't extend a hidden one (`extends-hidden`).
 - **Edit `roles/` and `factory.md` only with no run going:** they are control files.

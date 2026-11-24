@@ -26,6 +26,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
     id: p.id,
     role: plan.role.name,
     clearance: plan.role.clearance,
+    kind: plan.role.kind,
     model: plan.model,
     effort: plan.effort,
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),

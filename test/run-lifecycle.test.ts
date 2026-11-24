@@ -10,13 +10,17 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { compare, snapshot } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
-import { liveRuns } from "../src/run/status.ts";
+import { liveRuns, writeStatus } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
 import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, until } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+
+/** A custom role of kind builder, whose name isn't one of the plugin's builders. */
+const IOS_BUILDER_ROLE =
+  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one iOS task.\n";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT = { path: "work.txt", content: "w\n" };
@@ -452,6 +456,61 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
     const third = await runIn(f, "builder");
     assert.equal(third.code, 0, third.stderr);
     assert.equal(record(f, "r0003").state, "done");
+  });
+
+  test("cap by kind: a custom role of kind builder counts under parallel.builders, whatever its name", async (t) => {
+    const lines = ["parallel.builders: 1", "roles.ios-builder.model: opus", "roles.ios-builder.effort: high"];
+    const { f, go } = gated(t, {}, lines);
+    writeFileSync(join(f.workspace, "roles/ios-builder.md"), IOS_BUILDER_ROLE);
+    const first = runIn(f, "ios-builder");
+    await fakeStarted(f, "r0001");
+    assert.equal(record(f, "r0001").kind, "builder", "the role's kind is recorded when the run starts");
+
+    const builder = await runIn(f, "builder");
+    assert.equal(builder.code, 75, builder.stderr);
+    assert.match(builder.stderr, /parallel-cap: 1 live run\(s\) under parallel\.builders/);
+    const second = await runIn(f, "ios-builder");
+    assert.equal(second.code, 75, second.stderr);
+
+    const verifier = runIn(f, "verifier");
+    await fakeStarted(f, "r0002");
+    writeFileSync(go, "");
+    assert.equal((await first).code, 0);
+    assert.equal((await verifier).code, 0);
+  });
+
+  test("cap: a live run recorded without a kind counts by its role file today, and one that can't be told counts against any cap", async (t) => {
+    const f = factory(t, { commit: COMMIT }, { lines: ["parallel.builders: 1", "parallel.checks: 1"] });
+    writeFileSync(join(f.workspace, "roles/ios-builder.md"), IOS_BUILDER_ROLE);
+    const live = (id: string, role: string): void => {
+      const dir = runDir(f, id);
+      mkdirSync(dir, { recursive: true });
+      writeStatus(dir, {
+        id,
+        role,
+        model: "opus",
+        effort: "high",
+        base: "0".repeat(40),
+        branch: `factory/${id}`,
+        clone: "/nowhere",
+        startedAt: "2026-11-22T10:00:00.000Z",
+        pid: process.pid,
+        state: "running",
+        fetched: false,
+        integrity: [],
+      });
+    };
+    live("r0001", "ios-builder");
+    const builder = await runIn(f, "builder");
+    assert.equal(builder.code, 75, builder.stderr);
+    assert.match(builder.stderr, /under parallel\.builders/);
+    rmSync(runDir(f, "r0001"), { recursive: true });
+    live("r0001", "gone-role");
+    const verifier = await runIn(f, "verifier");
+    assert.equal(verifier.code, 75, verifier.stderr);
+    assert.match(verifier.stderr, /under parallel\.checks/);
+    const builderAgain = await runIn(f, "builder");
+    assert.equal(builderAgain.code, 75, builderAgain.stderr);
   });
 
   test("five checks started at the same moment under parallel.checks: 2 → two run, three exit 75", async (t) => {

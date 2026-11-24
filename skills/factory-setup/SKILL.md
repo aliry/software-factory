@@ -105,7 +105,7 @@ factory-init --check-login
 
 ## 6. The profile
 
-When init printed `profile: created <path>`, this was the first project. Ask the owner to look the profile over, and give its path. It holds their settings for every project: the autonomy, the code root, and each role's model and effort. If step 3 changed it, say so. `factory-config show --workspace <workspace>` prints every setting with the layer it came from.
+When init printed `profile: created <path>`, this was the first project. Ask the owner to look the profile over, and give its path. It holds their settings for every project: the autonomy and the code root, and, commented out, each role's model and effort, which they uncomment only to pin one for every project. If step 3 changed it, say so. `factory-config show --workspace <workspace>` prints every setting with the layer it came from.
 
 ## 7. Start the coordinator
 
