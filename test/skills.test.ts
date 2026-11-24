@@ -572,3 +572,56 @@ test("ledger.md gives every format the coordinator writes", () => {
     assert.ok(text.includes(anchor), `ledger.md doesn't give ${anchor.split("\n")[0] ?? ""}`);
   }
 });
+
+/** How the coordinator tells a handled run from one that still needs it: the ledger's fixed entries. */
+const LEDGER_LOOKUP = "grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md";
+
+test("a handled run is looked up in the ledger before it is acted on, by a fixed entry", () => {
+  for (const rel of ["SKILL.md", "references/runs.md"]) {
+    assert.ok(coordinatorFile(rel).includes(LEDGER_LOOKUP), `${rel} doesn't look a listed run up in the ledger`);
+  }
+  const ledger = coordinatorFile("references/ledger.md");
+  for (const anchor of ["— M1 T3: r0012 replaced by r0013\n", "— M1 T3: r0012 abandoned\n", LEDGER_LOOKUP]) {
+    assert.ok(ledger.includes(anchor), `ledger.md doesn't give ${anchor.trim()}`);
+  }
+});
+
+test("runs.md names the integrity check's control files exactly as src/run/integrity.ts has them", () => {
+  const src = readFileSync(join(root, "src/run/integrity.ts"), "utf8");
+  const list = /const CONTROL = \[([^\]]*)\]/.exec(src)?.[1];
+  assert.ok(list !== undefined, "src/run/integrity.ts has no CONTROL list");
+  const control = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "").sort();
+  const line = coordinatorFile("references/runs.md")
+    .split("\n")
+    .find((l) => l.includes("`workspace-changed:<path>`"));
+  assert.ok(line !== undefined, "runs.md has no workspace-changed line");
+  const named = [...(line.split("control files:")[1] ?? "").matchAll(/`([^`]+)`/g)]
+    .map((m) => (m[1] ?? "").replace(/\/$/, ""))
+    .sort();
+  assert.deepEqual(named, control);
+});
+
+test("runs.md checks processes fail-closed, and starts a run again with one report", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "if out=$(/bin/ps -E -ww -ax -o pid=,command=); then",
+    "ps failed",
+    "decide nothing",
+    "## Starting a run again",
+    "never two `report.md` files",
+    "pass `--run` with a free id",
+    "runs/.lock",
+  ]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+});
+
+test("a hidden role's report is filed under reviews/ before a brief follows from it", () => {
+  const ledger = coordinatorFile("references/ledger.md");
+  for (const anchor of ["reviews/design/", "reviews/final/", "reviews/**/*.md"]) {
+    assert.ok(ledger.includes(anchor), `ledger.md doesn't say ${anchor}`);
+  }
+  for (const rel of ["SKILL.md", "references/briefs.md"]) {
+    assert.ok(coordinatorFile(rel).includes("filed under `reviews/`"), `${rel} doesn't say reports are filed first`);
+  }
+});

@@ -30,10 +30,16 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    ```
 
    Read `ledger/rulings.md` too, back to the last milestone summary.
-2. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says.
+2. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. The briefing lists runs you have already dealt with too, so look each one up in the ledger first:
+
+   ```sh
+   grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+   ```
+
+   A run with a match is done with. Every run you start again or give up gets one of those two entries.
 3. Create the check-in with CronCreate. Claude Code has the tool, verified in this version (it is absent when `CLAUDE_CODE_DISABLE_CRON` is set).
    - First list the scheduled jobs (CronList), and don't add a second check-in for this workspace.
-   - It is one recurring job every 20 minutes (cron `*/20 * * * *`).
+   - It is one recurring job, every 20 minutes, in the form CronCreate takes: as a cron schedule, that is `*/20 * * * *`.
    - Its prompt is exactly this, with the workspace's absolute path in place of `<workspace>`:
 
      ```text
@@ -84,7 +90,8 @@ Neither list is learnable. No preference, retooling, gate, stage or ruling remov
     - rejected or superseded proposals
     - this workspace
   - **Hidden** (design-reviewer, architecture-reviewer, security-reviewer, scenario-writer, verifier, final-reviewer) get, as inputs, the workspace material their own job needs, and nothing else.
-  - For an open role, the runner refuses a brief the guard flags. It also refuses inputs from `scenarios/`, `reviews/` or `ledger/`, from a hidden role's run, or from outside the workspace and the repo. Never route around a refusal.
+  - For an open role, the runner refuses inputs from `scenarios/`, `reviews/` or `ledger/`, from a hidden role's run, or from outside the workspace and the repo. Never route around a refusal.
+  - It also refuses a brief that holds what the guard knows: the workspace's path, the hidden phrases, what is in `scenarios/`, and the finding ids and wording of the reports filed under `reviews/`. A hidden report not yet filed there is unknown to it, so file each one as soon as its run ends ([ledger.md](references/ledger.md)). Even then the check is a net, not a proof: a paraphrase gets through, and keeping hidden material out of briefs stays your job.
 - **A finding reaches a builder only as an ordinary task:** what's wrong, where, the expected behaviour and the design section. Never its id, its reviewer, its report's words, or a scenario ([briefs.md](references/briefs.md)).
 - **You write nothing into the product repo** but verbatim promotion copies and merges, made in your own linked worktree, `~/.factory-worktrees/<project>/integration`. You run no product code: no builds, no tests, no app. The evidence that tests pass comes from workers' reports at the commit being merged. A design's revision goes back to the architect.
 - **This skill and its references never go into a brief.** A brief holds only what [briefs.md](references/briefs.md) lists.

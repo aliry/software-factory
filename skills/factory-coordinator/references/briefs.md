@@ -23,7 +23,9 @@ For every role:
 - **the workspace's path**, or any mention of the workspace
 - **this skill's words**
 
-Some of this is for open roles only: a hidden reviewer's own re-review brief carries its own findings, with their ids. For an open role the runner checks the brief and refuses one that leaks (`brief-leak`). Rephrase it; never route around the check.
+Some of this is for open roles only: a hidden reviewer's own re-review brief carries its own findings, with their ids.
+
+For an open role, the runner refuses a brief (`brief-leak`) that holds what the guard knows: the workspace's path, the hidden phrases, what is in `scenarios/`, and the finding ids and wording of the reports filed under `reviews/`. So a hidden role's report is filed under `reviews/` before you draft any brief that follows from it ([ledger.md](ledger.md)). A paraphrase still gets through: the check is a net, and the brief's content stays your job. On a refusal, rephrase; never route around the check.
 
 **Fix tasks** state, in your own words:
 - what's wrong
@@ -73,7 +75,7 @@ Nothing else: no history of earlier tasks, and no other task's text. A stand-in 
 ## The task reviewer
 
 1. **One line of context.**
-2. **The builder's requirements:** the same task text and global constraints the builder got. Append the same files. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
+2. **The builder's requirements:** the same task text, interfaces, resolutions of ambiguity and global constraints the builder got. Append the same files, and copy the same interfaces and resolutions. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
 3. **BASE and HEAD:** the commit the builder started from, and its branch's head (`head` in its `run.json`), both as full shas.
 4. **The builder's report:** "the builder's report is `.factory-input/report.md`", passed with `--input runs/<id>/report.md`.
 
@@ -86,7 +88,7 @@ The architecture reviewer and the security reviewer:
 1. **The milestone:** its id (as `--milestone` takes it, and as `M2` in finding ids) and its title.
 2. **BASE and HEAD:** the milestone's base, from the ledger, and its head on the work branch. `--base` is the head.
 3. **The design and the plan:** their paths in the repo.
-4. **Earlier findings of the same kind,** with what was decided about each. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input.
+4. **Earlier findings of the same kind,** with what was decided about each, when there are any. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input. Give each row a one-line summary of the finding, in your own words, since a triage row alone doesn't say what was found. With no earlier findings, pass no such file, and the brief says there are none.
 
 ## The verifier
 

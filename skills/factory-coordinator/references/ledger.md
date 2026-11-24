@@ -18,7 +18,30 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 - **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit.
 - **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
 
-A run that is started gets an entry too (`M1 T3: builder started`, with its run id). A run that is abandoned gets one that says so, with the run that replaces it.
+A run that is started gets an entry too (`M1 T3: builder started`, with its run id).
+
+**A run that didn't end `done`** stays listed by the briefing for good. Once you have dealt with it, its entry's heading says so, in one of two fixed forms:
+
+```text
+## 2026-11-22 16:20 — M1 T3: r0012 replaced by r0013
+- run: r0013 builder → factory/r0013, from factory/r0012
+- result: r0012 stopped on a usage limit; r0013 continues it
+- next: wait for r0013
+
+## 2026-11-22 16:25 — M1 T3: r0012 abandoned
+- run: none
+- result: refused before start, brief-leak; the brief is rephrased
+- next: start the builder of M1 T3 again
+```
+
+- `<run-id> replaced by <run-id>`: a new run takes over its work.
+- `<run-id> abandoned`: nothing does.
+
+Before acting on a run the briefing lists, look it up:
+
+```sh
+grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+```
 
 ## `ledger/rulings.md`
 
@@ -30,9 +53,22 @@ One line per decision made for the owner:
 
 `<context>` is where it was made, as `M1 T3`, `design`, or `triage M2`. The three parts after `Ruling:` are separated by ` — ` (an em dash with a space on each side).
 
-## `reviews/<m>/`
+## `reviews/`
 
-- **What goes there:** the milestone's review reports and the verifier's results, which you copy from the runs' reports, and `triage.md`.
+**File each hidden role's report as soon as its run ends,** before you draft any brief that follows from it:
+- the design reviewer's, the architecture and security reviewers', the verifier's, and the final reviewer's
+- copied from `runs/<id>/report.md` to `reviews/<folder>/<run-id>-<role>.md`
+
+The runner's check of an open role's brief takes finding ids and wording only from `reviews/**/*.md`. A report still only in `runs/` is unknown to it, so a brief could leak it unchecked.
+
+The folders:
+- **`reviews/<m>/`:** a milestone's reports, and its `triage.md`
+- **`reviews/design/`:** design and plan reviews, which have no milestone
+- **`reviews/final/`:** the final review, and its triage
+
+### `reviews/<m>/`
+
+- **What goes there:** the milestone's review reports and the verifier's results, filed as above, and `triage.md`.
 - **`triage.md`:** one row per finding:
 
   ```text
@@ -46,7 +82,7 @@ One line per decision made for the owner:
   - **`decision`** is one of the four, with its reason in brackets: where the design defers it, or why it won't be fixed.
   - **`task`** is the fix task's id. Fill it in when the task is made.
   - An `ask the owner` row stays open until the owner answers. Then change the decision, and keep a ruling with their answer.
-- **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, gathered for the next check ([briefs.md](briefs.md)).
+- **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, each with a one-line summary of the finding in your own words, gathered for the next check when there are any ([briefs.md](briefs.md)).
 
 ## `scenarios/`
 

@@ -4,7 +4,7 @@ Every worker is one `factory-run`, started from the workspace. The runner makes 
 
 ## A command line per role
 
-Draft the brief in `briefs/` first. The runner copies it into the run's folder. Leave `--run` out: the runner picks the next id. Inputs are staged in the clone's `.factory-input/` by their file names.
+Draft the brief in `briefs/` first. The runner copies it into the run's folder. Leave `--run` out, and the runner picks the next id; pass it only after a `clone-exists` refusal (below). Inputs are staged in the clone's `.factory-input/` by their file names.
 
 ```sh
 # Design: the draft, its checks, a revision (the draft goes back as an input)
@@ -43,10 +43,10 @@ factory-run builder --brief <brief> --base <base> --spike
   - scenario writer: earlier milestones' scenario files
   - builder: none for a first run; the previous report for a fix round or a continue run
   - task reviewer: the builder's latest report
-  - milestone reviewers: their kind's earlier findings
+  - milestone reviewers: their kind's earlier findings, when there are any
   - verifier: every scenario file so far
   - final reviewer: the deferred findings (`final-and-merge.md`)
-- **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Pass a folder instead (it is staged under its own name), or gather the material into one file.
+- **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**
   - `--model` and `--effort` override the role's settings for one run. Use them only as [the coordinator skill](../SKILL.md) allows.
   - `--keep` keeps the clone after the run, for a look at what the worker left.
@@ -60,6 +60,21 @@ factory-run builder --brief <brief> --base <base> --spike
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
 - Meanwhile, do other work, or end your turn.
 - A notice can be lost: a session can end, or the run can outlast the session. The briefing and the check-ins cover that. A run that is still `running` with its process gone shows up as "process gone".
+
+## Runs the briefing lists
+
+The briefing lists every run that didn't end `done`, for as long as its record stays that way, including runs you have already dealt with. Before acting on a listed run, look its id up in the ledger:
+
+```sh
+grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+```
+
+- A match means the run is done with: leave it.
+- No match means it still needs you. Act on it as below.
+
+Once you have dealt with a run that didn't end `done`, write one of the two fixed ledger entries ([ledger.md](ledger.md)):
+- `<run-id> replaced by <run-id>`, when a new run takes over its work
+- `<run-id> abandoned`, when nothing does, as for a refused run or one the owner stopped
 
 ## Reading a run
 
@@ -98,7 +113,7 @@ Adapted from superpowers' subagent-driven-development (`references/handling-repo
 - **DONE_WITH_CONCERNS:** read the concerns first.
   - Concerns about correctness or scope: settle them before the review, with a new run whose brief says what to change.
   - Observations ("this file is getting large"): note them in the ledger and go on.
-- **NEEDS_CONTEXT:** answer the questions from the design, the plan, the repo, `preferences.md` and the settings. Then start a fresh run whose brief carries the answers, from the branch if it holds commits (as after a usage limit, below).
+- **NEEDS_CONTEXT:** answer the questions from the design, the plan, the repo, `preferences.md` and the settings. Then start it again as "Starting a run again" says (below), with the answers added to the brief.
   - Ask the owner only what those can't answer, and what `gates.intent` leaves to them. A question about the product's intent at `ask` always goes to the owner.
 - **BLOCKED:** assess the blocker:
   1. Missing context: give it, and run again with the same model and effort.
@@ -120,54 +135,74 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
   ```
 
 - **`nested-sandbox`:** the runner was itself inside a sandbox, so it couldn't start the worker's. Tell the owner: it is how this session's Bash tool runs, which is their setting.
-- **`spawn-failed`, `no-result`, `killed`, `exit-<n>`, `is-error`, or a named code from Claude Code:** read `stderr.log` and `failure.log`. A one-off: run it again once. The same failure twice: tell the owner.
+- **`spawn-failed`, `no-result`, `killed`, `exit-<n>`, `is-error`, or a named code from Claude Code:** read `stderr.log` and `failure.log`. A one-off: start it again once ("Starting a run again", below). The same failure twice: tell the owner.
 - **A `failure` after the worker ended:** the work may be lost to the repo.
-  - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`: the branch wasn't brought back. Run it again.
-  - `worker-alive`: processes of the run live on. End them by the run marker ("process gone", below), then run it again.
+  - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`: the branch wasn't brought back. Start it again with the same brief, base and inputs.
+  - `worker-alive`: processes of the run live on. End them by the run marker ("process gone", below), then start it again with the same brief, base and inputs.
 - **`kept`** lists folders left in `~/.factory-worktrees/<project>/`. Leave them. Removing one may delete a worker's only copy of its work, or the folder of a run that is still running: ask the owner first.
 
 ## stopped-limit: a usage limit
 
 - **`resetsAt`** in `run.json` (also the status line's last field) is when the limit resets, in local time. It is absent when the runner couldn't tell.
 - **Add a one-shot check-in at the reset**, with CronCreate, if it offers a one-shot job. Its prompt names this workspace and the run. Without one, or with no reset time, the 20-minute check-in picks the run up once the time has passed.
-- **After the reset, start a fresh run** (never a resumed session):
-  - **The branch came back** (`fetched: true`, a role that commits): `--base factory/<id>`. The brief says, in these words, "continue from your branch `factory/<id>`; read the previous report", and the previous `runs/<id>/report.md` is an input, if there is one.
-  - **Otherwise:** the same brief at the same base.
+- **After the reset,** start it again ("Starting a run again", below).
 - **Or ask the owner** whether to switch models meanwhile. Never to a smaller one, and never on your own.
 - Count each limit stop for the milestone's metrics.
 
+## Starting a run again
+
+A run that stopped before it finished (a usage limit, a signal, a process gone, or NEEDS_CONTEXT) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`.
+
+- **The branch came back** (`fetched: true` in `run.json`, for a role that commits):
+  - `--base factory/<old-run-id>`.
+  - **The brief** is the stopped run's own brief (`runs/<old-run-id>/brief.md`: the task text, or a fix round's findings, with everything else it held). Copy it into a new file in `briefs/` and add this line at the top, in these words: "continue from your branch `factory/<old-run-id>`; read the previous report".
+  - **Exactly one report as input:** the stopped run's own `runs/<old-run-id>/report.md` if it wrote one. Otherwise, the report the stopped run was given, as a fix round's earlier report. Otherwise, none. One report, never two `report.md` files: the runner would refuse the second (`input-collision`).
+- **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief, base and inputs, unchanged.
+- **After NEEDS_CONTEXT,** the brief also carries the answers.
+
 ## stopped, and "process gone"
 
-- **`stopped`** (a signal, exit 4): start it again as a fresh run, as after a limit.
+- **`stopped`** (a signal, exit 4): start it again ("Starting a run again", above).
 - **"running, process gone"** in the briefing: the runner died and left the record `running`. Its worker may still run.
-  1. End the worker by its run marker, `FACTORY_RUN=<project>.<run-id>`, which is in the environment of every process of the run. Never kill by a name pattern. This lists the pids that carry it:
+  1. List the worker's processes by its run marker, `FACTORY_RUN=<project>.<run-id>`, which is in the environment of every process of the run. Never kill by a name pattern. This prints the pids that carry the marker, or `ps failed`:
 
      ```sh
-     /bin/ps -E -ww -ax -o pid=,command= | /usr/bin/awk -v k=FACTORY_RUN -v id="<project>.<run-id>" 'index($0 " ", " " k "=" id " ") { print $1 }'
+     if out=$(/bin/ps -E -ww -ax -o pid=,command=); then printf '%s\n' "$out" | /usr/bin/awk -v k=FACTORY_RUN -v id="<project>.<run-id>" 'index($0 " ", " " k "=" id " ") { print $1 }'; else echo "ps failed"; fi
      ```
 
-  2. `kill` each of those pids. List them again after a few seconds, and use `kill -KILL` only for one still there.
-  3. Start it again as a fresh run. Its branch never came back, so use the same brief at the same base.
-  4. Record the old run as abandoned in the ledger. Leave its clone (see `kept` above).
-- **"running, pid unverified":** the pid is alive, but the briefing can't tell whether it is the runner's. Check by the run marker before acting:
-  - Processes that carry it: the run is alive. Wait.
-  - None: run `/bin/ps -o command= -p <pid>`. If the pid is still the runner (`src/run/cli.ts`), it is finishing: wait. Otherwise it is "process gone".
+     On `ps failed`, or any error, decide nothing: no kill and no restart. Wait for the next check-in, or ask the owner if it keeps failing. An empty list means no process carries the marker only when `ps` itself ran.
+  2. `kill` each listed pid. List them again after a few seconds, and use `kill -KILL` only for one still there.
+  3. Start it again ("Starting a run again", above). Its branch never came back, so this is the same brief, base and inputs.
+  4. Leave its clone (see `kept` above).
+- **"running, pid unverified":** the pid is alive, but the briefing can't tell whether it is the runner's. Check by the run marker before acting, as in step 1:
+  - Processes carry the marker: the run is alive. Wait.
+  - `ps failed`: decide nothing, and wait for the next check-in.
+  - None: run `/bin/ps -o command= -p <pid>`. If the pid is still the runner (`src/run/cli.ts`), it is finishing: wait. If it is another program, the run is "process gone". On an error or an empty answer, decide nothing.
 
 ## Integrity: exit 2
 
 The run finished, but something outside it changed while it ran. `integrity` in `run.json` names what:
-- `main-checkout-changed` (or `main-checkout-changed:.git/<path>`): the owner's main checkout of the repo
-- `workspace-changed:<path>`: one of the workspace's control files (`CLAUDE.md`, `factory.md`, `preferences.md`, `factory-changes.md`, `roles/`, `.claude/`)
+- `main-checkout-changed` (or `main-checkout-changed:.git/<path>`): the owner's main checkout of the repo, its HEAD, branch or status, or its git config and hooks
+- `workspace-changed:<path>`: one of the workspace's control files: `CLAUDE.md`, `CLAUDE.local.md`, `factory.md`, `.mcp.json`, `roles/`, `.claude/`
 - `integrity-unchecked`: the check couldn't be made
 
-The run's own result is in `run.json` (`state`, `workerStatus`). The likeliest cause is the owner's own edit, approval or `/config` change during the run: a new entry in `.claude/settings.local.json` above all. Ask the owner before treating it as tampering. If it wasn't theirs, don't merge the run's branch, and tell them.
+`.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `preferences.md` and `factory-changes.md` are never checked.
+
+The run's own result is in `run.json` (`state`, `workerStatus`). Find the cause in this order:
+1. **Your own change.** Look at that path in the workspace's history and its uncommitted changes: `git log -p -3 -- <path>` and `git diff -- <path>`. If you changed it during the run, the run stands.
+2. **The owner's.** An edit of theirs, a permission they approved (a new entry in `.claude/settings.local.json`), or a `/config` change. Ask them before treating it as tampering.
+3. If it was neither, don't merge the run's branch, and tell the owner.
+
+So that this doesn't happen, don't edit `factory.md`, `roles/` or `.claude/` while a run is going. Retooling waits until the runs have ended.
 
 ## The caps: exit 75
 
-- **`parallel-cap`:** `parallel.builders` counts builder and stand-in-builder runs, and `parallel.checks` every other role.
-- **`lock-busy`:** the runs' lock was held too long.
+Nothing was made.
 
-Nothing was made. Wait for a run's completion notice, then start it again. A higher cap is a change to the factory, made with the owner as `learning.md` says, never a way past a busy moment.
+- **`parallel-cap`:** `parallel.builders` counts builder and stand-in-builder runs, and `parallel.checks` every other role. Wait for a run's completion notice, then start it again.
+- **`lock-busy`:** `runs/.lock` was held for longer than the runner waits. Start it again once. If it is refused again, tell the owner what the code says: if no `factory-run` is starting, remove `runs/.lock` (and any `runs/.lock.*.takeover` folder). Never remove it yourself.
+
+A higher cap is a change to the factory, made with the owner as `learning.md` says, never a way past a busy moment.
 
 ## Spikes
 
@@ -184,13 +219,13 @@ Nothing was made. Wait for a run's completion notice, then start it again. A hig
 |---|---|---|
 | `brief-leak` | An open role's brief holds hidden material: a hidden role's name, a scenario's id or guard value or words, a finding id, a report's words, or the workspace path. | Rephrase the brief in your own words. A phrase that only looks hidden (the product's own word) may go in `guard.allow`, as a ruling. |
 | `prompt-leak` | An open role's prompt holds hidden material, or words of a hidden role's prompt. Usually a role file of the workspace's. | Reword that role file, at the line the message names. Two of the project's own roles that share a 10-word run can't both stand: reword one. |
-| `hidden-input` | An open role's input comes from a closed place of the workspace (anything but `proposals/` and open roles' run folders), is a workspace file with another hard link, or holds hidden material. | Give only what [briefs.md](briefs.md) allows. Material a worker truly needs is promoted to the repo first, or said in the brief in your own words. |
-| `input-outside` | An input, or a link in it, leads outside both the workspace and the repo. | Bring it in through a proposal in `proposals/`, or promote it to the repo first. |
+| `hidden-input` | An open role's input comes from a closed place of the workspace (anything but `proposals/` and open roles' run folders), is a workspace file with another hard link, or holds hidden material. | Give only what [briefs.md](briefs.md) allows: from `proposals/`, the one current file, never the folder. Material a worker truly needs is promoted to the repo first, or said in the brief in your own words. |
+| `input-outside` | An input, or a link in it, leads outside both the workspace and the repo. | Bring it in as a proposal, one current file in `proposals/<slug>/` passed by itself (never the folder), or promote it to the repo first. |
 | `input-collision` | Two inputs, or an input and `brief.md` or `role.md`, share a file name. | Pass a folder, or gather the material into one file. |
 | `reserved-path` | The base tracks `.factory-input` or `.factory-output`. | Start from a commit that doesn't, and give a builder a task to remove them. |
 | `clearance-changed` | A workspace role file overrides one of the plugin's roles with another clearance. | Keep the role's clearance. A role with another clearance is a custom role with a name of its own (`learning.md`). |
 | `extends-self`, `extends-missing`, `extends-chain`, `extends-hidden` | A workspace role file's `extends` names itself, a missing role, a role that extends another (one level only), or, for an open role, a hidden one. | Fix that role file's `extends`. |
-| `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. Leave `--run` out for a new id, or ask the owner. |
+| `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. As the message says, pass `--run` with a free id: one with neither a `runs/` folder nor a clone there. Or ask the owner. |
 | `run-exists` | `--run` names an id that is taken. | Leave `--run` out. |
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
 | `model-below-floor` | The model is outside the allowed set. | Never downgrade: fix the flag or the setting to an allowed model. |
