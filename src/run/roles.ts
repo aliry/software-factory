@@ -14,6 +14,8 @@ export interface RolePrompt {
   clearance: Clearance;
   commits: boolean;
   body: string;
+  /** The line of the file the body starts on, from 1. */
+  bodyLine: number;
   /** `extends: <role>`, when the file has it: the role whose body comes before this one's. */
   extends?: string;
   /** The role it extends, as `resolveRole` found it (one level only). */
@@ -57,7 +59,8 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   const ext = fields.get("extends");
   if (ext !== undefined && !ROLE_NAME.test(ext)) throw badRole(path, "extends is not a role name");
   const body = text.slice(m[0].length).replace(/^(?:[ \t]*\r?\n)+/, "");
-  const prompt: RolePrompt = { name, path, kind, clearance, commits: commits === "true", body };
+  const bodyLine = text.slice(0, text.length - body.length).split("\n").length;
+  const prompt: RolePrompt = { name, path, kind, clearance, commits: commits === "true", body, bodyLine };
   if (ext !== undefined) prompt.extends = ext;
   return prompt;
 }
@@ -125,4 +128,17 @@ export function composePrompt(common: string, role: RolePrompt): string {
   }
   const bodies = [...(role.base ? [role.base.body] : []), role.body].map((b) => b.trim());
   return `${common.trimEnd()}\n\n${bodies.join("\n\n")}\n`;
+}
+
+/**
+ * Where each line of `composePrompt(common, role)` comes from, in order: `<file>:<line>`, or `""`
+ * for a blank line `composePrompt` adds between the parts and at the end. `commonPath` is the
+ * common text's file.
+ */
+export function promptSources(commonPath: string, common: string, role: RolePrompt): string[] {
+  const lines = (path: string, text: string, first: number): string[] =>
+    text.split(/\r?\n/).map((_, i) => `${path}:${first + i}`);
+  const parts = [lines(commonPath, common.trimEnd(), 1)];
+  for (const r of [...(role.base ? [role.base] : []), role]) parts.push([""], lines(r.path, r.body.trim(), r.bodyLine));
+  return [...parts.flat(), ""];
 }

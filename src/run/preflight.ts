@@ -44,6 +44,22 @@ function said(hits: Hit[]): string {
   return hits.map((h) => `${h.kind} ${at(h) === "binary" ? "in a binary string" : `at line ${at(h)}`}`).join(", ");
 }
 
+/**
+ * Each hit in a composed prompt as `<kind> at line <n> of <file>`, by `sources` (`promptSources`),
+ * or `<kind> at line <n> of the composed prompt` for a line no file holds.
+ */
+function saidOfPrompt(hits: Hit[], sources: readonly string[]): string {
+  return hits
+    .map((h) => {
+      const n = Number(h.where.slice(h.where.lastIndexOf(":") + 1));
+      const from = sources[n - 1] ?? "";
+      const at = from.lastIndexOf(":");
+      if (at < 0) return `${h.kind} at line ${n} of the composed prompt`;
+      return `${h.kind} at line ${from.slice(at + 1)} of ${from.slice(0, at)}`;
+    })
+    .join(", ");
+}
+
 /** `fn`'s result; a file-system error is refused as `unreadable-input`, naming `path`. */
 function reading<T>(path: string, fn: () => T): T {
   try {
@@ -71,8 +87,11 @@ function partsBelow(path: string, folder: string): string[] | undefined {
 }
 
 /**
- * Refuses (65) a brief or inputs an open role must never get, before anything is made, and returns
- * each input's real path, which staging copies from:
+ * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
+ * and returns each input's real path, which staging copies from:
+ * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`), for an open
+ *   role, as when a role file of the workspace's is marked open but holds a hidden role's text.
+ *   The refusal names each hit's file and line, by `prompt.sources` (`promptSources`)
  * - `brief-leak`: the brief holds hidden material (`briefPatterns`), for an open role
  * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
  *   outside both the workspace and the repo, for every role
@@ -86,6 +105,7 @@ function partsBelow(path: string, folder: string): string[] | undefined {
  */
 export function preflight(o: {
   role: RolePrompt;
+  prompt: { text: string; sources: readonly string[] };
   briefText: string;
   inputs: string[];
   workspace: string;
@@ -99,6 +119,11 @@ export function preflight(o: {
   }
   const set = open && o.set ? briefPatterns(o.set) : undefined;
   if (set) {
+    const inPrompt = scanText(o.prompt.text, "prompt", set);
+    if (inPrompt.length > 0) {
+      const where = saidOfPrompt(inPrompt, o.prompt.sources);
+      throw refuse("prompt-leak", `the role's prompt holds hidden material, which an open role never gets: ${where}`);
+    }
     const hits = scanText(o.briefText, "brief", set);
     if (hits.length > 0) {
       throw refuse("brief-leak", `the brief holds hidden material, which an open role never gets: ${said(hits)}`);

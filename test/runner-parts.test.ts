@@ -131,6 +131,7 @@ test("role file frontmatter parsed; workspace override wins; missing → unknown
     clearance: "open",
     commits: true,
     body: "You build one task.\n",
+    bodyLine: 8,
   });
   const hidden = parseRoleFile(
     "---\nname: verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\nCheck.\n",
@@ -139,6 +140,7 @@ test("role file frontmatter parsed; workspace override wins; missing → unknown
   assert.equal(hidden.clearance, "hidden");
   assert.equal(hidden.commits, false);
   assert.equal(hidden.kind, "reviewer");
+  assert.equal(hidden.bodyLine, 7, "a body right after the frontmatter");
 
   throwsCode(() => parseRoleFile("no frontmatter\n", "/x.md"), "bad-role", 65);
   throwsCode(() => parseRoleFile("---\nname: x\nkind: boss\nclearance: open\ncommits: true\n---\n", "/x.md"), "bad-role", 65);

@@ -13,7 +13,7 @@ import type { PatternSet } from "../src/guard/patterns.ts";
 import { scanText } from "../src/guard/scan.ts";
 import { stageInputs } from "../src/run/clone.ts";
 import { briefPatterns, preflight } from "../src/run/preflight.ts";
-import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
+import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { assertNothingCreated, BUILDER_ROLE, factory, runIn, VERIFIER_ROLE } from "./helpers/factory.ts";
@@ -21,6 +21,18 @@ import { tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(root, "test/fixtures/scenarios/M1.md");
+const COMMON = join(root, "roles/_common.md");
+
+/** `text` as a regular expression that matches it literally. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** `role`'s prompt as a run composes it, with the plugin's common text, and where each line comes from. */
+function promptOf(role: RolePrompt): { text: string; sources: string[] } {
+  const common = readFileSync(COMMON, "utf8");
+  return { text: composePrompt(common, role), sources: promptSources(COMMON, common, role) };
+}
 
 const SECURITY_ROLE =
   "---\nname: security-reviewer\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou review security.\n";
@@ -99,8 +111,10 @@ function setup(t: TestContext): P {
     return path;
   };
   const pluginRoot = layout({ HOME: home }).pluginRoot;
-  const check = (role: RolePrompt, briefText: string, inputs: string[] = []): string[] =>
-    preflight({ role, briefText, inputs, workspace, repo, pluginRoot, ...(role.clearance === "open" ? { set } : {}) });
+  const check = (role: RolePrompt, briefText: string, inputs: string[] = []): string[] => {
+    const o = { role, prompt: promptOf(role), briefText, inputs, workspace, repo, pluginRoot };
+    return preflight({ ...o, ...(role.clearance === "open" ? { set } : {}) });
+  };
   return { home, repo, workspace, set, roles, file, check };
 }
 
@@ -170,6 +184,49 @@ describe("preflight: the brief", () => {
       if (role.clearance !== "open") continue;
       assert.deepEqual(scanText(composePrompt(common, role), name, brief), [], name);
     }
+  });
+});
+
+describe("preflight: the role's prompt", () => {
+  test("a workspace builder.md holding a guard value → 65 prompt-leak, naming kind, file and line, never the value", (t) => {
+    const p = setup(t);
+    const path = p.file("roles/builder.md", `${BUILDER_ROLE}Use a note such as Quenby oat milk in the examples.\n`);
+    const builder = resolveRole("builder", p.workspace, root);
+    const at = new RegExp(`role's prompt holds hidden material.*: guard-value at line 9 of ${literal(path)}$`);
+    refused(() => p.check(builder, BRIEF), "prompt-leak", at, ["Quenby", "oat milk"]);
+  });
+
+  test("a hit in the text of the role it extends is named by that role's file and line", (t) => {
+    const p = setup(t);
+    const plugin = tempDir(t);
+    mkdirSync(join(plugin, "roles"));
+    const front = (name: string, more = ""): string =>
+      `---\nname: ${name}\nkind: builder\nclearance: open\ncommits: true\n${more}---\n`;
+    // The body starts at line 9, after two blank lines; the phrase is at line 10.
+    writeFileSync(join(plugin, "roles/builder.md"), `${front("builder")}\n\nBuild it.\nThe triage says so.\n`);
+    writeFileSync(join(plugin, "roles/stand-in-builder.md"), `${front("stand-in-builder", "extends: builder\n")}\nFake it.\n`);
+    const standIn = resolveRole("stand-in-builder", tempDir(t), plugin);
+    const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: plugin, set: p.set };
+    const at = new RegExp(`phrase at line 10 of ${literal(join(plugin, "roles/builder.md"))}$`);
+    refused(() => preflight({ ...o, role: standIn, prompt: promptOf(standIn) }), "prompt-leak", at, ["triage"]);
+  });
+
+  test("the plugin's open roles pass, composed as a run composes them; a hidden role's prompt isn't scanned", (t) => {
+    const p = setup(t);
+    writeFileSync(join(p.workspace, "reviews/M1/architecture.md"), "## ARCH-M1-1\n\nThe list command has no limit.\n");
+    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })), "");
+    const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root, set };
+    let open = 0;
+    for (const name of readdirSync(join(root, "roles")).filter((n) => n.endsWith(".md") && !n.startsWith("_"))) {
+      const role = resolveRole(name.slice(0, -".md".length), root, root);
+      if (role.clearance !== "open") {
+        assert.deepEqual(preflight({ ...o, role, prompt: promptOf(role) }), [], `${name}: a hidden role is refused`);
+        continue;
+      }
+      open += 1;
+      assert.deepEqual(preflight({ ...o, role, prompt: promptOf(role) }), [], name);
+    }
+    assert.equal(open, 5);
   });
 });
 
@@ -289,8 +346,9 @@ describe("preflight: the inputs", () => {
   test("a hidden-clearance role needs no pattern set; an open one does", (t) => {
     const p = setup(t);
     const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root };
-    assert.deepEqual(preflight({ ...o, role: p.roles.verifier }), []);
-    assert.throws(() => preflight({ ...o, role: p.roles.builder }), /no pattern set/);
+    const { verifier, builder } = p.roles;
+    assert.deepEqual(preflight({ ...o, role: verifier, prompt: promptOf(verifier) }), []);
+    assert.throws(() => preflight({ ...o, role: builder, prompt: promptOf(builder) }), /no pattern set/);
   });
 
   test("verifier --input scenarios/M1.md → runs", (t) => {
@@ -397,6 +455,20 @@ describe("factory-run refuses before anything is made", { skip: process.platform
     const ok = await runIn(f, "verifier", ["--input", join(f.workspace, "scenarios/M1.md")]);
     assert.equal(ok.code, 0, ok.stderr);
     assert.ok(existsSync(join(f.workspace, "runs/r0001")));
+  });
+
+  test("a workspace builder.md holding a scenario guard value: exit 65 prompt-leak, never the value, nothing made", async (t) => {
+    const f = factory(t);
+    mkdirSync(join(f.workspace, "scenarios"));
+    copyFileSync(FIXTURE, join(f.workspace, "scenarios/M1.md"));
+    writeFileSync(join(f.workspace, "roles/builder.md"), `${BUILDER_ROLE}Name examples like Pellam tin whistle.\n`);
+    for (const extra of [[], ["--dry-run"]]) {
+      const r = await runIn(f, "builder", extra);
+      assert.equal(r.code, 65, r.stderr);
+      assert.match(r.stderr, /prompt-leak: .*guard-value at line 9 of .*roles\/builder\.md/);
+      assert.doesNotMatch(r.stderr, /Pellam|whistle/i);
+      assertNothingCreated(f);
+    }
   });
 
   test("wording the promoted design at --base shares with a scenario passes; at a base without it, refused", async (t) => {

@@ -18,7 +18,7 @@ import type { SandboxPaths } from "./profile.ts";
 import { snapshot } from "./integrity.ts";
 import type { Snapshot } from "./integrity.ts";
 import { preflight } from "./preflight.ts";
-import { composePrompt, resolveRole } from "./roles.ts";
+import { composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
 
@@ -153,7 +153,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
   const brief = readText(args.brief, "bad-brief", "the brief");
-  const common = readText(join(l.pluginRoot, "roles/_common.md"), "bad-role", "the plugin's common role text");
+  const commonPath = join(l.pluginRoot, "roles/_common.md");
+  const common = readText(commonPath, "bad-role", "the plugin's common role text");
   const prompt = composePrompt(common, role);
   checkInputs(args.inputs);
   checkBaseTree(repo, base.stdout.trim(), io.env);
@@ -163,8 +164,9 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     role.clearance === "open"
       ? loadPatterns(c.workspace, c, baseDocsText(repo, [base.stdout.trim()], c, io.env))
       : undefined;
+  const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };
-  const inputSources = preflight({ ...o, ...(set ? { set } : {}) });
+  const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, ...(set ? { set } : {}) });
   const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);
