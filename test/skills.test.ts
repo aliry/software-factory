@@ -552,6 +552,25 @@ test("runs.md caps builders by kind, and limits the shared-text rule to an open 
   assert.equal(text.includes("counts builder and stand-in-builder runs"), false, "runs.md still caps builders by name");
 });
 
+/** The controller's ruling on the owner's own commit on the work branch (Task 20, fix round 1). */
+const OWNER_COMMIT =
+  "The owner's own commit on the work branch is a step without a run: ledger it with its sha. It is a change " +
+  "like any other: the milestone's checks at the new head cover it, it gets no task review of its own, and a " +
+  "finding against it is triaged like any other. It is `ask the owner` only when the owner said the change is a " +
+  "decision of theirs.";
+
+test("milestones.md says how the owner's own commit on the work branch is handled", () => {
+  assert.ok(coordinatorFile("references/milestones.md").includes(OWNER_COMMIT));
+});
+
+test("a rebuilt branch's old run is ledgered as replaced, so the trial's check can tell it is parked", () => {
+  assert.ok(
+    coordinatorFile("references/milestones.md").includes(
+      "ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run",
+    ),
+  );
+});
+
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
   const body = coordinatorFile("SKILL.md");
   for (const [ref, anchors] of LIFECYCLE) {

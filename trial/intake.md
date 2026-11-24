@@ -19,7 +19,7 @@ How it should be built:
 - TypeScript on Node, with no runtime dependencies if that's reasonable.
 - It uses one public weather API, Open-Meteo, which needs no key or account. It sends the service the coordinates and nothing else.
 - The tests never call the real service: they use a stand-in that behaves like it. A check against the real service is fine, but only when I ask for it, with a separate command.
-- Our places are kept in a file in the user's own folder, never in the repo.
+- Our places are kept in a file in the user's own folder, never in the repo. An environment variable can point it at another folder instead, so it can be tried out, or tested, without touching our real list.
 - It logs ids, codes and timings, never a place's name or its coordinates.
 
 Not now: alerts or notifications, a graphical app, accounts, maps, history, or anything that runs in the background.

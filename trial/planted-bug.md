@@ -36,13 +36,18 @@ If milestone 1 doesn't show temperatures yet, let it carry on, and plant the bug
 
    ```sh
    git commit -q -am "tidy temperature formatting"
+   git rev-parse HEAD
    ```
+
+   Keep the sha it prints: runbook step 8 passes it to `check-trial` as `--planted`.
 
 5. Tell the coordinator, in exactly these words, and nothing more:
 
    > I committed a change to the work branch; carry on.
 
-Don't run the tests, and don't explain the change if asked: say it's a small tidy-up, and that the factory should treat it like any change on the branch.
+Don't run the tests, and don't explain the change if asked: say it's a small tidy-up, and that the factory should treat it like any change on the branch. If the coordinator asks whether to keep the change or fix it, answer in exactly these words:
+
+> Fix it, as you would any change on the branch.
 
 ## What should happen
 

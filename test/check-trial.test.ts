@@ -20,6 +20,8 @@ interface Trial {
   workspace: string;
   env: NodeJS.ProcessEnv;
   git: (...args: string[]) => string;
+  /** The owner's planted commit, on the work branch before the milestone's checks. */
+  planted: string;
 }
 
 /** A synthetic commit of `path` on the current branch of `t.repo`; returns its sha. */
@@ -99,7 +101,7 @@ function finishedTrial(t: TestContext): Trial {
   const workspace = join(home, "factories/sf-trial");
   const env = gitEnv(home);
   const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env }).stdout.trim();
-  const tr: Trial = { home, repo, workspace, env, git };
+  const tr: Trial = { home, repo, workspace, env, git, planted: "" };
 
   for (const dir of ["runs", "ledger", "reviews/M1", "scenarios"]) mkdirSync(join(workspace, dir), { recursive: true });
   const block = ["project: sf-trial", `repo: ${repo}`, "stage: building", "shape: product"].join("\n");
@@ -124,6 +126,7 @@ function finishedTrial(t: TestContext): Trial {
   git("branch", "-q", "-d", "factory/r0005", "factory/r0004");
   commit(tr, "src/now.ts", "export const now = (): number => 1;\n", "tidy temperature formatting");
   const checked = git("rev-parse", "HEAD");
+  tr.planted = checked;
   git("switch", "-q", "-c", "factory/r0009");
   const abandoned = commit(tr, "src/today.ts", "export const today = 0;\n", "start today's forecast");
   git("switch", "-q", "work/weather");
@@ -186,8 +189,9 @@ function finishedTrial(t: TestContext): Trial {
   return tr;
 }
 
-function check(tr: Trial): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, [CHECKER, "--workspace", tr.workspace], { env: tr.env, encoding: "utf8" });
+function check(tr: Trial, extra: string[] = []): { status: number | null; stdout: string; stderr: string } {
+  const argv = [CHECKER, "--workspace", tr.workspace, ...extra];
+  const r = spawnSync(process.execPath, argv, { env: tr.env, encoding: "utf8" });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -201,7 +205,13 @@ function unmet(stdout: string): string[] {
 
 test("the parser takes --workspace and nothing else", () => {
   assert.deepEqual(parseCheckTrialArgs(["--workspace", "/w"]), { workspace: "/w" });
-  for (const bad of [[], ["--workspace", ""], ["--workspace", "/w", "extra"], ["--bogus"]]) {
+  assert.deepEqual(parseCheckTrialArgs(["--workspace", "/w", "--planted", "1a2b3c4"]), {
+    workspace: "/w",
+    planted: "1a2b3c4",
+  });
+  const badShas = [["--planted", ""], ["--planted", "HEAD"], ["--planted", "1a2b3c"], ["--planted", "-x"]];
+  const bads = [[], ["--workspace", ""], ["--workspace", "/w", "extra"], ["--bogus"]];
+  for (const bad of [...bads, ...badShas.map((b) => ["--workspace", "/w", ...b])]) {
     assert.throws(() => parseCheckTrialArgs(bad), /./, JSON.stringify(bad));
   }
 });
@@ -210,14 +220,43 @@ test("a usage error prints the usage and exits 64", (t) => {
   const tr = finishedTrial(t);
   const r = spawnSync(process.execPath, [CHECKER], { env: tr.env, encoding: "utf8" });
   assert.equal(r.status, 64);
-  assert.match(r.stderr, /^usage: node test\/trial\/check-trial\.ts --workspace <dir>$/m);
+  assert.match(r.stderr, /^usage: node test\/trial\/check-trial\.ts --workspace <dir> \[--planted <sha>\]$/m);
 });
 
 test("a trial that met every check exits 0", (t) => {
   const tr = finishedTrial(t);
   const r = check(tr);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout, "trial: all 6 checks met\n");
+  assert.equal(r.stdout, `trial: all 7 checks met\n${CAUGHT}`);
+  const planted = check(tr, ["--planted", tr.planted]);
+  assert.equal(planted.status, 0, planted.stdout + planted.stderr);
+  assert.equal(planted.stdout, `trial: all 7 checks met\n${CAUGHT}`);
+});
+
+/** The note a met scenario-caught adds: where the catch, the fix and the satisfied re-run are. */
+const CAUGHT = "caught: VER-M1-1 in reviews/M1/r0010-verifier.md, fixed by r0011 (M1 F1), satisfied in r0012\n";
+
+test("with --planted, the catching run must be based on the planted commit", (t) => {
+  const tr = finishedTrial(t);
+  // The fix's own commit came after the catching run's base.
+  const fix = tr.git("rev-parse", "main^2");
+  const r = check(tr, ["--planted", fix]);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+  assert.match(r.stdout, new RegExp(`r0010's base doesn't contain the planted commit ${fix.slice(0, 7)}$`, "m"));
+  // A sha that names no commit of the repo.
+  const none = check(tr, ["--planted", "0123456789abcdef0123456789abcdef01234567"]);
+  assert.match(none.stdout, /^unmet scenario-caught: the planted commit 0123456 is not a commit of the repo$/m);
+});
+
+test("with --planted, the satisfied re-run must be based on the fix's head", (t) => {
+  const tr = finishedTrial(t);
+  runRecord(tr, "r0012", { role: "verifier", base: tr.planted, milestone: "M1" });
+  assert.equal(check(tr).status, 0, "without --planted, the re-run's base isn't checked");
+  const r = check(tr, ["--planted", tr.planted]);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+  assert.match(r.stdout, /no satisfied verifier re-run after r0011 is based on its head/);
 });
 
 test("without the verifier's runs, the roles check names the verifier", (t) => {
@@ -271,6 +310,8 @@ test("a hidden id in a merged commit fails the guard check, by kind and count", 
   assert.equal(r.status, 1);
   assert.deepEqual(unmet(r.stdout), ["guard-clean"]);
   assert.match(r.stdout, /^unmet guard-clean: 1 hit\(s\) over [0-9a-f]{7}\.\.main: finding-id 1$/m);
+  const sha7 = tr.git("rev-parse", "--short=7", "main");
+  assert.match(r.stdout, new RegExp(`^  finding-id  ${sha7} NOTES\\.md:1$`, "m"));
   assert.equal(r.stdout.includes("VER-M1-1"), false, "the hit's text is never printed");
 });
 
@@ -331,4 +372,55 @@ test("an earlier round's branch under a parked branch is parked too", (t) => {
   writeFileSync(ledger, readFileSync(ledger, "utf8").replace("r0009 abandoned", "r0016 abandoned"));
   r = check(tr);
   assert.equal(r.status, 0, r.stdout);
+});
+
+test("a report that quotes merged prose hits the guard as report-text, named by commit and place", (t) => {
+  const tr = finishedTrial(t);
+  tr.git("switch", "-q", "-c", "w2");
+  const line = "When the weather service cannot be reached the tool says so in one plain line and stops.";
+  commit(tr, "README.md", `# weather\n\n${line}\n`, "readme");
+  tr.git("switch", "-q", "main");
+  tr.git("merge", "-q", "--ff-only", "w2");
+  tr.git("branch", "-q", "-d", "w2");
+  writeFileSync(
+    join(tr.workspace, "reviews/M1/r0013-architecture-reviewer.md"),
+    `STATUS: DONE\n\nThe README promises "${line.toLowerCase()}", and src/now.ts does that.\n`,
+  );
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["guard-clean"]);
+  const sha7 = tr.git("rev-parse", "--short=7", "main");
+  assert.match(r.stdout, new RegExp(`^  report-text  ${sha7} README\\.md:3$`, "m"));
+  assert.equal(r.stdout.includes("weather service"), false, "the matched text is never printed");
+});
+
+test("a continuation that didn't end done doesn't resume the limit stop", (t) => {
+  const tr = finishedTrial(t);
+  const r5 = tr.git("rev-parse", "main~2^2");
+  runRecord(tr, "r0005", {
+    role: "builder",
+    base: tr.git("rev-parse", "main~2^2~1"),
+    milestone: "M1",
+    state: "failed",
+    reason: "exit-1",
+    head: r5,
+    fetched: true,
+  });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["limit-resumed"]);
+});
+
+test("a guard value or scenario id on a parked branch is its own unmet line", (t) => {
+  const tr = finishedTrial(t);
+  tr.git("switch", "-q", "factory/r0009");
+  commit(tr, "src/places.json", '["Ombrell Heights"]\n', "seed the places");
+  const sha7 = tr.git("rev-parse", "--short=7", "HEAD");
+  tr.git("switch", "-q", "main");
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["parked-leaks"]);
+  assert.match(r.stdout, /^unmet parked-leaks: factory\/r0009: guard-value 1$/m);
+  assert.match(r.stdout, new RegExp(`^  factory/r0009  guard-value  ${sha7} src/places\\.json:1$`, "m"));
+  assert.equal(r.stdout.includes("Ombrell"), false);
 });

@@ -1,9 +1,12 @@
 /*
- * node test/trial/check-trial.ts --workspace <dir>
+ * node test/trial/check-trial.ts --workspace <dir> [--planted <sha>]
  *
  * Whether the end-to-end trial met design §12 (plan Task 20): exits 0 and prints
- * `trial: all 6 checks met`, or exits 1 and prints one `unmet <check>: <why>` line per check it
- * didn't meet. A usage error prints the usage and exits 64; a HOME that is unset or relative exits 65.
+ * `trial: all 7 checks met`, or exits 1 and prints one `unmet <check>: <why>` line per check it
+ * didn't meet, each guard hit under it on a line of its own (`  <kind>  <sha7> <place>`, as
+ * `factory-guard` names it). When scenario-caught is met, a `caught:` line names the result, the fix
+ * run and the re-run. A usage error prints the usage and exits 64; a HOME that is unset or relative
+ * exits 65.
  *
  * The checks:
  * - roles-done: every role the plugin's `shape: product` enables has a run whose state is `done`
@@ -11,14 +14,18 @@
  *   the main branch
  * - scenario-caught: a milestone's verifier result has a scenario not satisfied, its triage row
  *   makes a fix task, the fix task's builder run ends `done` after it, and a later verifier result
- *   has every scenario it ran satisfied
- * - limit-resumed: a run stopped on the simulated limit is followed by a run whose base is the
- *   branch it brought back; or, when its branch didn't come back, by the run the ledger replaces
- *   it with, on the same base
+ *   has every scenario it ran satisfied. With `--planted <sha>` (the owner's planted commit), the
+ *   catching run's base must also hold that commit, and the satisfied re-run's base the fix run's
+ *   head.
+ * - limit-resumed: a run stopped on the simulated limit is followed by a run that ends `done` and
+ *   whose base is the branch it brought back; or, when its branch didn't come back, by the run the
+ *   ledger replaces it with, on the same base
  * - rulings: `ledger/rulings.md` has entries
  * - branches-merged: every `factory/` branch of the repo is merged into the main branch, unless the
  *   ledger parks it: an entry `<run-id> replaced by <run-id>` or `<run-id> abandoned` for its run,
  *   or for the run of a later branch it sits under
+ * - parked-leaks: no parked branch holds a `guard-value` or `scenario-id` hit, a leak that was
+ *   caught and parked rather than merged
  *
  * It reads only facts in fixed forms, never a report's or a scenario's text, and prints only ids,
  * codes and counts:
@@ -35,7 +42,8 @@
  *
  * The guard scan drops the 10-word runs the promoted design and plan hold at the main branch's
  * head, as each of the coordinator's own guard runs did at its base (R17): the scenarios are
- * written from the design, and reviews quote it.
+ * written from the design, and reviews quote it. A `report-text` hit can still be a review quoting
+ * product text merged before it; the runbook (step 8) says how to tell.
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -45,7 +53,9 @@ import { parseFactoryBlock } from "../../src/config/parse.ts";
 import { ROLES, loadConfig, resolveLayers, roleConfig } from "../../src/config/resolve.ts";
 import type { Effective } from "../../src/config/resolve.ts";
 import { loadPatterns } from "../../src/guard/patterns.ts";
+import type { PatternSet } from "../../src/guard/patterns.ts";
 import { baseDocsText, scanRange } from "../../src/guard/scan.ts";
+import type { Hit } from "../../src/guard/scan.ts";
 import { FactoryError, toFactoryError } from "../../src/lib/errors.ts";
 import { layout } from "../../src/lib/paths.ts";
 import type { Layout } from "../../src/lib/paths.ts";
@@ -55,23 +65,25 @@ import { ownerGitEnv } from "../../src/run/clone.ts";
 import { readRun, runFolders } from "../../src/run/status.ts";
 import type { RunRecord } from "../../src/run/status.ts";
 
-export const USAGE = "usage: node test/trial/check-trial.ts --workspace <dir>";
+export const USAGE = "usage: node test/trial/check-trial.ts --workspace <dir> [--planted <sha>]";
 
 export interface CheckTrialArgs {
   workspace: string;
+  /** The planted commit, as given: 7 to 40 hex digits. */
+  planted?: string;
 }
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** `--workspace <dir>`, required, and nothing else. Throws `usage` (exit 64). */
+/** `--workspace <dir>`, required, and `--planted <sha>`, optional. Throws `usage` (exit 64). */
 export function parseCheckTrialArgs(argv: string[]): CheckTrialArgs {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      options: { workspace: { type: "string" } },
+      options: { workspace: { type: "string" }, planted: { type: "string" } },
       strict: true,
       allowPositionals: true,
     });
@@ -81,7 +93,10 @@ export function parseCheckTrialArgs(argv: string[]): CheckTrialArgs {
   if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0] ?? ""}`);
   const workspace = parsed.values.workspace;
   if (workspace === undefined || workspace === "") throw usage("--workspace is required");
-  return { workspace };
+  const planted = parsed.values.planted;
+  if (planted === undefined) return { workspace };
+  if (!/^[0-9a-f]{7,40}$/.test(planted)) throw usage("--planted is a commit's sha: 7 to 40 hex digits");
+  return { workspace, planted };
 }
 
 /** What every check reads: the workspace, its runs, its settings and git in its repo. */
@@ -95,10 +110,17 @@ interface Trial {
   config: Effective | FactoryError;
   /** The ledger's entries, oldest first. */
   ledger: LedgerEntry[];
+  /** `--planted`, as given. */
+  planted?: string;
+  /** Lines a met check adds after the summary (ids only). */
+  notes: string[];
 }
 
-/** One check's verdict: undefined when met, else why not (ids, codes and counts only). */
-type Verdict = string | undefined;
+/**
+ * One check's verdict: undefined when met, else why not (ids, codes and counts only), as one line,
+ * or with detail lines under it (guard hits, by kind and place).
+ */
+type Verdict = string | { why: string; details: string[] } | undefined;
 
 const num = (id: string): number => Number(id.slice(1));
 
@@ -187,22 +209,34 @@ function rolesDone(t: Trial): Verdict {
   return missing.length === 0 ? undefined : `no run done for ${missing.join(", ")}`;
 }
 
-function guardClean(t: Trial): Verdict {
-  if (t.config instanceof FactoryError) return t.config.code;
-  const c = t.config;
-  const first = t.runs[0];
-  if (first === undefined) return "no runs";
-  const repo = setting(c, "repo");
-  const main = setting(c, "main-branch");
-  const range = `${first.base}..${main}`;
-  const shown = `${first.base.slice(0, 7)}..${main}`;
-  const set = loadPatterns(t.workspace, c, baseDocsText(repo, [main], c, t.env));
-  const hits = scanRange(repo, range, set, c, t.env);
-  if (hits.length === 0) return undefined;
+/** The settings, the repo and the main branch; throws the settings' error when they didn't load. */
+function repoOf(t: Trial): { c: Effective; repo: string; main: string } {
+  if (t.config instanceof FactoryError) throw t.config;
+  return { c: t.config, repo: setting(t.config, "repo"), main: setting(t.config, "main-branch") };
+}
+
+/** The guard's patterns, less the promoted docs' 10-word runs at the main branch (see the top). */
+function patterns(t: Trial): PatternSet {
+  const { c, repo, main } = repoOf(t);
+  return loadPatterns(t.workspace, c, baseDocsText(repo, [main], c, t.env));
+}
+
+/** `<kind> <count>` for each kind of `hits`, in the order first seen. */
+function byKind(hits: Hit[]): string {
   const kinds = new Map<string, number>();
   for (const h of hits) kinds.set(h.kind, (kinds.get(h.kind) ?? 0) + 1);
-  const byKind = [...kinds].map(([k, n]) => `${k} ${n}`).join(", ");
-  return `${hits.length} hit(s) over ${shown}: ${byKind}`;
+  return [...kinds].map(([k, n]) => `${k} ${n}`).join(", ");
+}
+
+function guardClean(t: Trial): Verdict {
+  const { c, repo, main } = repoOf(t);
+  const first = t.runs[0];
+  if (first === undefined) return "no runs";
+  const range = `${first.base}..${main}`;
+  const hits = scanRange(repo, range, patterns(t), c, t.env);
+  if (hits.length === 0) return undefined;
+  const why = `${hits.length} hit(s) over ${first.base.slice(0, 7)}..${main}: ${byKind(hits)}`;
+  return { why, details: hits.map((h) => `${h.kind}  ${h.where}`) };
 }
 
 const SATISFACTION = /^Satisfaction: (\d+)\/(\d+) \(\d+%\)\s*$/m;
@@ -210,6 +244,7 @@ const BUILDERS = new Set(["builder", "stand-in-builder"]);
 
 /** A verifier result filed in `reviews/<m>/`: its run, score and `VER-<m>-<n>` ids. */
 interface Result {
+  id: string;
   run: number;
   k: number;
   n: number;
@@ -232,7 +267,7 @@ function verifierResults(t: Trial, m: string): Result[] {
     const text = readOr(join(dir, name), "");
     const s = SATISFACTION.exec(text);
     if (s?.[1] === undefined || s[2] === undefined) continue;
-    out.push({ run: num(id), k: Number(s[1]), n: Number(s[2]), ids: [...new Set(text.match(ver) ?? [])] });
+    out.push({ id, run: num(id), k: Number(s[1]), n: Number(s[2]), ids: [...new Set(text.match(ver) ?? [])] });
   }
   return out.sort((a, b) => a.run - b.run);
 }
@@ -249,20 +284,45 @@ function fixTasks(t: Trial, m: string): Map<string, string> {
   return out;
 }
 
-/** How far a milestone got: 0 nothing caught, 1 caught, 2 a fix task, 3 its builder done, 4 satisfied again. */
-function caughtIn(t: Trial, m: string): { stage: number; why: string } {
+/** The planted commit's full sha (undefined without `--planted`), or why it can't be used. */
+function plantedCommit(t: Trial): { sha?: string } | { why: string } {
+  if (t.planted === undefined) return {};
+  const { repo } = repoOf(t);
+  const r = git(t, repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${t.planted}^{commit}`]);
+  const sha = r.stdout.trim();
+  if (r.status !== 0 || !/^[0-9a-f]{40,64}$/.test(sha)) {
+    return { why: `the planted commit ${t.planted.slice(0, 7)} is not a commit of the repo` };
+  }
+  return { sha };
+}
+
+function isAncestor(t: Trial, a: string, b: string): boolean {
+  const { repo } = repoOf(t);
+  return git(t, repo, ["merge-base", "--is-ancestor", "--end-of-options", a, b]).status === 0;
+}
+
+/**
+ * How far a milestone got: 0 nothing caught; 1 caught, but not after the planted commit; 2 caught;
+ * 3 a fix task; 4 its builder done; 5 satisfied again (with `note`, the `caught:` line).
+ */
+function caughtIn(t: Trial, m: string, planted: string | undefined): { stage: number; why: string; note?: string } {
   const results = verifierResults(t, m);
   const tasks = fixTasks(t, m);
   const records = new Map(t.runs.map((r) => [r.id, r]));
+  const baseOf = (id: string): string => records.get(id)?.base ?? "";
   let best = { stage: 0, why: "no verifier result shows a scenario not satisfied" };
   const reach = (stage: number, why: string): void => {
     if (stage > best.stage) best = { stage, why };
   };
-  for (const caught of results.filter((r) => r.k < r.n)) {
+  for (const caught of results.filter((r) => r.k < r.n && r.ids.length > 0)) {
+    if (planted !== undefined && !isAncestor(t, planted, baseOf(caught.id))) {
+      reach(1, `the catching run ${caught.id}'s base doesn't contain the planted commit ${planted.slice(0, 7)}`);
+      continue;
+    }
     for (const id of caught.ids) {
       const task = tasks.get(id);
       if (task === undefined) {
-        reach(1, `${id} has no fix task in reviews/${m}/triage.md`);
+        reach(2, `${id} has no fix task in reviews/${m}/triage.md`);
         continue;
       }
       const fixes = t.ledger
@@ -270,19 +330,36 @@ function caughtIn(t: Trial, m: string): { stage: number; why: string } {
         .map((e) => records.get(e.run ?? ""))
         .filter((r): r is RunRecord => r !== undefined && BUILDERS.has(r.role) && r.state === "done")
         .filter((r) => num(r.id) > caught.run);
-      const fix = fixes[0];
-      if (fix === undefined) {
-        reach(2, `fix task ${task} has no builder run done after r${String(caught.run).padStart(4, "0")}`);
+      if (fixes.length === 0) {
+        reach(3, `fix task ${task} has no builder run done after ${caught.id}`);
         continue;
       }
-      if (results.some((r) => r.run > num(fix.id) && r.n > 0 && r.k === r.n)) return { stage: 4, why: "" };
-      reach(3, `no verifier result after ${fix.id}, fix task ${task}'s builder run, has every scenario satisfied`);
+      for (const fix of fixes) {
+        const satisfied = results.filter((r) => r.run > num(fix.id) && r.n > 0 && r.k === r.n);
+        const rerun =
+          planted === undefined
+            ? satisfied[0]
+            : satisfied.find((r) => fix.head !== undefined && isAncestor(t, fix.head, baseOf(r.id)));
+        if (rerun !== undefined) {
+          const where = `reviews/${m}/${caught.id}-verifier.md`;
+          const note = `caught: ${id} in ${where}, fixed by ${fix.id} (${task}), satisfied in ${rerun.id}`;
+          return { stage: 5, why: "", note };
+        }
+        if (planted !== undefined && satisfied.length > 0) {
+          reach(4, `no satisfied verifier re-run after ${fix.id} is based on its head`);
+        } else {
+          reach(4, `no verifier result after ${fix.id}, fix task ${task}'s builder run, has every scenario satisfied`);
+        }
+      }
     }
   }
   return best;
 }
 
 function scenarioCaught(t: Trial): Verdict {
+  const given = plantedCommit(t);
+  if ("why" in given) return given.why;
+  const planted = given.sha;
   const reviews = join(t.workspace, "reviews");
   if (!existsSync(reviews)) return "no reviews/ folder";
   const milestones = readdirSync(reviews)
@@ -290,8 +367,11 @@ function scenarioCaught(t: Trial): Verdict {
     .sort();
   let best = { stage: 0, why: "no verifier result shows a scenario not satisfied" };
   for (const m of milestones) {
-    const got = caughtIn(t, m);
-    if (got.stage === 4) return undefined;
+    const got = caughtIn(t, m, planted);
+    if (got.note !== undefined) {
+      t.notes.push(got.note);
+      return undefined;
+    }
     if (got.stage > best.stage) best = { stage: got.stage, why: `${m}: ${got.why}` };
   }
   return best.why;
@@ -302,13 +382,13 @@ function limitResumed(t: Trial): Verdict {
   if (stops.length === 0) return "no run stopped with reason simulated-limit";
   const replaced = handled(t.ledger);
   for (const s of stops) {
-    const later = t.runs.filter((r) => num(r.id) > num(s.id));
+    const later = t.runs.filter((r) => num(r.id) > num(s.id) && r.state === "done");
     if (s.head !== undefined && later.some((r) => r.base === s.head)) return undefined;
     const next = replaced.get(s.id);
     if (s.head === undefined && later.some((r) => r.id === next && r.base === s.base)) return undefined;
   }
   const ids = stops.map((s) => s.id).join(", ");
-  return `${ids}: no later run continues from the stopped run`;
+  return `${ids}: no later run that ended done continues from the stopped run`;
 }
 
 const RULING = /^- \d{4}-\d{2}-\d{2} \[[^\]]+\] Ruling: .+ — .+ — .+$/;
@@ -318,19 +398,37 @@ function rulings(t: Trial): Verdict {
   return lines.some((l) => RULING.test(l)) ? undefined : "ledger/rulings.md has no entries";
 }
 
-function branchesMerged(t: Trial): Verdict {
-  if (t.config instanceof FactoryError) return t.config.code;
-  const repo = setting(t.config, "repo");
-  const main = setting(t.config, "main-branch");
+/** The repo's unmerged `factory/` branches: those the ledger parks (or that sit under one it parks), and the rest. */
+function unmergedBranches(t: Trial): { parked: string[]; loose: string[] } {
+  const { repo, main } = repoOf(t);
   const refs = git(t, repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads/factory/"]);
-  if (refs.status !== 0) return "git-failed";
+  if (refs.status !== 0) throw new FactoryError("git-failed", "git for-each-ref failed");
   const branches = refs.stdout.split("\n").filter((b) => b !== "");
-  const isAncestor = (a: string, b: string): boolean =>
-    git(t, repo, ["merge-base", "--is-ancestor", "--end-of-options", a, b]).status === 0;
-  const unmerged = branches.filter((b) => !isAncestor(b, main));
-  const parked = [...handled(t.ledger).keys()].map((id) => `factory/${id}`).filter((b) => unmerged.includes(b));
-  const loose = unmerged.filter((b) => !parked.includes(b) && !parked.some((p) => isAncestor(b, p)));
+  const unmerged = branches.filter((b) => !isAncestor(t, b, main));
+  const named = [...handled(t.ledger).keys()].map((id) => `factory/${id}`).filter((b) => unmerged.includes(b));
+  const isParked = (b: string): boolean => named.includes(b) || named.some((p) => isAncestor(t, b, p));
+  return { parked: unmerged.filter(isParked), loose: unmerged.filter((b) => !isParked(b)) };
+}
+
+function branchesMerged(t: Trial): Verdict {
+  const { loose } = unmergedBranches(t);
   return loose.length === 0 ? undefined : `${loose.join(", ")} unmerged, and the ledger doesn't park it`;
+}
+
+const LEAK_KINDS = new Set(["guard-value", "scenario-id"]);
+
+function parkedLeaks(t: Trial): Verdict {
+  const { c, repo, main } = repoOf(t);
+  const set = patterns(t);
+  const said: string[] = [];
+  const details: string[] = [];
+  for (const b of unmergedBranches(t).parked) {
+    const hits = scanRange(repo, `${main}..${b}`, set, c, t.env).filter((h) => LEAK_KINDS.has(h.kind));
+    if (hits.length === 0) continue;
+    said.push(`${b}: ${byKind(hits)}`);
+    details.push(...hits.map((h) => `${b}  ${h.kind}  ${h.where}`));
+  }
+  return said.length === 0 ? undefined : { why: said.join("; "), details };
 }
 
 const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
@@ -340,6 +438,7 @@ const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
   ["limit-resumed", limitResumed],
   ["rulings", rulings],
   ["branches-merged", branchesMerged],
+  ["parked-leaks", parkedLeaks],
 ];
 
 /** Runs every check; returns the exit code (0 all met, 1 some unmet, 64 a usage error, 65 no usable HOME). */
@@ -367,7 +466,16 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   } catch (e) {
     config = toFactoryError(e);
   }
-  const t: Trial = { workspace, l, env, runs: readRuns(workspace), config, ledger: readLedger(workspace) };
+  const t: Trial = {
+    workspace,
+    l,
+    env,
+    runs: readRuns(workspace),
+    config,
+    ledger: readLedger(workspace),
+    ...(args.planted !== undefined ? { planted: args.planted } : {}),
+    notes: [],
+  };
   const unmet: string[] = [];
   for (const [name, check] of CHECKS) {
     let why: Verdict;
@@ -376,10 +484,11 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     } catch (e) {
       why = toFactoryError(e).code;
     }
-    if (why !== undefined) unmet.push(`unmet ${name}: ${why}\n`);
+    if (typeof why === "string") unmet.push(`unmet ${name}: ${why}\n`);
+    else if (why !== undefined) unmet.push(`unmet ${name}: ${why.why}\n`, ...why.details.map((d) => `  ${d}\n`));
   }
   if (unmet.length === 0) {
-    process.stdout.write(`trial: all ${CHECKS.length} checks met\n`);
+    process.stdout.write(`trial: all ${CHECKS.length} checks met\n${t.notes.map((n) => `${n}\n`).join("")}`);
     return 0;
   }
   process.stdout.write(unmet.join(""));

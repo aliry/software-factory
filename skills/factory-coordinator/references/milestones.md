@@ -90,6 +90,10 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 - Only when the plan says the tasks' files don't overlap, and never more builders at once than `parallel.builders` (the runner refuses the next one with `parallel-cap`, exit 75).
 - Each starts at the same head of the work branch and is reviewed on its own. Merge them one at a time, each through the guard first. A conflict is handled as above.
 
+## The owner's own commits
+
+The owner's own commit on the work branch is a step without a run: ledger it with its sha. It is a change like any other: the milestone's checks at the new head cover it, it gets no task review of its own, and a finding against it is triaged like any other. It is `ask the owner` only when the owner said the change is a decision of theirs.
+
 ## Milestone checks
 
 Once every task is merged, at the milestone's head (the work branch's head, in full), the architecture reviewer, the security reviewer and the verifier run in parallel, each only if this factory has it, and the verifier only with scenarios. `parallel.checks` caps how many run at once.
