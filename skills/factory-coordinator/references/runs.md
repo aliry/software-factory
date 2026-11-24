@@ -207,7 +207,7 @@ Nothing was made.
 - **`parallel-cap`:** `parallel.builders` counts builder and stand-in-builder runs, and `parallel.checks` every other role. Wait for a run's completion notice, then start it again.
 - **`lock-busy`:** `runs/.lock` was held for longer than the runner waits. Start it again once. If it is refused again, tell the owner what the code says: if no `factory-run` is starting, remove `runs/.lock` (and any `runs/.lock.*.takeover` folder). Never remove it yourself.
 
-A higher cap is a change to the factory, made with the owner as `learning.md` says, never a way past a busy moment.
+A higher cap is a change to the factory, made with the owner as [learning.md](learning.md) says, never a way past a busy moment.
 
 ## Spikes
 
@@ -228,13 +228,13 @@ A higher cap is a change to the factory, made with the owner as `learning.md` sa
 | `input-outside` | An input, or a link in it, leads outside both the workspace and the repo. | Bring it in as a proposal, one current file in `proposals/<slug>/` passed by itself (never the folder), or promote it to the repo first. |
 | `input-collision` | Two inputs, or an input and `brief.md` or `role.md`, share a file name. | Pass a folder, or gather the material into one file. |
 | `reserved-path` | The base tracks `.factory-input` or `.factory-output`. | Start from a commit that doesn't, and give a builder a task to remove them. |
-| `clearance-changed` | A workspace role file overrides one of the plugin's roles with another clearance. | Keep the role's clearance. A role with another clearance is a custom role with a name of its own (`learning.md`). |
+| `clearance-changed` | A workspace role file overrides one of the plugin's roles with another clearance. | Keep the role's clearance. A role with another clearance is a custom role with a name of its own ([learning.md](learning.md)). |
 | `extends-self`, `extends-missing`, `extends-chain`, `extends-hidden` | A workspace role file's `extends` names itself, a missing role, a role that extends another (one level only), or, for an open role, a hidden one. | Fix that role file's `extends`. |
 | `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. As the message says, pass `--run` with a free id: one with neither a `runs/` folder nor a clone there. Or ask the owner. |
 | `run-exists` | `--run` names an id that is taken. | Leave `--run` out. |
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
 | `model-below-floor` | The model is outside the allowed set. | Never downgrade: fix the flag or the setting to an allowed model. |
-| `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner (`learning.md`). |
+| `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
 | `bad-config` | The settings have problems. | `factory-config check` lists them. |
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
 | `scenario-format` | A file in `scenarios/` isn't a scenario file. | `scenarios/` holds scenario files only. Move anything else out. |

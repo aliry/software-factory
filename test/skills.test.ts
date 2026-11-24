@@ -1,15 +1,20 @@
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { parseConfigArgs } from "../src/config/cli.ts";
-import { PROJECT_NAME } from "../src/config/resolve.ts";
+import { PROJECT_NAME, knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
+import { loadPatterns } from "../src/guard/patterns.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
 import { parseMetricsArgs } from "../src/metrics/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, parseRunArgs } from "../src/run/args.ts";
+import { layout } from "../src/lib/paths.ts";
+import { preflight } from "../src/run/preflight.ts";
+import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -434,7 +439,7 @@ test("the coordinator's references for runs, briefs and the ledger exist and are
   }
 });
 
-/** The lifecycle references, each with words it must hold (plan Task 18). */
+/** The lifecycle references, each with words it must hold (plan Tasks 18 and 19). */
 const LIFECYCLE: [ref: string, anchors: string[]][] = [
   [
     "design-phase.md",
@@ -454,6 +459,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "`guard-value`",
       "`scenario-id`",
       "`scenario-text`",
+      "rewriting that branch's history",
     ],
   ],
   [
@@ -473,6 +479,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "earlier-ARCH.md",
       "this is a re-run",
       "not-descendant",
+      "to `scenarios/<m>.md` again",
     ],
   ],
   [
@@ -486,6 +493,18 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "this is a re-review",
       "escaped bug",
       "nothing to fix",
+    ],
+  ],
+  [
+    "learning.md",
+    [
+      "factory-config check",
+      "tentative",
+      "factory-changes.md",
+      "`prototype`",
+      "`tool`",
+      "`product`",
+      "`critical`",
     ],
   ],
 ];
@@ -718,4 +737,102 @@ test("a hidden role's report is filed under reviews/ before a brief follows from
   for (const rel of ["SKILL.md", "references/briefs.md"]) {
     assert.ok(coordinatorFile(rel).includes("filed under `reviews/`"), `${rel} doesn't say reports are filed first`);
   }
+});
+
+test("every mention of learning.md in the coordinator skill is a link", () => {
+  const refs = ["runs.md", "briefs.md", "ledger.md", "design-phase.md", "milestones.md", "final-and-merge.md"];
+  for (const rel of ["SKILL.md", ...refs.map((r) => `references/${r}`)]) {
+    const unlinked = coordinatorFile(rel).replace(/\[[^\]\n]*\]\((?:references\/)?learning\.md\)/g, "");
+    assert.equal(unlinked.includes("learning.md"), false, `${rel} names learning.md without linking it`);
+  }
+});
+
+/**
+ * The bodies of the fenced blocks of `text` whose opening fence is exactly ``` + `lang`, indented
+ * or not (a block in a list item), with that indent taken off each line.
+ */
+function blocksOf(text: string, lang: string): string[] {
+  const fence = new RegExp(`^( *)\`\`\`${lang}\\n([\\s\\S]*?)^\\1\`\`\`$`, "gm");
+  return [...text.matchAll(fence)].map((m) => {
+    const indent = m[1] ?? "";
+    return (m[2] ?? "")
+      .split("\n")
+      .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
+      .join("\n");
+  });
+}
+
+/** The first parts of the settings keys (defaults/factory.md's key list), as a `key: value` span starts. */
+const SETTING_SPAN =
+  /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages)\.[a-z0-9.-]+): /;
+
+/**
+ * A temp workspace (and HOME, and repo folder) holding learning.md's sample role files in `roles/`,
+ * with `lines` as its factory.md, over `project: sample-app` and `repo: <repo>` unless `lines` sets
+ * them. Returns what `factory-config check` reports for it, and the parts a run's preflight takes.
+ */
+function sampleWorkspace(
+  t: TestContext,
+  lines: string[],
+  roleFiles: string[],
+): { problems: string[]; workspace: string; repo: string; home: string } {
+  const home = tempDir(t);
+  const workspace = tempDir(t);
+  const repo = tempDir(t);
+  mkdirSync(join(workspace, "roles"));
+  for (const file of roleFiles) {
+    const name = parseRoleFile(file, "sample").name;
+    writeFileSync(join(workspace, "roles", `${name}.md`), file);
+  }
+  const keys = new Map<string, string>([
+    ["project", "sample-app"],
+    ["repo", repo],
+  ]);
+  for (const line of lines) {
+    const sep = line.indexOf(": ");
+    if (line.trim() === "" || line.startsWith("#") || sep < 0) continue;
+    keys.set(line.slice(0, sep), line.slice(sep + 2));
+  }
+  const block = [...keys].map(([k, v]) => `${k}: ${v}`).join("\n");
+  writeFileSync(join(workspace, "factory.md"), `# Sample\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
+  const l = layout({ HOME: home });
+  const c = loadConfig(workspace, l);
+  return { problems: validate(c, knownRoles(c.workspace, l)), workspace: c.workspace, repo, home };
+}
+
+test("learning.md's settings lines and sample role files pass factory-config check and the runner's checks", (t) => {
+  const text = coordinatorFile("references/learning.md");
+  const roleFiles = blocksOf(text, "markdown").filter((b) => b.startsWith("---\n"));
+  assert.ok(roleFiles.length > 0, "learning.md has no sample role file");
+
+  const blocks = blocksOf(text, "factory");
+  assert.ok(blocks.length > 0, "learning.md has no factory block");
+  for (const block of blocks) {
+    const { problems } = sampleWorkspace(t, block.split("\n"), roleFiles);
+    assert.deepEqual(problems, [], `a factory block of learning.md fails the check:\n${block}`);
+  }
+
+  const spans = [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1] ?? "").filter((s) => SETTING_SPAN.test(s));
+  assert.ok(spans.length > 0, "learning.md has no settings line in backticks");
+  for (const span of spans) {
+    if (span.includes("<")) continue;
+    const { problems } = sampleWorkspace(t, [span], roleFiles);
+    assert.deepEqual(problems, [], `learning.md's \`${span}\` fails the check`);
+  }
+
+  const { workspace, repo } = sampleWorkspace(t, [], roleFiles);
+  const l = layout({ HOME: tempDir(t) });
+  const set = loadPatterns(workspace, loadConfig(workspace, l), "");
+  const commonPath = join(root, "roles/_common.md");
+  const common = readFileSync(commonPath, "utf8");
+  let open = 0;
+  for (const file of roleFiles) {
+    const role = resolveRole(parseRoleFile(file, "sample").name, workspace, root);
+    if (role.clearance !== "open") continue;
+    open++;
+    const prompt = { text: composePrompt(common, role), sources: promptSources(commonPath, common, role) };
+    const o = { role, prompt, briefText: "", inputs: [], workspace, repo, pluginRoot: root, set };
+    assert.deepEqual(preflight(o), [], `${role.name}'s sample is refused`);
+  }
+  assert.ok(open > 0, "learning.md has no open sample role, whose prompt the runner would check");
 });

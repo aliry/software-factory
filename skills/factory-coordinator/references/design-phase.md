@@ -16,7 +16,7 @@ Each piece of work starts here: the intake, the design and its promotion, the pl
 
 ## The first intake: the factory's design
 
-After a project's first intake, and before its first design, design this project's factory with the owner: its shape, roles, checks, gates and stage, as `learning.md` says. Later pieces of work use that factory as it stands.
+After a project's first intake, and before its first design, design this project's factory with the owner: its shape, roles, checks, gates and stage, as [learning.md](learning.md) says. Later pieces of work use that factory as it stands.
 
 ## Design
 
@@ -142,7 +142,7 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
   - **Exit 65,** `scenario-format`: the copy isn't a scenario file. Remove it from `scenarios/` at once, since every open role's run is refused while it is there (`scenario-format`); the writer's original stays in its run folder. Then a revision: the brief asks the writer to "revise", says what to fix, and the draft, `runs/<run-id>/output/scenarios.md`, is its input.
   - **Exit 1:** read each hit's kind. Only three concern the new file:
     - `guard-value`, `scenario-id` or `scenario-text` that points at the new file's own values or words (look at the place the hit names): the work branch already holds them, because the writer took them from the design or chose them too close to the product. A revision, with new guard values or the story in other words.
-    - Any other kind, or one of those three that points at an earlier milestone's file: a hit on the work branch itself, whatever the new file holds. Handle it as a hit at a task's merge ([milestones.md](milestones.md)).
+    - Any other kind, or one of those three that points at an earlier milestone's file: a hit on the work branch itself, whatever the new file holds. A false positive is handled as at a task's merge: `guard.allow`, as a ruling, with no run going ([milestones.md](milestones.md)). A real hit goes to the owner: the work branch already holds the commit, and clearing it means rewriting that branch's history. Bring them the hit's kind and place, how it got there, and how it would be cleared, and wait for their answer before the milestone's first task.
   - **Exit 0:** the gate.
 - **The `gates.scenarios` gate:**
   - `owner`: the owner reads the file, and approves it or asks for changes, which go to the writer as a revision in their words.

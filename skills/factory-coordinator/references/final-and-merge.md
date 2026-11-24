@@ -113,7 +113,7 @@ Merge with no run going: the merge changes the main checkout, which every run ch
   ```
 
   List the branches left over, `git -C <repo> branch --list 'factory/*' 'spike/*'`, for the owner: deleting a branch that holds unmerged work is theirs to decide. Never `-D`. The workspace keeps everything: proposals, reviews, scenarios, runs and the ledger are the factory's record.
-- **Escaped bugs.** A problem found after the merge, reported by the owner or found by a later milestone, is an escaped bug. Find the milestone that shipped it (the commit that brought it in, against the milestone bases in the ledger), and add it to that milestone's `escaped bugs` in `metrics.md`. Its kind goes to the next retrospective (`learning.md`). Its fix is new work: a task of the current piece of work, or a new intake.
+- **Escaped bugs.** A problem found after the merge, reported by the owner or found by a later milestone, is an escaped bug. Find the milestone that shipped it (the commit that brought it in, against the milestone bases in the ledger), and add it to that milestone's `escaped bugs` in `metrics.md`. Its kind goes to the next retrospective ([learning.md](learning.md)). Its fix is new work: a task of the current piece of work, or a new intake.
 - **The next piece of work** starts at intake ([design-phase.md](design-phase.md)), with a slug and a work branch of its own. Its milestone ids go on from the last ([milestones.md](milestones.md)).
 - **Stopping a piece of work** before its merge is the owner's call, never yours: bring it to them with what is on `work/<slug>`.
 

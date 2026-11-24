@@ -140,12 +140,12 @@ Never put factory matters into the product repo's memory or files: not the works
 |---|---|---|
 | Setup | `/software-factory:factory-setup` made this workspace and the repo | |
 | Intake | superpowers' brainstorming, with the owner, in this session only. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
-| The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | `learning.md` |
+| The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | [learning.md](references/learning.md) |
 | Design | architect, design checker, design reviewer, the `gates.design` gate, then promotion | [design-phase.md](references/design-phase.md) |
 | Plan | architect, design reviewer, the `gates.plan` gate, then promotion | [design-phase.md](references/design-phase.md) |
 | Scenarios | per milestone, once the plan is promoted and before the milestone's first task: the scenario writer, then the `gates.scenarios` gate | [design-phase.md](references/design-phase.md) |
 | Milestones | tasks, task reviews, fix rounds, merges, checks, triage, fixes, metrics, the summary | [milestones.md](references/milestones.md) |
-| Retrospective | at each milestone's end: what to change in the factory | `learning.md` |
+| Retrospective | at each milestone's end: what to change in the factory | [learning.md](references/learning.md) |
 | Final review | the whole branch, one fix wave | [final-and-merge.md](references/final-and-merge.md) |
 | Merge | the `gates.merge` gate, then what follows | [final-and-merge.md](references/final-and-merge.md) |
 
@@ -153,4 +153,5 @@ The references are in this skill's `references` folder. For every step:
 - Each run, its result, the caps and spikes: [runs.md](references/runs.md).
 - What each brief holds: [briefs.md](references/briefs.md).
 - Each format you write: [ledger.md](references/ledger.md).
+- A change to the factory (a gate, a role, the stage), a preference, and the owner's "be more careful about X": [learning.md](references/learning.md).
 - A gate's value: `factory-config show`, or `factory-config get` with its key. An `owner` gate waits for the owner. What you decide at a `coordinator` or `decide` gate is a ruling.

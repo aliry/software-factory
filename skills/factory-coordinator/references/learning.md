@@ -1,0 +1,268 @@
+# Learning: the factory's design, preferences, retooling, stages and custom roles
+
+The plugin is the foundation: the runner, the guard, the role library, the presets and the floor. This project's line is its own `factory.md` and `roles/`, and it is yours to design with the owner and to adjust as you learn. Each record's format is in [ledger.md](ledger.md).
+
+**How the settings layer,** later winning: the plugin's defaults, then their `stages.<stage>.*` lines; the owner's profile, then its stage lines; the project's shape; the project's `factory.md`, then its stage lines. The preset of the resulting `autonomy` fills only the gates that no line sets. So a profile or shape line beats a stage line of the defaults, and only the project's own `stages.<stage>.<key>` lines come after everything. `factory-config show` prints each value with the layer it came from (`project`, `profile`, `shape:tool`, `stage:hardening@defaults`, `autonomy:autonomous@profile`).
+
+## Making a change
+
+Every change to the factory, whoever asked for it, goes the same way:
+
+1. **With no run going.** `factory.md` and `roles/` are control files: a run that sees them change ends with exit 2 ([runs.md](runs.md)). This prints nothing when no run is going:
+
+   ```sh
+   grep -l '^running ' runs/*/status 2>/dev/null
+   ```
+
+   Wait for the completion notices; never stop a run to make room. A run the briefing lists as "process gone" is dealt with first ([runs.md](runs.md)).
+2. **Edit** the `factory` block of `factory.md`, or a file in `roles/`. Write only the lines that differ from the layers below, and never copy the defaults or the profile in.
+3. **Check it.** `factory-config check` prints nothing and exits 0. It lists every problem otherwise: fix each and run it again. Then read the value back, and its layer, with `factory-config get <key>` or `factory-config show`.
+
+   ```sh
+   factory-config check
+   factory-config show
+   ```
+
+4. **Record it:**
+   - an entry in `factory-changes.md`: what, why, the evidence, and who approved it
+   - a ruling in `ledger/rulings.md` when you approved it
+   - a ledger entry, as any step
+5. **Commit the workspace,** with the change in a commit of its own, so `git show` of that commit is the whole change:
+
+   ```sh
+   git add -A && git commit -q -m "factory: builder effort raised to xhigh"
+   ```
+
+**Undoing a change** is a new change: the old line back, and an entry in `factory-changes.md` that names the one it undoes. `git log -p -- factory.md roles/` shows every version.
+
+### Who approves
+
+**Always the owner, at every autonomy level** (design §8a):
+- **Removing a check:** a role turned off, a lower effort, a shallower `scenarios.depth`, `security.review-designs: false`, a lower `fix-rounds.cap`, or a role file that checks less.
+- **Adding a role:** a library role this factory doesn't have (its `.enabled` line from `false` to `true`), or a custom role.
+- **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
+- **A new stage:** any change of `stage` (the floor).
+- **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **Any model change.** The models follow the owner's own rule (design §5.2): Fable for security and complex reviews, never for implementing. Never below the floor.
+- **Anything you aren't sure is small.**
+
+**Small changes follow `autonomy`** (`factory-config get autonomy`): at `guided`, propose each to the owner and make it at their yes; at `balanced` or `autonomous`, make it as a ruling, and the next milestone summary names it. Small means the factory checks more, or asks the owner more:
+- an effort raised one step, as `roles.builder.effort: xhigh`
+- deeper scenarios, as `scenarios.depth: deep`, while this factory has the scenario writer and the verifier
+- `security.review-designs: true`, while it has the security reviewer
+- a gate moved toward the owner
+- a phrase added to `guard.extra-phrases`
+- a role file that adds a rule, with nothing taken out
+
+A `guard.allow` phrase added at a false positive is a ruling, as [design-phase.md](design-phase.md) and [milestones.md](milestones.md) say, and it gets its entry in `factory-changes.md` too.
+
+**Taking a change to the owner:** what would change (the lines), why, the evidence (a metric, a preference, an escaped bug), what it costs, and how it is undone. Wait for their yes. Until then the factory stays as it is, and the work goes on under it.
+
+## Designing the factory after the first intake
+
+After the project's first intake, and before its first design ([design-phase.md](design-phase.md)), design its factory with the owner. It is a short conversation, not a form.
+
+1. **Gather what you know** from the intake, `preferences.md` and `factory-config show`:
+   - **what is being built:** its platform and technology, its size, and how much is at stake: what a bug or a leak would cost
+   - **who it's for:** the owner alone, a family, or the public
+   - **the owner's profile:** their autonomy, models and efforts, as `factory-config show` lists them with `(profile)`
+2. **Propose a shape,** the nearest of the four, and say why in one line. The shape's lines are in the plugin's defaults:
+
+   | Shape | For | What it turns off |
+   |---|---|---|
+   | `prototype` | learning or throwaway | everything but the architect, the design checker, the builder and the task reviewer; `scenarios.depth: none` |
+   | `tool` | small, for the owner | the security reviewer, the scenario writer, the verifier and the stand-in builder; `scenarios.depth: none` |
+   | `product` | for others, or long-lived | nothing: every role, scenarios, stand-ins |
+   | `critical` | money, health, personal data | nothing, and it adds `security.review-designs: true` and `scenarios.depth: deep` |
+
+3. **Adjust each line** from there, and say each change in a few words:
+   - **roles:** one the shape turns off that this project needs, or a custom role (below)
+   - **checks:** `scenarios.depth`, `security.review-designs`, an effort
+   - **gates:** `autonomy`, or one gate, as `gates.design: owner`
+   - **parallelism:** `parallel.builders` and `parallel.checks`
+   - **the stage:** `stage: building` as setup wrote it, or `stage: exploring` for a project that starts with spikes
+4. **Ask only what those sources can't answer,** one question at a time: who will use it, when the intake didn't say; whether it holds personal data; how involved the owner wants to be in this project, when it differs from their profile.
+5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, the stage, and only the overrides. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
+
+   ```factory
+   project: sample-app
+   repo: ~/repos/sample-app
+   stage: building
+   shape: critical
+   gates.design: owner
+   roles.privacy-reviewer.enabled: true
+   roles.privacy-reviewer.model: fable
+   roles.privacy-reviewer.effort: high
+   guard.extra-phrases: privacy reviewer
+   ```
+
+6. **Check, record and commit,** as in "Making a change": `factory-config check`, then one entry in `factory-changes.md` (`factory designed: <shape>`, approved by the owner), a ledger entry (`intake: factory designed`), and the commit. Later pieces of work use the factory as it stands.
+
+## Preferences
+
+`preferences.md` holds what the owner wants for this project ([ledger.md](ledger.md) has the entry format).
+
+- **What counts as one:** anything the owner said or corrected that will hold next time.
+  - "don't ask me about naming"
+  - "always check the iPhone layout in dark mode"
+  - "these designs were too long"
+  - a finding they always defer
+- **Said or inferred.** What the owner said outright is `confirmed`, with their words in `said:`. What you infer from their corrections, as the third time they defer the same kind of finding, is `tentative`, with `inferred from:` instead.
+- **A tentative preference stays tentative** until the owner's behaviour confirms it, or you ask about it in a milestone summary and they say yes ([milestones.md](milestones.md)). Meanwhile, act on it only where being wrong costs little.
+- **A newer entry replaces an older one,** and the older one is kept with its date. Confirming a tentative entry, changing one, or dropping one is a new entry whose `replaces:` names it. Never edit or delete an old entry: the history shows why the factory changed.
+- **The stage.** An entry for one stage applies only while the project is at that stage.
+- **Using them.** Read them when you answer a question, rule, settle a finding, or write a brief. One that changes how the factory runs, as "always check the iPhone layout in dark mode", becomes a change to the factory at the next retrospective, approved as above.
+
+## The retrospective at each milestone's end
+
+After the milestone's summary ([milestones.md](milestones.md)), and with no run going, look back at the milestone, and change the factory where the evidence says so.
+
+**The signals,** from `metrics.md`, the milestone's `triage.md`, the ledger and `preferences.md`:
+- **Wasted effort:** fix rounds that kept going, tasks parked at the cap, limit stops, or a reviewer whose findings are always deferred or never matter.
+- **Escaped bugs:** a kind of problem that got past every check ([final-and-merge.md](final-and-merge.md) says how one is counted).
+- **Too many or too few questions:** the owner asked often about what they always approve; or rulings they overturned, and surprises.
+
+**The changes** are to `factory.md`, and to `roles/` for a role's wording. Some that fit those signals:
+
+| Signal | Change | Approved by |
+|---|---|---|
+| fix rounds past the third, or tasks parked at the cap | the builder's effort up one step | autonomy |
+| an escaped bug a reviewer should have caught | that reviewer's effort up, or deeper scenarios | autonomy |
+| an escaped bug no check covers | a role turned on, or a custom role | the owner |
+| a reviewer whose findings never matter | narrowed: a lower effort, or less in its role file | the owner |
+| the owner always approves at a gate | that gate toward you | the owner |
+| rulings the owner overturned | that gate toward the owner | autonomy |
+
+- **Small changes** follow the autonomy setting, as rulings ("Who approves", above).
+- **Bigger changes always go to the owner:** removing a check, adding a role, less owner involvement, or a new stage.
+- **Recording:** every change is an entry in `factory-changes.md`, and the workspace is committed, so it can be undone with git. The next milestone summary names the changes.
+- **Ledger the retrospective,** even with no change: `M2: retrospective`, with what changed and what went to the owner in the result line. Then the next milestone, or after the last one, the final review.
+
+A raised effort never replaces a split task or a corrected plan: when a task fails for its size or the plan's defect, that is a ruling on the work ([runs.md](runs.md)), not a change to the factory.
+
+## Stages
+
+`stage` is one of four. Each stage's lines in the plugin's defaults change:
+
+- **`exploring`:** no scenarios (`scenarios.depth: none`) and no architecture reviews, for spikes.
+- **`building`:** nothing: the defaults as they are.
+- **`hardening`:** deeper scenarios (`scenarios.depth: deep`), the security reviewer at `xhigh`, and new features wait for the owner (`gates.new-feature: owner`).
+- **`maintaining`:** standard scenarios (`scenarios.depth: standard`), for small changes with a lighter process.
+
+Those lines are the defaults' own, so a later layer wins over them: the profile's `roles.security-reviewer.effort` line, for one, keeps that reviewer's effort under `hardening`, and the `tool` shape keeps scenarios off. `factory-config show` says which hold: a value from `stage:hardening@defaults` is the stage's. To make a stage do something for this project whatever the other layers say, give the project its own stage line, as `stages.hardening.roles.security-reviewer.effort: xhigh`. A project's stage line is a change like any other, approved by what it does: `stages.exploring.gates.design: coordinator` is less owner involvement.
+
+**When to propose a change of stage,** at a milestone summary or the end of a piece of work:
+- `exploring` to `building`: the spikes have settled the approach, and the owner wants it built for real
+- `building` to `hardening`: the plan's last milestone is done, and what is left is making it sturdy before others rely on it
+- `hardening` to `maintaining`: it is in use, and the work is small fixes
+- `maintaining` to `building`: the owner starts asking for features again, or a large piece of work
+
+**The owner always confirms a stage change,** at every autonomy level: it is a change of the project's direction (the floor). Say which stage, why, and what its lines would change, as `factory-config show` would print them. At their yes, make it as in "Making a change", between milestones or pieces of work.
+
+## Custom roles
+
+A project can add a role the library lacks: an accessibility reviewer, a data-migration checker, an iOS UI tester, a privacy reviewer. Adding one always goes to the owner.
+
+1. **Write `roles/<name>.md`,** in the workspace, as a role file the runner accepts:
+   - **The frontmatter:** `name` (the file's name: a lowercase letter, then lowercase letters, digits and hyphens), `kind` (`builder`, `reviewer` or `writer`), `clearance` (`open` or `hidden`), `commits` (`true` only for a role whose branch comes back to be merged), and `extends`, optionally.
+   - **The common contract.** Every run's prompt starts with the plugin's common text: where the worker is, its rules, and the report's `STATUS:` line. The role file never repeats it, and never contradicts it.
+   - **A clearance.** `open` for a role that works beside the builders: the task text, the repo, and findings that go to the builder as written. It gets only what an open role may get ([briefs.md](briefs.md)). `hidden` for a role that judges what the builders must not tune their work toward: a milestone check, whose report is filed under `reviews/<m>/` and triaged.
+   - **A report format:** what follows the `STATUS:` line. For findings: a severity, the file and line, what is wrong, and what is expected.
+   - **Then what it is given** (its brief and inputs), and its job, step by step.
+2. **Add its settings:** `roles.<name>.model`, `.effort` and `.enabled`, then `factory-config check`.
+3. **Say where it runs in the lifecycle:** in the prose of `factory.md`, above the block, one line per custom role (as "`privacy-reviewer`: a hidden milestone check, beside the security reviewer, filed under `reviews/<m>/` and triaged"). `factory-config show` lists every role's `roles.<name>.*` lines, so a session that meets one it doesn't know reads its place there. Its brief follows the nearest built-in role's in [briefs.md](briefs.md), and its run is a `factory-run` like any other. Every role but the builder and the stand-in builder counts under `parallel.checks`.
+
+   ```sh
+   factory-run accessibility-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone>
+   ```
+
+4. **The owner approves it,** with the role file, its settings and its place in front of them. Then record and commit, as in "Making a change".
+
+Two samples. An open reviewer of each task, run after the task review, on the builder's branch:
+
+```markdown
+---
+name: accessibility-reviewer
+kind: reviewer
+clearance: open
+commits: false
+---
+
+# Checking one task's interface for accessibility
+
+You check the screens and components one task changed, for people who use a screen reader, the keyboard alone, larger text or high contrast. You read and run the code; you change nothing.
+
+## What you are given
+
+The brief gives the task's text, the accessibility guidelines this project follows, and BASE and HEAD as full commits. Your folder is at HEAD.
+
+## Your job
+
+1. List what changed with `git diff --stat BASE..HEAD`, and read every screen and component in that list.
+2. Check labels, focus order, contrast, text scaling and motion against the guidelines.
+3. Run the project's accessibility tests if it has any, and keep each command with its output.
+
+## Your report
+
+After the STATUS line, one line per issue, the worst first: Critical, Important or Minor; the file and line; what a person would meet; and the change you expect. Then each command you ran, with its result.
+```
+
+A hidden milestone check, run beside the security reviewer:
+
+```markdown
+---
+name: privacy-reviewer
+kind: reviewer
+clearance: hidden
+commits: false
+---
+
+# Reviewing a milestone for privacy
+
+You review the code of one milestone once it is built, for how it treats personal data: what it collects, where it keeps it, who can read it, what it logs, and how it is deleted. You work alone, from the repo and its docs.
+
+## What you are given
+
+The brief gives the milestone's id, `<m>`, as `M2`; BASE and HEAD, the commit before the milestone and its last commit; and the paths of the design and the plan in the repo.
+
+## Your job
+
+Read the milestone's diff and the design. Check that personal data is kept only where the design says, that no log line carries it, and that tests and fixtures use made-up people. Change nothing.
+
+## Your report
+
+After the STATUS line, one section per finding, the worst first: its id, `PRIV-<m>-<n>`; High, Medium or Low; the file and line; what is wrong; and what the design expects. End with `Findings: <n>`.
+```
+
+**What the runner holds a custom role to:**
+- **An open role's prompt is scanned before each run** (`prompt-leak`), so it must not carry hidden material: a hidden role's name or a phrase of `guard.extra-phrases`, a scenario's id, guard values or words, a finding id or a filed report's wording, the workspace's path, or a 10-word run of a hidden role file's prose. A role that passed once can be refused later, when a new scenario or report shares its words: reword it then, at the line the refusal names.
+- **Two project-own roles that share a 10-word run can't both stand:** reword one.
+- **A hidden role's name** isn't one of the guard's phrases. Add it to `guard.extra-phrases`, as `guard.extra-phrases: privacy reviewer`, so that an open brief naming it is refused (`brief-leak`). Its finding ids aren't a form the guard knows (it knows `ARCH`, `SEC`, `VER`, `FINAL` and `DREV`), so the check won't catch one in a brief: keep them out yourself, as you do a paraphrase. Its report's wording is caught once filed under `reviews/`.
+- **Overriding a plugin role.** A workspace file named for a plugin role replaces the plugin's whole file for this project. It keeps that role's `name` and clearance: the runner refuses another clearance (`clearance-changed`). A role with another clearance is a custom role with a name of its own.
+- **`extends`** puts another role's text before this one's, to add to a role rather than replace it (an `ios-builder` that `extends: builder`). It is one level: a role can't extend one that extends another, so never `stand-in-builder`. An open role can't extend a hidden one (`extends-hidden`).
+- **Edit `roles/` and `factory.md` only with no run going:** they are control files.
+
+Dropping a role is `roles.<name>.enabled: false`, and removes a check: the owner's.
+
+## When the owner says "be more careful about X"
+
+Edit that gate in `factory.md` and confirm in one line. Their words are the approval: `approved by: the owner`, with the date, in `factory-changes.md`.
+
+| The owner says | The line |
+|---|---|
+| designs | `gates.design: owner` |
+| plans | `gates.plan: owner` |
+| the scenarios | `gates.scenarios: owner-skim`, or `gates.scenarios: owner` to read them in full |
+| what the product is for | `gates.intent: ask` |
+| how each milestone went | `gates.milestone-summary: wait` |
+| merges | `gates.merge: owner` |
+| new features | `gates.new-feature: owner` |
+
+- **The confirmation** is one line, as: "Done: designs now wait for your yes (`gates.design: owner`)." With a run going, the edit waits for the runs to end, but you act on it at once.
+- **X isn't a gate** (as "security"): it is a check, as `security.review-designs: true` or an effort up. Ask one question if more than one fits.
+- **The other way** ("stop asking me about plans") is less owner involvement, which the owner may always choose: make it, and confirm the same way. Where the floor covers what they asked, the floor holds: say so in that line.
+- **`autonomy` itself** ("be more careful in general", as `autonomy: balanced`) fills only the gates no line sets: a gate the project set stays. Say which ones, from `factory-config show`.
+
+## The floor is not learnable
+
+No preference, retrospective, stage, gate, custom role or `factory.md` line removes the floor or the owner's standing rules ([the coordinator skill](../SKILL.md)), or the workers' isolation. What the owner wants can make the factory faster or more careful. It can never make it push, spend or act as root on its own. `push.remote`, the one pre-authorization there is, is the owner's to set, and only for pushes of the main branch to that remote.

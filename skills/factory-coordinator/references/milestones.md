@@ -67,7 +67,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    On exit 0, merge. A hit blocks the merge. Read each hit's kind and the place it names:
    - **A false positive** (the product's own word that only looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going, since `factory.md` is a control file. Then run the guard again.
    - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
-   - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words, and the guard runs again. Otherwise it is a leak, as above.
+   - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
    - **Any other hit:** rebuild the branch without it (step 7).
 
    A fix run on top of the branch can't clear a hit: the guard scans every commit of the range, the one that holds it included. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
@@ -151,13 +151,13 @@ Then tell the owner, in a few lines:
 - the satisfaction score, and the metrics row
 - the new rulings: every ruling since the last summary
 - the factory changes since the last summary (`factory-changes.md`)
-- any tentative preference to confirm (`learning.md`)
+- any tentative preference to confirm ([learning.md](learning.md))
 
 It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.
 
 ## The retrospective
 
-Then the retrospective, as `learning.md` says. After it, the next milestone, or after the last one, the final review ([final-and-merge.md](final-and-merge.md)).
+Then the retrospective, as [learning.md](learning.md) says. After it, the next milestone, or after the last one, the final review ([final-and-merge.md](final-and-merge.md)).
 
 ## What goes to the owner
 
