@@ -58,6 +58,7 @@ const SAMPLES: Record<string, string> = {
   model: "opus",
   effort: "high",
   key: "autonomy",
+  slug: "sample-work",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -364,5 +365,210 @@ test("the setup skill has its trigger, its commands and the namespaced command n
   // The login runs in the owner's own terminal, never through the session, and its check is init's.
   for (const gone of ["! <command>", "env -i"]) {
     assert.equal(body.includes(gone), false, `the setup skill still says ${gone}`);
+  }
+});
+
+const COORDINATOR = "skills/factory-coordinator";
+
+/** The coordinator skill's SKILL.md, or one of its references, as text; fails when it is missing. */
+function coordinatorFile(rel: string): string {
+  const file = join(root, COORDINATOR, rel);
+  assert.ok(existsSync(file), `${COORDINATOR}/${rel} is missing`);
+  return readFileSync(file, "utf8");
+}
+
+/** The floor (Global Constraints, design §8), each bullet as the plan writes it. */
+const FLOOR = [
+  "a push, a publish, a release, or anything else that leaves the owner's machine (unless the project's `factory.md` pre-authorizes pushes to a named remote with `push.remote`)",
+  "sudo, system settings, accounts, credentials and secrets",
+  "spending money beyond the AI calls",
+  "deleting data or history (a force-push, a removed branch that holds unmerged work)",
+  "a change of the project's direction (its platform, its main technology, its scope, or a design decision the owner made), a change of stage included",
+  "anything the coordinator isn't sure belongs on this list",
+];
+
+/** The owner's standing rules (design §3). */
+const STANDING_RULES = [
+  "never push, publish, run sudo, change system settings, create accounts or handle credentials without the owner",
+  "no real personal data in repos, tests or logs",
+  "logs carry ids, codes, counts and durations, never content",
+  "every feature leaves a trace (comprehensive logging)",
+  "no terms-of-service talk in design docs",
+  "use they/them for people",
+];
+
+const CHECK_IN_PROMPT =
+  "Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner; otherwise reply in one line.";
+
+const RULING_FORMAT = "- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>";
+
+test("the coordinator skill has its trigger, the floor, the standing rules, the rulings format and the check-in", () => {
+  const { fields, body } = frontmatter(coordinatorFile("SKILL.md"));
+  assert.equal(fields.get("name"), "factory-coordinator");
+  assert.equal(
+    fields.get("description"),
+    "Use in a software factory workspace (a folder holding factory.md and ledger/) to run its project as the coordinator.",
+  );
+  for (const anchor of [
+    ...FLOOR.map((b) => `- ${b}\n`),
+    ...STANDING_RULES.map((r) => `- ${r}\n`),
+    "Never downgrade",
+    "factory-briefing",
+    "factory-config show",
+    "CronCreate",
+    CHECK_IN_PROMPT,
+    RULING_FORMAT,
+    "factory-run",
+    "auto-memory",
+  ]) {
+    assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor.trim()}`);
+  }
+});
+
+test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
+  const body = coordinatorFile("SKILL.md");
+  for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
+    coordinatorFile(`references/${ref}`);
+    assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
+  }
+});
+
+test("every relative link in skills/ resolves", () => {
+  const broken: string[] = [];
+  for (const file of markdownFiles("skills")) {
+    const text = readFileSync(file, "utf8");
+    for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+      const target = (m[1] ?? "").split("#")[0] ?? "";
+      if (target === "" || /^[a-z]+:/i.test(target)) continue;
+      if (!existsSync(resolve(dirname(file), target))) broken.push(`${relative(root, file)}: ${m[1] ?? ""}`);
+    }
+  }
+  assert.deepEqual(broken, []);
+});
+
+/**
+ * The wording each mode of a role is triggered by, as the role prompts expect it: briefs.md must
+ * say it, and the role file must still answer to it.
+ */
+const MODE_WORDING: [role: string, phrase: string][] = [
+  ["builder", "lists findings from a review of your earlier work"],
+  ["builder", "continue from your branch"],
+  ["task-reviewer", "this is a re-review"],
+  ["architecture-reviewer", "this is a re-review"],
+  ["security-reviewer", "this is a re-review"],
+  ["design-reviewer", "this is a re-review"],
+  ["final-reviewer", "this is a re-review"],
+  ["verifier", "this is a re-run"],
+  ["architect", "revise"],
+  ["scenario-writer", "revise"],
+];
+
+test("briefs.md says how a brief is made: task-brief, the modes' wording, and what never goes in", () => {
+  const text = coordinatorFile("references/briefs.md");
+  for (const anchor of ["task-brief", "-C", "FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/"]) {
+    assert.ok(text.includes(anchor), `briefs.md doesn't say ${anchor}`);
+  }
+  for (const [role, phrase] of MODE_WORDING) {
+    assert.ok(text.includes(phrase), `briefs.md doesn't give the wording "${phrase}"`);
+    const prompt = readFileSync(join(root, "roles", `${role}.md`), "utf8");
+    assert.ok(prompt.includes(phrase), `roles/${role}.md no longer answers to "${phrase}"`);
+  }
+});
+
+/** The refusal codes runs.md explains: each is one the runner really has. */
+const RUN_REFUSALS = [
+  "brief-leak",
+  "prompt-leak",
+  "hidden-input",
+  "input-outside",
+  "reserved-path",
+  "clearance-changed",
+  "extends-self",
+  "extends-missing",
+  "extends-chain",
+  "extends-hidden",
+  "input-collision",
+  "clone-exists",
+  "run-exists",
+  "branch-exists",
+  "model-below-floor",
+  "role-disabled",
+  "bad-config",
+  "parallel-cap",
+  "lock-busy",
+  "not-logged-in",
+  "nested-sandbox",
+  "spawn-failed",
+  "no-result",
+  "killed",
+  "is-error",
+  "collect-failed",
+  "bad-bundle",
+  "not-descendant",
+  "worker-alive",
+  "ancestor-claude-md",
+  "scenario-format",
+  "missing-brief",
+  "bad-brief",
+  "missing-input",
+  "unreadable-input",
+  "bad-base",
+  "unknown-role",
+  "bad-role",
+];
+
+/** Every `.ts` file under src/, as one text. */
+function sourceText(): string {
+  const dir = join(root, "src");
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".ts"))
+    .map((e) => readFileSync(join(e.parentPath, e.name), "utf8"))
+    .join("\n");
+}
+
+test("runs.md covers the run states, the exit codes and the refusals, each as the code has it", () => {
+  const text = coordinatorFile("references/runs.md");
+  const src = sourceText();
+  for (const code of RUN_REFUSALS) {
+    assert.ok(src.includes(`"${code}"`), `src has no code ${code}: runs.md would name a code that doesn't exist`);
+    assert.ok(text.includes(`\`${code}\``), `runs.md doesn't explain ${code}`);
+  }
+  for (const state of ["running", "done", "failed", "stopped-limit", "stopped"]) {
+    assert.ok(text.includes(`\`${state}\``), `runs.md doesn't name the state ${state}`);
+  }
+  for (const exit of ["0", "1", "2", "3", "4", "64", "65", "75"]) {
+    assert.ok(new RegExp(`^\\| ${exit} \\|`, "m").test(text), `runs.md's exit table has no row for ${exit}`);
+  }
+  for (const anchor of [
+    "run.json",
+    "STATUS:",
+    "DONE_WITH_CONCERNS",
+    "NEEDS_CONTEXT",
+    "BLOCKED",
+    "resetsAt",
+    "--spike",
+    "FACTORY_RUN=",
+    "process gone",
+    "pid unverified",
+    "continue from your branch",
+  ]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+});
+
+test("ledger.md gives every format the coordinator writes", () => {
+  const text = coordinatorFile("references/ledger.md");
+  for (const anchor of [
+    "## 2026-11-22 15:04 — M1 T3: builder done\n- run: r0012 builder → factory/r0012 @ 1a2b3c4\n- result: DONE, 14/14 tests\n- next: task review of M1 T3 on factory/r0012\n",
+    RULING_FORMAT,
+    "| id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |",
+    "| milestone | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | date |",
+    "design-v2: promoted 1a2b3c4",
+    "design-v1: superseded by v2",
+    "preferences.md",
+    "tentative",
+    "factory-changes.md",
+  ]) {
+    assert.ok(text.includes(anchor), `ledger.md doesn't give ${anchor.split("\n")[0] ?? ""}`);
   }
 });

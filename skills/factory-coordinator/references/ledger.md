@@ -1,0 +1,111 @@
+# The ledger and the workspace's other records
+
+Each format below is one you write. Dates are local, `YYYY-MM-DD`, with `HH:MM` where a time is shown. Records carry ids, codes, counts, shas and short summaries in your own words: never a secret, and never a report's or a scenario's text copied in. After writing any of them, commit the workspace.
+
+## `ledger/progress.md`
+
+One entry per step, newest last. The start-up hook reads it: the `## ` headings, and the last `- next:` line.
+
+```text
+## 2026-11-22 15:04 — M1 T3: builder done
+- run: r0012 builder → factory/r0012 @ 1a2b3c4
+- result: DONE, 14/14 tests
+- next: task review of M1 T3 on factory/r0012
+```
+
+- **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`intake`, `design`, `plan`, `final review`, `merge`).
+- **`- run:`** `<run-id> <role> → <branch> @ <sha7>`, or `none` for a step without a run.
+- **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit.
+- **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
+
+A run that is started gets an entry too (`M1 T3: builder started`, with its run id). A run that is abandoned gets one that says so, with the run that replaces it.
+
+## `ledger/rulings.md`
+
+One line per decision made for the owner:
+
+```text
+- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>
+```
+
+`<context>` is where it was made, as `M1 T3`, `design`, or `triage M2`. The three parts after `Ruling:` are separated by ` — ` (an em dash with a space on each side).
+
+## `reviews/<m>/`
+
+- **What goes there:** the milestone's review reports and the verifier's results, which you copy from the runs' reports, and `triage.md`.
+- **`triage.md`:** one row per finding:
+
+  ```text
+  | id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |
+  |---|---|---|---|
+  | ARCH-M2-3 | Major | fix now | M2 F1 |
+  | SEC-M2-1 | Low | deferred (design §9, "export hardening comes later") | |
+  | VER-M2-2 | Major | won't fix (the scenario asks for what the design leaves out; ruling of 2026-11-23) | |
+  ```
+
+  - **`decision`** is one of the four, with its reason in brackets: where the design defers it, or why it won't be fixed.
+  - **`task`** is the fix task's id. Fill it in when the task is made.
+  - An `ask the owner` row stays open until the owner answers. Then change the decision, and keep a ruling with their answer.
+- **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, gathered for the next check ([briefs.md](briefs.md)).
+
+## `scenarios/`
+
+`scenarios/<m>.md` holds the milestone's scenarios: a `#` title and `## SC-…` sections, in the scenario format. Nothing else goes in that folder: no README, notes or results. The guard refuses anything else, and so does every open role's run. Results go under `reviews/<m>/`.
+
+## `metrics.md`
+
+One row per milestone, with this header:
+
+```text
+| milestone | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | date |
+|---|---|---|---|---|---|---|---|---|
+| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 2026-11-24 |
+```
+
+- `factory-metrics --milestone <milestone>` counts the runs, by role and state, from the run records. The rest comes from the ledger and the triage.
+- An escaped bug, a problem found after the merge, is added to the row of the milestone that shipped it.
+
+## `proposals/<slug>/STATUS.md`
+
+One line per version of the proposal, kept as history:
+
+```text
+design-v1: superseded by v2
+design-v2: promoted 1a2b3c4
+plan-v1: under review
+```
+
+- A promoted version names the repo commit that holds its copy.
+- A superseded or rejected version stays in the folder, and is never given to a worker.
+
+## `preferences.md`
+
+One entry per preference, newest last:
+
+```text
+## 2026-11-23 — don't ask about naming
+- said: "don't ask me about naming, just pick something sensible"
+- stage: building
+- status: confirmed
+- replaces: none
+```
+
+- **`said:`** the owner's own words. For an inferred preference, write **`inferred from:`** instead: what it was inferred from, as "deferred every Minor naming finding in M1 and M2".
+- **`stage:`** the stage it applies to, or `all`.
+- **`status:`** `confirmed` when the owner said it, or confirmed it by their behaviour or in answer to a summary's question. `tentative` while it is only inferred.
+- **`replaces:`** the date and heading of the entry it replaces, or `none`. The older entry stays as it was.
+
+## `factory-changes.md`
+
+One entry per change to the factory (`factory.md`, `roles/`, a gate, a stage):
+
+```text
+## 2026-11-24 — builder effort raised to xhigh
+- what: roles.builder.effort: high → xhigh in factory.md
+- why: fix rounds kept going past the third in M1
+- evidence: metrics M1, fix rounds 1.4/3, two tasks at round 4
+- approved by: coordinator, ruling of 2026-11-24
+```
+
+- **`approved by:`** `the owner`, with the date, or `coordinator` with its ruling.
+- A bigger change always says `the owner`: removing a check, adding a role, less owner involvement, or a new stage.

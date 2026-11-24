@@ -1,0 +1,106 @@
+# Briefs: what each worker is told
+
+A worker knows only its role prompt, its brief and its inputs. The brief is the one place you choose what it learns, so write it as a recipe: the parts below, in order, and nothing else.
+
+## Where briefs live
+
+- Draft each brief in `briefs/`, named for its step, for example `briefs/M1-T3-builder.md`. Pass it with `--brief` ([runs.md](runs.md)). The runner copies it into `runs/<id>/brief.md`, and the worker reads it as `.factory-input/brief.md`.
+- `briefs/` is never an input. A worker gets the brief's text through `--brief`, and nothing else from that folder.
+- **An open role's inputs** (architect, design-checker, builder, task-reviewer, stand-in-builder) come only from:
+  - the product repo
+  - the workspace's `proposals/`: the one current draft file, never the folder, which holds rejected and superseded versions
+  - the folders of open roles' runs, such as `runs/<id>/report.md` of a builder
+- Anything else an open role needs is promoted to the repo first, or said in the brief in your own words.
+- A hidden role gets, as inputs, the workspace material its own job needs: its own kind's earlier findings, or the scenarios.
+
+## What a brief never holds
+
+For every role:
+- **hidden names:** the hidden roles, the milestone reviewers, the verifier, the scenarios, scenario ids, finding ids
+- **scenario text**
+- **report text** of a hidden role's run
+- **rejected or superseded proposals**
+- **the workspace's path**, or any mention of the workspace
+- **this skill's words**
+
+Some of this is for open roles only: a hidden reviewer's own re-review brief carries its own findings, with their ids. For an open role the runner checks the brief and refuses one that leaks (`brief-leak`). Rephrase it; never route around the check.
+
+**Fix tasks** state, in your own words:
+- what's wrong
+- where (file and line)
+- the expected behaviour
+- the design section it follows from
+
+They never say where the finding came from: not its id, its reviewer, or its report's words.
+
+**A failed scenario** becomes the behaviour the user expects, in your own words: who does what, and what they should see. Never the scenario's text, its id or its guard values.
+
+## The modes, and their exact wording
+
+The role prompts switch mode on these words. Use them as written:
+
+| Mode | Role | The brief says | Inputs |
+|---|---|---|---|
+| Fix round | builder, stand-in builder | it "lists findings from a review of your earlier work", then the findings | the earlier report, `runs/<id>/report.md`; `--base factory/<id>` |
+| Continue | builder, stand-in builder | "continue from your branch `factory/<id>`; read the previous report", in those words | the previous report, if there is one; `--base factory/<id>` |
+| Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
+| Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and the earlier results |
+| Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name | the current draft |
+
+Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a builder run and a full task review.
+
+## The builder
+
+In this order:
+
+1. **One line of context:** where this task fits in the project.
+2. **The task's full text,** from the plan in the repo. Extract it with superpowers' `task-brief` script. Its path is `skills/subagent-driven-development/scripts/task-brief` in the installed superpowers. Give it `-C` with your integration worktree and an explicit output file in `briefs/`:
+
+   ```sh
+   bash <superpowers>/skills/subagent-driven-development/scripts/task-brief -C ~/.factory-worktrees/<project>/integration docs/plans/<slug>.md 3 "$PWD/briefs/M1-T3-task.md"
+   ```
+
+   - `<superpowers>` is the installed superpowers folder: the `installPath` of `superpowers@claude-plugins-official` in `~/.claude/plugins/installed_plugins.json`. If you can't find it, ask the owner.
+   - The plan's path follows `promote.plan-dir`.
+   - Exit 3 means no such task, and exit 4 an unclosed code fence in the plan. Either is the plan's defect: send it back to the architect, or rule.
+   - Append the extracted file to the brief with `cat`, rather than retyping it.
+3. **The interfaces from earlier tasks** that this task touches, and that the plan can't know: names, signatures, the files they live in.
+4. **Your resolution of any ambiguity** you noticed in the task, each as a decision.
+5. **The global constraints:** the plan's Global Constraints section, verbatim.
+
+Nothing else: no history of earlier tasks, and no other task's text. A stand-in builder's brief is the same, plus the contract of the service it stands in for.
+
+## The task reviewer
+
+1. **One line of context.**
+2. **The builder's requirements:** the same task text and global constraints the builder got. Append the same files. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
+3. **BASE and HEAD:** the commit the builder started from, and its branch's head (`head` in its `run.json`), both as full shas.
+4. **The builder's report:** "the builder's report is `.factory-input/report.md`", passed with `--input runs/<id>/report.md`.
+
+`--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff.
+
+## The milestone checks
+
+The architecture reviewer and the security reviewer:
+
+1. **The milestone:** its id (as `--milestone` takes it, and as `M2` in finding ids) and its title.
+2. **BASE and HEAD:** the milestone's base, from the ledger, and its head on the work branch. `--base` is the head.
+3. **The design and the plan:** their paths in the repo.
+4. **Earlier findings of the same kind,** with what was decided about each. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input.
+
+## The verifier
+
+1. **The milestone:** its id. `--base` is the milestone's head.
+2. **Every scenario so far:** each `scenarios/<m>.md` up to and including this milestone's, one `--input` each.
+3. **Earlier results**, on a re-run.
+
+The verifier runs the product. Its brief says nothing about how the product is built: that is the repo's `CLAUDE.md`.
+
+## The other roles
+
+- **Architect, design:** the intake's decisions in the owner's words, and the constraints (`design-phase.md`).
+- **Architect, plan:** the approved design's path in the repo, and the decisions since.
+- **Design checker:** the domain, and the draft's file name.
+- **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path.
+- **Scenario writer:** the milestone's id, title and what it delivers; the design and plan paths; the owner's words; the depth (`scenarios.depth`).
+- **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD (`final-and-merge.md`).
