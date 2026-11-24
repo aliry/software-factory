@@ -13,7 +13,7 @@ import type { PatternSet } from "../src/guard/patterns.ts";
 import { scanText } from "../src/guard/scan.ts";
 import { stageInputs } from "../src/run/clone.ts";
 import { briefPatterns, preflight } from "../src/run/preflight.ts";
-import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
+import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { assertNothingCreated, BUILDER_ROLE, factory, runIn, VERIFIER_ROLE } from "./helpers/factory.ts";
@@ -166,8 +166,7 @@ describe("preflight: the brief", () => {
     const common = readFileSync(join(root, "roles/_common.md"), "utf8");
     assert.deepEqual(scanText(common, "_common.md", brief), []);
     for (const name of readdirSync(join(root, "roles")).filter((n) => n.endsWith(".md") && !n.startsWith("_"))) {
-      const path = join(root, "roles", name);
-      const role = parseRoleFile(readFileSync(path, "utf8"), path);
+      const role = resolveRole(name.slice(0, -".md".length), root, root);
       if (role.clearance !== "open") continue;
       assert.deepEqual(scanText(composePrompt(common, role), name, brief), [], name);
     }

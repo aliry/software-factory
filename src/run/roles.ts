@@ -14,6 +14,10 @@ export interface RolePrompt {
   clearance: Clearance;
   commits: boolean;
   body: string;
+  /** `extends: <role>`, when the file has it: the role whose body comes before this one's. */
+  extends?: string;
+  /** The role it extends, as `resolveRole` found it (one level only). */
+  base?: RolePrompt;
 }
 
 const KINDS: readonly RoleKind[] = ["builder", "reviewer", "writer"];
@@ -29,7 +33,7 @@ function oneOf<T extends string>(values: readonly T[], s: string | undefined): s
 
 /**
  * Parses a role file: a `---` frontmatter of `key: value` lines (`name`, `kind`, `clearance` and
- * `commits` required, other keys ignored), then the body. Throws `bad-role` (exit 65).
+ * `commits` required, `extends` optional, other keys ignored), then the body. Throws `bad-role` (exit 65).
  */
 export function parseRoleFile(text: string, path: string): RolePrompt {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
@@ -50,16 +54,49 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   if (!oneOf(KINDS, kind)) throw badRole(path, `kind must be one of ${KINDS.join("|")}`);
   if (!oneOf(CLEARANCES, clearance)) throw badRole(path, `clearance must be one of ${CLEARANCES.join("|")}`);
   if (commits !== "true" && commits !== "false") throw badRole(path, "commits must be true or false");
+  const ext = fields.get("extends");
+  if (ext !== undefined && !ROLE_NAME.test(ext)) throw badRole(path, "extends is not a role name");
   const body = text.slice(m[0].length).replace(/^(?:[ \t]*\r?\n)+/, "");
-  return { name, path, kind, clearance, commits: commits === "true", body };
+  const prompt: RolePrompt = { name, path, kind, clearance, commits: commits === "true", body };
+  if (ext !== undefined) prompt.extends = ext;
+  return prompt;
 }
 
 /**
- * The role's prompt: the workspace's `roles/<role>.md` if there is one, else the plugin's.
- * Throws `unknown-role` (exit 65) when neither exists, and `bad-role` when the file can't be read or
- * names another role.
+ * The role's prompt: the workspace's `roles/<role>.md` if there is one, else the plugin's. A role
+ * that `extends` another gets it as `base`, found the same way, so a project's override of the
+ * extended role reaches it too. Throws (exit 65):
+ * - `unknown-role` when neither file exists, and `bad-role` when one can't be read or names
+ *   another role
+ * - `extends-self`, `extends-missing` (no file for the extended role), `extends-chain` (the extended
+ *   role extends another: one level only), or `extends-hidden` (an open role extending a hidden
+ *   one, whose text an open worker must never get)
  */
 export function resolveRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
+  const prompt = findRole(role, workspace, pluginRoot);
+  const ext = prompt.extends;
+  if (ext === undefined) return prompt;
+  const refuse = (code: string, why: string): FactoryError =>
+    new FactoryError(code, `role file ${prompt.path}: ${why}`, 65);
+  if (ext === role) throw refuse("extends-self", `${role} extends itself`);
+  let base: RolePrompt;
+  try {
+    base = findRole(ext, workspace, pluginRoot);
+  } catch (e) {
+    if (!(e instanceof FactoryError) || e.code !== "unknown-role") throw e;
+    throw refuse("extends-missing", `no role file for ${ext}, which it extends`);
+  }
+  if (base.extends !== undefined) {
+    throw refuse("extends-chain", `${ext}, which it extends, extends ${base.extends}: one level only`);
+  }
+  if (prompt.clearance === "open" && base.clearance === "hidden") {
+    throw refuse("extends-hidden", `an open role can't extend ${ext}, a hidden one`);
+  }
+  return { ...prompt, base };
+}
+
+/** `resolveRole`, without following `extends`. */
+function findRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
   if (!ROLE_NAME.test(role)) throw new FactoryError("unknown-role", `not a role name: ${role}`, 65);
   for (const dir of [workspace, pluginRoot]) {
     const path = join(dir, "roles", `${role}.md`);
@@ -77,7 +114,15 @@ export function resolveRole(role: string, workspace: string, pluginRoot: string)
   throw new FactoryError("unknown-role", `no role file for ${role} in the workspace's or the plugin's roles/`, 65);
 }
 
-/** The worker's system prompt: the common text, a blank line, then the role's body. */
+/**
+ * The worker's system prompt: the common text, then the extended role's body (if any), then the
+ * role's own, each after a blank line. A role whose `extends` `resolveRole` hasn't followed throws
+ * `internal-error`: its prompt would silently lack the extended text.
+ */
 export function composePrompt(common: string, role: RolePrompt): string {
-  return `${common.trimEnd()}\n\n${role.body.trim()}\n`;
+  if (role.extends !== undefined && role.base?.name !== role.extends) {
+    throw new FactoryError("internal-error", `role ${role.name} extends ${role.extends}, which wasn't resolved`);
+  }
+  const bodies = [...(role.base ? [role.base.body] : []), role.body].map((b) => b.trim());
+  return `${common.trimEnd()}\n\n${bodies.join("\n\n")}\n`;
 }

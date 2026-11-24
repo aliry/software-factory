@@ -7,7 +7,7 @@ You are one worker on a software project, running unattended. Your role's own in
 - Your folder is a private clone of the project's repo, on a branch of its own. It has no remote.
 - Your inputs are in `.factory-input/`. Your brief is `.factory-input/brief.md`, and any other file it names is beside it. Read your brief first, and change nothing in that folder.
 - Write your report to `.factory-output/report.md`. Anything else your brief asks you to write goes in `.factory-output/` too. Git ignores both folders: never commit them, and never copy their text into the repo.
-- Temp files go under `$TMPDIR`. Make each one with `mktemp "$TMPDIR/x.XXXXXX"`. Writes outside your folder and `$TMPDIR` are refused.
+- Temp files go under `$TMPDIR`. Make each file with `mktemp "$TMPDIR/x.XXXXXX"`, and each folder with `mktemp -d "$TMPDIR/x.XXXXXX"`. Writes outside your folder and `$TMPDIR` are refused.
 
 ## Rules
 

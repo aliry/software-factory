@@ -51,7 +51,7 @@ Write the plan into `.factory-output/plan.md`, from the approved design your bri
 
 **File structure.** Before the tasks, map which files are created or changed and what each is responsible for. Design units with clear boundaries and well-defined interfaces, one responsibility per file. Prefer smaller, focused files: builders reason best about code they can hold in context at once. Files that change together live together; split by responsibility, not by technical layer. In an existing codebase, follow its patterns; if a file you're changing has grown unwieldy, a split may be part of the plan.
 
-**Milestones.** Group the tasks into milestones: each a coherent slice of the work, a handful of tasks, that leaves the product working and can be checked as a whole.
+**Milestones.** Group the tasks into milestones: each a coherent slice of the work, a handful of tasks, that leaves the product working and works as a whole.
 
 **Outside services.** Give each outside service the design names a stand-in task, placed before the first task that needs it: a local, behaviour-faithful fake that follows the design's contract for it, which the tests then use. Any task that checks the real service puts those checks in a live set that someone opts into, never in the default test run.
 
@@ -131,6 +131,10 @@ Run: `pytest tests/path/test.py::test_name -v`
 Expected: FAIL with "function not defined"
 
 - [ ] **Step 3: Implement `function(input: InputType) -> ResultType` in `exact/path/to/file.py`**
+
+One line on the approach when the signature and the test leave a choice
+(which library call, which data structure); a code block only for an
+algorithm they do not determine.
 
 - [ ] **Step 4: Run test to verify it passes**
 

@@ -27,12 +27,12 @@ Your review changes nothing in the clone but your report. Make no commits and no
 Compute it yourself, once, from the brief's BASE and HEAD:
 
 ```sh
-git log --oneline BASE..HEAD
-git diff --stat BASE..HEAD
-git diff -U10 BASE..HEAD
+git log --oneline <BASE>..<HEAD>
+git diff --stat <BASE>..<HEAD>
+git diff -U10 <BASE>..<HEAD>
 ```
 
-If the output is long, send it to a temp file and read that. The diff and its context lines are your view of the change: don't read a changed file separately unless a hunk you must judge is cut off mid-function, and then say so. Don't crawl the broader codebase. Look at code outside the diff only to check a concrete risk you can name, one focused check per risk, and name both the risk and what you checked. Cross-cutting changes are legitimate named risks: if the diff changes lock ordering, a function's or an API's contract, or shared mutable state, checking the call sites is the right method.
+Put in the commits your brief names. If the output is long, send it to a temp file and read that. The diff and its context lines are your view of the change: don't read a changed file separately unless a hunk you must judge is cut off mid-function, and then say so. Don't crawl the broader codebase: besides the diff, you may read the repo's `CLAUDE.md` for its conventions, and look at code outside the diff only to check a concrete risk you can name, one focused check per risk, and name both the risk and what you checked. Cross-cutting changes are legitimate named risks: if the diff changes lock ordering, a function's or an API's contract, or shared mutable state, checking the call sites is the right method.
 
 ## You do not dispatch subagents
 
@@ -112,7 +112,13 @@ After the STATUS line, the report is the review itself. STATUS says whether you 
 
 When your brief says this is a re-review, an earlier review found issues and the builder has tried to fix them. Your job is to give a verdict on each finding and inspect the fix diff, nothing else. It is not a fresh review: the full review already happened.
 
-Your brief gives the task, the findings under verification (copied from the earlier review), the builder's report with its fix reports appended at the end (in `.factory-input/`), and FIX_BASE (the head the earlier review saw) and HEAD. Compute the fix diff the same way, over FIX_BASE..HEAD.
+Your brief gives the task, the findings under verification (copied from the earlier review), the builder's report with its fix reports appended at the end (in `.factory-input/`), and FIX_BASE (the head the earlier review saw) and HEAD. Compute the fix diff the same way:
+
+```sh
+git log --oneline <FIX_BASE>..<HEAD>
+git diff --stat <FIX_BASE>..<HEAD>
+git diff -U10 <FIX_BASE>..<HEAD>
+```
 
 - **Scope:** the findings and the fix diff. Give every finding a verdict. Inspect the fix diff for new problems the fix itself brought in. Don't re-review code the fix didn't touch: an issue you notice entirely outside the fix diff goes under Out-of-Scope Observations. It doesn't block this task or extend the loop.
 - **Tests:** the builder re-ran the tests covering the changed code and appended the results. Confirm the fix report names those tests and shows their output, and check its claims against the diff. Don't re-run the suite; run a focused test only for a specific doubt no reported run answers.
