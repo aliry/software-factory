@@ -83,7 +83,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **Its brief** is the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) one at a time with `git cherry-pick -n`, and commit each again; then run the full suite.
    - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
    - **After a guard hit,** it leaves out what the hit names: the file and line, or the commit whose message to write anew, in your words, never the matched text.
-   - **Its branch** then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: list it for the owner at the end of the work.
+   - **Its branch** then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run and the rebuild's run ([ledger.md](ledger.md)), and list the old branch for the owner at the end of the work.
 
 ## Parallel tasks
 

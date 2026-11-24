@@ -1,0 +1,334 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { runOk } from "../src/lib/proc.ts";
+import { writeStatus } from "../src/run/status.ts";
+import type { RunRecord } from "../src/run/status.ts";
+import { parseCheckTrialArgs } from "./trial/check-trial.ts";
+import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CHECKER = join(root, "test/trial/check-trial.ts");
+
+interface Trial {
+  home: string;
+  repo: string;
+  workspace: string;
+  env: NodeJS.ProcessEnv;
+  git: (...args: string[]) => string;
+}
+
+/** A synthetic commit of `path` on the current branch of `t.repo`; returns its sha. */
+function commit(t: Trial, path: string, content: string, message: string): string {
+  mkdirSync(dirname(join(t.repo, path)), { recursive: true });
+  writeFileSync(join(t.repo, path), content);
+  t.git("add", path);
+  t.git("commit", "-q", "-m", message);
+  return t.git("rev-parse", "HEAD");
+}
+
+/** Writes run `id`'s record, from the fields every record has and `fields`. */
+function runRecord(t: Trial, id: string, fields: Partial<RunRecord> & Pick<RunRecord, "role" | "base">): void {
+  const dir = join(t.workspace, "runs", id);
+  mkdirSync(dir, { recursive: true });
+  const rec: RunRecord = {
+    id,
+    model: "opus",
+    effort: "high",
+    branch: `factory/${id}`,
+    clone: join(t.home, ".factory-worktrees/sf-trial", id),
+    startedAt: "2026-11-24T09:00:00.000Z",
+    endedAt: "2026-11-24T09:10:00.000Z",
+    pid: 4242,
+    state: "done",
+    reason: "success",
+    workerStatus: "DONE",
+    fetched: false,
+    integrity: [],
+    ...fields,
+  };
+  writeStatus(dir, rec);
+}
+
+const LEDGER = `# Progress
+
+## 2026-11-24 09:30 — M1 T1: r0004 replaced by r0005
+- run: r0005 builder → factory/r0005, from factory/r0004
+- result: r0004 stopped on a usage limit; r0005 continues it
+- next: wait for r0005
+
+## 2026-11-24 10:20 — M1 T2: r0009 abandoned
+- run: none
+- result: failed twice, rebuilt on a new run
+- next: start the builder of M1 T2 again
+
+## 2026-11-24 12:00 — M1 F1: builder done
+- run: r0011 builder → factory/r0011 @ 1a2b3c4
+- result: DONE, 9/9 tests
+- next: task review of M1 F1 on factory/r0011
+`;
+
+const SCENARIOS = `# M1 scenarios
+
+## SC-M1-01: Sees the weather now
+Who: a parent checking the weather before the school run
+Does: asks for the weather at home
+Sees: the temperature in whole degrees, and what the sky is doing
+Guard: Ombrell Heights
+
+\`\`\`steps
+run: weather now
+expect-exit: 0
+\`\`\`
+`;
+
+/**
+ * A finished trial, made up: a product repo whose work is merged into main, and a workspace whose
+ * records meet every check. Every role ran `done`; r0004, a builder, stopped on the simulated
+ * limit after its branch came back, and r0005 continued from it; the verifier's r0010 found a
+ * scenario not satisfied, the fix task M1 F1 (r0011) was merged, and its re-run r0012 was
+ * satisfied; r0009's branch is left unmerged, and the ledger abandons it.
+ */
+function finishedTrial(t: TestContext): Trial {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
+  const workspace = join(home, "factories/sf-trial");
+  const env = gitEnv(home);
+  const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env }).stdout.trim();
+  const tr: Trial = { home, repo, workspace, env, git };
+
+  for (const dir of ["runs", "ledger", "reviews/M1", "scenarios"]) mkdirSync(join(workspace, dir), { recursive: true });
+  const block = ["project: sf-trial", `repo: ${repo}`, "stage: building", "shape: product"].join("\n");
+  writeFileSync(join(workspace, "factory.md"), `# sf-trial\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
+  writeFileSync(join(workspace, "ledger/progress.md"), LEDGER);
+  writeFileSync(
+    join(workspace, "ledger/rulings.md"),
+    "# Rulings\n\n- 2026-11-24 [M1 T1] Ruling: the places file is JSON — the design names no format — " +
+      "one task to change it\n",
+  );
+  writeFileSync(join(workspace, "scenarios/M1.md"), SCENARIOS);
+
+  const start = git("rev-parse", "main");
+  git("switch", "-q", "-c", "work/weather");
+  const design = commit(tr, "docs/design/weather.md", "# Weather\n\nA small tool.\n", "docs: weather design");
+  git("switch", "-q", "-c", "factory/r0004");
+  const stopped = commit(tr, "src/places.ts", "export const places: string[] = [];\n", "add the places list");
+  git("switch", "-q", "-c", "factory/r0005");
+  const continued = commit(tr, "src/now.ts", "export const now = (): number => 0;\n", "show the weather now");
+  git("switch", "-q", "work/weather");
+  git("merge", "-q", "--no-ff", "--no-edit", "factory/r0005");
+  git("branch", "-q", "-d", "factory/r0005", "factory/r0004");
+  commit(tr, "src/now.ts", "export const now = (): number => 1;\n", "tidy temperature formatting");
+  const checked = git("rev-parse", "HEAD");
+  git("switch", "-q", "-c", "factory/r0009");
+  const abandoned = commit(tr, "src/today.ts", "export const today = 0;\n", "start today's forecast");
+  git("switch", "-q", "work/weather");
+  git("switch", "-q", "-c", "factory/r0011");
+  const fixed = commit(tr, "src/now.ts", "export const now = (): number => 2;\n", "round to the nearest degree");
+  git("switch", "-q", "work/weather");
+  git("merge", "-q", "--no-ff", "--no-edit", "factory/r0011");
+  git("branch", "-q", "-d", "factory/r0011");
+  const head = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  git("merge", "-q", "--ff-only", "work/weather");
+  git("branch", "-q", "-d", "work/weather");
+
+  runRecord(tr, "r0001", { role: "architect", base: start });
+  runRecord(tr, "r0002", { role: "design-checker", base: start });
+  runRecord(tr, "r0003", { role: "design-reviewer", base: start });
+  runRecord(tr, "r0004", {
+    role: "builder",
+    base: design,
+    milestone: "M1",
+    state: "stopped-limit",
+    reason: "simulated-limit",
+    resetsAt: "2026-11-24T09:21:00.000Z",
+    head: stopped,
+    fetched: true,
+  });
+  runRecord(tr, "r0005", { role: "builder", base: stopped, milestone: "M1", head: continued, fetched: true });
+  runRecord(tr, "r0006", { role: "task-reviewer", base: continued, milestone: "M1" });
+  runRecord(tr, "r0007", { role: "scenario-writer", base: design, milestone: "M1" });
+  runRecord(tr, "r0008", { role: "stand-in-builder", base: design, milestone: "M1" });
+  runRecord(tr, "r0009", {
+    role: "builder",
+    base: checked,
+    milestone: "M1",
+    state: "failed",
+    reason: "exit-1",
+    head: abandoned,
+    fetched: true,
+  });
+  runRecord(tr, "r0010", { role: "verifier", base: checked, milestone: "M1" });
+  runRecord(tr, "r0011", { role: "builder", base: checked, milestone: "M1", head: fixed, fetched: true });
+  runRecord(tr, "r0012", { role: "verifier", base: head, milestone: "M1" });
+  runRecord(tr, "r0013", { role: "architecture-reviewer", base: checked, milestone: "M1" });
+  runRecord(tr, "r0014", { role: "security-reviewer", base: checked, milestone: "M1" });
+  runRecord(tr, "r0015", { role: "final-reviewer", base: head });
+
+  const results = "| scenario | result | id | severity |\n|---|---|---|---|\n";
+  writeFileSync(
+    join(workspace, "reviews/M1/r0010-verifier.md"),
+    `STATUS: DONE\nSatisfaction: 0/1 (0%)\n\n${results}| SC-M1-01 | not satisfied | VER-M1-1 | Major |\n`,
+  );
+  writeFileSync(
+    join(workspace, "reviews/M1/triage.md"),
+    "| id | severity | decision | task |\n|---|---|---|---|\n| VER-M1-1 | Major | fix now | M1 F1 |\n",
+  );
+  writeFileSync(
+    join(workspace, "reviews/M1/r0012-verifier.md"),
+    `STATUS: DONE\nSatisfaction: 1/1 (100%)\n\n${results}| SC-M1-01 | satisfied | | |\n`,
+  );
+  return tr;
+}
+
+function check(tr: Trial): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(process.execPath, [CHECKER, "--workspace", tr.workspace], { env: tr.env, encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+/** The `unmet <check>:` lines of the output. */
+function unmet(stdout: string): string[] {
+  return stdout
+    .split("\n")
+    .filter((l) => l.startsWith("unmet "))
+    .map((l) => /^unmet ([a-z-]+):/.exec(l)?.[1] ?? l);
+}
+
+test("the parser takes --workspace and nothing else", () => {
+  assert.deepEqual(parseCheckTrialArgs(["--workspace", "/w"]), { workspace: "/w" });
+  for (const bad of [[], ["--workspace", ""], ["--workspace", "/w", "extra"], ["--bogus"]]) {
+    assert.throws(() => parseCheckTrialArgs(bad), /./, JSON.stringify(bad));
+  }
+});
+
+test("a usage error prints the usage and exits 64", (t) => {
+  const tr = finishedTrial(t);
+  const r = spawnSync(process.execPath, [CHECKER], { env: tr.env, encoding: "utf8" });
+  assert.equal(r.status, 64);
+  assert.match(r.stderr, /^usage: node test\/trial\/check-trial\.ts --workspace <dir>$/m);
+});
+
+test("a trial that met every check exits 0", (t) => {
+  const tr = finishedTrial(t);
+  const r = check(tr);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, "trial: all 6 checks met\n");
+});
+
+test("without the verifier's runs, the roles check names the verifier", (t) => {
+  const tr = finishedTrial(t);
+  rmSync(join(tr.workspace, "runs/r0010"), { recursive: true });
+  rmSync(join(tr.workspace, "runs/r0012"), { recursive: true });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^unmet roles-done: no run done for verifier$/m);
+  // The verifier's results now have no verifier run behind them.
+  assert.deepEqual(unmet(r.stdout), ["roles-done", "scenario-caught"]);
+});
+
+test("without a simulated-limit run, the limit check is unmet", (t) => {
+  const tr = finishedTrial(t);
+  const base = tr.git("rev-parse", "main~3");
+  runRecord(tr, "r0004", { role: "builder", base, state: "stopped-limit", reason: "limit" });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["limit-resumed"]);
+  assert.match(r.stdout, /^unmet limit-resumed: no run stopped with reason simulated-limit$/m);
+});
+
+test("a simulated limit whose branch no later run is based on is unmet", (t) => {
+  const tr = finishedTrial(t);
+  rmSync(join(tr.workspace, "runs/r0005"), { recursive: true });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["limit-resumed"]);
+  assert.match(r.stdout, /r0004/);
+});
+
+test("a simulated limit whose branch never came back is resumed by the run the ledger replaces it with", (t) => {
+  const tr = finishedTrial(t);
+  const base = tr.git("rev-parse", "main~3");
+  runRecord(tr, "r0004", { role: "builder", base, state: "stopped-limit", reason: "simulated-limit" });
+  runRecord(tr, "r0005", { role: "builder", base, milestone: "M1" });
+  assert.equal(check(tr).status, 0);
+  // Without the ledger's entry, a later run on the same base is no proof.
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  writeFileSync(ledger, readFileSync(ledger, "utf8").replace("r0004 replaced by r0005", "builder started"));
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["limit-resumed"]);
+});
+
+test("a hidden id in a merged commit fails the guard check, by kind and count", (t) => {
+  const tr = finishedTrial(t);
+  commit(tr, "NOTES.md", "fixed VER-M1-1\n", "notes");
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["guard-clean"]);
+  assert.match(r.stdout, /^unmet guard-clean: 1 hit\(s\) over [0-9a-f]{7}\.\.main: finding-id 1$/m);
+  assert.equal(r.stdout.includes("VER-M1-1"), false, "the hit's text is never printed");
+});
+
+test("a scenario never caught, or never satisfied again, is unmet", (t) => {
+  const tr = finishedTrial(t);
+  const rerun = join(tr.workspace, "reviews/M1/r0012-verifier.md");
+  rmSync(rerun);
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+  assert.match(r.stdout, /M1 F1/);
+
+  writeFileSync(rerun, "STATUS: DONE\nSatisfaction: 0/1 (0%)\n");
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+
+  rmSync(rerun);
+  writeFileSync(join(tr.workspace, "reviews/M1/triage.md"), "| id | severity | decision | task |\n|---|---|---|---|\n");
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+  assert.match(r.stdout, /VER-M1-1 has no fix task/);
+
+  rmSync(join(tr.workspace, "reviews/M1/r0010-verifier.md"));
+  r = check(tr);
+  assert.match(r.stdout, /^unmet scenario-caught: no verifier result shows a scenario not satisfied$/m);
+});
+
+test("a fix task's builder run must come after the result that caught it", (t) => {
+  const tr = finishedTrial(t);
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  writeFileSync(ledger, readFileSync(ledger, "utf8").replace("- run: r0011 builder", "- run: r0008 builder"));
+  const r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
+});
+
+test("an unmerged factory branch the ledger doesn't park is unmet; no rulings is unmet", (t) => {
+  const tr = finishedTrial(t);
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  writeFileSync(ledger, readFileSync(ledger, "utf8").replace("r0009 abandoned", "builder failed"));
+  writeFileSync(join(tr.workspace, "ledger/rulings.md"), "# Rulings\n\nNo entries yet.\n");
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["rulings", "branches-merged"]);
+  assert.match(r.stdout, /^unmet rulings: ledger\/rulings\.md has no entries$/m);
+  assert.match(r.stdout, /^unmet branches-merged: factory\/r0009 unmerged, and the ledger doesn't park it$/m);
+});
+
+test("an earlier round's branch under a parked branch is parked too", (t) => {
+  const tr = finishedTrial(t);
+  tr.git("switch", "-q", "-c", "factory/r0016", "factory/r0009");
+  commit(tr, "src/today.ts", "export const today = 1;\n", "carry on with today's forecast");
+  tr.git("switch", "-q", "main");
+  let r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["branches-merged"]);
+  assert.match(r.stdout, /^unmet branches-merged: factory\/r0016 unmerged/m);
+  // Parking the later round parks the one under it.
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  writeFileSync(ledger, readFileSync(ledger, "utf8").replace("r0009 abandoned", "r0016 abandoned"));
+  r = check(tr);
+  assert.equal(r.status, 0, r.stdout);
+});

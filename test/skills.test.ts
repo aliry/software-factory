@@ -5,14 +5,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { parseConfigArgs } from "../src/config/cli.ts";
+import { USAGE as CONFIG_USAGE, parseConfigArgs } from "../src/config/cli.ts";
 import { PROJECT_NAME, knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
-import { parseGuardArgs } from "../src/guard/cli.ts";
+import { USAGE as GUARD_USAGE, parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
-import { parseInitArgs } from "../src/init/cli.ts";
-import { parseMetricsArgs } from "../src/metrics/cli.ts";
-import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, parseRunArgs } from "../src/run/args.ts";
+import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
+import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, parseRunArgs } from "../src/run/args.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -275,11 +275,25 @@ test("the samples match the forms the tools check", () => {
   assert.match(SAMPLES.role ?? "", ROLE_NAME);
 });
 
-test("every command line in a fenced block of skills/ or roles/ parses", () => {
-  const files = [...markdownFiles("skills"), ...markdownFiles("roles")];
+test("every command line in a fenced block of skills/, roles/, trial/ or the README parses", () => {
+  const readme = join(root, "README.md");
+  assert.ok(existsSync(readme), "README.md is missing");
+  const trial = markdownFiles("trial");
+  assert.ok(trial.length > 0, "trial/ has no Markdown files");
+  const files = [...markdownFiles("skills"), ...markdownFiles("roles"), ...trial, readme];
   const { checked, failures } = checkCommandLines(files);
   assert.deepEqual(failures, []);
   assert.ok(checked > 0, "no command line was found in skills/ or roles/");
+  for (const file of [join(root, "trial/runbook.md"), readme]) {
+    assert.ok(checkCommandLines([file]).checked > 0, `no command line was found in ${relative(root, file)}`);
+  }
+});
+
+test("the README gives each tool's usage line as the tool prints it", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  for (const usage of [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, BRIEFING_USAGE]) {
+    assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
+  }
 });
 
 test("the command check catches a bad flag or value, an unknown tool and a bad placeholder, and skips file names", (t) => {
