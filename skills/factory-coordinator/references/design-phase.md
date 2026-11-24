@@ -120,8 +120,8 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
 ## Scenarios
 
 - **Skipped** at `scenarios.depth: none`, or when this factory has no scenario writer. The milestones then have no verifier run.
-- **When.** The scenario writer works one milestone at a time, and its brief needs the milestone's id, title and what it delivers, and the plan's path. So each milestone's scenarios are written once the plan is promoted, before that milestone's first task: from the design, the plan and the owner's words, before any of its code exists.
-- **The run.** The brief follows [briefs.md](briefs.md): the milestone, the design and plan paths, the owner's words, and the depth. Every earlier `scenarios/<m>.md` is an input:
+- **When.** The scenario writer works one milestone at a time, and its brief needs the milestone's id, title and goal, which the plan settles. So each milestone's scenarios are written once the plan is promoted, before that milestone's first task, before any of its code exists.
+- **The run.** The brief follows [briefs.md](briefs.md): the milestone's id, and its title and goal in your own words; the approved design's path; the owner's words; and the depth. Never the plan's path or its text: the writer reads only the design and its inputs. Every earlier `scenarios/<m>.md` is an input:
 
   ```sh
   factory-run scenario-writer --brief <brief> --base work/<slug> --milestone <milestone> --input scenarios/M1.md
@@ -140,7 +140,9 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
   ```
 
   - **Exit 65,** `scenario-format`: the copy isn't a scenario file. Remove it from `scenarios/` at once, since every open role's run is refused while it is there (`scenario-format`); the writer's original stays in its run folder. Then a revision: the brief asks the writer to "revise", says what to fix, and the draft, `runs/<run-id>/output/scenarios.md`, is its input.
-  - **Exit 1:** the work branch already holds a scenario's guard value or a run of its words, taken from the design, the plan or the code. A revision, with new guard values or the story in other words.
+  - **Exit 1:** read each hit's kind. Only three concern the new file:
+    - `guard-value`, `scenario-id` or `scenario-text` that points at the new file's own values or words (look at the place the hit names): the work branch already holds them, because the writer took them from the design or chose them too close to the product. A revision, with new guard values or the story in other words.
+    - Any other kind, or one of those three that points at an earlier milestone's file: a hit on the work branch itself, whatever the new file holds. Handle it as a hit at a task's merge ([milestones.md](milestones.md)).
   - **Exit 0:** the gate.
 - **The `gates.scenarios` gate:**
   - `owner`: the owner reads the file, and approves it or asks for changes, which go to the writer as a revision in their words.

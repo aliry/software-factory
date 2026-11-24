@@ -333,6 +333,12 @@ test("the verifier's satisfaction line, and the final reviewer's vision and decl
   assert.match(final, /^## Declined to judge$/m);
 });
 
+test("the scenario writer reads only the design and its inputs, never the plan", () => {
+  const body = role("scenario-writer").body;
+  assert.ok(body.includes("Read only the design"), "scenario-writer.md doesn't limit its reading to the design");
+  assert.equal(/\bthe plan\b/.test(body), false, "scenario-writer.md still names the plan");
+});
+
 test("the scenario writer's counts per depth, and its guard values", () => {
   const body = role("scenario-writer").body;
   for (const s of ["`standard`", "4–8", "`deep`", "8–15", "Guard:", ".factory-output/scenarios.md"]) {

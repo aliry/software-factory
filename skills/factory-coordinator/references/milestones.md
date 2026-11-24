@@ -44,7 +44,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **A finding labelled plan-mandated** is yours to rule on, with the design as the authority, before anything is sent.
    - **Each round is a fresh run (R11):** a builder run on the latest branch of the task, whose brief "lists findings from a review of your earlier work" and gives the open findings, with the builder's latest report as its input. The task reviewer is an open role, so its findings may go as written.
    - **Then a scoped re-review** by the task reviewer: its brief says "this is a re-review" and gives the findings under verification, FIX_BASE (the head the last review saw) and HEAD; its input is the builder's new report, with the fix reports at its end. First check that the fix report holds the covering tests, the command and the output.
-   - **Up to `fix-rounds.cap` rounds** (5 by default). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12).
+   - **Up to `fix-rounds.cap` rounds** (5 by default). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12). A role already at `max` stays at `max`.
 
      ```sh
      factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
@@ -64,7 +64,13 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    factory-guard work/<slug>..factory/<run-id>
    ```
 
-   On exit 0, merge. A hit blocks the merge: a false positive (the product's own word) goes in `guard.allow` as a ruling; a scenario's guard value or wording in the product goes back to the scenario writer as a revision; anything else is removed by a builder fix run whose brief says what to take out and where, in your words. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
+   On exit 0, merge. A hit blocks the merge. Read each hit's kind and the place it names:
+   - **A false positive** (the product's own word that only looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going, since `factory.md` is a control file. Then run the guard again.
+   - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
+   - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words, and the guard runs again. Otherwise it is a leak, as above.
+   - **Any other hit:** rebuild the branch without it (step 7).
+
+   A fix run on top of the branch can't clear a hit: the guard scans every commit of the range, the one that holds it included. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
 6. **The merge,** in the integration worktree, then the task's branches, the latest one and its earlier rounds', each deleted with `-d`:
 
    ```sh
@@ -73,7 +79,11 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    ```
 
    `-d` refuses a branch that isn't merged: leave that one, and never use `-D`. Ledger the merge with its commit.
-7. **On a conflict,** `git -C <integration> merge --abort`, and send a builder a rebase task. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rebases its old branch: it starts at the work branch's head and applies the task's commits there. Its brief holds the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) with `git cherry-pick`, resolve the conflicts so that the task's requirements still hold, and run the full suite. Its branch then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: list it for the owner at the end of the work.
+7. **Rebuilding a branch,** after a merge conflict (`git -C <integration> merge --abort` first) or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
+   - **Its brief** is the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) one at a time with `git cherry-pick -n`, and commit each again; then run the full suite.
+   - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
+   - **After a guard hit,** it leaves out what the hit names: the file and line, or the commit whose message to write anew, in your words, never the matched text.
+   - **Its branch** then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: list it for the owner at the end of the work.
 
 ## Parallel tasks
 

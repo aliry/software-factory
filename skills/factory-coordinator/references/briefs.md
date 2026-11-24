@@ -104,5 +104,5 @@ The verifier runs the product. Its brief says nothing about how the product is b
 - **Architect, plan:** the approved design's path in the repo, and the decisions since.
 - **Design checker:** the domain, and the draft's file name.
 - **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path.
-- **Scenario writer:** the milestone's id, title and what it delivers; the design and plan paths; the owner's words; the depth (`scenarios.depth`).
+- **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
 - **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).

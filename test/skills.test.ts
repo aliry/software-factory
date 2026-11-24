@@ -451,13 +451,19 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "gates.plan",
       "gates.intent",
       "reviews/design/<run-id>-<role>.md",
+      "`guard-value`",
+      "`scenario-id`",
+      "`scenario-text`",
     ],
   ],
   [
     "milestones.md",
     [
-      "factory-guard",
       "factory-guard work/<slug>..factory/<run-id>",
+      "git cherry-pick -n",
+      "a leak",
+      "with no run going",
+      "stays at `max`",
       "--no-ff",
       "fix-rounds.cap",
       "parallel.builders",
@@ -479,6 +485,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "branch -d work/<slug>",
       "this is a re-review",
       "escaped bug",
+      "nothing to fix",
     ],
   ],
 ];
@@ -497,6 +504,21 @@ test("runs.md answers NEEDS_CONTEXT with a fresh run, and a restart keeps one co
   for (const anchor of ["ends `done`", "replace that line"]) {
     assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
   }
+});
+
+test("the scenario writer's brief names the design, never the plan", () => {
+  const line = coordinatorFile("references/briefs.md")
+    .split("\n")
+    .find((l) => l.startsWith("- **Scenario writer:**"));
+  assert.ok(line !== undefined, "briefs.md has no scenario writer line");
+  assert.ok(line.includes("design"), "briefs.md's scenario writer line doesn't name the design");
+  // What it carries comes before the line's "Never …", which may name the plan as what it leaves out.
+  const carries = line.split("Never")[0] ?? "";
+  assert.equal(/\bplan\b/.test(carries), false, "briefs.md's scenario writer line still gives the plan");
+  assert.ok(line.includes("Never the plan"), "briefs.md doesn't say the plan stays out");
+  const scenarios = coordinatorFile("references/design-phase.md").split("## Scenarios")[1] ?? "";
+  assert.equal(/design and plan paths|the plan's path\./.test(scenarios), false, "design-phase.md still briefs the plan");
+  assert.ok(scenarios.includes("Never the plan's path"), "design-phase.md doesn't say the plan stays out");
 });
 
 test("the earlier-findings files' summary lines never go into a brief", () => {
