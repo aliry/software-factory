@@ -103,6 +103,63 @@ export function resolveRange(
   return { commits, bases };
 }
 
+/** At most this many bytes of blobs are read as base text (R35); the files past it are not. */
+export const BASE_TEXT_CAP = 128 * 1024 * 1024;
+
+/**
+ * The text of every tracked file at each of `bases` (or only under the repo-relative folders
+ * `o.paths`), one string per distinct blob, in the bases' order and then git's path order: what
+ * the guard and the runner's checks take as already in the repo. Links, submodules, blobs over
+ * `BLOB_CAP` and files holding a NUL are left out. Files are read in that order until the next
+ * would take the bytes read past `o.cap`: that one and every file after it are not read. Every
+ * blob is read through one `git cat-file --batch`. A git failure is `scan-failed` (exit 70).
+ */
+export function baseText(
+  repo: string,
+  bases: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  o: { paths?: string[]; cap?: number } = {},
+): string[] {
+  if (o.paths?.length === 0) return [];
+  const git = gitIn(repo, env);
+  const cap = o.cap ?? BASE_TEXT_CAP;
+  const oids: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  listing: for (const base of bases) {
+    const args = ["ls-tree", "-r", "-z", "-l", "--full-tree", "--end-of-options", base];
+    const entries = git.text(o.paths ? [...args, "--", ...o.paths] : args).split("\0");
+    for (const entry of entries) {
+      const tab = entry.indexOf("\t");
+      const [mode, type, oid, size] = entry.slice(0, tab).split(/ +/);
+      if (tab < 0 || type !== "blob" || mode === "120000" || oid === undefined || !OID.test(oid)) continue;
+      // A blob git can't read is listed with the size "BAD".
+      if (!/^\d+$/.test(size ?? "")) throw scanFailed("ls-tree", "could not size a blob");
+      const bytes = Number(size);
+      if (bytes > BLOB_CAP || seen.has(oid)) continue;
+      if (total + bytes > cap) break listing;
+      total += bytes;
+      seen.add(oid);
+      oids.push(oid);
+    }
+  }
+  if (oids.length === 0) return [];
+  const out = git.bytes(["cat-file", "--batch"], `${oids.join("\n")}\n`);
+  const texts: string[] = [];
+  let at = 0;
+  for (const oid of oids) {
+    const eol = out.indexOf(0x0a, at);
+    const header = eol < 0 ? "" : out.toString("latin1", at, eol);
+    const m = /^([0-9a-f]+) blob (\d+)$/.exec(header);
+    const end = eol + 1 + Number(m?.[2]);
+    if (m?.[1] !== oid || out[end] !== 0x0a) throw scanFailed("cat-file", "gave a record it wasn't asked for");
+    const blob = out.subarray(eol + 1, end);
+    if (!blob.includes(0)) texts.push(blob.toString("utf8"));
+    at = end + 1;
+  }
+  return texts;
+}
+
 /**
  * The text of every file under the promotion folders (`promote.design-dir`, `promote.plan-dir`) at
  * each of `bases`, joined: what the guard and the runner's brief check take as already in the repo.

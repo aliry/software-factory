@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -16,6 +16,7 @@ import { scanRange, scanText } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
 import { parsePatch } from "../src/guard/patch.ts";
+import { BASE_TEXT_CAP, BLOB_CAP, baseText } from "../src/guard/repo.ts";
 import { runBin } from "./helpers/cli.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
@@ -593,6 +594,72 @@ test("a scenario sentence that is in docs/design at the base → no hit", (t) =>
   const hits = g.scan("work").filter((h) => h.kind === "scenario-text");
   assert.deepEqual(hits.at(-1), { kind: "scenario-text", where: `${sha7(sha)} src/rm.ts:1` });
   assert.equal(hits.length, 2);
+});
+
+/**
+ * A repo made as `setup` makes one, whose main gets one commit per entry of `bases`: the base
+ * commits, in order. The first drops the README `tempRepo` makes, so each base holds only what
+ * the test gives it (and `extra` stages, for links and gitlinks).
+ */
+function baseRepo(
+  t: TestContext,
+  bases: Record<string, string | Buffer>[],
+  extra?: (g: G) => void,
+): { g: G; shas: string[] } {
+  const shas: string[] = [];
+  const g = setup(t, {
+    base: (b) => {
+      b.git("rm", "-q", "README.md");
+      extra?.(b);
+      for (const files of bases) shas.push(b.commit(files, "chore: a base"));
+    },
+  });
+  return { g, shas };
+}
+
+const TREE = { "b.txt": "two", "a.txt": "one", "docs/c.md": "three", "copy.txt": "one" };
+
+test("baseText reads every tracked text file at a base, once per blob, in git's path order", (t) => {
+  const { g, shas } = baseRepo(t, [TREE, { "d.txt": "four" }]);
+  const [first, second] = shas as [string, string];
+  assert.deepEqual(baseText(g.repo, [first], g.env), ["one", "two", "three"]);
+  assert.deepEqual(baseText(g.repo, [first, second], g.env), ["one", "two", "three", "four"]);
+});
+
+test("baseText leaves out links, submodules, files holding a NUL, and blobs over BLOB_CAP", (t) => {
+  const bin = Buffer.alloc(20000, 0x61);
+  bin[10000] = 0;
+  const { g, shas } = baseRepo(t, [{ "a.txt": "one", "bin.dat": bin, "big.txt": "a".repeat(BLOB_CAP + 1) }], (b) => {
+    symlinkSync("a.txt", join(b.repo, "link"));
+    b.git("add", "link");
+    b.git("update-index", "--add", "--cacheinfo", `160000,${b.git("rev-parse", "HEAD")},vendor/lib`);
+  });
+  const base = shas[0] as string;
+  assert.equal(g.git("ls-tree", "-r", "--name-only", base), "a.txt\nbig.txt\nbin.dat\nlink\nvendor/lib");
+  assert.deepEqual(baseText(g.repo, [base], g.env), ["one"]);
+});
+
+test("baseText with paths reads only those folders", (t) => {
+  const { g, shas } = baseRepo(t, [TREE]);
+  assert.deepEqual(baseText(g.repo, shas, g.env, { paths: ["docs"] }), ["three"]);
+});
+
+test("baseText stops before the file that would pass the cap, and reads none after it", (t) => {
+  const a = "a".repeat(10);
+  const { g, shas } = baseRepo(t, [{ "a.txt": a, "b.txt": "b".repeat(30), "c.txt": "c".repeat(5) }]);
+  assert.deepEqual(baseText(g.repo, shas, g.env, { cap: 20 }), [a]);
+  assert.equal(BASE_TEXT_CAP, 128 * 1024 * 1024);
+});
+
+test("a base that isn't a commit of the repo is scan-failed, exit 70", (t) => {
+  const { g, shas } = baseRepo(t, [TREE]);
+  for (const base of ["0".repeat(40), "nope"]) {
+    assert.throws(() => baseText(g.repo, [base], g.env), { code: "scan-failed", exitCode: 70 });
+  }
+  // git exits 0 on a blob it can't find: `ls-tree -l` sizes it "BAD", `cat-file --batch` says "missing".
+  const oid = g.git("rev-parse", "main:b.txt");
+  unlinkSync(join(g.repo, ".git/objects", oid.slice(0, 2), oid.slice(2)));
+  assert.throws(() => baseText(g.repo, shas, g.env), { code: "scan-failed", exitCode: 70 });
 });
 
 test("guard.allow removes a phrase; guard.extra-phrases adds one", (t) => {
