@@ -102,38 +102,38 @@ function allMatches(re: RegExp, text: string): string[] {
  */
 export function prosePieces(text: string): string[] {
   const lines = text.split(/\r?\n/);
-  const notFences = new Set<number>();
-  for (;;) {
-    const read = piecesOf(lines, notFences);
-    if (read.unclosed === undefined) return read.pieces;
-    notFences.add(read.unclosed);
+  const fences = lines.map((line) => /^\s*(`{3,}|~{3,})(.*)$/.exec(line));
+  // Scanning backwards, the longest closer of each character after each line: an opener with no
+  // closer of its character at least as long after it never closes, so it opens nothing. One pass,
+  // so a report of many unclosed openers costs no more than its length.
+  const closes = new Array<boolean>(lines.length).fill(false);
+  const longest: Record<string, number> = { "`": 0, "~": 0 };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const marker = fences[i]?.[1];
+    if (marker === undefined) continue;
+    const char = marker[0] ?? "`";
+    closes[i] = (longest[char] ?? 0) >= marker.length;
+    if ((fences[i]?.[2] ?? "").trim() === "") longest[char] = Math.max(longest[char] ?? 0, marker.length);
   }
-}
-
-/** `prosePieces` over `lines`, with the lines in `notFences` read as prose; and the line of a fence left open, if one is. */
-function piecesOf(lines: string[], notFences: Set<number>): { pieces: string[]; unclosed?: number } {
   const pieces: string[] = [];
   let fence: string | undefined;
-  let openedAt = -1;
   let current: string[] = [];
   const flush = (): void => {
     if (current.length > 0) pieces.push(current.join("\n"));
     current = [];
   };
   for (const [i, line] of lines.entries()) {
-    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    const marker = m?.[1];
-    const rest = m?.[2] ?? "";
+    const marker = fences[i]?.[1];
+    const rest = fences[i]?.[2] ?? "";
     if (fence !== undefined) {
       if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && rest.trim() === "") {
         fence = undefined;
       }
       continue;
     }
-    if (marker !== undefined && !notFences.has(i) && !(marker[0] === "`" && rest.includes("`"))) {
+    if (marker !== undefined && closes[i] && !(marker[0] === "`" && rest.includes("`"))) {
       flush();
       fence = marker;
-      openedAt = i;
       continue;
     }
     let left = line;
@@ -147,7 +147,7 @@ function piecesOf(lines: string[], notFences: Set<number>): { pieces: string[]; 
     current.push(left);
   }
   flush();
-  return fence === undefined ? { pieces } : { pieces, unclosed: openedAt };
+  return pieces;
 }
 
 /**

@@ -177,6 +177,11 @@ test("prosePieces fails closed: an unclosed fence's lines are prose, and a backt
   const odd = `a\n\`\`\`js \`x\`\n${hidden}\n\`\`\`\nz`;
   assert.deepEqual(prosePieces(odd), [odd]);
   assert.deepEqual(prosePieces(`a\n\`\`\`js \`x\`\n${hidden}\n\`\`\`\nz\n\`\`\``), [`a\n\`\`\`js \`x\`\n${hidden}`]);
+  // Many thousand unclosed openers parse in one pass: a worker writes the reports.
+  const many = Array.from({ length: 20_000 }, (_, i) => (i % 2 === 0 ? "```ts" : "~~~~ x")).join("\n");
+  const started = Date.now();
+  assert.deepEqual(prosePieces(many), [many]);
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms for 20,000 unclosed openers`);
   // A tilde fence's info string may hold a backtick.
   assert.deepEqual(prosePieces("a\n~~~ `x`\ncode\n~~~\nb"), ["a", "b"]);
   // So a report's prose after a malformed fence still counts.
