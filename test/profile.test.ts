@@ -68,9 +68,13 @@ test("rule order", (t) => {
     /^\(allow file-read\* \(subpath "[^"]*\/repos\/demo"\)\)$/m,
     /^\(deny file-read\* file-write\*$/m,
     /^\(allow file-read\* file-write\*$/m,
+    /^\(deny file-write\*$/m,
+    /^\(allow file-write\* \(subpath "[^"]*\/plugins\/store"\)\)$/m,
     /^\(allow file-read-metadata$/m,
     /^\(deny file-write\* \(subpath /m,
     /^\(deny process-exec$/m,
+    /^\(deny signal\)$/m,
+    /^\(allow signal \(target same-sandbox\)\)$/m,
     /^\(deny job-creation\)$/m,
     /^\(deny lsopen\)$/m,
     /^\(deny appleevent-send\)$/m,
@@ -105,6 +109,36 @@ test("the workers' config folder is allowed after the deny", (t) => {
   for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
     assert.ok(allow.includes(`(subpath ${sbplString(dir)})`), allow);
   }
+});
+
+test("the workers' folder: the folder and its instruction files write-denied after it is allowed, its plugin state allowed back", (t) => {
+  const home = tempDir(t);
+  const p = paths(home);
+  const profile = sandboxProfile(p);
+  const allow = block(profile, "(allow file-read* file-write*");
+  const deny = block(profile, "(deny file-write*");
+  assert.ok(profile.indexOf(allow) < profile.indexOf(deny));
+  const at = (rel: string): string => sbplString(join(p.workerClaudeDir, rel));
+  assert.ok(deny.includes(`(literal ${sbplString(p.workerClaudeDir)})`), deny);
+  for (const file of ["CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json"]) {
+    assert.ok(deny.includes(`(literal ${at(file)})`), `${file} in:\n${deny}`);
+  }
+  for (const dir of ["skills", "agents", "commands", "rules", "hooks", "output-styles", "plugins"]) {
+    assert.ok(deny.includes(`(subpath ${at(dir)})`), `${dir} in:\n${deny}`);
+  }
+  // Never what Claude Code writes there (verified Q8).
+  for (const kept of [".claude.json", "sessions", "session-env", "cache", "projects"]) {
+    assert.ok(!deny.includes(at(kept)), `${kept} in:\n${deny}`);
+  }
+  const back = `(allow file-write* (subpath ${at("plugins/store")}))`;
+  assert.ok(profile.indexOf(deny) < profile.indexOf(back), profile);
+});
+
+test("signals: denied, then allowed within the worker's own sandbox", (t) => {
+  const profile = sandboxProfile(paths(tempDir(t)));
+  const deny = profile.indexOf("\n(deny signal)\n");
+  assert.ok(deny > 0, profile);
+  assert.ok(profile.indexOf("\n(allow signal (target same-sandbox))\n") > deny, profile);
 });
 
 test("the folders above the worker's own may be stat'd, not read", (t) => {

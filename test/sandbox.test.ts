@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
@@ -544,6 +544,68 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const other = probe(profile, home, '"$1"', join(home, "bin/other-tool"));
     assertAllowed(other, "running another program");
     assert.equal(other.stdout, "ran\n");
+  });
+
+  test("signals: a process outside the sandbox can't be signalled; the worker's own child can", (t) => {
+    const { home, profile } = world(t);
+    const outside = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+    t.after(() => outside.kill("SIGKILL"));
+    const pid = String(outside.pid);
+    assertDenied(probe(profile, home, 'kill -TERM "$1"', pid), "signalling a process outside the sandbox");
+    assertDenied(probe(profile, home, 'kill -0 "$1"', pid), "probing a process outside the sandbox");
+    assert.equal(outside.exitCode, null);
+    assert.doesNotThrow(() => process.kill(outside.pid ?? 0, 0), "the outside process is still alive");
+    const own = '/bin/sleep 30 & c=$!; kill -TERM "$c" && wait "$c"; [ $? -eq 143 ] && kill -0 $$';
+    assertAllowed(probe(profile, home, own), "signalling the worker's own child and itself");
+  });
+
+  test("the workers' Claude folder: its instruction files are write-denied, Claude Code's own state stays writable", (t) => {
+    const { home, p, profile } = world(t);
+    const dir = p.workerClaudeDir;
+    mkdirSync(join(dir, "plugins/store"), { recursive: true });
+    put(join(dir, "CLAUDE.md"), "canary\n");
+    for (const rel of [
+      "CLAUDE.md",
+      "claude.md",
+      "CLAUDE.local.md",
+      "settings.json",
+      "settings.local.json",
+      "Settings.json",
+      "skills/x/SKILL.md",
+      "agents/a.md",
+      "commands/c.md",
+      "rules/r.md",
+      "hooks/h.sh",
+      "output-styles/o.md",
+      "plugins/installed_plugins.json",
+      "plugins/marketplaces/m/x.json",
+    ]) {
+      assertDenied(probe(profile, home, 'mkdir -p "$(dirname "$1")" && echo x > "$1"', join(dir, rel)), `writing ${rel}`);
+    }
+    for (const name of ["skills", "Rules", "hooks"]) {
+      assertDenied(probe(profile, home, 'mkdir "$1"', join(dir, name)), `making ${name}/`);
+      assertDenied(probe(profile, home, 'ln -s /tmp "$1"', join(dir, name)), `linking ${name}`);
+    }
+    put(join(dir, "elsewhere.md"));
+    assertDenied(probe(profile, home, 'mv "$1" "$2"', join(dir, "elsewhere.md"), join(dir, "CLAUDE.md")), "renaming onto CLAUDE.md");
+    assertDenied(probe(profile, home, 'rm "$1"', join(dir, "CLAUDE.md")), "removing CLAUDE.md");
+    // The folder itself can't be moved aside and replaced by a link to a folder the worker writes.
+    assertDenied(probe(profile, home, 'mv "$1" "$2"', dir, join(p.clone, "moved")), "moving the folder aside");
+    assertAllowed(read(profile, home, join(dir, "CLAUDE.md")), "reading CLAUDE.md");
+    // What Claude Code writes there (verified Q8), and its login.
+    for (const rel of [
+      ".claude.json",
+      ".credentials.json",
+      "plugins/store/builtin.json",
+      "cache/model-catalog/x-cc.json",
+      "sessions/123.json",
+      "session-env/0a1b/x",
+      "projects/-x/memory/.keep",
+      "todos/t.json",
+    ]) {
+      assertAllowed(probe(profile, home, 'mkdir -p "$(dirname "$1")" && echo x > "$1"', join(dir, rel)), `writing ${rel}`);
+    }
+    assertAllowed(probe(profile, home, 'mkdir -p "$1"', dir), "mkdir -p of the folder itself");
   });
 
   test('a workspace named "my \\"odd\\" space": still denied', (t) => {

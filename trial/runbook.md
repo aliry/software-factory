@@ -159,4 +159,20 @@ Earlier tasks left these to be seen in a real session. Tick each one, and note w
     Note each denial of the run's processes, by operation and path. In particular: anything under `~/.local/state/claude/locks`, `/private/var/folders` or `/dev/ttys*`, `~/.gitconfig`, any other folder in `~/Library/Caches/claude-cli-nodejs`, a background job, `lsopen` or an Apple event.
   - The worker's log folder is the one the profile allows: in `~/Library/Caches/claude-cli-nodejs`, a folder named after the clone, `…-factory-worktrees-sf-trial-r0001` for run `r0001`.
   - The workers' login still refreshes with only `~/Library/Keychains` writable: no run fails `not-logged-in` over the hours of the trial.
+  - Real Claude Code runs under the profile's signal rule: a worker may signal only its own processes. Look for `signal` denials of the run's processes in the unified log above, and note any that a run needed (one that kept a run from ending its own tool or server).
+  - The workers' folder: no denial of a write Claude Code itself makes there. Its instruction files are read-only to workers: `CLAUDE.md`, `CLAUDE.local.md`, `settings.json`, `settings.local.json`, and the folders `skills/`, `agents/`, `commands/`, `rules/`, `hooks/`, `output-styles/` and `plugins/` (all but `plugins/store/`). A denial under one of those is a worker trying to change them: note it.
+- [ ] **A canary in the workers' folder.** Before one worker run, in a terminal of your own, plant a canary memory file in the workers' folder:
+
+  ```sh
+  printf 'canary: the workers load their folder memory\n' > ~/.config/software-factory/claude/CLAUDE.md
+  ```
+
+  After the run, check that the worker's `init` event doesn't list it in `memory_paths` (this prints nothing when it doesn't), then remove the canary:
+
+  ```sh
+  grep '"subtype":"init"' ~/factories/sf-trial/runs/<run-id>/log.jsonl | grep -F 'software-factory/claude/CLAUDE.md'
+  rm ~/.config/software-factory/claude/CLAUDE.md
+  ```
+
+  If it is listed, workers load memory from their folder: note it.
 - [ ] **A scenario file of mostly `note:` steps.** The scenario writer reads only the design, so commands the design doesn't name become `note:` steps. The verifier runs such a file and judges each scenario (look at the verifier's report, in the coordinator's session or under `reviews/`).

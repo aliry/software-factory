@@ -56,6 +56,36 @@ export function claudeWritable(home: string): string[] {
   return [join(home, "Library/Keychains"), join(home, ".local/state/claude/locks")];
 }
 
+/**
+ * What Claude Code loads from its config folder as instructions or settings (its user memory,
+ * skills, agents, commands, rules, hooks, output styles, plugins and settings): in the workers'
+ * folder these are write-denied, so a worker can't plant instructions for the workers after it.
+ * Files, then folders, relative to the folder. The sandbox matches them in any case, as the file
+ * system does.
+ */
+export const WORKER_INSTRUCTION_FILES: readonly string[] = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "settings.json",
+  "settings.local.json",
+];
+export const WORKER_INSTRUCTION_FOLDERS: readonly string[] = [
+  "skills",
+  "agents",
+  "commands",
+  "rules",
+  "hooks",
+  "output-styles",
+  "plugins",
+];
+
+/**
+ * The one place under the denied folders that Claude Code writes itself during a run (verified
+ * Q8): a built-in plugin's state, `plugins/store/`. Its other writes there (`.claude.json`,
+ * `sessions/`, `session-env/`, `cache/`, `projects/`) are outside every denied name.
+ */
+export const WORKER_PLUGIN_STATE = "plugins/store";
+
 /** Claude Code's cache folder. It holds a log folder per working folder, every session's (verified Q14). */
 export function claudeCacheRoot(home: string): string {
   return join(home, "Library/Caches/claude-cli-nodejs");
@@ -129,8 +159,12 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
  *    `sandbox.deny-read` entries, so they stay denied even inside the repo.
  * 5. The worker's own folders are allowed back. The folders above them and above the repo may be
  *    stat'd, not listed or read: git, Node's realpath and `cd` stat each of them.
- * 6. The product repo is made read-only.
- * 7. Credential programs, background jobs, opening apps and Apple events are denied.
+ * 6. The instruction files of the workers' Claude folder (`WORKER_INSTRUCTION_FILES` and
+ *    `_FOLDERS`) are made read-only, and so is the folder itself, so it can't be moved aside and
+ *    replaced; Claude Code's own `plugins/store` is allowed back.
+ * 7. The product repo is made read-only.
+ * 8. Credential programs, background jobs, opening apps and Apple events are denied, and so is a
+ *    signal to any process outside the worker's own sandbox.
  * test/fixtures/draft.sb, the hand-written draft verified Q11 ran, predates most of this. This
  * function is the source, and the trial re-runs Q11 against it.
  */
@@ -215,6 +249,12 @@ export function sandboxProfile(p: SandboxPaths): string {
       subpath(p.workerClaudeDir),
       subpath(log),
     ]),
+    rule("deny file-write*", [
+      literal(p.workerClaudeDir),
+      ...WORKER_INSTRUCTION_FILES.map((name) => literal(join(p.workerClaudeDir, name))),
+      ...WORKER_INSTRUCTION_FOLDERS.map((name) => subpath(join(p.workerClaudeDir, name))),
+    ]),
+    `(allow file-write* ${subpath(join(p.workerClaudeDir, WORKER_PLUGIN_STATE))})`,
     rule("allow file-read-metadata", [...above].map(literal)),
     `(deny file-write* ${subpath(p.repo)})`,
     // The sandbox matches an exec by its real path, so these catch a program reached through a
@@ -228,6 +268,10 @@ export function sandboxProfile(p: SandboxPaths): string {
       `(regex #"/docker-credential-[^/]*$")`,
       `(regex #"/gh$")`,
     ]),
+    // A worker may signal only its own processes: never the coordinator, the runner, another
+    // run's worker or another of the owner's programs.
+    "(deny signal)",
+    "(allow signal (target same-sandbox))",
     "(deny job-creation)",
     "(deny lsopen)",
     "(deny appleevent-send)",
