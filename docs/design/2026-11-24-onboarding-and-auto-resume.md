@@ -256,15 +256,27 @@ Onboarding may be scoped to one folder of the repo. The whole repo is the defaul
 
 ### 5.3 On (Decided)
 
-Today's behaviour, unchanged: the 20-minute check-in with its fixed prompt, a one-shot at a reset where CronCreate offers one, and restarts after the reset without asking.
+Restarts after the reset without asking, and a one-shot at a reset where CronCreate offers one, as today. The 20-minute check-in is bounded (owner, 2026-11-25: "this is just wasting tokens for ever"):
+
+- **Completion notices are the signal.** Each run is a background command whose exit notifies the coordinator. The coordinator never polls a live run.
+- **The check-in exists only while work is in flight,** meaning a run is live, or a limit-stopped run waits for its reset. It is there for what a notice can't cover: the coordinator's own session at a usage limit, where a notice that arrives isn't acted on until something prompts the session after the reset.
+  - The coordinator makes it when it starts a run and CronList shows none for this workspace, and at a session's start when the briefing lists a live or limit-stopped run.
+  - It deletes the check-in (CronDelete) once no run is live or limit-stopped, for example when the factory waits on the owner or the work is done.
+- **The idle cap, as a backstop.** A fire that finds no run live and nothing to restart or continue is idle. After 3 idle fires in a row, the check-in deletes itself and says so in one line. Any fire that does something resets the count.
+  - The count is kept in a one-line file in the workspace, `check-in-idle`, so compaction doesn't lose it. My call.
+- **The prompt changes** to say this:
+
+  ```text
+  Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row with nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
+  ```
 
 ### 5.4 The briefing's last line (my call)
 
 - `bin/factory-briefing` stays fixed text, and its last line becomes: `Load the software-factory:factory-coordinator skill, and follow its start-up steps: check-ins only when auto-resume is on.`
 - The coordinator skill's start-up step 3 reads `factory-config get auto-resume`:
-  - at `on`, it makes the check-in as today
+  - at `on`, it makes the check-in only when the briefing lists a live or limit-stopped run (5.3)
   - at `off`, it makes none, and deletes this workspace's check-in if CronList shows one, as after the owner turns it off mid-session
-- The check-in's own prompt is unchanged. It only exists when the setting is on.
+- The check-in only exists when the setting is on and work is in flight. Its prompt is 5.3's.
 
 ### 5.5 Crashes and other restarts (Decided that they are outside the setting; how: my call)
 
@@ -289,7 +301,7 @@ The cost of `off`: a run that hangs without exiting is seen only then. Said once
 
 None of this contradicts section 15 or the code. These are amendments by the owner's decisions:
 
-- **§11, §15.5 and R19:** check-ins are made at each session's start only when `auto-resume` is on. **§10:** a limit-stopped run restarts after the reset only when it is on.
+- **§11, §15.5 and R19:** check-ins are made only when `auto-resume` is on, and only while a run is live or limit-stopped, with an idle cap of 3 (5.3). **§10:** a limit-stopped run restarts after the reset only when it is on.
 - **§10 and R17 (the guard), R21 and §15's brief check:** text the base holds is let through (4.9). This loosens one of section 15's fixes: an open brief is no longer refused on a plainer hidden name, such as "verifier", that the product itself uses. The owner chose this broad reading (2026-11-24), and 4.9's step 3 shows them the list once, at onboarding.
 - **The floor's "tests that failed or didn't all run"** (final-and-merge.md, the merge gate) is amended for baseline items only (owner, 2026-11-24, 4.6). A test the baseline recorded as failing or unable to run doesn't send a merge to the owner. A new failure, or a test that ran at the baseline and now can't, still does.
 - **§9 and R28:** `factory-init` may make a folder with code a git repo (4.2).

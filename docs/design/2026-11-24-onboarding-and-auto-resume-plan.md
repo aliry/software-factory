@@ -184,7 +184,9 @@ When this milestone is done, `auto-resume` is a setting, off by default. The coo
 
 **What the prose says:**
 - **SKILL.md, step 3.** Read `factory-config get auto-resume`.
-  - **At `on`:** make the check-in as today: CronList first, `*/20 * * * *`, and the same fixed prompt.
+  - **At `on`:** make the check-in only when the briefing lists a live or limit-stopped run: CronList first, `*/20 * * * *`, and the design's 5.3 prompt, which replaces `CHECK_IN_PROMPT` word for word.
+  - **While running (both SKILL.md and runs.md):** completion notices are the signal, and a live run is never polled. Starting a run makes the check-in when CronList shows none for this workspace and the setting is `on`. Once no run is live or limit-stopped, delete it with CronDelete.
+  - **The idle cap:** a fire with no run live and nothing to restart or continue is idle. Keep the count of idle fires in a row in the workspace's one-line file `check-in-idle`, reset it to 0 on any fire that does something, and at 3 delete the check-in and say so in one line.
   - **At `off`:** make no check-in and no one-shot. If CronList shows this workspace's check-in, delete it with CronDelete. That happens too when the owner turns the setting off mid-session; turning it on mid-session makes the check-in.
 - **runs.md, "stopped-limit":** two subsections.
   - **At `auto-resume: on`:** today's text.
@@ -210,7 +212,8 @@ When this milestone is done, `auto-resume` is a setting, off by default. The coo
 - **README.md, Configuration:** one bullet for `auto-resume`.
 
 - [ ] **Step 1: Add the anchors** to `test/skills.test.ts`, in a test `the check-in is made only at auto-resume: on, and a limit stop waits for the owner at off`:
-  - SKILL.md holds `factory-config get auto-resume`, `CronList` and `CronDelete`, and still holds `CHECK_IN_PROMPT`.
+  - `CHECK_IN_PROMPT` becomes the design's 5.3 prompt, and SKILL.md holds it, `factory-config get auto-resume`, `CronList`, `CronDelete`, `check-in-idle` and `never polled`.
+  - runs.md holds `no run is live or limit-stopped` and `CronDelete`.
   - runs.md holds ``### At `auto-resume: on` ``, ``### At `auto-resume: off` ``, `nothing restarts until` and `when the owner asks where things stand`.
   - learning.md holds ``A change of `auto-resume` `` and `a run that hangs`.
   - trial/runbook.md holds `auto-resume: on`, and the README holds `auto-resume`.
