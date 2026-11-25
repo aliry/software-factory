@@ -31,11 +31,13 @@ Only the project's `factory.md` may set these:
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
 - `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
 - `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
+- `scope`: the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it.
 
 Any layer may set these:
 
 - `main-branch`: the product repo's main branch.
 - `autonomy`: `guided`, `balanced` or `autonomous`, the preset for the gates below.
+- `auto-resume`: `off` or `on`. With `off`, nothing spends the owner's usage pool without them: no scheduled check-ins, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and a check-in runs while work is in flight.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
 - `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
@@ -129,6 +131,7 @@ roles.final-reviewer.effort: high
 
 # Process
 autonomy: autonomous
+auto-resume: off
 main-branch: main
 parallel.builders: 1
 parallel.checks: 3

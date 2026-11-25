@@ -58,7 +58,7 @@ export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
-const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "push.remote"]);
+const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "push.remote", "scope"]);
 const DEFINITION_KINDS = new Set(["presets", "shapes", "stages"]);
 const ROLE_ATTRS = new Set(["enabled", "model", "effort"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
@@ -85,11 +85,13 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["stage", (v) => member(STAGES, v)],
   ["shape", (v) => v === "unset" || member(SHAPES, v)],
   ["push.remote", (v) => v === "" || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)],
+  ["scope", (v) => v === "" || isRepoRelative(v)],
   [
     "main-branch",
     (v) => /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock"),
   ],
   ["autonomy", (v) => member(PRESETS, v)],
+  ["auto-resume", (v) => v === "off" || v === "on"],
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
   ["fix-rounds.cap", isDigit],

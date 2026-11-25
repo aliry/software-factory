@@ -32,7 +32,8 @@ const ENV = { PATH: "/usr/bin:/bin", HOME: home };
 
 const STEPS = "Last steps, quoted from the workspace ledger:";
 const NEXT = "Next step, quoted from the workspace ledger:";
-const LAST_LINE = "Load the software-factory:factory-coordinator skill, then create the check-ins.";
+const LAST_LINE =
+  "Load the software-factory:factory-coordinator skill, and follow its start-up steps: check-ins only when auto-resume is on.";
 
 /** Every bash on this Mac the hook might be run by (`bash` on the owner's PATH): macOS's 3.2 first. */
 const BASHES = ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"].filter((b) => existsSync(b));

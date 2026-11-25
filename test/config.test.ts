@@ -315,6 +315,32 @@ test("push.remote outside the project", (t) => {
   assert.deepEqual(entry(allowed, "push.remote"), { value: "origin", source: "project" });
 });
 
+test("auto-resume is off by default, takes off or on from any layer, and nothing else", (t) => {
+  assert.deepEqual(entry(load(t, VALID), "auto-resume"), { value: "off", source: "defaults" });
+  assert.deepEqual(entry(load(t, VALID, ["auto-resume: on"]), "auto-resume"), { value: "on", source: "profile" });
+  const over = load(t, [...VALID, "auto-resume: off"], ["auto-resume: on"]);
+  assert.deepEqual(entry(over, "auto-resume"), { value: "off", source: "project" });
+  assert.deepEqual(problems(over), []);
+  assert.deepEqual(problems(load(t, [...VALID, "auto-resume: yes"])), ["bad-value: auto-resume = yes  (project)"]);
+});
+
+test("scope is the project's alone: empty or a repo-relative folder", (t) => {
+  for (const [line, value] of [
+    ["scope: services/api", "services/api"],
+    ["scope: ", ""],
+  ] as const) {
+    const c = load(t, [...VALID, line]);
+    assert.deepEqual(problems(c), [], line);
+    assert.deepEqual(entry(c, "scope"), { value, source: "project" }, line);
+  }
+  for (const value of ["/srv/api", "~/api", "a/../b"]) {
+    assert.deepEqual(codes(problems(load(t, [...VALID, `scope: ${value}`]))), ["bad-value"], value);
+  }
+  const isProjectOnly = (e: unknown) => e instanceof FactoryError && e.code === "project-only-key" && e.exitCode === 65;
+  assert.throws(() => load(t, VALID, ["scope: api"]), isProjectOnly);
+  assert.throws(() => load(t, [...VALID, "stages.building.scope: api"]), isProjectOnly);
+});
+
 test("unknown key", (t) => {
   const c = load(t, [...VALID, "rolse.builder.model: opus", "roles.builder.colour: red", "gates.lunch: owner"]);
   const found = problems(c);

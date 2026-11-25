@@ -4,6 +4,7 @@ Your settings for every project, between the plugin's defaults and each project'
 
 - `autonomy` is how much the coordinator decides alone: `guided`, `balanced` or `autonomous`.
 - `sandbox.code-root` is the folder that holds your repos. Workers can't read it, except the product repo they work on, so set it to the folder where your code lives.
+- `auto-resume` is whether the factory spends your usage pool while you are away: `off` reports a run a usage limit stopped and waits for your go, with no scheduled check-ins; `on` restarts it after the limit resets, and checks in while work is in flight.
 - The `roles.<role>.model` and `.effort` lines are commented out: they show the plugin's defaults, which already apply. Remove the `# ` of a line only to pin that model or effort for every project. A pinned line beats the stages' lines of the defaults, so the `hardening` stage's raise of a role's effort no longer reaches a role whose effort you pin. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name, and nothing smaller.
 
 A project's `factory.md` can still set any of these for itself. `factory-config show`, run in a project's folder, prints every value with the layer it came from.
@@ -11,6 +12,7 @@ A project's `factory.md` can still set any of these for itself. `factory-config 
 ```factory
 autonomy: autonomous
 sandbox.code-root: ~/repos
+auto-resume: off
 
 # Examples: remove the "# " of a line to pin it for every project.
 # roles.architect.model: opus

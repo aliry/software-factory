@@ -250,14 +250,16 @@ test("the repo template holds none of the guard's hidden phrases", () => {
   for (const phrase of HIDDEN_PHRASES) assert.equal(text.includes(` ${tokens(phrase).join(" ")} `), false, phrase);
 });
 
-test("the profile template sets autonomy and the code root, and shows every role's model and effort commented out", () => {
+test("the profile template sets autonomy, the code root and auto-resume, and shows every role's model and effort commented out", () => {
   const defaults = factoryLines(readFileSync(join(root, "defaults/factory.md"), "utf8"));
   const text = readFileSync(join(root, "templates/profile.md"), "utf8");
   const profile = factoryLines(text);
   // Only these are set: a role line the profile set would beat the stages' lines of the defaults.
-  const wanted = [...defaults].filter(([k]) => k === "autonomy" || k === "sandbox.code-root");
+  const wanted = [...defaults].filter(([k]) => ["autonomy", "sandbox.code-root", "auto-resume"].includes(k));
   assert.deepEqual([...profile].sort(), wanted.sort());
+  assert.deepEqual([...profile.keys()].sort(), ["auto-resume", "autonomy", "sandbox.code-root"]);
   assert.equal(profile.get("sandbox.code-root"), "~/repos");
+  assert.equal(profile.get("auto-resume"), "off");
   // Every role's model and effort is there as a commented-out example, with the defaults' value.
   const block = /^```factory\n([\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
   const examples = new Map(

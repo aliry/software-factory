@@ -444,7 +444,7 @@ briefing() {
     emit 'Next step, quoted from the workspace ledger:'
     quote "$next"
   fi
-  emit 'Load the software-factory:factory-coordinator skill, then create the check-ins.'
+  emit 'Load the software-factory:factory-coordinator skill, and follow its start-up steps: check-ins only when auto-resume is on.'
   # A sentinel keeps the last newline through the command substitution.
   printf '%s.' "$text"
 }
