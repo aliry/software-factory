@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
@@ -47,15 +48,34 @@ function listSetting(c: Effective, key: string): string[] {
     .filter((v) => v !== "");
 }
 
-/** The regular files under `dir` named `*.md`, sorted; `recursive` descends into folders. Links are skipped. */
-function markdownFiles(dir: string, recursive: boolean): string[] {
-  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return [];
+/** `stat` of `path`, following links; undefined when nothing is there (a dangling link, say). */
+function statOrNone(path: string): Stats | undefined {
+  try {
+    return statSync(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw e;
+  }
+}
+
+/**
+ * The files under `dir` named `*.md`, sorted; `recursive` descends into folders. Links are
+ * followed, as `findRole` follows a role file's link (`stat`), so a linked scenario, report or
+ * role file counts as the file it leads to; a dangling link is skipped, and a folder already
+ * walked (by its real path) isn't walked again, so a loop of links ends.
+ */
+function markdownFiles(dir: string, recursive: boolean, seen = new Set<string>()): string[] {
+  if (!statOrNone(dir)?.isDirectory()) return [];
+  const real = realpathSync(dir);
+  if (seen.has(real)) return [];
+  seen.add(real);
   const out: string[] = [];
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
-    const st = lstatSync(path);
-    if (st.isDirectory() && recursive) out.push(...markdownFiles(path, true));
-    else if (st.isFile() && name.endsWith(".md")) out.push(path);
+    const st = statOrNone(path);
+    if (st?.isDirectory() && recursive) out.push(...markdownFiles(path, true, seen));
+    else if (st?.isFile() && name.endsWith(".md")) out.push(path);
   }
   return out;
 }
@@ -72,7 +92,8 @@ function allMatches(re: RegExp, text: string): string[] {
 }
 
 /**
- * A prompt's or report's prose, as the pieces between its code: fenced blocks, and inline code
+ * A prompt's or report's prose, as the pieces between its code: fenced blocks (closed as
+ * CommonMark closes them, so a longer fence can hold a shorter one), and inline code
  * spans over 40 characters, split it, since quoted code is the repo's own (or a fix a builder may
  * be given), not hidden text. A shorter span's words stay in the sentence around it.
  */
@@ -85,13 +106,20 @@ export function prosePieces(text: string): string[] {
     current = [];
   };
   for (const line of text.split(/\r?\n/)) {
-    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
-    if (marker !== undefined && (fence === undefined || marker === fence)) {
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = m?.[1];
+    if (fence === undefined && marker !== undefined) {
       flush();
-      fence = fence === undefined ? marker : undefined;
+      fence = marker;
       continue;
     }
-    if (fence !== undefined) continue;
+    if (fence !== undefined) {
+      // CommonMark: only a fence of the opening's character, at least as long, with nothing after it, closes it.
+      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && m?.[2]?.trim() === "") {
+        fence = undefined;
+      }
+      continue;
+    }
     let rest = line;
     for (const m of line.matchAll(/`([^`]*)`/g)) {
       if ((m[1] ?? "").length <= LONG_SPAN) continue;

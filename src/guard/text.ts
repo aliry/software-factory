@@ -59,6 +59,23 @@ export const HIDDEN_PHRASES: readonly string[] = [
   "factory-guard",
 ];
 
+/**
+ * Words that name the factory's hidden checks in plainer terms. Too common in a product's own code
+ * and docs for the repo guard, they are refused only in an open role's brief and prompt (preflight),
+ * with the same inflections of a phrase's last word; `guard.allow` removes them there too.
+ */
+export const BRIEF_PHRASES: readonly string[] = [
+  "verifier",
+  "scenario",
+  "scenarios",
+  "security review",
+  "architecture review",
+  "milestone review",
+  "milestone reviewer",
+  "final review",
+  "design review",
+];
+
 export const SCENARIO_ID = /\bSC-[A-Za-z0-9]+-\d{2,}\b/;
 export const FINDING_ID = /\b(?:ARCH|SEC|VER|FINAL|DREV)-[A-Za-z0-9]+-\d+\b/;
 

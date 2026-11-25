@@ -47,12 +47,13 @@ export const RUN_ID_FORM = /^r\d{4,}$/;
 /** A role name, which names a file in `roles/`: never a path, and never a `_` file. */
 export const ROLE_NAME = /^[a-z][a-z0-9-]*$/;
 /**
- * A milestone id, which may name a folder (`reviews/<milestone>/`): an alphanumeric first (so never
- * `.`, `..` or an option-like `-x`), then letters, digits, `.`, `_` and `-`, 40 characters at most.
- * Never `design` or `final`, in any case: `reviews/design/` and `reviews/final/` hold the reviews
- * that have no milestone. Shared by `factory-run` and `factory-metrics`.
+ * A milestone id, which may name a folder (`reviews/<milestone>/`) and is part of the scenario
+ * and finding ids (`SC-<m>-01`, `VER-<m>-1`): letters and digits only, 1 to 40 of them, as those
+ * ids' patterns take it (so never `.`, `..` or an option-like `-x`). Never `design` or `final`, in
+ * any case: `reviews/design/` and `reviews/final/` hold the reviews that have no milestone. Shared
+ * by `factory-run` and `factory-metrics`.
  */
-export const MILESTONE_ID = /^(?!(?:design|final)$)[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/i;
+export const MILESTONE_ID = /^(?!(?:design|final)$)[A-Za-z0-9]{1,40}$/i;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);

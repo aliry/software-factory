@@ -11,7 +11,7 @@ import { layout } from "../src/lib/paths.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { HIDDEN_PHRASES, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
-import { loadPatterns } from "../src/guard/patterns.ts";
+import { loadPatterns, prosePieces } from "../src/guard/patterns.ts";
 import { scanRange, scanText } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
@@ -149,6 +149,25 @@ test("parseScenarios reads ids, Who/Does/Sees and guard values", () => {
   assert.deepEqual(parseScenarios(crlf), [
     { id: "SC-X9-10", who: "someone", does: "", sees: "a first half and a second half", guard: ["Zib", "Zab"] },
   ]);
+});
+
+test("prosePieces: a fence closes only on one of its own character, at least as long, with nothing after it", () => {
+  const nested = [
+    "intro prose one two three",
+    "````markdown",
+    "template prose inside outer fence",
+    "```ts",
+    "inner code content here",
+    "```",
+    "more template prose",
+    "````",
+    "after prose",
+  ].join("\n");
+  assert.deepEqual(prosePieces(nested), ["intro prose one two three", "after prose"]);
+  const mixed = ["a", "~~~", "```", "still code", "~~~~", "b", "```js", "x", "```js", "y", "```", "c"].join("\n");
+  assert.deepEqual(prosePieces(mixed), ["a", "b", "c"]);
+  // An unclosed fence runs to the end, as CommonMark has it.
+  assert.deepEqual(prosePieces("p\n```\ncode"), ["p"]);
 });
 
 test("parsePatch gives runs of added lines with their new line numbers", () => {

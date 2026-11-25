@@ -132,6 +132,110 @@ function refused(fn: () => unknown, code: string, says: RegExp, never: string[] 
 
 const BRIEF = "# Task 3\n\nAdd the list command.\n";
 
+describe("the hidden material behind links (followed, as findRole follows a role file's)", () => {
+  const kinds = (text: string, set: PatternSet): string[] => scanText(text, "brief", set).map((h) => h.kind);
+
+  test("a linked scenarios/*.md, a linked reviews/**/*.md and a linked reviews folder count; a dangling link and a loop don't stop it", (t) => {
+    const p = setup(t);
+    const outside = tempDir(t);
+    const scenario = "## SC-M2-01: Exports\nWho: a synthetic person\nDoes: exports\nSees: a file\nGuard: Zephyrine walnut\n";
+    writeFileSync(join(outside, "M2.md"), scenario);
+    symlinkSync(join(outside, "M2.md"), join(p.workspace, "scenarios/M2.md"));
+    writeFileSync(join(outside, "r9-verifier.md"), "# Results\n\nVER-M2-7 not satisfied.\n");
+    mkdirSync(join(p.workspace, "reviews/M2"));
+    symlinkSync(join(outside, "r9-verifier.md"), join(p.workspace, "reviews/M2/r9-verifier.md"));
+    mkdirSync(join(outside, "M3"));
+    writeFileSync(join(outside, "M3/r10-security-reviewer.md"), "# Security\n\nSEC-M3-2 is open.\n");
+    symlinkSync(join(outside, "M3"), join(p.workspace, "reviews/M3"));
+    symlinkSync(join(outside, "missing.md"), join(p.workspace, "reviews/M1/gone.md"));
+    symlinkSync(join(p.workspace, "reviews"), join(p.workspace, "reviews/M1/loop"));
+    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })), "");
+    assert.deepEqual(kinds("We should buy Zephyrine walnut.", set), ["guard-value"]);
+    assert.deepEqual(kinds("Fix VER-M2-7.", set), ["finding-id"]);
+    assert.deepEqual(kinds("Fix SEC-M3-2.", set), ["finding-id"]);
+  });
+
+  test("a linked scenario file that isn't one is refused, as a regular one is", (t) => {
+    const p = setup(t);
+    const outside = join(tempDir(t), "notes.md");
+    writeFileSync(outside, "# Notes\n\nNot a scenario.\n");
+    symlinkSync(outside, join(p.workspace, "scenarios/notes.md"));
+    const c = loadConfig(p.workspace, layout({ HOME: p.home }));
+    refused(() => loadPatterns(p.workspace, c, ""), "scenario-format", /scenarios\/notes\.md/);
+  });
+
+  test("a hidden role file of the workspace's that is a link: an open role's prompt holding its prose is refused", (t) => {
+    const p = setup(t);
+    const prose = "Weigh every quokka lantern against the brass meridian before you write a single line.";
+    const outside = join(tempDir(t), "auditor.md");
+    writeFileSync(outside, `---\nname: auditor\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\n${prose}\n`);
+    symlinkSync(outside, join(p.workspace, "roles/auditor.md"));
+    const copy = `---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build. ${prose}\n`;
+    const builder = parseRoleFile(copy, join(p.workspace, "roles/builder.md"));
+    refused(() => p.check(builder, BRIEF), "prompt-leak", /role-text at line/);
+  });
+});
+
+describe("preflight: the brief-only phrases", () => {
+  /** The final review's two probe briefs, which named the hidden checks in words the repo guard lets through. */
+  const PROBES = [
+    "Fix: the security review of milestone 1 found that the export file is world-readable. The verifier also failed a scenario about listing notes. See the milestone reviewers' notes.\n",
+    "The architecture review and the acceptance tests (scenarios) flagged this; the verifier re-runs after your fix.\n",
+  ];
+
+  test("the two probe briefs are refused for an open role, and still go to a hidden one", (t) => {
+    const p = setup(t);
+    for (const brief of PROBES) {
+      refused(() => p.check(p.roles.builder, brief), "brief-leak", /phrase at line 1/, ["verifier", "scenario", "review"]);
+      p.check(p.roles.security, brief);
+    }
+  });
+
+  test("each brief-only phrase and its inflections is refused in a brief and in an open role's prompt", (t) => {
+    const p = setup(t);
+    for (const words of [
+      "the verifier",
+      "two verifiers",
+      "a scenario",
+      "the scenarios",
+      "a security review",
+      "the security reviews",
+      "an architecture review",
+      "the milestone review",
+      "a milestone reviewer",
+      "the final review",
+      "a design review",
+      "the design reviewed",
+    ]) {
+      refused(() => p.check(p.roles.builder, `${BRIEF}\nAfter ${words}, fix it.\n`), "brief-leak", /phrase at line 5/);
+      const role = parseRoleFile(`${BUILDER_ROLE}\nAfter ${words}, fix it.\n`, join(p.workspace, "roles/builder.md"));
+      refused(() => p.check(role, BRIEF), "prompt-leak", /phrase at line/);
+    }
+    // guard.allow lets one through, as it does the hidden phrases.
+    const allowed = { ...p.set, allow: new Set(["scenario"]) };
+    const o = { role: p.roles.builder, prompt: promptOf(p.roles.builder), inputs: [], workspace: p.workspace };
+    preflight({ ...o, briefText: `${BRIEF}\nA scenario.\n`, repo: p.repo, pluginRoot: layout({ HOME: p.home }).pluginRoot, set: allowed });
+  });
+
+  test("the repo guard and an open role's inputs don't use them: a design proposal may speak of scenarios", (t) => {
+    const p = setup(t);
+    assert.deepEqual(scanText("The verifier checks a scenario after the security review.", "x", p.set), []);
+    const proposal = p.file("proposals/notes/design.md", "# Design\n\nEach user scenario gets a test; a design review follows.\n");
+    p.check(p.roles.builder, BRIEF, [proposal]);
+  });
+
+  test("the plugin's open role prompts still pass", (t) => {
+    const p = setup(t);
+    const pluginRoot = join(root);
+    for (const name of ["architect", "builder", "design-checker", "stand-in-builder", "task-reviewer"]) {
+      const role = resolveRole(name, join(tempDir(t), "empty"), pluginRoot);
+      assert.equal(role.clearance, "open");
+      const o = { role, prompt: promptOf(role), briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo };
+      preflight({ ...o, pluginRoot, set: p.set });
+    }
+  });
+});
+
 describe("preflight: the brief", () => {
   test('builder brief with "the security reviewer found" → 65 brief-leak; same brief to security-reviewer → runs', (t) => {
     const p = setup(t);

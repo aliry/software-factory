@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FactoryError } from "../src/lib/errors.ts";
 import { parseRunArgs } from "../src/run/args.ts";
+import { FINDING_ID, SCENARIO_ID } from "../src/guard/text.ts";
 import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
 import { CONTROL_ENV, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { workerEnv } from "../src/run/profile.ts";
@@ -100,11 +101,13 @@ test("args: usage errors", () => {
   throwsCode(() => parseRunArgs([...BASE_ARGS, "--milestone", "../M1"], "/ws"), "usage", 64);
 });
 
-test("args: --milestone takes the shared milestone form (an alphanumeric, then up to 39 of [A-Za-z0-9._-])", () => {
-  for (const id of ["M_1", "v1.2-rc", "a".repeat(40)]) {
+test("args: --milestone takes the shared milestone form (letters and digits only, 1 to 40), as scenario and finding ids have it", () => {
+  for (const id of ["M1", "m2", "v12rc", "a".repeat(40)]) {
     assert.equal(parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws").milestone, id);
+    assert.match(`SC-${id}-01`, SCENARIO_ID);
+    assert.match(`VER-${id}-1`, FINDING_ID);
   }
-  for (const id of ["..", ".", "-x", "_x", "a".repeat(41), "M 1", "M1/x", ""]) {
+  for (const id of ["..", ".", "-x", "_x", "M_1", "M1.1", "m-2", "v1.2-rc", "a".repeat(41), "M 1", "M1/x", ""]) {
     throwsCode(() => parseRunArgs([...BASE_ARGS, `--milestone=${id}`], "/ws"), "usage", 64);
   }
 });
@@ -113,7 +116,7 @@ test("args: --milestone refuses design and final, in any case: they name review 
   for (const id of ["design", "final", "Design", "FINAL", "fInAl"]) {
     throwsCode(() => parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws"), "usage", 64);
   }
-  for (const id of ["design1", "final2", "designs", "M-final", "pre-design"]) {
+  for (const id of ["design1", "final2", "designs", "Mfinal", "predesign"]) {
     assert.equal(parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws").milestone, id);
   }
 });
@@ -210,7 +213,8 @@ test("workerEnv drops everything else", (t) => {
     FACTORY_RUN: "r9999",
   };
   const workerClaudeDir = "/Users/someone/.config/software-factory/claude";
-  const env = workerSpawnEnv(parent, { workerClaudeDir, runTmp, runId: "demo.r0001" });
+  const pluginRoot = "/Users/someone/.claude/plugins/cache/software-factory/0.1.0";
+  const env = workerSpawnEnv(parent, { workerClaudeDir, runTmp, runId: "demo.r0001", pluginRoot });
 
   assert.deepEqual([...PASSED_ENV], ["HOME", "PATH", "LANG", "TERM", "USER"]);
   const expected = [...PASSED_ENV, ...CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001"))];
@@ -233,13 +237,33 @@ test("workerEnv drops everything else", (t) => {
 
 test("workerEnv: a variable the parent lacks is left out, but USER is filled in", (t) => {
   const runTmp = join(tempDir(t), "r0002.tmp");
-  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0002" });
+  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0002", pluginRoot: "/p" });
   assert.equal("LANG" in env, false);
   assert.equal("TERM" in env, false);
   assert.ok(env.USER && env.USER.length > 0);
   for (const runId of ["../x", "r0002"]) {
-    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { workerClaudeDir: "/w", runTmp, runId }), "bad-run-id", 65);
+    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { workerClaudeDir: "/w", runTmp, runId, pluginRoot: "/p" }), "bad-run-id", 65);
   }
+});
+
+test("workerEnv: PATH loses every entry under the plugin root or ~/.claude, a linked one included", (t) => {
+  const home = tempDir(t);
+  const pluginRoot = join(home, "repos/software-factory");
+  mkdirSync(join(pluginRoot, "bin"), { recursive: true });
+  mkdirSync(join(home, ".claude/plugins/cache/other/bin"), { recursive: true });
+  symlinkSync(pluginRoot, join(home, "sf-link"));
+  const PATH = [
+    "/usr/bin",
+    join(pluginRoot, "bin"),
+    join(home, ".claude/plugins/cache/other/bin"),
+    join(home, ".claude"),
+    join(home, "sf-link/bin"),
+    join(home, ".claudette/bin"),
+    "/bin",
+  ].join(":");
+  const runTmp = join(tempDir(t), "r0003.tmp");
+  const env = workerSpawnEnv({ HOME: home, PATH }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0003", pluginRoot });
+  assert.equal(env.PATH, ["/usr/bin", join(home, ".claudette/bin"), "/bin"].join(":"));
 });
 
 // ---------------------------------------------------------------------------------------------

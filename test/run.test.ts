@@ -160,6 +160,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
       workerClaudeDir: join(f.home, ".config/software-factory/claude"),
       runTmp: `${clone}.tmp`,
       runId: runMarker(PROJECT, "r0001"),
+      pluginRoot: root,
     });
     const keys = Object.keys(got.env).filter((k) => !ADDED_BELOW_RUNNER.includes(k));
     assert.deepEqual(keys.sort(), Object.keys(expected).sort());

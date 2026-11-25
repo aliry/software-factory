@@ -169,6 +169,8 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   usage(["--milestone", ""]);
   usage(["--milestone", "M1/../x"]);
   usage(["--milestone", "M 1"]);
+  usage(["--milestone", "M1.1"]);
+  usage(["--milestone", "M_3"]);
   usage(["--milestone", ".."]);
   usage(["--milestone", "."]);
   usage(["--milestone=-x"]);
@@ -179,8 +181,9 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   // `reviews/design/` and `reviews/final/` hold reviews with no milestone.
   for (const reserved of ["design", "final", "Design", "FINAL"]) usage(["--milestone", reserved]);
   assert.equal(parseMetricsArgs(["--milestone", "design1"]).milestone, "design1");
-  assert.deepEqual(parseMetricsArgs(["--milestone", "v1.2-rc"]), { milestone: "v1.2-rc", workspace: undefined });
-  assert.deepEqual(parseMetricsArgs(["--milestone", "M_1"]), { milestone: "M_1", workspace: undefined });
+  assert.deepEqual(parseMetricsArgs(["--milestone", "v12rc"]), { milestone: "v12rc", workspace: undefined });
+  assert.deepEqual(parseMetricsArgs(["--milestone", "M1"]), { milestone: "M1", workspace: undefined });
+  usage(["--milestone", "v1.2-rc"]);
   assert.deepEqual(parseMetricsArgs(["--milestone", "a".repeat(40), "--workspace", "w"]), {
     milestone: "a".repeat(40),
     workspace: "w",

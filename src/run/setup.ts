@@ -276,7 +276,12 @@ export function sandboxFor(
 ): { profile: string; env: Record<string, string> } {
   return {
     profile: sandboxProfile(sandboxPaths(plan, clone, runTmp)),
-    env: workerSpawnEnv(io.env, { workerClaudeDir: plan.l.workerClaudeDir, runTmp, runId: p.marker }),
+    env: workerSpawnEnv(io.env, {
+      workerClaudeDir: plan.l.workerClaudeDir,
+      runTmp,
+      runId: p.marker,
+      pluginRoot: plan.l.pluginRoot,
+    }),
   };
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
@@ -8,7 +8,7 @@ import { prosePieces } from "../guard/patterns.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
-import { shingles, tokens } from "../guard/text.ts";
+import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import { parseRoleFile, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
@@ -36,6 +36,19 @@ export function briefPatterns(set: PatternSet): PatternSet {
   return { ...set, folders: [], roleShingles: new Set() };
 }
 
+/**
+ * `set` with the brief-only phrases (`BRIEF_PHRASES`) added, less `guard.allow`: what an open
+ * role's brief and prompt are checked against. Its inputs, and the repo, are not.
+ */
+export function withBriefPhrases(set: PatternSet): PatternSet {
+  const known = new Set(set.phrases.map((p) => p.join(" ")));
+  const extra = BRIEF_PHRASES.map((p) => tokens(p)).filter((seq) => {
+    const key = seq.join(" ");
+    return seq.length > 0 && !set.allow.has(key) && !known.has(key);
+  });
+  return { ...set, phrases: [...set.phrases, ...extra] };
+}
+
 /** The 10-word runs of a role file's prose, outside its code (`prosePieces`). */
 function proseShingles(text: string): Set<string> {
   return new Set(prosePieces(text).flatMap((piece) => [...shingles(tokens(piece))]));
@@ -58,7 +71,14 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
     if (!existsSync(dir)) continue;
     for (const name of readdirSync(dir).sort()) {
       const path = join(dir, name);
-      if (!name.endsWith(".md") || !lstatSync(path).isFile()) continue;
+      // Links are followed, as `findRole` follows them: a linked hidden role file is a hidden role file.
+      let st: Stats;
+      try {
+        st = statSync(path);
+      } catch {
+        continue; // A dangling link holds nothing.
+      }
+      if (!name.endsWith(".md") || !st.isFile()) continue;
       let text: string;
       try {
         text = readFileSync(path, "utf8");
@@ -134,11 +154,12 @@ function partsBelow(path: string, folder: string): string[] | undefined {
 /**
  * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
  * and returns each input's real path, which staging copies from:
- * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`) or a hidden
+ * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
+ *   brief-only phrases, `withBriefPhrases`) or a hidden
  *   role file's prose (`hiddenRoleShingles`, found as `role-text`), for an open role, as when a
  *   role file of the workspace's is marked open but holds a hidden role's text. The refusal names
  *   each hit's file and line, by `prompt.sources` (`promptSources`)
- * - `brief-leak`: the brief holds hidden material (`briefPatterns`), for an open role
+ * - `brief-leak`: the brief holds hidden material (`briefPatterns`, with the brief-only phrases), for an open role
  * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
  *   outside both the workspace and the repo, for every role
  * - `hidden-input`, for an open role: an input, or anything in one, is in the workspace (and not in
@@ -165,13 +186,14 @@ export function preflight(o: {
   }
   const set = open && o.set ? briefPatterns(o.set) : undefined;
   if (set) {
-    const promptSet = { ...set, roleShingles: hiddenRoleShingles(o.workspace, o.pluginRoot) };
+    const briefSet = withBriefPhrases(set);
+    const promptSet = { ...briefSet, roleShingles: hiddenRoleShingles(o.workspace, o.pluginRoot) };
     const inPrompt = scanText(o.prompt.text, "prompt", promptSet);
     if (inPrompt.length > 0) {
       const where = saidOfPrompt(inPrompt, o.prompt.sources);
       throw refuse("prompt-leak", `the role's prompt holds hidden material, which an open role never gets: ${where}`);
     }
-    const hits = scanText(o.briefText, "brief", set);
+    const hits = scanText(o.briefText, "brief", briefSet);
     if (hits.length > 0) {
       throw refuse("brief-leak", `the brief holds hidden material, which an open role never gets: ${said(hits)}`);
     }
