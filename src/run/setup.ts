@@ -13,10 +13,10 @@ import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
 import { checkBaseTree, checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
-import { runMarker, sandboxProfile } from "./profile.ts";
+import { claudeCacheRoot, claudeWritable, runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot } from "./integrity.ts";
-import type { Snapshot } from "./integrity.ts";
+import type { Snapshot, WorkersFolder } from "./integrity.ts";
 import { preflight } from "./preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
@@ -61,6 +61,8 @@ export interface Plan {
   extraDenyRead: string[];
   /** The role's class under R20's caps, and the cap: `parallel.builders` or `parallel.checks`. */
   cap: { key: CapKey; max: number };
+  /** The workers' Claude folder, and what workers can write, for the integrity check. */
+  workers: WorkersFolder;
   /** The main checkout and the workspace's control files, before anything is made (step 5). */
   before: Snapshot;
 }
@@ -166,8 +168,14 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     const why = "would be loaded by every worker, from a folder above its clone: move it";
     throw refuse("ancestor-claude-md", `${stray} ${why}`);
   }
-  // Step 5: what the run must leave as it is (the integrity check compares it after the run).
-  const before = snapshot(repo, c.workspace, io.env, l.workerClaudeDir);
+  // Step 5: what the run must leave as it is (the integrity check compares it after the run). Its
+  // walk of the workers' folder never follows a link into a place workers write.
+  const extraWritable = paths(c, "sandbox.writable");
+  const workers: WorkersFolder = {
+    dir: l.workerClaudeDir,
+    writable: [l.workerClaudeDir, l.worktreesRoot, ...claudeWritable(l.home), claudeCacheRoot(l.home), ...extraWritable],
+  };
+  const before = snapshot(repo, c.workspace, io.env, workers);
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
   const brief = readText(args.brief, "bad-brief", "the brief");
@@ -204,9 +212,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     inputs: args.inputs,
     inputSources,
     codeRoot: setting(c, "sandbox.code-root"),
-    extraWritable: paths(c, "sandbox.writable"),
+    extraWritable,
     extraDenyRead: paths(c, "sandbox.deny-read"),
     cap: { key: capKey(role.kind), max: Number(setting(c, capKey(role.kind))) },
+    workers,
     before,
   };
 }

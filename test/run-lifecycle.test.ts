@@ -702,7 +702,7 @@ describe("the integrity check of the workers' Claude folder", () => {
     mkdirSync(join(workers, "skills/s"), { recursive: true });
     writeFileSync(join(workers, "settings.json"), "{}\n");
     writeFileSync(join(workers, "skills/s/SKILL.md"), "s\n");
-    const before = snapshot(repo, ws, env, workers);
+    const before = snapshot(repo, ws, env, { dir: workers, writable: [join(workers, "plugins/store")] });
     assert.deepEqual(Object.keys(before.workerConfig).sort(), [
       "plugins",
       "settings.json",
@@ -714,18 +714,46 @@ describe("the integrity check of the workers' Claude folder", () => {
     writeFileSync(join(workers, ".claude.json"), "{}\n");
     writeFileSync(join(workers, "plugins/store/builtin.json"), "{}\n");
     mkdirSync(join(workers, "session-env/0a1b"), { recursive: true });
-    assert.deepEqual(compare(before, snapshot(repo, ws, env, workers)), []);
+    const after = (): Snapshot => snapshot(repo, ws, env, { dir: workers, writable: [join(workers, "plugins/store")] });
+    assert.deepEqual(compare(before, after()), []);
 
     writeFileSync(join(workers, "CLAUDE.md"), "planted\n");
     writeFileSync(join(workers, "skills/s/SKILL.md"), "changed\n");
     chmodSync(join(workers, "settings.json"), 0o600);
     mkdirSync(join(workers, "hooks"));
-    assert.deepEqual(compare(before, snapshot(repo, ws, env, workers)), [
+    assert.deepEqual(compare(before, after()), [
       "workers-config-changed:CLAUDE.md",
       "workers-config-changed:hooks",
       "workers-config-changed:settings.json",
       "workers-config-changed:skills/s/SKILL.md",
     ]);
+  });
+});
+
+describe("the integrity check of the workers' Claude folder: what it never reads", () => {
+  test("plugins/store is never walked, and a link into a place workers write is never followed", (t) => {
+    const home = tempHome(t);
+    const repo = tempRepo(t, home);
+    const ws = workspaceWithControls(t);
+    const env = gitEnv(home);
+    const workers = join(tempDir(t), "claude");
+    const writable = tempDir(t);
+    const store = join(workers, "plugins/store");
+    mkdirSync(store, { recursive: true });
+    // Were it read, a file it can't read would refuse the run (control-file-unreadable).
+    for (const dir of [store, writable]) {
+      writeFileSync(join(dir, "locked.json"), "{}\n");
+      chmodSync(join(dir, "locked.json"), 0o000);
+    }
+    for (let i = 0; i < 2000; i++) writeFileSync(join(store, `f${i}.json`), "{}\n");
+    symlinkSync(join(writable, "locked.json"), join(workers, "settings.json"));
+    symlinkSync(writable, join(workers, "rules"));
+    const where = { dir: workers, writable: [writable, store] };
+    const before = snapshot(repo, ws, env, where);
+    assert.deepEqual(Object.keys(before.workerConfig).sort(), ["plugins", "rules", "settings.json"]);
+    assert.match(before.workerConfig["settings.json"] ?? "", /^link:[0-9a-f]+:unfollowed$/);
+    writeFileSync(join(writable, "new.md"), "x\n");
+    assert.deepEqual(compare(before, snapshot(repo, ws, env, where)), []);
   });
 });
 

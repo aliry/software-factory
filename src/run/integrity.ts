@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statS
 import type { Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { isWithin, realpathLoose } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "./clone.ts";
 import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STATE } from "./profile.ts";
@@ -55,6 +56,10 @@ interface Walk {
   key: (rel: string) => string;
   out: Record<string, string>;
   seen: Set<string>;
+  /** A path (relative to the root) never looked at, nor anything under it. */
+  skip?: (rel: string) => boolean;
+  /** Whether a link resolving to this real path is followed; one that isn't counts by its target text alone. */
+  follow?: (real: string) => boolean;
 }
 
 function unreadable(name: string, e: unknown): FactoryError {
@@ -72,6 +77,7 @@ function unreadable(name: string, e: unknown): FactoryError {
  * `control-file-unreadable` (65), naming it by its key.
  */
 function add(w: Walk, rel: string): void {
+  if (w.skip?.(rel)) return;
   const path = join(w.root, rel);
   const key = w.key(rel);
   let st: Stats;
@@ -89,10 +95,16 @@ function add(w: Walk, rel: string): void {
     if (st.isSymbolicLink()) {
       const link = `link:${sha256(readlinkSync(path))}`;
       let target: Stats;
+      let real: string;
       try {
         target = statSync(path);
+        real = realpathSync(path);
       } catch {
         w.out[key] = `${link}:dangling`;
+        return;
+      }
+      if (w.follow && !w.follow(real)) {
+        w.out[key] = `${link}:unfollowed`;
         return;
       }
       w.out[key] = `${link}:${target.isDirectory() ? folder(w, rel, target) : entry(path, target)}`;
@@ -151,8 +163,9 @@ function entries(
   root: string,
   names: string[],
   key: (rel: string) => string = (rel) => rel,
+  rules: Pick<Walk, "skip" | "follow"> = {},
 ): Record<string, string> {
-  const w: Walk = { root, key, out: {}, seen: new Set() };
+  const w: Walk = { root, key, out: {}, seen: new Set(), ...rules };
   for (const name of names) add(w, name);
   return w.out;
 }
@@ -175,27 +188,37 @@ function gitEntries(repo: string, git: (...args: string[]) => string): Record<st
   return out;
 }
 
-/** The entries of the workers' Claude folder's instruction files (`Snapshot.workerConfig`); none when it has none. */
-function workerConfigEntries(dir: string | undefined): Record<string, string> {
-  if (dir === undefined) return {};
-  const out = entries(dir, [...WORKER_INSTRUCTION_FILES, ...WORKER_INSTRUCTION_FOLDERS]);
-  for (const key of Object.keys(out)) {
-    if (key === WORKER_PLUGIN_STATE || key.startsWith(`${WORKER_PLUGIN_STATE}/`)) delete out[key];
-  }
-  return out;
+/** Where the workers' Claude folder is, and the places workers can write (`sandbox.writable` and the like). */
+export interface WorkersFolder {
+  dir: string;
+  writable: string[];
+}
+
+/**
+ * The entries of the workers' Claude folder's instruction files (`Snapshot.workerConfig`); none
+ * when it has none. Claude Code's own `plugins/store`, which workers write, is never walked, so
+ * filling it can't slow the check; and a link that resolves into a place workers write (`writable`,
+ * realpathed) counts by its target text, never by what is there.
+ */
+function workerConfigEntries(w: WorkersFolder | undefined): Record<string, string> {
+  if (w === undefined) return {};
+  const writable = w.writable.map((p) => realpathLoose(p));
+  const follow = (real: string): boolean => !writable.some((p) => isWithin(real, p));
+  const skip = (rel: string): boolean => rel === WORKER_PLUGIN_STATE;
+  return entries(w.dir, [...WORKER_INSTRUCTION_FILES, ...WORKER_INSTRUCTION_FOLDERS], undefined, { skip, follow });
 }
 
 /**
  * The main checkout's HEAD, symbolic ref and porcelain status (git run with `--no-optional-locks`,
  * so reading never rewrites the index), its git config and hooks (`gitEntries`), the entries
  * of the workspace's control files, and those of the instruction files of the workers' Claude
- * folder, `workerClaudeDir`, when given. Throws `control-file-unreadable` (65) for one it can't read.
+ * folder, `workers`, when given (`workerConfigEntries`). Throws `control-file-unreadable` (65) for one it can't read.
  */
 export function snapshot(
   repo: string,
   workspace: string,
   env: NodeJS.ProcessEnv = process.env,
-  workerClaudeDir?: string,
+  workers?: WorkersFolder,
 ): Snapshot {
   const gitEnv = ownerGitEnv(env);
   const git = (...args: string[]): string =>
@@ -212,7 +235,7 @@ export function snapshot(
   const files = entries(workspace, CONTROL);
   // An absent settings.local.json counts as an empty one: Claude Code making it empty changes nothing.
   files[LOCAL_SETTINGS] ??= settingsEntry({});
-  const workerConfig = workerConfigEntries(workerClaudeDir);
+  const workerConfig = workerConfigEntries(workers);
   return { head, symbolicRef: symbolic, status, git: gitEntries(repo, git), files, workerConfig };
 }
 
