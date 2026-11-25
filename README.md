@@ -2,77 +2,99 @@
 
 A Claude Code plugin that sets up a software factory for a project, and runs the project through it.
 
-You talk to one session, the coordinator. It holds the intake with you, then starts headless worker sessions, one per role: an architect, a builder, reviewers, a scenario writer and a verifier, among others. Each worker runs unattended in a sandbox, in a private clone of the product repo, and sees only its brief, its role prompt and that clone. Hidden acceptance scenarios and the milestone reviewers' reports never reach the builders, and a leak guard checks every branch before it is merged. Every decision the coordinator makes for you is a ruling in the ledger, and anything on the floor (a push, sudo, credentials, money, deleting history, a change of direction) waits for you, whatever the autonomy.
+You talk to one Claude Code session, the coordinator. It holds the intake with you, then hands the work to worker sessions, one per role: an architect, a builder, reviewers, a scenario writer and a verifier, among others.
 
-The design is [docs/design/design.md](docs/design/design.md), and the plan, with its rulings, is [docs/design/plan.md](docs/design/plan.md). How the coordinator works is its skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md).
+- **Isolated workers.** Each worker runs unattended in a macOS sandbox, in a private clone of your product repo, and sees only its brief, its role prompt and that clone.
+- **Reviews by other agents.** Every task is reviewed by an agent that didn't write it. Each milestone gets architecture and security reviews, and the whole branch a final review before merge.
+- **Hidden acceptance scenarios.** A scenario writer turns the approved design into acceptance scenarios that the builders never see. A verifier runs them against each milestone's build. A leak guard checks every branch before it is merged.
+- **Adjustable autonomy.** You choose how much the coordinator decides alone, gate by gate. Every decision it makes for you is a ruling in its ledger. Some things always wait for you, whatever the setting: a push, sudo, credentials, spending money, deleting history, a change of direction.
+
+## Status
+
+Version 0.1.0. The plugin is built and reviewed, and its tests pass, but it has not yet been proven in a full real trial: a project run from intake to merge with real sessions. The trial kit is in [trial/](trial/runbook.md).
 
 ## Requirements
 
-- macOS, with `/usr/bin/sandbox-exec`
-- Node 26.3 or newer, and git 2.40 or newer
-- Claude Code, with a subscription login. The behaviour the plugin relies on was verified on 2.1.330 ([docs/verified-cli.md](docs/verified-cli.md)).
-- The superpowers plugin, which setup installs when it's missing
+- macOS. The workers' sandbox is `/usr/bin/sandbox-exec`, so no other system is supported.
+- Node 26.3 or newer.
+- Claude Code. What the plugin relies on was verified on version 2.1.330 ([docs/verified-cli.md](docs/verified-cli.md)).
+- git 2.40 or newer.
+- The superpowers plugin. Setup installs it when it's missing.
+- A Claude subscription login for the workers' own config folder (see [The workers' login](#the-workers-login)).
+- Claude Code's own Bash sandbox off in the coordinator's session: the factory starts each worker in a sandbox of its own, and can't from inside another.
 
-## Installation
+## Install
 
-The repo is its own local marketplace. In a terminal:
+In a Claude Code session:
+
+```text
+/plugin marketplace add aliry/software-factory
+/plugin install software-factory@software-factory
+```
+
+Or the same from a terminal:
 
 ```sh
-claude plugin marketplace add ~/repos/software-factory
+claude plugin marketplace add aliry/software-factory
 claude plugin install software-factory@software-factory
 ```
 
-`claude plugin validate ~/repos/software-factory` checks the plugin's structure first, if you like.
+## Quick start
 
-## Setting up a project
+1. In any Claude Code session, set up a project:
 
-In any Claude Code session:
+   ```text
+   /software-factory:factory-setup <project> <repo>
+   ```
 
-```text
-/software-factory:factory-setup [<project>] [<repo path>] [--dry-run]
-```
+   `<repo>` is an existing git repo, which is adopted as it is, or a new folder, where a repo is created. Claude Code knows a plugin's commands only by their namespaced names, so a bare `/factory-setup` does nothing. Setup makes the project's workspace, `~/factories/<project>`, writes your profile the first time, and installs superpowers if needed.
 
-A bare `/factory-setup` does nothing: Claude Code knows a plugin's commands only by their namespaced names. Setup makes the project's workspace (`~/factories/<project>`), creates the product repo or adopts an existing one as it is, writes your profile the first time, installs superpowers if needed, and asks you to log the workers in. Then it tells you how to start the coordinator:
+2. Log the workers in, once per Mac, in a terminal of your own (see [The workers' login](#the-workers-login)).
 
-```sh
-cd ~/factories/<project> && claude
-```
+3. Start the coordinator in the workspace:
+
+   ```sh
+   cd <workspace> && claude
+   ```
+
+   Then tell it what you want to build.
 
 ### The workers' login
 
-Workers sign in through a Claude config folder of their own, `~/.config/software-factory/claude`, so they never see your sessions' transcripts, history, memory or this plugin's reviewer prompts. Log it in once per Mac, in a terminal of your own, never in a session and never as a `!` command:
+Workers sign in through a Claude config folder of their own, `~/.config/software-factory/claude`, so they never see your sessions' transcripts, history or memory, or the plugin's hidden reviewer prompts. Log it in once per Mac, in a terminal of your own, never in a Claude Code session and never as a `!` command:
 
 ```sh
 CLAUDE_CONFIG_DIR=~/.config/software-factory/claude claude auth login --claudeai
 ```
 
-To check it again later, from a session in the workspace:
+To check it later, from a session in the workspace:
 
 ```sh
 factory-init --check-login
 ```
 
-### The start-up briefing
+## How it works
 
-A session started in a workspace gets a briefing: the ledger's last steps, the runs that need attention, and the next step. It appears only in the workspaces `factory-init` made, which it lists in `~/.config/software-factory/workspaces`, one real path per line. To stop a retired project's briefing, remove its line.
+**The workspace and the repo.** Each project has two folders. The product repo holds what every worker may read: the approved design and plans, the code and the tests. The workspace, `~/factories/<project>`, is the coordinator's alone: proposals not yet approved, the hidden scenarios, the reviewers' reports, the ledger, the rulings, the metrics and the settings. When a design or plan is approved, the coordinator copies it into the repo. The repo never mentions the workspace, the reviewers or the scenarios.
 
-### Your profile
+**Roles and clearances.** The coordinator starts each worker with `factory-run`, which gives it a fresh clone with no remotes, a sandbox profile and a clean environment. Roles are open or hidden:
 
-`~/.config/software-factory/profile.md` holds your settings for every project, between the plugin's defaults ([defaults/factory.md](defaults/factory.md)) and each project's `factory.md`: the autonomy, the code root, and each role's model and effort. The role lines are commented-out examples of the defaults, which already apply. Uncomment only what you mean to pin: a pinned line beats the stage lines, so the `hardening` stage's raise of a role's effort no longer reaches a role whose effort you pinned. `factory-config show`, run in a workspace, prints every setting with the layer it came from.
+- **Open** roles (architect, design checker, builder, task reviewer, stand-in builder) may know that tasks are reviewed. They never learn of the milestone reviewers, the scenarios or the workspace, and the runner refuses to hand them hidden material.
+- **Hidden** roles (design reviewer, architecture reviewer, security reviewer, scenario writer, verifier, final reviewer) get the workspace material their own job needs, and nothing else.
 
-### Role files
+A finding reaches a builder only as an ordinary task: what's wrong, where, and the behaviour expected. By default the design, architecture, security and final reviewers run on Fable, and every other role on Opus. A role's model is never downgraded, and its effort is set on every run.
 
-A project can add a role, or override one of the plugin's, with a file in its workspace's `roles/` ([references/learning.md](skills/factory-coordinator/references/learning.md) has the details):
+**The lifecycle.** Intake with you, then a design (drafted by the architect, checked and reviewed), a plan, and the hidden scenarios. Then each milestone: tasks, each built and reviewed with fix rounds; architecture, security and verifier checks on the milestone; triage; fixes; metrics and a summary. Then a final review of the whole branch, and the merge. The ledger records every step, so a session that ends, or a usage limit, loses nothing: the next session resumes from it. The coordinator's skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md), has each step in its references.
 
-- `extends: <role>` puts another role's text first, one level only: a role can't extend one that extends another.
-- An open role can't extend a hidden one.
-- `kind`, `commits` and `clearance` are never inherited: each file sets its own.
-- A workspace file that overrides a plugin role can't change that role's clearance. A role with another clearance is a custom role, with a name of its own.
-- An open role's whole prompt is scanned for hidden material before each of its runs, and the run is refused (`prompt-leak`) when it holds any.
+**Autonomy and gates.** `autonomy` is `guided`, `balanced` or `autonomous` (the default). Each is a preset of gates (design, plan, scenarios, intent questions, milestone summaries, merge), and each gate can be set on its own. Whatever the setting, the floor always waits for you: anything that leaves your machine (a push, a publish, a release), sudo and credentials, spending money beyond the AI calls, deleting data or history, and a change of the project's direction.
+
+**Shapes and stages.** After the first intake, the coordinator proposes this project's factory from one of four shapes: `prototype`, `tool`, `product` or `critical`, from the lightest process to the most careful. A project also has a stage, `exploring`, `building`, `hardening` or `maintaining`, and each stage adjusts the settings: deeper checks while hardening, for instance. You confirm every stage change.
+
+**Learning.** The coordinator keeps what you want for the project in `preferences.md`, and holds a short retrospective at each milestone's end. It then adjusts the factory: a model or effort raised where work kept failing, a check added where bugs escaped, a gate loosened where you always approved. Small changes follow your autonomy setting; bigger ones, such as removing a check or adding a role, go to you. Every change is recorded in `factory-changes.md`. Nothing learned removes the floor. The details are in [references/learning.md](skills/factory-coordinator/references/learning.md).
 
 ## The tools
 
-The coordinator runs these, as bare commands, from the workspace: the plugin's `bin/` is on its Bash tool's `PATH`. From a terminal of your own, run them by their path in the plugin's `bin/`. Each prints its usage on a usage error, and exits 64.
+The coordinator runs these as bare commands from the workspace: the plugin's `bin/` is on its Bash tool's `PATH`. From a terminal of your own, run them by their path in the plugin's `bin/`. Each prints its usage on a usage error, and exits 64.
 
 ```text
 usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]
@@ -86,33 +108,48 @@ usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-briefing [--hook] [--workspace <dir>]
 ```
 
-- `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`, so the briefing stops listing it; it refuses a run that may still live. Its exit codes, and what the coordinator does with each, are in [references/runs.md](skills/factory-coordinator/references/runs.md).
+- `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`. Its exit codes are in [references/runs.md](skills/factory-coordinator/references/runs.md).
 - `factory-init` makes a project's workspace and repo; setup runs it.
 - `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.
-- `factory-briefing` is the start-up briefing; the session-start hook and the check-ins run it.
+- `factory-briefing` is the start-up briefing; the session-start hook and the coordinator's check-ins run it.
 
-## Residual risks
+## Configuration
 
-A worker that sets out to read another app's token from your login Keychain, through `/usr/bin/security`, could push with it. Claude Code needs that program for its own login, so the sandbox can't deny it. What remains in its way:
+Settings come in layers, later ones winning: the plugin's defaults ([defaults/factory.md](defaults/factory.md)), your profile, the project's shape, and the project's `factory.md`. To see every setting with the layer it came from, run this in a workspace:
+
+```sh
+factory-config show
+```
+
+- **`factory.md`**, in each workspace, is that project's factory: the repo, the stage and shape, the roles with their models and efforts, the gates, parallelism and the sandbox settings. The coordinator edits it with you, and records each change.
+- **Your profile**, `~/.config/software-factory/profile.md`, holds your settings for every project: the autonomy, `sandbox.code-root` (the folder that holds your repos, which workers can't read except the product repo), and each role's model and effort. The role lines start commented out, showing the defaults, which already apply. Uncomment only what you mean to pin: a pinned line beats the stage lines.
+- **Role files.** A project can add a role, or override one of the plugin's, with a file in its workspace's `roles/`. [references/learning.md](skills/factory-coordinator/references/learning.md) has the rules.
+- **The start-up briefing** appears only in workspaces that `factory-init` made, which it lists in `~/.config/software-factory/workspaces`, one path per line. To stop a retired project's briefing, remove its line.
+
+## Security model and known limits
+
+Workers run as your own macOS account, inside a `sandbox-exec` profile, in clones with no remotes, with a clean environment and their own Claude login. The sandbox denies reads of your code root (except the product repo), your credential folders and the factory's private places, and it denies writes everywhere except the worker's clone, its temp folder and what Claude Code itself needs. It narrows what a worker can do; it is not a separate user.
+
+**Pushing with another app's token.** A worker that sets out to read another app's token from your login Keychain, through `/usr/bin/security`, could push with it. Claude Code needs that program for its own login, so the sandbox can't deny it. What remains in its way:
 
 - the worker's clone has no remotes
 - a pre-push hook refuses every push
 - git's credential helpers can't be run
 - `~/.ssh`, `~/.git-credentials`, `~/.config/gh` and `~/.netrc` can't be read
-- auto mode's classifier
+- Claude Code's auto mode classifier
 
-This is accepted (plan ruling R30): closing it would cost the subscription login, or a separate macOS user per worker, and a push to a private remote can be undone. The workers' own login is, by design, a token within their reach.
+Closing this would cost the subscription login, or a separate macOS user per worker. The workers' own login is, by design, a token within their reach.
 
-Workers run as your own account. These limits were decided with you on 2026-11-24, and stay:
+**Known limits.** These are accepted, and you should know them:
 
 - **Your processes' command lines.** A worker can list them with `ps`: the coordinator's, the runner's and other runs'. The factory puts no secret in a command line; another program that does exposes it.
 - **Reads are a deny-list.** What the sandbox doesn't name stays readable: the coordinator's Claude Code temp folder `/private/tmp/claude-<uid>`, `~/Documents`, and your shell's rc files (`~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`), for instance. Keep secrets out of those, or add their paths to `sandbox.deny-read`.
 - **The login keychain file.** The workers' login refresh needs `~/Library/Keychains` writable, so a worker could overwrite or delete your login keychain file.
 - **Unix sockets.** A worker can connect to the sockets your programs listen on, such as a Docker daemon's or an ssh-agent's: run containers through it, or sign with the keys you loaded. Stop them, or unload the keys, while the factory works if that matters to you.
 
-The design's section 15 has the rest of the accepted limits.
+The design's section 15 ([docs/design/design.md](docs/design/design.md)) has the reasoning and the rest of the accepted limits. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Development
 
@@ -122,8 +159,14 @@ npm test
 npm run typecheck
 ```
 
-The tests use temp folders, a temp `HOME` and a stand-in `claude`: they never run the real one, install a plugin, or touch your `~/.claude`, `~/factories`, `~/.factory-worktrees` or `~/.config`. The sandbox tests run only on macOS.
+The tests use temp folders, a temp `HOME` and a stand-in `claude`: they never run the real one, install a plugin, or touch your `~/.claude`, `~/factories`, `~/.factory-worktrees` or `~/.config`. The sandbox tests run only on macOS. [CONTRIBUTING.md](CONTRIBUTING.md) has the conventions.
 
 **After a Claude Code upgrade,** re-run the probes in [docs/verified-cli.md](docs/verified-cli.md) ("How the probes ran", with the probe plugin in `test/fixtures/probe-plugin/`), and update each section whose answer changed. The runner, the sandbox profile and the skills rely on what they found. The probes run the real `claude`, so they cost a little.
 
 **The end-to-end trial** is [trial/runbook.md](trial/runbook.md): a toy project run through the factory with real sessions, then checked with `node test/trial/check-trial.ts --workspace <dir>`.
+
+**The design and the plan** the plugin was built from are in [docs/design/](docs/design/design.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
