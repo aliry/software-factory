@@ -1,7 +1,7 @@
 # Onboarding an existing codebase, and auto-resume: design
 
 - **Date:** 2026-11-24
-- **Status:** draft for the owner's approval
+- **Status:** approved by the owner (2026-11-24)
 - **Builds on:** the approved design, [design.md](design.md), as section 15 and the plan's rulings (R1–R31) amend it, and the plugin as built (0.1.0).
 
 How to read this: **Decided** is the owner's decision of 2026-11-24, which binds. **My call** is mine, made while designing; the owner can change it. **Planner** is left to whoever plans this.
