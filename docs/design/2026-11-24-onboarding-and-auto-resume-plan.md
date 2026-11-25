@@ -207,7 +207,7 @@ When this milestone is done, `auto-resume` is a setting, off by default. The coo
 - **SKILL.md, step 3.** Read `factory-config get auto-resume`.
   - **At `on`:** make the check-in only when the briefing lists a live or limit-stopped run: CronList first, `*/20 * * * *`, and the design's 5.3 prompt, which replaces `CHECK_IN_PROMPT` word for word.
   - **While running (both SKILL.md and runs.md):** completion notices are the signal, and a live run is never polled. Starting a run makes the check-in when CronList shows none for this workspace and the setting is `on`. Once no run is live or limit-stopped, delete it with CronDelete.
-  - **The idle cap:** a fire with no run live or limit-stopped, and nothing to restart or continue, is idle. Keep the count of idle fires in a row in the workspace's one-line file `check-in-idle`, reset it to 0 on any fire that does something, and at 3 delete the check-in and say so in one line.
+  - **The idle cap:** a fire at which nothing changed (no run started, ended, restarted or continued) is idle, except that a fire while a limit-stopped run waits for its reset never is. Keep the count of idle fires in a row in the workspace's one-line file `check-in-idle`, reset it to 0 on any fire that does something, and at 3 delete the check-in and say so in one line, even while a run is live: its completion notice still comes, and the next run start makes a new check-in.
   - **At `off`:** make no check-in and no one-shot. If CronList shows this workspace's check-in, delete it with CronDelete. That happens too when the owner turns the setting off mid-session; turning it on mid-session makes the check-in.
 - **runs.md, "stopped-limit":** two subsections.
   - **At `auto-resume: on`:** today's text.
