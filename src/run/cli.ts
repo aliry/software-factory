@@ -1,6 +1,6 @@
 import { factoryRun } from "./main.ts";
 
-export { parseRunArgs } from "./args.ts";
+export { parseCloseArgs, parseFactoryRunArgs, parseRunArgs } from "./args.ts";
 
 if (import.meta.main) {
   // The coordinator's session may end mid-run, closing the pipes the runner prints to: a failed

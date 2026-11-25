@@ -24,7 +24,7 @@ Two more lines may come before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
 - **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
 
-**A run that didn't end `done`** stays listed by the briefing for good. Once you have dealt with it, its entry's heading says so, in one of two fixed forms:
+**A run that didn't end `done`** stays listed by the briefing until it is closed. Once you have dealt with it, its entry's heading says so, in one of two fixed forms, and then you close it ([runs.md](runs.md)):
 
 ```text
 ## 2026-11-22 16:20 — M1 T3: r0012 replaced by r0013
@@ -41,7 +41,12 @@ Two more lines may come before `- next:`:
 - `<run-id> replaced by <run-id>`: a new run takes over its work.
 - `<run-id> abandoned`: nothing does.
 
-Before acting on a run the briefing lists, look it up:
+```sh
+factory-run --close <run-id> --replaced-by <new-run-id>
+factory-run --close <run-id> --abandoned
+```
+
+Before acting on a run the briefing lists, look it up: a match was dealt with, and only needs its close.
 
 ```sh
 grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md

@@ -30,13 +30,18 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    ```
 
    Read `ledger/rulings.md` too, back to the last milestone summary.
-2. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. The briefing lists runs you have already dealt with too, so look each one up in the ledger first:
+2. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. Every run you start again or give up gets one of two ledger entries, `<run-id> replaced by <run-id>` or `<run-id> abandoned`, and is then closed, which takes it off the briefing:
+
+   ```sh
+   factory-run --close <run-id> --replaced-by <new-run-id>
+   factory-run --close <run-id> --abandoned
+   ```
+
+   A session can end between the entry and the close, so look a listed run up in the ledger first. A run with a match is done with: close it as its entry says, and nothing more.
 
    ```sh
    grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
    ```
-
-   A run with a match is done with. Every run you start again or give up gets one of those two entries.
 3. Create the check-in with CronCreate. Claude Code has the tool, verified in this version (it is absent when `CLAUDE_CODE_DISABLE_CRON` is set).
    - First list the scheduled jobs (CronList), and don't add a second check-in for this workspace.
    - It is one recurring job, every 20 minutes, in the form CronCreate takes: as a cron schedule, that is `*/20 * * * *`.

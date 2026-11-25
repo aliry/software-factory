@@ -63,18 +63,39 @@ factory-run builder --brief <brief> --base <base> --spike
 
 ## Runs the briefing lists
 
-The briefing lists every run that didn't end `done`, for as long as its record stays that way, including runs you have already dealt with. Before acting on a listed run, look its id up in the ledger:
+The briefing lists every run that didn't end `done` until you close it. Before acting on a listed run, look its id up in the ledger:
 
 ```sh
 grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
 ```
 
-- A match means the run is done with: leave it.
+- A match means the run is done with, but a session ended before it was closed: close it as the entry says ("Closing a run", below), and nothing more.
 - No match means it still needs you. Act on it as below.
 
-Once you have dealt with a run that didn't end `done`, write one of the two fixed ledger entries ([ledger.md](ledger.md)):
+Once you have dealt with a run that didn't end `done`, write one of the two fixed ledger entries ([ledger.md](ledger.md)), then close the run:
 - `<run-id> replaced by <run-id>`, when a new run takes over its work
 - `<run-id> abandoned`, when nothing does, as for a refused run or one the owner stopped
+
+## Closing a run
+
+Closing records in the run's own record that you dealt with it, so the briefing stops listing it. The ledger entry stays the record of why. Close each run once its ledger entry is written:
+
+```sh
+factory-run --close <run-id> --replaced-by <new-run-id>
+factory-run --close <run-id> --abandoned
+```
+
+- It closes a `failed`, `stopped` or `stopped-limit` run, and a `running` one whose runner is gone, which it records as `failed`, with reason `runner-gone`.
+- It prints `run <id>: <state> (<reason>), handled: <how>` and exits 0. Closing a run again the same way does the same.
+- It exits 64 on a usage error, 75 when `runs/.lock` is held too long (`lock-busy`, below), and 65 when it refuses:
+
+| Code | Means | Fix |
+|---|---|---|
+| `run-live` | The run may still live: its runner is alive, or can't be shown gone, or a process carries its marker, or `ps` failed. | Never close a live run. Wait for its completion notice, or deal with it as "process gone" says (below), then close it. |
+| `run-done` | The run ended `done`. | Nothing to close: the briefing never lists it. |
+| `already-handled` | The run was closed the other way. | Leave it. If its record is wrong, tell the owner. |
+| `unknown-run` | No such run in `runs/`, or no such replacing run. | Fix the id. Start the replacing run first, then close the old one. |
+| `bad-run-record` | Its `run.json` can't be read, or names another run. | Tell the owner. |
 
 ## Reading a run
 
@@ -87,6 +108,7 @@ Once you have dealt with a run that didn't end `done`, write one of the two fixe
   - `integrity`
   - `failure`
   - `kept`: the folders left in `~/.factory-worktrees/`
+  - `handled`: how you closed it, `replaced-by <run-id>` or `abandoned` ("Closing a run", below)
   - `exitCode`, `numTurns`, `costUsd` and `durationMs`
 - **`runs/<id>/report.md`:** the worker's report. Its first line is `STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`.
 - **`runs/<id>/output/`:** anything else the worker wrote (`design.md`, `plan.md`, `scenarios.md`).
@@ -151,7 +173,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 ## Starting a run again
 
-A run that stopped before it finished (a usage limit, a signal, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`.
+A run that stopped before it finished (a usage limit, a signal, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`, and close the old run ("Closing a run", above).
 
 A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists it. It is answered the same way, with a fresh run built as below and the answers added to its brief. Ledger the new run's start as usual; it needs no `replaced by` entry.
 
@@ -178,7 +200,8 @@ The run's `--milestone`, if it had one, goes on the new run too, so the mileston
      On `ps failed`, or any error, decide nothing: no kill and no restart. Wait for the next check-in, or ask the owner if it keeps failing. An empty list means no process carries the marker only when `ps` itself ran.
   2. `kill` each listed pid. List them again after a few seconds, and use `kill -KILL` only for one still there.
   3. Start it again ("Starting a run again", above). Its branch never came back, so this is the same brief, base and inputs.
-  4. Leave its clone (see `kept` above).
+  4. Ledger it, then close the old run, which records it `failed` with reason `runner-gone` ("Closing a run", above). The close refuses (`run-live`) while any process still carries the marker.
+  5. Leave its clone (see `kept` above).
 - **"running, pid unverified":** the pid is alive, but the briefing can't tell whether it is the runner's. Check by the run marker before acting, as in step 1:
   - Processes carry the marker: the run is alive. Wait.
   - `ps failed`: decide nothing, and wait for the next check-in.

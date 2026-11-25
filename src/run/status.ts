@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { run } from "../lib/proc.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
 
@@ -59,6 +60,11 @@ export interface RunRecord {
   pipesCut?: number;
   /** The run folder's files that failed while the worker wrote them, by name and error code (`log.jsonl: ENOSPC`). */
   outputErrors?: string[];
+  /**
+   * How the coordinator closed a run that didn't end `done` (`factory-run --close`):
+   * `replaced-by <run-id>` or `abandoned`. The briefing no longer lists a closed run.
+   */
+  handled?: string;
 }
 
 /** R9's `status` line: `<state> <role> <pid> <resets-at|->`. */
@@ -156,12 +162,44 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
+/** Whether a run's runner lives: `unverified` when its pid lives but can't be shown to be the runner's. */
+export type Liveness = "alive" | "gone" | "unverified";
+
+/** How long process `pid` has run, in whole seconds, from `ps -o etime=` (`[[dd-]hh:]mm:ss`); undefined when ps can't tell. */
+function elapsedSeconds(pid: number): number | undefined {
+  const r = run("/bin/ps", ["-o", "etime=", "-p", String(pid)], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
+  if (r.status !== 0) return undefined;
+  const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/.exec(r.stdout);
+  if (!m) return undefined;
+  const [days, hours, minutes, seconds] = [m[1], m[2], m[3], m[4]].map((v) => Number(v ?? "0"));
+  return (((days ?? 0) * 24 + (hours ?? 0)) * 60 + (minutes ?? 0)) * 60 + (seconds ?? 0);
+}
+
 /**
- * The runs whose record says `running` and whose runner is alive, oldest first. A folder with no
- * readable record yet (one just allocated) is skipped, and so is a `running` run whose runner
- * died (R9: the briefing reports those).
+ * The one liveness rule for a run's runner, the briefing's: its pid exists (`pidAlive`) and that
+ * process started no later than the run did (`startedAt`), with a margin of 2 s, since `ps`
+ * counts whole seconds. A process that started later holds the pid of a runner that is gone. When
+ * `startedAt` can't be read, or `ps` can't tell, it is `unverified`: never shown as gone.
  */
-export function liveRuns(runsDir: string, isAlive: (pid: number) => boolean = pidAlive): RunRecord[] {
+export function runnerLiveness(pid: number, startedAt: string, now = Date.now()): Liveness {
+  if (!pidAlive(pid)) return "gone";
+  const started = Date.parse(startedAt);
+  if (!Number.isFinite(started)) return "unverified";
+  const secs = elapsedSeconds(pid);
+  if (secs === undefined) return pidAlive(pid) ? "unverified" : "gone";
+  return now - secs * 1000 <= started + 2000 ? "alive" : "gone";
+}
+
+/** True unless the record's runner is shown gone (`runnerLiveness`): an unverified one counts. */
+const notGone = (r: RunRecord): boolean => runnerLiveness(r.pid, r.startedAt) !== "gone";
+
+/**
+ * The runs whose record says `running` and whose runner isn't shown gone (`runnerLiveness`, so an
+ * unverified one counts and a cap fails closed), oldest first. A folder with no readable record
+ * yet (one just allocated) is skipped, and so is a `running` run whose runner died, or whose pid
+ * a later process reuses (R9: the briefing reports those).
+ */
+export function liveRuns(runsDir: string, isLive: (r: RunRecord) => boolean = notGone): RunRecord[] {
   let folders: string[];
   try {
     folders = runFolders(runsDir);
@@ -177,7 +215,7 @@ export function liveRuns(runsDir: string, isAlive: (pid: number) => boolean = pi
     } catch {
       continue;
     }
-    if (r.state === "running" && isAlive(r.pid)) live.push(r);
+    if (r.state === "running" && isLive(r)) live.push(r);
   }
   return live;
 }

@@ -7,6 +7,7 @@ import type { Effort } from "../config/resolve.ts";
 export const USAGE = [
   "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
   "            [--milestone <id>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
+  "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
 ].join("\n");
 
 export interface RunArgs {
@@ -28,6 +29,17 @@ export interface RunArgs {
   dryRun: boolean;
   /** Seconds (R23, trials only). */
   simulateLimitAfter?: number;
+}
+
+/** `factory-run --close`: the coordinator closes a run that didn't end `done`. */
+export interface CloseArgs {
+  /** The run to close. */
+  close: string;
+  /** The run that takes over its work; absent with `abandoned`. */
+  replacedBy?: string;
+  abandoned: boolean;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
 }
 
 /** R8: run ids are neutral, `r` and at least four digits. */
@@ -110,4 +122,49 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
     dryRun: v["dry-run"] ?? false,
     simulateLimitAfter,
   };
+}
+
+/**
+ * Parses `factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]`,
+ * with the workspace made absolute against `cwd`. Throws `usage` (exit 64).
+ */
+export function parseCloseArgs(argv: string[], cwd: string): CloseArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: {
+        close: { type: "string" },
+        "replaced-by": { type: "string" },
+        abandoned: { type: "boolean" },
+        workspace: { type: "string" },
+      },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.close === undefined || !RUN_ID_FORM.test(v.close)) throw usage(`--close must name a run, as r0001: ${v.close}`);
+  const replacedBy = v["replaced-by"];
+  const abandoned = v.abandoned ?? false;
+  if ((replacedBy === undefined) === !abandoned) throw usage("--close takes exactly one of --replaced-by and --abandoned");
+  if (replacedBy !== undefined && !RUN_ID_FORM.test(replacedBy)) {
+    throw usage(`--replaced-by must name a run, as r0001: ${replacedBy}`);
+  }
+  if (replacedBy === v.close) throw usage(`a run can't replace itself: ${replacedBy}`);
+  return {
+    close: v.close,
+    ...(replacedBy !== undefined ? { replacedBy } : {}),
+    abandoned,
+    workspace: resolve(cwd, v.workspace ?? "."),
+  };
+}
+
+/** `factory-run`'s arguments: a close (`--close` given) or a run. Throws `usage` (exit 64). */
+export function parseFactoryRunArgs(argv: string[], cwd: string): RunArgs | CloseArgs {
+  const closing = argv.some((a) => a === "--close" || a.startsWith("--close="));
+  return closing ? parseCloseArgs(argv, cwd) : parseRunArgs(argv, cwd);
 }

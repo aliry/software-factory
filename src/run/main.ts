@@ -1,8 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
-import { parseRunArgs, USAGE } from "./args.ts";
-import type { RunArgs } from "./args.ts";
+import { parseFactoryRunArgs, USAGE } from "./args.ts";
+import type { CloseArgs, RunArgs } from "./args.ts";
+import { closeRun } from "./close.ts";
 import { noWorkerStarted, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
@@ -246,17 +247,29 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 2 finished but something
  * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal),
  * 64 a usage error, 65 refused before start, 75 the role's parallel cap reached (or the runs' lock
- * held too long). It never throws: an unforeseen error is said on stderr.
+ * held too long). With `--close`, it closes a run instead (`closeRun`): 0 closed, 64 a usage
+ * error, 65 refused, 75 the runs' lock held too long. It never throws: an unforeseen error is
+ * said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let args: RunArgs;
+  let parsed: RunArgs | CloseArgs;
   try {
-    args = parseRunArgs(argv, io.cwd);
+    parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
     const err = toFactoryError(e);
     io.stderr.write(`factory-run: ${err.message}\n${USAGE}\n`);
     return err.exitCode;
   }
+  if ("close" in parsed) {
+    try {
+      return closeRun(parsed, io);
+    } catch (e) {
+      const err = toFactoryError(e);
+      io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
+      return err.exitCode;
+    }
+  }
+  const args = parsed;
   // The stop signals are heard from here until the record is written, so none leaves a run `running`.
   const stopper = new Stopper({ simulateLimitAfterS: args.simulateLimitAfter });
   stopper.listen();

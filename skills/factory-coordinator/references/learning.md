@@ -14,7 +14,7 @@ Every change to the factory, whoever asked for it, goes the same way:
    grep -l '^running ' runs/*/status 2>/dev/null
    ```
 
-   Wait for the completion notices; never stop a run to make room. A run the briefing lists as "process gone" is dealt with first ([runs.md](runs.md)).
+   Wait for the completion notices; never stop a run to make room. A run it lists that the briefing calls "process gone" is dealt with first, then closed with `factory-run --close`, which records it `failed` so this no longer lists it ([runs.md](runs.md)).
 2. **Edit** the `factory` block of `factory.md`, or a file in `roles/`. Write only the lines that differ from the layers below, and never copy the defaults or the profile in.
 3. **Check it.** `factory-config check` prints nothing and exits 0. It lists every problem otherwise: fix each and run it again. Then read the value back, and its layer, with `factory-config get <key>` or `factory-config show`.
 

@@ -12,7 +12,7 @@ import { USAGE as GUARD_USAGE, parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
-import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, parseRunArgs } from "../src/run/args.ts";
+import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, parseFactoryRunArgs } from "../src/run/args.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -58,6 +58,7 @@ const SAMPLES: Record<string, string> = {
   milestone: "M1",
   id: "M1",
   "run-id": "r0001",
+  "new-run-id": "r0002",
   base: "HEAD~1",
   head: "HEAD",
   range: "main..HEAD",
@@ -73,7 +74,7 @@ const BRIEFING_USAGE = "usage: factory-briefing [--hook] [--workspace <dir>]";
 
 /** The factory's tools, each with the parser its CLI uses. A tool not listed here fails the check. */
 const PARSERS: Record<string, (argv: string[]) => unknown> = {
-  "factory-run": (argv) => parseRunArgs(argv, "/samples/workspace"),
+  "factory-run": (argv) => parseFactoryRunArgs(argv, "/samples/workspace"),
   "factory-init": parseInitArgs,
   "factory-guard": parseGuardArgs,
   "factory-config": parseConfigArgs,
@@ -690,6 +691,11 @@ const RUN_REFUSALS = [
   "bad-base",
   "unknown-role",
   "bad-role",
+  "run-live",
+  "run-done",
+  "already-handled",
+  "unknown-run",
+  "bad-run-record",
 ];
 
 /** Every `.ts` file under src/, as one text. */
@@ -751,10 +757,17 @@ test("ledger.md gives every format the coordinator writes", () => {
 /** How the coordinator tells a handled run from one that still needs it: the ledger's fixed entries. */
 const LEDGER_LOOKUP = "grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md";
 
-test("a handled run is looked up in the ledger before it is acted on, by a fixed entry", () => {
-  for (const rel of ["SKILL.md", "references/runs.md"]) {
-    assert.ok(coordinatorFile(rel).includes(LEDGER_LOOKUP), `${rel} doesn't look a listed run up in the ledger`);
+/** How the coordinator closes a run it dealt with, so the briefing stops listing it. */
+const CLOSES = ["factory-run --close <run-id> --replaced-by <new-run-id>", "factory-run --close <run-id> --abandoned"];
+
+test("a handled run is ledgered by a fixed entry and closed with factory-run --close, and a listed one looked up first", () => {
+  for (const rel of ["SKILL.md", "references/runs.md", "references/ledger.md"]) {
+    const text = coordinatorFile(rel);
+    assert.ok(text.includes(LEDGER_LOOKUP), `${rel} doesn't look a listed run up in the ledger`);
+    for (const line of CLOSES) assert.ok(text.includes(line), `${rel} doesn't close a run with ${line}`);
   }
+  const learning = coordinatorFile("references/learning.md");
+  assert.ok(learning.includes("closed with `factory-run --close`"), "learning.md's no-run-going test doesn't close a gone run");
   const ledger = coordinatorFile("references/ledger.md");
   for (const anchor of ["— M1 T3: r0012 replaced by r0013\n", "— M1 T3: r0012 abandoned\n", LEDGER_LOOKUP]) {
     assert.ok(ledger.includes(anchor), `ledger.md doesn't give ${anchor.trim()}`);

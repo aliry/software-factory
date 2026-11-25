@@ -462,7 +462,7 @@ function record(id: string, fields: Partial<RunRecord> = {}): RunRecord {
     base: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
     branch: `factory/${id}`,
     clone: `/h/.factory-worktrees/demo/${id}`,
-    startedAt: "2026-11-22T15:04:00+00:00",
+    startedAt: new Date().toISOString(),
     pid: process.pid,
     state: "running",
     fetched: false,
@@ -547,7 +547,7 @@ test("liveRuns skips a running record whose pid is dead", (t) => {
   write(record("r0003", { pid: 333, state: "done" }));
   mkdirSync(join(runsDir, "r0004")); // just allocated, no record yet
   mkdirSync(join(runsDir, ".lock-not-a-run"));
-  const live = liveRuns(runsDir, (pid) => pid !== 222);
+  const live = liveRuns(runsDir, (r) => r.pid !== 222);
   assert.deepEqual(live.map((r) => r.id), ["r0001"]);
 
   // The default liveness check: this process is alive, and a pid past the system's range is not.

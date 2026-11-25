@@ -21,7 +21,9 @@
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
-# role, state, pid, startedAt and resetsAt. A run is named by its folder; a record whose id is
+# role, state, pid, startedAt, resetsAt and handled. A run the coordinator closed (`factory-run
+# --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
+# stopped-limit is skipped. A run is named by its folder; a record whose id is
 # another is an "id mismatch", and the other fields are printed only in their expected shapes,
 # else as "?". A run.json that is not the runner's JSON, or is over 8 KB, is "unreadable". It
 # never reads a run's report, logs or output. The ledger (its last 64 KB) is the coordinator's
@@ -84,6 +86,7 @@ re_pid='^[1-9][0-9]{0,9}$'
 re_reset='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)"$'
 re_started='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z"$'
 re_count='^[0-9]{1,12}$'
+re_handled='^"(replaced-by r[0-9]{4,18}|abandoned)"$'
 re_mode='^[0-7]{3,4}$'
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
@@ -175,12 +178,12 @@ quote() {
   text+="  | $line$nl"
 }
 
-# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset and r_started (each the raw JSON
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started and r_handled (each the raw JSON
 # value, or empty when absent). Returns 1 when the file can't be read or is not JSON as the runner
 # writes it (JSON.stringify with an indent of 2): an object of scalars and arrays of scalars.
 read_record() {
   local file=$1 content rest line v stage=object open=1 comma=0
-  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started=''
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_handled=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
@@ -223,6 +226,7 @@ read_record() {
             pid) r_pid=$v ;;
             resetsAt) r_reset=$v ;;
             startedAt) r_started=$v ;;
+            handled) r_handled=$v ;;
           esac
         else
           return 1
@@ -395,6 +399,10 @@ briefing() {
     state='?'
     [[ $r_state =~ $re_state ]] && state=${BASH_REMATCH[1]}
     [[ $r_pid =~ $re_pid ]] || r_pid=''
+    # Closed by the coordinator (failed, stopped or stopped-limit): dealt with. Never one still running.
+    if [[ $r_handled =~ $re_handled ]]; then
+      case $state in failed | stopped | stopped-limit) continue ;; esac
+    fi
     case $state in
       done) ;;
       running)

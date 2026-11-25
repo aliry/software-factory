@@ -77,6 +77,7 @@ The coordinator runs these, as bare commands, from the workspace: the plugin's `
 ```text
 usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]
             [--milestone <id>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]
+usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]
        factory-init --check-login
 usage: factory-guard <range> [--workspace <dir>]
@@ -85,7 +86,7 @@ usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-briefing [--hook] [--workspace <dir>]
 ```
 
-- `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. Its exit codes, and what the coordinator does with each, are in [references/runs.md](skills/factory-coordinator/references/runs.md).
+- `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`, so the briefing stops listing it; it refuses a run that may still live. Its exit codes, and what the coordinator does with each, are in [references/runs.md](skills/factory-coordinator/references/runs.md).
 - `factory-init` makes a project's workspace and repo; setup runs it.
 - `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched.
 - `factory-config` shows, gets and checks the layered settings.
