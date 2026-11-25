@@ -2,20 +2,21 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The factory onboards an existing codebase (a survey, an owner-approved current-system document and `CLAUDE.md`, a recorded test baseline) before the first intake, lets through text the repo already holds, and makes its check-ins and limit restarts a setting, `auto-resume`, off by default.
+**Goal:** The factory onboards an existing codebase (a survey, an owner-approved current-system document and `CLAUDE.md`, a recorded test baseline) before the first intake, lets through text the repo already holds, and makes its check-ins and limit restarts a setting, `auto-resume`, off by default. From the first trial, it also lets a review's quotes of its own inputs through the guard, and sizes each design and plan to the project (milestone 7).
 
 **Architecture:**
 - `factory-init` learns to tell a repo with work from one without, to count uncommitted changes, and to make a folder with code a repo, after a names-only preview.
 - The guard and the runner read the whole tracked tree at their base, in one `git cat-file --batch` stream, and let through every hidden word, id and 10-word run it already holds.
 - The architect gains a survey mode and the design reviewer a survey review; a builder records the test baseline. A new coordinator reference runs onboarding to a fast-forward landing.
 - `auto-resume` is one more layered setting: the coordinator's start-up step reads it before making any check-in.
+- Each run keeps a copy of its inputs, and the guard drops a filed report's 10-word runs found in its own run's copy. `size` fills the budgets of a design, a plan and their review rounds, which the architect writes to, the coordinator holds with one cut, and the design reviewer judges.
 
 **Tech Stack:**
 - Node ≥ 26.3 running TypeScript by type stripping: strict ESM, no build step, no runtime dependencies, `node:test`.
 - bash 3.2 for `bin/factory-briefing`; git ≥ 2.40; macOS `sandbox-exec`.
 - Claude Code CLI 2.1.330, for Task 13's probe only.
 
-**Spec:** `docs/design/2026-11-24-onboarding-and-auto-resume.md`. It amends `docs/design/design.md` and the rulings of `docs/design/plan.md` (R1–R31), which this plan's conventions follow. "Spec 4.9" below means that section. Where this plan decides what the spec leaves open, a ruling below says so.
+**Spec:** `docs/design/2026-11-24-onboarding-and-auto-resume.md`. It amends `docs/design/design.md` and the rulings of `docs/design/plan.md` (R1–R31), which this plan's conventions follow. "Spec 4.9" below means that section. Where this plan decides what the spec leaves open, a ruling below says so. Milestone 7 builds `docs/design/2026-11-25-trial-fixes.md`, approved for the same build; "trial fixes §1" and "§2" below mean its sections.
 
 ## Global Constraints
 
@@ -33,7 +34,7 @@
 - Tests use temp folders and temp git repos only, with `HOME` set to a temp folder and the fake `claude` first on `PATH`. They never run the real `claude`, never push, and never touch the owner's real `~/.claude`, `~/factories`, `~/.factory-worktrees` or `~/.config`. The one exception is Task 13's probe, which runs the real `claude` for about four turns.
 - Fixtures are synthetic: made-up names, values and secrets.
 
-**Prose tasks** (Tasks 2, 10–12 and 14–17, as `docs/design/plan.md`'s milestone 6)
+**Prose tasks** (Tasks 2, 10–12, 14–17, 21 and 22, as `docs/design/plan.md`'s milestone 6)
 - Each adds its anchors to `test/skills.test.ts` (or `test/roles.test.ts` for role files) first. They are required headings and phrases, links that resolve, and command examples that parse. The anchors fail until the prose is written.
 - A content list says what the prose must say, not its wording. Anchors are exact.
 - Every `factory-*` command in a fenced block of `skills/`, `roles/`, `trial/` or the README parses, with `SAMPLES` in `test/skills.test.ts` standing in for placeholders.
@@ -42,7 +43,7 @@
 **Role prompts**
 - `_common.md` and every open role file (`architect.md` here) never match `HIDDEN_WORDS` in `test/roles.test.ts`: no "owner", "scenario", "verifier", "workspace", "hidden", "proposals", "triage" and the rest. They hold no `HIDDEN_PHRASES` or `BRIEF_PHRASES` either, such as "design review" or "final review".
 - No hidden prompt names another hidden role. No prompt asks a person.
-- The architect's survey passage and the design reviewer's survey-review passage share no 10-word run, or the runner refuses the architect's prompt (`prompt-leak`). `test/dry-run.test.ts` checks every open prompt this way.
+- The architect's survey passage and the design reviewer's survey-review passage share no 10-word run, or the runner refuses the architect's prompt (`prompt-leak`). `test/dry-run.test.ts` checks every open prompt this way. The architect's length passage and the design reviewer's budget passage (Task 21) share none either.
 
 **Values from the spec**
 - `auto-resume: off | on`, in `defaults/factory.md`, default `off`.
@@ -65,6 +66,11 @@
   - a check stays within a few seconds on 10,000 files and 100 MB of text
   - past a cap on bytes read, the rest isn't read
 - One factory per repo.
+- Trial fixes:
+  - A run's inputs are kept in `runs/<id>/input/`.
+  - `size: small | medium | large`, project-only, with no default.
+  - By size, small | medium | large: `budget.design-lines` 300 | 800 | 2000, `budget.plan-lines` 400 | 1200 | 2500, `budget.review-rounds` 1 | 2 | 3.
+  - The cut's brief says "revise", gives the budget, and says `keep every decision, drop the rest`.
 
 ## Planner's rulings
 
@@ -95,6 +101,13 @@ Rulings continue `docs/design/plan.md`'s numbering. The format is `Ruling: <what
 - R44. Ruling: The onboarding trial has no check script. Its runbook's checks are commands, each with the output that means it passed. — The `on` path's check is `check-trial`'s `limit-resumed`, unchanged. What the `off` path shows, a report and no restart before the owner's go, and no check-in in CronList, is in no file. — If wrong, the owner reads a few outputs by hand.
 - R45. Ruling: The changelog gets an `Unreleased` section, and the version stays 0.1.0. — A release is the owner's call. — If wrong, a one-line bump.
 - R46. Ruling: The base check's cost is measured as this process's CPU time: at most 5 s for 10,000 files and 100 MB. A loose wall-clock bound of 15 s goes with it. — `npm test` runs files in parallel, so wall time alone is flaky, and `git cat-file` reads 100 MB in well under a second. — If wrong, a slowdown in git's part shows only past the loose bound.
+- R47. Ruling: A run's copy of its inputs is `runs/<id>/input/`, beside `output/`. It holds each `--input` by its basename, copied from the clone's `.factory-input/` right after staging and before the worker starts, for every run that has inputs. The brief and the role prompt aren't in it: `brief.md` and `prompt.md` are kept already. — Copying what was staged makes the copy exactly what the worker was handed. Every run keeps one, since which reports get filed is the coordinator's choice, not the runner's. A brief is the coordinator's words, not a document handed over, and a hidden role's brief can carry findings. — If wrong, a report quoting its brief still refuses a document holding those words, as today: rephrase.
+- R48. Ruling: A report is tied to its run only by a file name starting `r<digits>-` whose `runs/<id>/input/` exists. Its 10-word runs found in that copy are dropped from that report's own shingles, before they join the set. A report with any other name, or whose run kept no copy (an older run, a hand-filed report), adds all its runs, as today. — Dropping per report, before the union, keeps provenance from laundering: a re-review that quotes the earlier report it was given still hits wherever that report holds the words itself. — If wrong, a report filed under another run's id lets through that run's inputs, whose words still hit through their own sets: other reports, scenarios, role files.
+- R49. Ruling: `size` is project-only, `small`, `medium` or `large`, with no `unset`: it is absent until the factory's design. The budgets are three keys, `budget.design-lines`, `budget.plan-lines` and `budget.review-rounds`. The defaults' `sizes.<size>.budget.<key>` lines fill each one no line sets, as `autonomy`'s preset fills the gates, and any layer, stage lines included, may set one. With no `size`, nothing is filled: no length step, no budget in a brief, and a cap of two review rounds. — Trial fixes §2's "defaults by size, which any layer may override" is the presets' rule, so one layering rule serves both, and the numbers stay in the defaults, where the owner reads them. A factory designed before this change, and onboarding's survey, which comes before the factory's design, keep today's flow. — If wrong, a size can't be made to beat a profile's budget line, which the design doesn't ask for.
+- R50. Ruling: `budget.review-rounds` caps the full reviews of each document, the design and the plan each counted on its own. A round is one full review, one revision of its findings (Minor ones folded in, with no re-review), and one scoped re-review of its Blocker and Major fixes. A Blocker or Major that re-review leaves open starts the next round, a revision then a full review, or, at the last round, goes to the owner. — The plan's review runs "as for the design", and one cap shared by both would leave a small project's plan no round of its own. — If wrong, a plan gets as many rounds as its design where the owner meant fewer.
+- R51. Ruling: A document is cut at most once. The first version over its budget, whichever it is, goes back before any check reads it, as a revision whose brief says "revise", gives the budget, and says "keep every decision, drop the rest"; its output is the next version. A later version over budget, the cut's own included, goes on as it is, and the design reviewer judges its length. — Trial fixes §2's "once" bounds what length can cost to one architect run per document. — If wrong, a revision that grows a cut document is caught only by the reviewer's Major.
+- R52. Ruling: The size question sits in step 2 of learning.md's "Designing the factory": proposed with the shape, one line on why for each, and confirmed in the same answer. `size: <size>` is written with `shape:`. A later change of `size`, or of a `budget.*` line, is the owner's ("Always the owner"). — The size follows from what step 1 already gathers (what is built, its size, what is at stake), so it costs no question of its own. A budget sets how much the owner reads and how much is checked, which is theirs to trade. — If wrong, one more question to the owner when a budget should move.
+- R53. Ruling: The re-trial is a section of `trial/runbook.md`, `## The re-trial`, written in this plan's last task, not an amendment of Task 17 or 18. It changes steps 4 and 5, and replaces steps 6–8 with commands, each with the output that means it passed, as R44's do. — It names `size: small` and the cut, which exist only after Tasks 20 and 21, and Tasks 2 and 17's edits of the runbook stand. `check-trial` checks a trial run to the final merge, so it would report checks the re-trial never reaches. — If wrong, the full trial's steps stay beside the re-trial: one section to remove.
 
 ## File structure
 
@@ -121,6 +134,14 @@ docs/verified-cli.md (Q15), docs/design/design.md (§15 pointer), README.md, CHA
 trial/runbook.md, trial/onboarding/runbook.md (new), trial/onboarding/intake.md (new)
 test/trial/check-trial.ts, test/trial/make-onboarding-fixture.ts (new)
 test/init-git.test.ts (new), test/onboarding-fixture.test.ts (new), and the existing tests named per task
+
+Milestone 7:
+src/run/clone.ts, setup.ts      + keepInputs (runs/<id>/input/), called by makeClone
+src/guard/patterns.ts           loadPatterns drops a report's runs found in its own run's inputs
+src/config/resolve.ts           + size (project only), budget.*, sizes.* definitions, fillBudgets
+defaults/factory.md, roles/architect.md, roles/design-reviewer.md
+skills/factory-coordinator/references/design-phase.md, briefs.md, learning.md, runs.md
+trial/runbook.md (the re-trial), README.md, CHANGELOG.md, docs/design/design.md (§15)
 ```
 
 ## Review Focus
@@ -966,6 +987,172 @@ The kit is the onboarding trial of spec 9.2, which the owner runs at their own g
 
 ---
 
+## Milestone 7: Trial fixes
+
+When this milestone is done, a filed report's quote of a document its own run was given passes the guard and the runner's check. Each design and plan has a budget from the project's `size`: the architect writes to it, the coordinator holds it with one cut, and the design reviewer judges it. The trial runbook has a short re-trial.
+
+### Task 19: A run keeps its inputs, and a report's quotes of them aren't hidden
+
+**Files:**
+- Modify: `src/run/clone.ts`, `src/run/setup.ts` (`makeClone`), `src/guard/patterns.ts` (`loadPatterns`), `skills/factory-coordinator/references/runs.md` (the run folder's files)
+- Test: `test/guard.test.ts`, `test/run.test.ts`, `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes `loadPatterns(workspace, c)` as Task 4 leaves it.
+- Produces `keepInputs(clone: string, runDir: string, inputs: string[]): void`, in `clone.ts` (R47).
+  - It copies each staged `<clone>/.factory-input/<basename>`, a file or a folder, to `<runDir>/input/<basename>`.
+  - With no inputs it makes no `input/`. A copy that fails throws `stage-failed`.
+  - `makeClone` calls it right after `stageInputs`, before the worker starts.
+- Produces `REPORT_RUN = /^(r\d{4,})-/`, in `patterns.ts`, matched against a report's file name (R48).
+- `loadPatterns` takes each report's prose shingles, less those found in its run's copy, and only then adds them to `reportShingles`.
+  - The copy is read when the name matches `REPORT_RUN` and `runs/<id>/input/` exists: every regular file under it, at any depth, as `tokens` of its text. Links aren't followed.
+  - Finding ids are unchanged. The doc comment says so.
+
+- [ ] **Step 1: Write the failing tests.**
+  - In `test/guard.test.ts`, with `setup`'s workspace and two made-up sentences:
+    - Q, `the export command writes each note as one line of plain text, oldest first`, and R, `a reader with thousands of notes waits on one unbuffered write for every line`.
+    - `reviews/design/r0003-design-reviewer.md` holds both in its prose, outside code. `runs/r0003/input/design-v1.md` holds Q.
+
+    The tests:
+    - `a report's quote of its own run's input passes; its own words still hit`. A work commit adding `docs/design/notes.md` with Q gives `g.scan()` `[]`. One adding `src/a.ts` with `// ` and R gives `[{ kind: "report-text", where: "<sha7> src/a.ts:1" }]`.
+    - `a report whose run kept no copy, or whose name names no run, hits on its quotes as before`. The report is filed instead as `reviews/design/r0004-design-reviewer.md`, with no `runs/r0004/`, and then as `reviews/design/notes.md`. With each, the commit with Q gives one `report-text` hit.
+    - `a report quoting an earlier report it was given still hits on that report's own words`. `reviews/design/r0005-design-reviewer.md` holds R in its prose, and `runs/r0005/input/` holds r0003's report. The commit with R still gives `report-text`.
+  - In `test/run.test.ts`, `a run keeps its staged inputs, and a report's quote of one doesn't stop its next version`:
+    - A `design-reviewer` run with `--input proposals/notes/design-v1.md` (holding Q) and `--input proposals/pack` (holding `a.md`) exits 0. `runs/r0001/input/design-v1.md` and `runs/r0001/input/pack/a.md` equal their sources, and `input/` holds no `role.md` or `brief.md`.
+    - A builder run with no inputs leaves no `runs/r0002/input`.
+    - With `reviews/design/r0001-design-reviewer.md` holding Q in its prose, `architect --dry-run --input proposals/notes/design-v2.md` (holding Q) exits 0. Filed as `r0009-design-reviewer.md` instead, it exits 65 with `hidden-input`.
+  - In `test/skills.test.ts`, `runs.md covers the run states, the exit codes and the refusals…` also wants `` `runs/<id>/input/` ``.
+- [ ] **Step 2: Run** `node --test test/guard.test.ts test/run.test.ts test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement,** as the Interfaces say. runs.md's list of a run's files gains `runs/<id>/input/`: the inputs as staged. The guard reads it, so the next version of a document that a report filed as `<run-id>-<role>.md` quoted isn't hidden. A report filed under any other name hits on its quotes as before.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat: a run keeps its inputs, and the guard lets through a report's quotes of them`.
+
+### Task 20: `size`, and the budgets it fills
+
+**Files:**
+- Modify: `src/config/resolve.ts`, `defaults/factory.md`
+- Test: `test/config.test.ts`
+
+**Interfaces** (R49):
+- Produces `SIZES: readonly string[] = ["small", "medium", "large"]`.
+- `PLAIN` gains:
+  - `size`: one of `SIZES`
+  - `budget.design-lines` and `budget.plan-lines`: `/^[1-9]\d{0,4}$/`
+  - `budget.review-rounds`: `isDigit`
+
+  `size` joins `PROJECT_ONLY`.
+- `DEFINITION_KINDS` gains `sizes`. A `sizes.<size>.<key>` line is the defaults' alone, as a `presets.*` line is. Its name is one of `SIZES` and its key starts `budget.`, or it is `unknown-key`.
+- `fillBudgets(values, sizes)` runs after `fillGates`. Each `budget.<key>` that no line sets takes the effective size's `sizes.<size>.budget.<key>`, with the source `size:<size>@project`.
+
+- [ ] **Step 1: Write the failing tests** in `test/config.test.ts`:
+  - `size fills the budgets no line sets, from the defaults' table`:
+    - `size: small`, `medium` and `large` give `budget.design-lines` `300`, `800` and `2000`; `budget.plan-lines` `400`, `1200` and `2500`; and `budget.review-rounds` `1`, `2` and `3`. Each is from `size:<size>@project`.
+    - With `size: small`, a profile line `budget.design-lines: 500` gives `500` from `profile`, and a project line `stages.building.budget.review-rounds: 2` gives `2` from `stage:building@project`.
+    - With no `size`, `values` holds no `budget.*` key, and the CLI's `get budget.design-lines` exits 1 with `not-set: budget.design-lines`.
+  - `size is the project's alone, and the budgets take only their forms`:
+    - a profile line `size: small`, and a project line `stages.building.size: small`, each make `loadConfig` throw `project-only-key` (65)
+    - a profile line `sizes.small.budget.design-lines: 100` throws `defaults-only-key` (65)
+    - `size: tiny`, `size: unset`, `budget.design-lines: 0`, `budget.plan-lines: 100000` and `budget.review-rounds: 10` are each `bad-value` in `validate`
+- [ ] **Step 2: Run** `node --test test/config.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** In `defaults/factory.md`:
+  - The block gets `# Sizes (trial fixes §2)` and the nine `sizes.<size>.budget.*` lines.
+  - The prose lists `size` with the project-only keys. It lists the three `budget.*` keys with the any-layer keys: the most lines of a design, the most lines of a plan, and the most full review rounds of each.
+  - A section `## The sizes` gives the Global Constraints' table. The layering paragraph says the size fills only the budgets no line sets, as `autonomy`'s preset fills the gates.
+  - "Only these defaults may set" gains `sizes.<size>.budget.<key>`.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat: the size setting, and the budgets and review rounds it fills`.
+
+### Task 21: The architect, the design reviewer and the design phase hold the budget
+
+**Files:**
+- Modify: `roles/architect.md`, `roles/design-reviewer.md`, `skills/factory-coordinator/references/design-phase.md`, `references/briefs.md`, `references/learning.md`
+- Test: `test/roles.test.ts`, `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes Task 20's keys.
+
+**What the prose says:**
+- **`architect.md`,** a paragraph `**Length.**` before `## Design`, for designs and plans alike:
+  - A budget in lines from the brief is the document's size. To fit it, cut these first: restated code, alternatives already ruled out, and prose that repeats the brief.
+  - Never cut a decision to fit. When the decisions need more, go over, and say why in the report.
+  - A revision whose brief gives the budget and says "keep every decision, drop the rest" is a cut. Write the whole document again within the budget, with every decision kept.
+- **`design-reviewer.md`:**
+  - "What you are given" gains `**The budget:**` the document's budget in lines, when the brief gives one.
+  - Proportion, in a design and in a plan: a document over its budget whose length is not carried by decisions is a Major finding. Such length is code written out, settled options argued again, or the brief repeated.
+  - Word this in your own words: it shares no 10-word run with the architect's Length paragraph.
+- **design-phase.md:**
+  - **Design, step 1:** read `factory-config get budget.design-lines`, and give it in the architect's brief, every revision's included. `not-set` means no budget and no length step (R49).
+  - **A new step after it, "The length":** count the version with `wc -l < proposals/<slug>/design-v<n>.md`.
+    - Over budget, with this document not yet cut: a cut, before any check reads it (R51). It is a revision, `factory-run architect` with the version as its input. Its brief says "revise", gives the budget, and says "keep every decision, drop the rest". Its output is the next version, with its `STATUS.md` lines.
+    - After the cut, a version over budget goes on as it is, and the reviewer judges its length.
+  - **Step 2:** the design reviewer's brief gives the budget.
+  - **Step 3** replaces "Revise until no Blocker or Major is open. A finding still open after two revisions goes to the owner" with rounds (R50), up to `factory-config get budget.review-rounds` (`not-set`: 2):
+    - A round is one full review. Its Blocker and Major fixes get one scoped re-review, which isn't a new round. Minor findings are folded into the same revision, with no re-review.
+    - A Blocker or Major the re-review leaves open starts the next round: a revision, then a full review. At the last round, it goes to the owner, with both sides in your words, as the floor says.
+  - **Plan, steps 1 and 2:** `factory-config get budget.plan-lines`, the length step and the rounds, as for the design.
+- **briefs.md:**
+  - "The other roles" gives the budget, when it is set, in the architect's design and plan briefs and in the design reviewer's.
+  - The modes table's Revision row adds the cut: the budget, and "keep every decision, drop the rest".
+- **learning.md:**
+  - "Designing the factory", step 2 becomes "Propose a shape and a size" (R52). It lists the three sizes, each with its budgets and a line on what it fits:
+    - `small`: a tool, or a change of a few files
+    - `medium`: an app or a service of several parts
+    - `large`: many parts, or much at stake
+
+    Say why in one line, and the owner confirms the shape and the size in one answer.
+  - Step 5 writes `size: <size>` with `shape:`, and the example block gains `size: medium`.
+  - "Always the owner" gains a change of `size`, or of a `budget.*` line: they set the factory's proportion.
+
+- [ ] **Step 1: Add the anchors.**
+  - `test/roles.test.ts`, `the architect fits a length budget, and the design reviewer weighs a document over it`:
+    - architect.md holds `**Length.**`, `restated code`, `alternatives already ruled out`, `Never cut a decision` and `keep every decision, drop the rest`
+    - design-reviewer.md holds `**The budget:**` and `not carried by decisions`
+  - `test/skills.test.ts`:
+    - `LIFECYCLE`'s `design-phase.md` entry gains `factory-config get budget.design-lines`, `factory-config get budget.plan-lines`, `factory-config get budget.review-rounds`, `wc -l <`, `keep every decision, drop the rest` and `isn't a new round`.
+    - Its `learning.md` entry gains ``A change of `size` `` and `budget.review-rounds`.
+    - `MODE_WORDING` gains `["architect", "keep every decision, drop the rest"]`.
+    - `SETTING_SPAN` gains `size` and `budget`, so learning.md's `size: …` and `budget.…: …` spans go through `factory-config check`.
+- [ ] **Step 2: Run** `node --test test/roles.test.ts test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Write the prose.**
+- [ ] **Step 4: Run** `node --test test/roles.test.ts test/dry-run.test.ts && npm test`. Expected: PASS. architect.md matches no `HIDDEN_WORDS`, and passes `prompt-leak`.
+- [ ] **Step 5: Commit.** Message: `docs: designs and plans are written, cut and reviewed to the project's size`.
+
+### Task 22: The re-trial, and the README, changelog and design on the trial fixes
+
+**Files:**
+- Modify: `trial/runbook.md`, `README.md` (Configuration), `CHANGELOG.md` (`## Unreleased`), `docs/design/design.md` (§15)
+- Test: `test/skills.test.ts`
+
+**What the prose says:**
+- **trial/runbook.md,** a section `## The re-trial`, before "The steps" (R53).
+  - The first trial stopped before any builder ran. The re-trial aims at what it didn't reach: the builder, the simulated limit, the merge and the guard at merge.
+  - It follows the steps, with these changes:
+    - **Step 4:** agree to `size: small` too. The coordinator proposes a size with one line on why; if it isn't `small`, ask for it.
+    - **Step 5:** the message's second part becomes "when two tasks are merged into the work branch, stop and tell me".
+    - **In place of steps 6–8,** these checks, each with the output that means it passed. The tools run by their paths in the plugin's `bin/`.
+      - `factory-config get size --workspace ~/factories/sf-trial` prints `small`.
+      - `factory-guard <main-branch>..work/<slug> --workspace ~/factories/sf-trial` exits 0 with `guard: clean (<n> commits)`.
+      - `git -C ~/repos/sf-trial log --merges --oneline <main-branch>..work/<slug> | wc -l` prints `2`.
+      - `grep -c 'replaced by' ~/factories/sf-trial/ledger/progress.md` prints at least `1`: the run the simulated limit stopped was started again.
+      - `factory-config get guard.allow --workspace ~/factories/sf-trial` exits 1 with `not-set`: the review loop needed no exception. A value: note each phrase, with its ruling.
+      - The design's and the plan's line counts, from `git -C ~/repos/sf-trial show work/<slug>:<path> | wc -l`, noted against 300 and 400. Over a budget, note whether the ledger shows the cut, and the reviewer's finding.
+    - **Then step 9,** as written.
+- **README, Configuration:** one bullet for `size` and the `budget.*` keys: what they hold, set with the owner at the factory's design.
+- **CHANGELOG, `## Unreleased`:**
+  - A filed review's quotes of the documents its own run was given no longer trip the guard.
+  - `size`, with the design and plan budgets and the review rounds it fills.
+- **design.md, §15:** an item 9, one line pointing to `2026-11-25-trial-fixes.md`. A report's 10-word runs found in its own run's inputs aren't hidden (§10, R17), and the design phase has a size and budgets.
+
+- [ ] **Step 1: Add the anchors,** in a test `the re-trial, the README, the changelog and the design say what the trial fixes added`:
+  - trial/runbook.md holds `## The re-trial`, `size: small`, `two tasks are merged` and `factory-guard <main-branch>..work/<slug>`
+  - the README holds `budget.design-lines`, the changelog `budget`, and design.md `2026-11-25-trial-fixes.md`
+- [ ] **Step 2: Run** `node --test test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Write the prose.** Every `factory-*` command in a fenced block of the runbook parses.
+- [ ] **Step 4: Run** `npm test`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `docs: a short re-trial at size small, and the README, changelog and design on the trial fixes`.
+
+---
+
 ## Spec coverage
 
 | Spec | Tasks |
@@ -988,3 +1175,6 @@ The kit is the onboarding trial of spec 9.2, which the owner runs at their own g
 | 7 left to the planner | R32–R46, Task 13 |
 | 9.1 unit tests | every task |
 | 9.2 the onboarding trial | 18 (R44) |
+| Trial fixes §1, the guard and a review's quotes of its inputs | 19 (R47, R48) |
+| Trial fixes §2, size, budgets, the cut and the reviewer's check | 20, 21 (R49–R52) |
+| Trial fixes, the re-trial | 22 (R53) |
