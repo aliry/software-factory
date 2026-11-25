@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
@@ -589,6 +589,22 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     put(join(dir, "elsewhere.md"));
     assertDenied(probe(profile, home, 'mv "$1" "$2"', join(dir, "elsewhere.md"), join(dir, "CLAUDE.md")), "renaming onto CLAUDE.md");
     assertDenied(probe(profile, home, 'rm "$1"', join(dir, "CLAUDE.md")), "removing CLAUDE.md");
+    // Nor through a hard link: one made of an existing instruction file, to write through, or one
+    // made at a denied name, of a file the worker wrote.
+    put(join(dir, "settings.json"), "{}\n");
+    put(join(dir, "skills/s/SKILL.md"), "s\n");
+    put(join(p.clone, "planted.md"), "planted\n");
+    for (const rel of ["CLAUDE.md", "settings.json", "skills/s/SKILL.md"]) {
+      const link = join(p.clone, `link-${rel.replace(/\//g, "-")}`);
+      assertDenied(probe(profile, home, 'ln "$1" "$2"', join(dir, rel), link), `hard-linking ${rel} into the clone`);
+      probe(profile, home, 'echo pwned >> "$1"', link);
+    }
+    for (const rel of ["CLAUDE.local.md", "settings.local.json", "skills/s/other.md"]) {
+      assertDenied(probe(profile, home, 'ln "$1" "$2"', join(p.clone, "planted.md"), join(dir, rel)), `hard-linking onto ${rel}`);
+    }
+    assert.equal(readFileSync(join(dir, "CLAUDE.md"), "utf8"), "canary\n");
+    assert.equal(readFileSync(join(dir, "settings.json"), "utf8"), "{}\n");
+    assert.equal(readFileSync(join(dir, "skills/s/SKILL.md"), "utf8"), "s\n");
     // The folder itself can't be moved aside and replaced by a link to a folder the worker writes.
     assertDenied(probe(profile, home, 'mv "$1" "$2"', dir, join(p.clone, "moved")), "moving the folder aside");
     assertAllowed(read(profile, home, join(dir, "CLAUDE.md")), "reading CLAUDE.md");

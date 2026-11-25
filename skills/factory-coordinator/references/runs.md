@@ -212,6 +212,7 @@ The run's `--milestone`, if it had one, goes on the new run too, so the mileston
 The run finished, but something outside it changed while it ran. `integrity` in `run.json` names what:
 - `main-checkout-changed` (or `main-checkout-changed:.git/<path>`): the owner's main checkout of the repo, its HEAD, branch or status, or its git config and hooks
 - `workspace-changed:<path>`: one of the workspace's control files: `CLAUDE.md`, `CLAUDE.local.md`, `factory.md`, `.mcp.json`, `roles/`, `.claude/`
+- `workers-config-changed:<path>`: an instruction file of the workers' Claude folder, `~/.config/software-factory/claude`: `CLAUDE.md`, `CLAUDE.local.md`, `settings.json`, `settings.local.json`, or a file under `skills/`, `agents/`, `commands/`, `rules/`, `hooks/`, `output-styles/` or `plugins/` (but `plugins/store/`). Workers can't write them, so this is the owner's change, or a worker's way past the sandbox: never yours to explain away. Don't merge the run's branch, start no other run, and tell the owner.
 - `integrity-unchecked`: the check couldn't be made
 
 `.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `preferences.md` and `factory-changes.md` are never checked.

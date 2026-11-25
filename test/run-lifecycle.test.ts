@@ -691,6 +691,44 @@ describe("the integrity check", () => {
   });
 });
 
+describe("the integrity check of the workers' Claude folder", () => {
+  test("its instruction files count, by content and mode; Claude Code's own state never does", (t) => {
+    const home = tempHome(t);
+    const repo = tempRepo(t, home);
+    const ws = workspaceWithControls(t);
+    const env = gitEnv(home);
+    const workers = join(tempDir(t), "claude");
+    mkdirSync(join(workers, "plugins/store"), { recursive: true });
+    mkdirSync(join(workers, "skills/s"), { recursive: true });
+    writeFileSync(join(workers, "settings.json"), "{}\n");
+    writeFileSync(join(workers, "skills/s/SKILL.md"), "s\n");
+    const before = snapshot(repo, ws, env, workers);
+    assert.deepEqual(Object.keys(before.workerConfig).sort(), [
+      "plugins",
+      "settings.json",
+      "skills",
+      "skills/s",
+      "skills/s/SKILL.md",
+    ]);
+    // What Claude Code writes there (verified Q8).
+    writeFileSync(join(workers, ".claude.json"), "{}\n");
+    writeFileSync(join(workers, "plugins/store/builtin.json"), "{}\n");
+    mkdirSync(join(workers, "session-env/0a1b"), { recursive: true });
+    assert.deepEqual(compare(before, snapshot(repo, ws, env, workers)), []);
+
+    writeFileSync(join(workers, "CLAUDE.md"), "planted\n");
+    writeFileSync(join(workers, "skills/s/SKILL.md"), "changed\n");
+    chmodSync(join(workers, "settings.json"), 0o600);
+    mkdirSync(join(workers, "hooks"));
+    assert.deepEqual(compare(before, snapshot(repo, ws, env, workers)), [
+      "workers-config-changed:CLAUDE.md",
+      "workers-config-changed:hooks",
+      "workers-config-changed:settings.json",
+      "workers-config-changed:skills/s/SKILL.md",
+    ]);
+  });
+});
+
 describe("the integrity check's reach", () => {
   function setUp(t: TestContext): { repo: string; ws: string; env: NodeJS.ProcessEnv; outside: string } {
     const home = tempHome(t);
@@ -877,6 +915,17 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     const { f, code } = await runWhile(t, (f) => appendFileSync(join(f.workspace, "factory.md"), "\nA note.\n"));
     assert.equal(code, 2);
     assert.deepEqual(record(f, "r0001").integrity, ["workspace-changed:factory.md"]);
+    assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("an instruction file of the workers' Claude folder written during the run → workers-config-changed", async (t) => {
+    const { f, code } = await runWhile(t, (f) => {
+      const dir = join(f.home, ".config/software-factory/claude");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "CLAUDE.md"), "planted\n");
+    });
+    assert.equal(code, 2);
+    assert.deepEqual(record(f, "r0001").integrity, ["workers-config-changed:CLAUDE.md"]);
     assert.equal(record(f, "r0001").state, "done");
   });
 

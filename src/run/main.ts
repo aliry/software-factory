@@ -56,7 +56,7 @@ function hurryNote(worker: boolean, reap: boolean, steps: boolean): string {
 /** What changed outside the run (`compare`), or `integrity-unchecked` when the check can't be made. */
 function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
   try {
-    return compare(plan.before, snapshot(plan.repo, plan.workspace, io.env));
+    return compare(plan.before, snapshot(plan.repo, plan.workspace, io.env, plan.l.workerClaudeDir));
   } catch (e) {
     r.warn(toFactoryError(e));
     return ["integrity-unchecked"];

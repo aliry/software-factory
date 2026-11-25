@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "./clone.ts";
+import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STATE } from "./profile.ts";
 
 /*
  * The integrity check (design §10 step 5, narrowed by §15 item 4): the main checkout and the
@@ -14,6 +15,8 @@ import { ownerGitEnv } from "./clone.ts";
  * `.claude/settings.local.json`. The main checkout's working tree is never
  * hashed: the sandbox keeps workers out of it, and the owner's own edits there are theirs. Its git
  * config and hooks are, since a change there would run code on the owner's next git command.
+ * The instruction files of the workers' Claude folder are checked too: the sandbox makes them
+ * read-only to workers, and this catches any write path it misses.
  */
 
 /** The workspace's control files: these files, and everything under these folders. */
@@ -37,6 +40,11 @@ export interface Snapshot {
   git: Record<string, string>;
   /** Each control file's entry, by its path relative to the workspace (`roles/builder.md`). */
   files: Record<string, string>;
+  /**
+   * Each instruction file's entry in the workers' Claude folder (`WORKER_INSTRUCTION_FILES` and
+   * `_FOLDERS`, less Claude Code's own `plugins/store`), by its path relative to the folder.
+   */
+  workerConfig: Record<string, string>;
 }
 
 const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
@@ -167,12 +175,28 @@ function gitEntries(repo: string, git: (...args: string[]) => string): Record<st
   return out;
 }
 
+/** The entries of the workers' Claude folder's instruction files (`Snapshot.workerConfig`); none when it has none. */
+function workerConfigEntries(dir: string | undefined): Record<string, string> {
+  if (dir === undefined) return {};
+  const out = entries(dir, [...WORKER_INSTRUCTION_FILES, ...WORKER_INSTRUCTION_FOLDERS]);
+  for (const key of Object.keys(out)) {
+    if (key === WORKER_PLUGIN_STATE || key.startsWith(`${WORKER_PLUGIN_STATE}/`)) delete out[key];
+  }
+  return out;
+}
+
 /**
  * The main checkout's HEAD, symbolic ref and porcelain status (git run with `--no-optional-locks`,
- * so reading never rewrites the index), its git config and hooks (`gitEntries`), and the entries
- * of the workspace's control files. Throws `control-file-unreadable` (65) for one it can't read.
+ * so reading never rewrites the index), its git config and hooks (`gitEntries`), the entries
+ * of the workspace's control files, and those of the instruction files of the workers' Claude
+ * folder, `workerClaudeDir`, when given. Throws `control-file-unreadable` (65) for one it can't read.
  */
-export function snapshot(repo: string, workspace: string, env: NodeJS.ProcessEnv = process.env): Snapshot {
+export function snapshot(
+  repo: string,
+  workspace: string,
+  env: NodeJS.ProcessEnv = process.env,
+  workerClaudeDir?: string,
+): Snapshot {
   const gitEnv = ownerGitEnv(env);
   const git = (...args: string[]): string =>
     runOk("git", ["--no-optional-locks", "-C", repo, ...args], { env: gitEnv }).stdout;
@@ -188,15 +212,17 @@ export function snapshot(repo: string, workspace: string, env: NodeJS.ProcessEnv
   const files = entries(workspace, CONTROL);
   // An absent settings.local.json counts as an empty one: Claude Code making it empty changes nothing.
   files[LOCAL_SETTINGS] ??= settingsEntry({});
-  return { head, symbolicRef: symbolic, status, git: gitEntries(repo, git), files };
+  const workerConfig = workerConfigEntries(workerClaudeDir);
+  return { head, symbolicRef: symbolic, status, git: gitEntries(repo, git), files, workerConfig };
 }
 
 /**
  * What changed from `a` to `b`: `main-checkout-changed` once, when the checkout's HEAD, symbolic
  * ref or status differs; `main-checkout-changed:<key>` for each change in its git config or
  * hooks (`.git/config`, `.git/hooks/pre-commit`, `core.hooksPath/pre-commit`); then
- * `workspace-changed:<relative path>` for each control file changed, added or removed. Each
- * group is in path order.
+ * `workspace-changed:<relative path>` for each control file changed, added or removed; then
+ * `workers-config-changed:<relative path>` for each instruction file of the workers' Claude
+ * folder changed, added or removed. Each group is in path order.
  */
 export function compare(a: Snapshot, b: Snapshot): string[] {
   const out: string[] = [];
@@ -205,5 +231,6 @@ export function compare(a: Snapshot, b: Snapshot): string[] {
     [...new Set([...Object.keys(x), ...Object.keys(y)])].sort().filter((path) => x[path] !== y[path]);
   for (const path of changed(a.git, b.git)) out.push(`main-checkout-changed:${path}`);
   for (const path of changed(a.files, b.files)) out.push(`workspace-changed:${path}`);
+  for (const path of changed(a.workerConfig, b.workerConfig)) out.push(`workers-config-changed:${path}`);
   return out;
 }

@@ -167,7 +167,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     throw refuse("ancestor-claude-md", `${stray} ${why}`);
   }
   // Step 5: what the run must leave as it is (the integrity check compares it after the run).
-  const before = snapshot(repo, c.workspace, io.env);
+  const before = snapshot(repo, c.workspace, io.env, l.workerClaudeDir);
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
   const brief = readText(args.brief, "bad-brief", "the brief");
