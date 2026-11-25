@@ -702,7 +702,7 @@ describe("the integrity check of the workers' Claude folder", () => {
     mkdirSync(join(workers, "skills/s"), { recursive: true });
     writeFileSync(join(workers, "settings.json"), "{}\n");
     writeFileSync(join(workers, "skills/s/SKILL.md"), "s\n");
-    const before = snapshot(repo, ws, env, { dir: workers, writable: [join(workers, "plugins/store")] });
+    const before = snapshot(repo, ws, env, { dir: workers, writable: [] });
     assert.deepEqual(Object.keys(before.workerConfig).sort(), [
       "plugins",
       "settings.json",
@@ -714,7 +714,7 @@ describe("the integrity check of the workers' Claude folder", () => {
     writeFileSync(join(workers, ".claude.json"), "{}\n");
     writeFileSync(join(workers, "plugins/store/builtin.json"), "{}\n");
     mkdirSync(join(workers, "session-env/0a1b"), { recursive: true });
-    const after = (): Snapshot => snapshot(repo, ws, env, { dir: workers, writable: [join(workers, "plugins/store")] });
+    const after = (): Snapshot => snapshot(repo, ws, env, { dir: workers, writable: [] });
     assert.deepEqual(compare(before, after()), []);
 
     writeFileSync(join(workers, "CLAUDE.md"), "planted\n");
@@ -730,30 +730,92 @@ describe("the integrity check of the workers' Claude folder", () => {
   });
 });
 
-describe("the integrity check of the workers' Claude folder: what it never reads", () => {
-  test("plugins/store is never walked, and a link into a place workers write is never followed", (t) => {
+describe("the integrity check of the workers' Claude folder: what it never reads, and what it refuses", () => {
+  function setUp(t: TestContext): { repo: string; ws: string; env: NodeJS.ProcessEnv; workers: string; writable: string } {
     const home = tempHome(t);
-    const repo = tempRepo(t, home);
-    const ws = workspaceWithControls(t);
-    const env = gitEnv(home);
-    const workers = join(tempDir(t), "claude");
-    const writable = tempDir(t);
-    const store = join(workers, "plugins/store");
+    return {
+      repo: tempRepo(t, home),
+      ws: workspaceWithControls(t),
+      env: gitEnv(home),
+      workers: join(tempDir(t), "claude"),
+      writable: tempDir(t),
+    };
+  }
+  const refusedLink = (fn: () => unknown): void => {
+    assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === "workers-config-link" && e.exitCode === 65);
+  };
+
+  test("plugins/store is never walked, however full, even holding a file it can't read", (t) => {
+    const o = setUp(t);
+    const store = join(o.workers, "plugins/store");
     mkdirSync(store, { recursive: true });
     // Were it read, a file it can't read would refuse the run (control-file-unreadable).
-    for (const dir of [store, writable]) {
-      writeFileSync(join(dir, "locked.json"), "{}\n");
-      chmodSync(join(dir, "locked.json"), 0o000);
-    }
+    writeFileSync(join(store, "locked.json"), "{}\n");
+    chmodSync(join(store, "locked.json"), 0o000);
     for (let i = 0; i < 2000; i++) writeFileSync(join(store, `f${i}.json`), "{}\n");
-    symlinkSync(join(writable, "locked.json"), join(workers, "settings.json"));
-    symlinkSync(writable, join(workers, "rules"));
-    const where = { dir: workers, writable: [writable, store] };
-    const before = snapshot(repo, ws, env, where);
-    assert.deepEqual(Object.keys(before.workerConfig).sort(), ["plugins", "rules", "settings.json"]);
-    assert.match(before.workerConfig["settings.json"] ?? "", /^link:[0-9a-f]+:unfollowed$/);
-    writeFileSync(join(writable, "new.md"), "x\n");
-    assert.deepEqual(compare(before, snapshot(repo, ws, env, where)), []);
+    const where = { dir: o.workers, writable: [o.writable] };
+    const before = snapshot(o.repo, o.ws, o.env, where);
+    assert.deepEqual(Object.keys(before.workerConfig), ["plugins"]);
+    writeFileSync(join(store, "new.json"), "{}\n");
+    assert.deepEqual(compare(before, snapshot(o.repo, o.ws, o.env, where)), []);
+  });
+
+  test("a link, at any depth, into a place workers can write, or a dangling one pointing there: refused", (t) => {
+    const o = setUp(t);
+    const where = { dir: o.workers, writable: [o.writable] };
+    mkdirSync(join(o.workers, "skills/s"), { recursive: true });
+    mkdirSync(join(o.workers, "plugins/store"), { recursive: true });
+    mkdirSync(join(o.workers, "sessions"), { recursive: true });
+    writeFileSync(join(o.workers, "sessions/x.md"), "x\n");
+    writeFileSync(join(o.writable, "f.md"), "f\n");
+    const links: [string, string][] = [
+      ["settings.json", join(o.writable, "f.md")],
+      ["CLAUDE.md", join(o.writable, "not-yet.md")],
+      ["rules", o.writable],
+      ["skills/s/SKILL.md", join(o.workers, "sessions/x.md")],
+      ["skills/s/state", join(o.workers, "plugins/store")],
+      ["agents", o.workers],
+      ["hooks", dirname(o.writable)],
+    ];
+    for (const [rel, target] of links) {
+      symlinkSync(target, join(o.workers, rel));
+      refusedLink(() => snapshot(o.repo, o.ws, o.env, where));
+      rmSync(join(o.workers, rel));
+    }
+    assert.deepEqual(snapshot(o.repo, o.ws, o.env, where).workerConfig["skills/s"], "dir:755");
+  });
+
+  test("every other link is followed: one within the instruction files, or to a place workers can't write", (t) => {
+    const o = setUp(t);
+    const where = { dir: o.workers, writable: [o.writable] };
+    const owners = tempDir(t);
+    mkdirSync(o.workers, { recursive: true });
+    writeFileSync(join(o.workers, "CLAUDE.md"), "memory\n");
+    symlinkSync(join(o.workers, "CLAUDE.md"), join(o.workers, "CLAUDE.local.md"));
+    writeFileSync(join(owners, "rule.md"), "r\n");
+    symlinkSync(owners, join(o.workers, "rules"));
+    const before = snapshot(o.repo, o.ws, o.env, where);
+    assert.ok(before.workerConfig["rules/rule.md"]?.startsWith("file:"), JSON.stringify(before.workerConfig));
+    writeFileSync(join(owners, "rule.md"), "changed\n");
+    writeFileSync(join(o.workers, "CLAUDE.md"), "changed\n");
+    assert.deepEqual(compare(before, snapshot(o.repo, o.ws, o.env, where)), [
+      "workers-config-changed:CLAUDE.local.md",
+      "workers-config-changed:CLAUDE.md",
+      "workers-config-changed:rules/rule.md",
+    ]);
+  });
+
+  test("past its cap, the walk stops and the check fails closed", (t) => {
+    const o = setUp(t);
+    mkdirSync(join(o.workers, "skills"), { recursive: true });
+    for (let i = 0; i < 60; i++) writeFileSync(join(o.workers, `skills/s${i}.md`), "s\n");
+    const capped = { dir: o.workers, writable: [o.writable], limit: 50 };
+    const before = snapshot(o.repo, o.ws, o.env, capped);
+    assert.equal(before.workerConfigCapped, true);
+    assert.equal(Object.keys(before.workerConfig).length, 50);
+    assert.deepEqual(compare(before, snapshot(o.repo, o.ws, o.env, capped)), ["workers-config-unchecked"]);
+    const roomy = { ...capped, limit: 100 };
+    assert.deepEqual(compare(snapshot(o.repo, o.ws, o.env, roomy), snapshot(o.repo, o.ws, o.env, roomy)), []);
   });
 });
 
@@ -955,6 +1017,18 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     assert.equal(code, 2);
     assert.deepEqual(record(f, "r0001").integrity, ["workers-config-changed:CLAUDE.md"]);
     assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("a link in the workers' Claude folder into a place workers write → refused before start, nothing made", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const dir = join(f.home, ".config/software-factory/claude");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(join(f.worktreesRoot, PROJECT, "r0001/CLAUDE.md"), join(dir, "CLAUDE.md"));
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /^factory-run: workers-config-link: CLAUDE\.md in the workers' Claude folder/);
+    assert.equal(existsSync(join(f.workspace, "runs")), false);
+    assert.equal(existsSync(f.worktreesRoot), false);
   });
 
   test("a stop plus a change outside → exit 2, state stopped (2 ranks above 3 and 4)", async (t) => {

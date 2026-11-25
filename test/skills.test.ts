@@ -691,6 +691,7 @@ const RUN_REFUSALS = [
   "bad-base",
   "unknown-role",
   "bad-role",
+  "workers-config-link",
   "run-live",
   "run-done",
   "already-handled",

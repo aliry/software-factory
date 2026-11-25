@@ -173,7 +173,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const extraWritable = paths(c, "sandbox.writable");
   const workers: WorkersFolder = {
     dir: l.workerClaudeDir,
-    writable: [l.workerClaudeDir, l.worktreesRoot, ...claudeWritable(l.home), claudeCacheRoot(l.home), ...extraWritable],
+    writable: [l.worktreesRoot, ...claudeWritable(l.home), claudeCacheRoot(l.home), ...extraWritable],
   };
   const before = snapshot(repo, c.workspace, io.env, workers);
 
