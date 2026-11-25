@@ -13,9 +13,9 @@ import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
 import { checkBaseTree, checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
-import { claudeCacheRoot, claudeWritable, runMarker, sandboxProfile } from "./profile.ts";
+import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
-import { snapshot } from "./integrity.ts";
+import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
 import { preflight } from "./preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "./roles.ts";
@@ -168,14 +168,15 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     const why = "would be loaded by every worker, from a folder above its clone: move it";
     throw refuse("ancestor-claude-md", `${stray} ${why}`);
   }
-  // Step 5: what the run must leave as it is (the integrity check compares it after the run). Its
-  // walk of the workers' folder never follows a link into a place workers write.
+  // Step 5: what the run must leave as it is (the integrity check compares it after the run). The
+  // workers' instruction files must hold no link (`workers-config-link`) and fit the walk's cap.
   const extraWritable = paths(c, "sandbox.writable");
-  const workers: WorkersFolder = {
-    dir: l.workerClaudeDir,
-    writable: [l.worktreesRoot, ...claudeWritable(l.home), claudeCacheRoot(l.home), ...extraWritable],
-  };
+  const workers: WorkersFolder = { dir: l.workerClaudeDir };
   const before = snapshot(repo, c.workspace, io.env, workers);
+  if (before.workerConfigCapped) {
+    const why = `the workers' Claude folder holds over ${WORKER_CONFIG_LIMIT} instruction files and folders, more than the integrity check walks`;
+    throw refuse("workers-config-too-large", why);
+  }
 
   if (!existsSync(args.brief)) throw refuse("missing-brief", `no such brief: ${args.brief}`);
   const brief = readText(args.brief, "bad-brief", "the brief");

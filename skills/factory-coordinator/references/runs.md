@@ -213,7 +213,7 @@ The run finished, but something outside it changed while it ran. `integrity` in 
 - `main-checkout-changed` (or `main-checkout-changed:.git/<path>`): the owner's main checkout of the repo, its HEAD, branch or status, or its git config and hooks
 - `workspace-changed:<path>`: one of the workspace's control files: `CLAUDE.md`, `CLAUDE.local.md`, `factory.md`, `.mcp.json`, `roles/`, `.claude/`
 - `workers-config-changed:<path>`: an instruction file of the workers' Claude folder, `~/.config/software-factory/claude`: `CLAUDE.md`, `CLAUDE.local.md`, `settings.json`, `settings.local.json`, or a file under `skills/`, `agents/`, `commands/`, `rules/`, `hooks/`, `output-styles/` or `plugins/` (but `plugins/store/`). Workers can't write them, so this is the owner's change, or a worker's way past the sandbox: never yours to explain away. Don't merge the run's branch, start no other run, and tell the owner.
-- `workers-config-unchecked`: the workers' Claude folder holds more instruction files than the check walks (20,000), so it couldn't be checked: tell the owner
+- `workers-config-unchecked`: after the run, the workers' Claude folder held more instruction files than the check walks (20,000), so it couldn't be checked: treat it as `workers-config-changed`
 - `integrity-unchecked`: the check couldn't be made
 
 `.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `preferences.md` and `factory-changes.md` are never checked.
@@ -261,7 +261,8 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `model-below-floor` | The model is outside the allowed set. | Never downgrade: fix the flag or the setting to an allowed model. |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
 | `bad-config` | The settings have problems. | `factory-config check` lists them. |
-| `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`) is a link into a place workers can write: a clone, a run's temp folder, a `sandbox.writable` path, or the folder's own writable parts. A worker could change what later workers load. | Tell the owner, with the path the message names, and ask them to make it a file of its own or point it elsewhere. |
+| `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |
+| `workers-config-too-large` | The workers' Claude folder holds more instruction files and folders than the integrity check walks (20,000). | Tell the owner: a plugin or skill folder there has grown past what a check can cover. |
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
 | `scenario-format` | A file in `scenarios/` isn't a scenario file. | `scenarios/` holds scenario files only. Move anything else out. |
 | `missing-brief`, `bad-brief`, `missing-input`, `unreadable-input`, `bad-base`, `unknown-role`, `bad-role` | What the code says. | Fix the path, the base or the role name. |

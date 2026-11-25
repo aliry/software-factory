@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
-import { compare, snapshot } from "../src/run/integrity.ts";
+import { compare, snapshot, WORKER_CONFIG_LIMIT } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
@@ -702,7 +702,7 @@ describe("the integrity check of the workers' Claude folder", () => {
     mkdirSync(join(workers, "skills/s"), { recursive: true });
     writeFileSync(join(workers, "settings.json"), "{}\n");
     writeFileSync(join(workers, "skills/s/SKILL.md"), "s\n");
-    const before = snapshot(repo, ws, env, { dir: workers, writable: [] });
+    const before = snapshot(repo, ws, env, { dir: workers });
     assert.deepEqual(Object.keys(before.workerConfig).sort(), [
       "plugins",
       "settings.json",
@@ -714,7 +714,7 @@ describe("the integrity check of the workers' Claude folder", () => {
     writeFileSync(join(workers, ".claude.json"), "{}\n");
     writeFileSync(join(workers, "plugins/store/builtin.json"), "{}\n");
     mkdirSync(join(workers, "session-env/0a1b"), { recursive: true });
-    const after = (): Snapshot => snapshot(repo, ws, env, { dir: workers, writable: [] });
+    const after = (): Snapshot => snapshot(repo, ws, env, { dir: workers });
     assert.deepEqual(compare(before, after()), []);
 
     writeFileSync(join(workers, "CLAUDE.md"), "planted\n");
@@ -753,63 +753,45 @@ describe("the integrity check of the workers' Claude folder: what it never reads
     writeFileSync(join(store, "locked.json"), "{}\n");
     chmodSync(join(store, "locked.json"), 0o000);
     for (let i = 0; i < 2000; i++) writeFileSync(join(store, `f${i}.json`), "{}\n");
-    const where = { dir: o.workers, writable: [o.writable] };
+    const where = { dir: o.workers };
     const before = snapshot(o.repo, o.ws, o.env, where);
     assert.deepEqual(Object.keys(before.workerConfig), ["plugins"]);
     writeFileSync(join(store, "new.json"), "{}\n");
     assert.deepEqual(compare(before, snapshot(o.repo, o.ws, o.env, where)), []);
   });
 
-  test("a link, at any depth, into a place workers can write, or a dangling one pointing there: refused", (t) => {
+  test("no links: any link among the instruction entries, at any depth, dangling or not, is refused", (t) => {
     const o = setUp(t);
-    const where = { dir: o.workers, writable: [o.writable] };
+    const where = { dir: o.workers };
     mkdirSync(join(o.workers, "skills/s"), { recursive: true });
     mkdirSync(join(o.workers, "plugins/store"), { recursive: true });
-    mkdirSync(join(o.workers, "sessions"), { recursive: true });
-    writeFileSync(join(o.workers, "sessions/x.md"), "x\n");
-    writeFileSync(join(o.writable, "f.md"), "f\n");
+    writeFileSync(join(o.workers, "CLAUDE.md"), "memory\n");
+    const owners = tempDir(t);
+    writeFileSync(join(owners, "rule.md"), "r\n");
     const links: [string, string][] = [
       ["settings.json", join(o.writable, "f.md")],
-      ["CLAUDE.md", join(o.writable, "not-yet.md")],
-      ["rules", o.writable],
-      ["skills/s/SKILL.md", join(o.workers, "sessions/x.md")],
-      ["skills/s/state", join(o.workers, "plugins/store")],
-      ["agents", o.workers],
-      ["hooks", dirname(o.writable)],
+      ["CLAUDE.local.md", join(o.workers, "CLAUDE.md")],
+      ["rules", owners],
+      ["skills/s/SKILL.md", "../../../elsewhere/../x.md"],
+      ["skills/s/deep", ".."],
+      ["agents", "../../not-there"],
+      ["hooks", "/nowhere/at/all"],
     ];
     for (const [rel, target] of links) {
       symlinkSync(target, join(o.workers, rel));
       refusedLink(() => snapshot(o.repo, o.ws, o.env, where));
       rmSync(join(o.workers, rel));
     }
-    assert.deepEqual(snapshot(o.repo, o.ws, o.env, where).workerConfig["skills/s"], "dir:755");
+    // Claude Code's own plugins/store isn't walked, so a link there counts for nothing.
+    symlinkSync(o.writable, join(o.workers, "plugins/store/link"));
+    assert.equal(snapshot(o.repo, o.ws, o.env, where).workerConfig["skills/s"], "dir:755");
   });
 
-  test("every other link is followed: one within the instruction files, or to a place workers can't write", (t) => {
-    const o = setUp(t);
-    const where = { dir: o.workers, writable: [o.writable] };
-    const owners = tempDir(t);
-    mkdirSync(o.workers, { recursive: true });
-    writeFileSync(join(o.workers, "CLAUDE.md"), "memory\n");
-    symlinkSync(join(o.workers, "CLAUDE.md"), join(o.workers, "CLAUDE.local.md"));
-    writeFileSync(join(owners, "rule.md"), "r\n");
-    symlinkSync(owners, join(o.workers, "rules"));
-    const before = snapshot(o.repo, o.ws, o.env, where);
-    assert.ok(before.workerConfig["rules/rule.md"]?.startsWith("file:"), JSON.stringify(before.workerConfig));
-    writeFileSync(join(owners, "rule.md"), "changed\n");
-    writeFileSync(join(o.workers, "CLAUDE.md"), "changed\n");
-    assert.deepEqual(compare(before, snapshot(o.repo, o.ws, o.env, where)), [
-      "workers-config-changed:CLAUDE.local.md",
-      "workers-config-changed:CLAUDE.md",
-      "workers-config-changed:rules/rule.md",
-    ]);
-  });
-
-  test("past its cap, the walk stops and the check fails closed", (t) => {
+  test("past its cap, the walk stops, and the check fails closed", (t) => {
     const o = setUp(t);
     mkdirSync(join(o.workers, "skills"), { recursive: true });
     for (let i = 0; i < 60; i++) writeFileSync(join(o.workers, `skills/s${i}.md`), "s\n");
-    const capped = { dir: o.workers, writable: [o.writable], limit: 50 };
+    const capped = { dir: o.workers, limit: 50 };
     const before = snapshot(o.repo, o.ws, o.env, capped);
     assert.equal(before.workerConfigCapped, true);
     assert.equal(Object.keys(before.workerConfig).length, 50);
@@ -1019,16 +1001,31 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     assert.equal(record(f, "r0001").state, "done");
   });
 
-  test("a link in the workers' Claude folder into a place workers write → refused before start, nothing made", async (t) => {
+  test("a link in the workers' Claude folder, or more instruction files than the cap → refused before start, nothing made", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const dir = join(f.home, ".config/software-factory/claude");
-    mkdirSync(dir, { recursive: true });
-    symlinkSync(join(f.worktreesRoot, PROJECT, "r0001/CLAUDE.md"), join(dir, "CLAUDE.md"));
-    const r = await runIn(f, "builder");
-    assert.equal(r.code, 65, r.stderr);
-    assert.match(r.stderr, /^factory-run: workers-config-link: CLAUDE\.md in the workers' Claude folder/);
+    mkdirSync(join(dir, "skills"), { recursive: true });
+    symlinkSync("../../../x/../CLAUDE.md", join(dir, "CLAUDE.md"));
+    const linked = await runIn(f, "builder");
+    assert.equal(linked.code, 65, linked.stderr);
+    assert.match(linked.stderr, /^factory-run: workers-config-link: CLAUDE\.md in the workers' Claude folder is a link/);
+    rmSync(join(dir, "CLAUDE.md"));
+    for (let i = 0; i <= WORKER_CONFIG_LIMIT; i++) writeFileSync(join(dir, `skills/s${i}.md`), "");
+    const full = await runIn(f, "builder");
+    assert.equal(full.code, 65, full.stderr);
+    assert.match(full.stderr, /^factory-run: workers-config-too-large: /);
     assert.equal(existsSync(join(f.workspace, "runs")), false);
     assert.equal(existsSync(f.worktreesRoot), false);
+  });
+
+  test("more instruction files than the cap after the run → exit 2, workers-config-unchecked", async (t) => {
+    const { f, code } = await runWhile(t, (f) => {
+      const dir = join(f.home, ".config/software-factory/claude/skills");
+      mkdirSync(dir, { recursive: true });
+      for (let i = 0; i <= WORKER_CONFIG_LIMIT; i++) writeFileSync(join(dir, `s${i}.md`), "");
+    });
+    assert.equal(code, 2);
+    assert.deepEqual(record(f, "r0001").integrity, ["workers-config-unchecked"]);
   });
 
   test("a stop plus a change outside → exit 2, state stopped (2 ranks above 3 and 4)", async (t) => {

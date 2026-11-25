@@ -3,7 +3,6 @@ import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statS
 import type { Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { isWithin, realpathLoose } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "./clone.ts";
 import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STATE } from "./profile.ts";
@@ -60,8 +59,8 @@ interface Walk {
   seen: Set<string>;
   /** A path (relative to the root) never looked at, nor anything under it. */
   skip?: (rel: string) => boolean;
-  /** A link that leads here (its real path, or for a dangling one where it points) is refused (`unsafe`'s code). */
-  unsafe?: { leads: (dest: string) => boolean; code: string; why: string };
+  /** Any link the walk meets is refused, with this code and message (after the entry's key), exit 65. */
+  noLinks?: { code: string; why: string };
   /** At most this many entries are added; past it, `capped` is set and the walk stops. */
   limit?: number;
   capped?: boolean;
@@ -107,18 +106,8 @@ function add(w: Walk, rel: string): void {
       return;
     }
     if (st.isSymbolicLink()) {
-      const text = readlinkSync(path);
-      const link = `link:${sha256(text)}`;
-      if (w.unsafe) {
-        // Where it leads, or, dangling, where it points: a target a worker could make later.
-        let dest: string;
-        try {
-          dest = realpathSync(path);
-        } catch {
-          dest = realpathLoose(resolve(dirname(path), text));
-        }
-        if (w.unsafe.leads(dest)) throw new FactoryError(w.unsafe.code, `${key} ${w.unsafe.why}`, 65);
-      }
+      if (w.noLinks) throw new FactoryError(w.noLinks.code, `${key} ${w.noLinks.why}`, 65);
+      const link = `link:${sha256(readlinkSync(path))}`;
       let target: Stats;
       try {
         target = statSync(path);
@@ -182,7 +171,7 @@ function entries(
   root: string,
   names: string[],
   key: (rel: string) => string = (rel) => rel,
-  rules: Pick<Walk, "skip" | "unsafe" | "limit"> = {},
+  rules: Pick<Walk, "skip" | "noLinks" | "limit"> = {},
 ): Record<string, string> {
   return walk(root, names, key, rules).out;
 }
@@ -192,7 +181,7 @@ function walk(
   root: string,
   names: string[],
   key: (rel: string) => string,
-  rules: Pick<Walk, "skip" | "unsafe" | "limit">,
+  rules: Pick<Walk, "skip" | "noLinks" | "limit">,
 ): Walk {
   const w: Walk = { root, key, out: {}, seen: new Set(), ...rules };
   for (const name of names) add(w, name);
@@ -217,57 +206,35 @@ function gitEntries(repo: string, git: (...args: string[]) => string): Record<st
   return out;
 }
 
-/**
- * Where the workers' Claude folder is, and the places outside it that workers can write (the
- * worktrees, which hold every clone and run temp folder, `sandbox.writable`, and Claude Code's
- * own writable places). `limit` caps the walk (`WORKER_CONFIG_LIMIT` by default).
- */
+/** Where the workers' Claude folder is. `limit` caps the walk (`WORKER_CONFIG_LIMIT` by default). */
 export interface WorkersFolder {
   dir: string;
-  writable: string[];
   limit?: number;
 }
 
-/** The most entries the walk of the workers' instruction files adds before it fails closed. */
-export const WORKER_CONFIG_LIMIT = 20_000;
-
 /**
- * True when `dest` is a place workers can write, or a folder that holds one: inside one of
- * `writable`, or in the workers' folder outside its instruction files (`.claude.json`,
- * `sessions/`, `plugins/store/`), or the folder itself, or its `plugins/`, which hold such places.
+ * The most entries the walk of the workers' instruction files takes on. Past it, a run is refused
+ * before start (`workers-config-too-large`), and after one the check fails closed.
  */
-function workerWritable(dest: string, w: WorkersFolder): boolean {
-  if (w.writable.some((p) => isWithin(dest, p) || isWithin(p, dest))) return true;
-  const dir = realpathLoose(w.dir);
-  if (isWithin(dir, dest)) return true;
-  if (!isWithin(dest, dir)) return false;
-  const rel = realpathLoose(dest).slice(dir.length + 1);
-  const first = rel.split("/")[0] ?? "";
-  if (WORKER_INSTRUCTION_FILES.some((f) => f.toLowerCase() === first.toLowerCase()) && !rel.includes("/")) return false;
-  if (!WORKER_INSTRUCTION_FOLDERS.some((f) => f.toLowerCase() === first.toLowerCase())) return true;
-  const store = WORKER_PLUGIN_STATE.toLowerCase();
-  const lower = rel.toLowerCase();
-  return lower === "plugins" || lower === store || lower.startsWith(`${store}/`);
-}
+export const WORKER_CONFIG_LIMIT = 20_000;
 
 /**
  * The entries of the workers' Claude folder's instruction files, and whether the walk stopped at
  * its cap (`Snapshot.workerConfig`, `.workerConfigCapped`); none when it has none. Claude Code's
  * own `plugins/store`, which workers write, is never walked, so filling it can't slow the check.
- * Links are followed, as the control files' are, but a link (at any depth) that leads into a place
- * workers can write (`workerWritable`) is refused (`workers-config-link`, 65): what is there would
- * be a worker's to change unseen.
+ * No link is allowed among them, at any depth, dangling or not (`workers-config-link`, 65):
+ * Claude Code makes none there, and one could lead a later worker's Claude Code to what a worker
+ * wrote. So no link target is ever resolved.
  */
 function workerConfigEntries(w: WorkersFolder | undefined): { out: Record<string, string>; capped: boolean } {
   if (w === undefined) return { out: {}, capped: false };
-  const unsafe = {
-    leads: (dest: string): boolean => workerWritable(dest, w),
+  const noLinks = {
     code: "workers-config-link",
-    why: "in the workers' Claude folder is a link into a place workers can write: make it a file, or point it elsewhere",
+    why: "in the workers' Claude folder is a link, and its instruction files hold none: make it a file of its own",
   };
   const skip = (rel: string): boolean => rel === WORKER_PLUGIN_STATE;
   const names = [...WORKER_INSTRUCTION_FILES, ...WORKER_INSTRUCTION_FOLDERS];
-  const done = walk(w.dir, names, (rel) => rel, { skip, unsafe, limit: w.limit ?? WORKER_CONFIG_LIMIT });
+  const done = walk(w.dir, names, (rel) => rel, { skip, noLinks, limit: w.limit ?? WORKER_CONFIG_LIMIT });
   return { out: done.out, capped: done.capped === true };
 }
 
@@ -308,8 +275,8 @@ export function snapshot(
  * hooks (`.git/config`, `.git/hooks/pre-commit`, `core.hooksPath/pre-commit`); then
  * `workspace-changed:<relative path>` for each control file changed, added or removed; then
  * `workers-config-changed:<relative path>` for each instruction file of the workers' Claude
- * folder changed, added or removed, or `workers-config-unchecked` when either walk of it stopped at
- * its cap. Each group is in path order.
+ * folder changed, added or removed, or instead `workers-config-unchecked` alone when either walk of
+ * it stopped at its cap. Each group is in path order.
  */
 export function compare(a: Snapshot, b: Snapshot): string[] {
   const out: string[] = [];
@@ -318,7 +285,7 @@ export function compare(a: Snapshot, b: Snapshot): string[] {
     [...new Set([...Object.keys(x), ...Object.keys(y)])].sort().filter((path) => x[path] !== y[path]);
   for (const path of changed(a.git, b.git)) out.push(`main-checkout-changed:${path}`);
   for (const path of changed(a.files, b.files)) out.push(`workspace-changed:${path}`);
-  for (const path of changed(a.workerConfig, b.workerConfig)) out.push(`workers-config-changed:${path}`);
   if (a.workerConfigCapped || b.workerConfigCapped) out.push("workers-config-unchecked");
+  else for (const path of changed(a.workerConfig, b.workerConfig)) out.push(`workers-config-changed:${path}`);
   return out;
 }
