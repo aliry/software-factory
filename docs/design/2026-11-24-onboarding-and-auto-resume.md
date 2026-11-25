@@ -262,12 +262,12 @@ Restarts after the reset without asking, and a one-shot at a reset where CronCre
 - **The check-in exists only while work is in flight,** meaning a run is live, or a limit-stopped run waits for its reset. It is there for what a notice can't cover: the coordinator's own session at a usage limit, where a notice that arrives isn't acted on until something prompts the session after the reset.
   - The coordinator makes it when it starts a run and CronList shows none for this workspace, and at a session's start when the briefing lists a live or limit-stopped run.
   - It deletes the check-in (CronDelete) once no run is live or limit-stopped, for example when the factory waits on the owner or the work is done.
-- **The idle cap, as a backstop.** A fire that finds no run live and nothing to restart or continue is idle. After 3 idle fires in a row, the check-in deletes itself and says so in one line. Any fire that does something resets the count.
+- **The idle cap, as a backstop.** A fire that finds no run live or limit-stopped, and nothing to restart or continue, is idle. After 3 idle fires in a row, the check-in deletes itself and says so in one line. Any fire that does something resets the count.
   - The count is kept in a one-line file in the workspace, `check-in-idle`, so compaction doesn't lose it. My call.
 - **The prompt changes** to say this:
 
   ```text
-  Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row with nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
+  Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row with no run live or limit-stopped and nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
   ```
 
 ### 5.4 The briefing's last line (my call)

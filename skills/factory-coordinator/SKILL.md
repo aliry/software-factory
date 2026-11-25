@@ -55,11 +55,11 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
      - Its prompt is exactly this, with the workspace's absolute path in place of `<workspace>`:
 
        ```text
-       Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row with nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
+       Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row with no run live or limit-stopped and nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
        ```
 
      - Making it writes `0` into `check-in-idle`, a one-line file in the workspace, so a count an earlier check-in left doesn't carry over.
-     - When it fires, do what it says, and nothing more. A fire that finds no run live and nothing to restart or continue is idle. Keep the count of idle fires in a row in `check-in-idle`, where compaction can't lose it: add one at an idle fire, and write `0` at any fire that does something. At 3, delete the check-in with CronDelete and say so in one line.
+     - When it fires, do what it says, and nothing more. A fire that finds no run live or limit-stopped, and nothing to restart or continue, is idle: a fire while a limit-stopped run waits for its reset is not. Keep the count of idle fires in a row in `check-in-idle`, where compaction can't lose it: add one at an idle fire, and write `0` at any fire that does something. At 3, delete the check-in with CronDelete and say so in one line.
      - Without CronCreate, tell the owner in one line. The start-up hook and the runs' completion notices still cover the work.
      - Check-ins end with the session that made them, so every session makes its own. A usage reset gets a one-shot check-in of its own ([runs.md](references/runs.md)).
    - **While runs go:** completion notices are the signal, and a live run is never polled ([runs.md](references/runs.md)). At `on`, starting a run makes the check-in when CronList shows none for this workspace. Once no run is live or limit-stopped (the factory waits on the owner, or the work is done), delete it with CronDelete.

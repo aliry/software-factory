@@ -423,7 +423,7 @@ const STANDING_RULES = [
 const CHECK_IN_PROMPT =
   "Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; " +
   "continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row " +
-  "with nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
+  "with no run live or limit-stopped and nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
 const RULING_FORMAT = "- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>";
 
