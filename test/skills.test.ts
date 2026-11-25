@@ -913,3 +913,52 @@ test("learning.md's settings lines and sample role files pass factory-config che
   }
   assert.ok(open > 0, "learning.md has no open sample role, whose prompt the runner would check");
 });
+
+const readRepo = (rel: string): string => readFileSync(join(root, rel), "utf8");
+
+test("the verifier and the final reviewer quote the product in code, never in prose, as the other reviewers do", () => {
+  for (const role of ["verifier", "final-reviewer", "architecture-reviewer", "security-reviewer", "design-reviewer"]) {
+    const text = readRepo(`roles/${role}.md`);
+    assert.match(text, /fenced blocks/, `${role}.md doesn't quote in fenced blocks`);
+  }
+  assert.match(readRepo("roles/verifier.md"), /product's output and text in fenced blocks or code spans, never in your prose/);
+  assert.match(readRepo("roles/final-reviewer.md"), /product's output and text in fenced blocks or code spans, never in your prose/);
+});
+
+test("milestones.md tells a quoted report or role text from a leak before rebuilding, and never rebuilds a quote away", () => {
+  const text = coordinatorFile("references/milestones.md");
+  const bullet = text.split("\n").find((l) => l.includes("**`report-text` or `role-text`:**"));
+  assert.ok(bullet !== undefined, "milestones.md has no report-text/role-text bullet in the guard step");
+  for (const anchor of ["quote-or-leak test", "runs/<review-run-id>/run.json", "never rebuilt away", "`guard.allow`"]) {
+    assert.ok(text.includes(anchor), `milestones.md doesn't say ${anchor}`);
+  }
+});
+
+test("every later verifier run of a milestone takes its earlier verifier reports, and numbers new ids after the highest", () => {
+  const verifier = readRepo("roles/verifier.md");
+  assert.match(verifier, /each new id takes the next `<n>` after the highest `VER-<m>-<n>` in any report you are given/);
+  for (const rel of ["references/briefs.md", "references/milestones.md"]) {
+    const text = coordinatorFile(rel);
+    assert.ok(/every later verifier run of (a|the) milestone/i.test(text), `${rel} doesn't give later verifier runs the earlier reports`);
+    assert.ok(text.includes("after the highest"), `${rel} doesn't say how new ids are numbered`);
+  }
+});
+
+test("the defaults say what each parallel cap counts, and learning.md reads only the models and efforts the owner pinned", () => {
+  const defaults = readRepo("defaults/factory.md");
+  assert.match(defaults, /`parallel\.builders`: how many runs of roles of kind `builder`/);
+  assert.match(defaults, /`parallel\.checks`: how many runs of every other role/);
+  assert.ok(coordinatorFile("references/learning.md").includes("any models and efforts they pinned"));
+});
+
+test("the trial's runbook looks for the sandbox setting in every settings file the session reads", () => {
+  const runbook = readRepo("trial/runbook.md");
+  for (const where of [
+    "~/.claude/settings.json",
+    ".claude/settings.local.json",
+    "~/factories/sf-trial/.claude/settings.json",
+    "managed-settings.json",
+  ]) {
+    assert.ok(runbook.includes(where), `the runbook doesn't look in ${where}`);
+  }
+});

@@ -93,7 +93,7 @@ usage: factory-briefing [--hook] [--workspace <dir>]
 - `factory-metrics` counts a milestone's runs, by role and state.
 - `factory-briefing` is the start-up briefing; the session-start hook and the check-ins run it.
 
-## A residual risk
+## Residual risks
 
 A worker that sets out to read another app's token from your login Keychain, through `/usr/bin/security`, could push with it. Claude Code needs that program for its own login, so the sandbox can't deny it. What remains in its way:
 
@@ -103,7 +103,16 @@ A worker that sets out to read another app's token from your login Keychain, thr
 - `~/.ssh`, `~/.git-credentials`, `~/.config/gh` and `~/.netrc` can't be read
 - auto mode's classifier
 
-This is accepted (plan ruling R30): closing it would cost the subscription login, or a separate macOS user per worker, and a push to a private remote can be undone. The workers' own login is, by design, a token within their reach. The design's section 15 has the rest of the accepted limits.
+This is accepted (plan ruling R30): closing it would cost the subscription login, or a separate macOS user per worker, and a push to a private remote can be undone. The workers' own login is, by design, a token within their reach.
+
+Workers run as your own account. These limits were decided with you on 2026-11-24, and stay:
+
+- **Your processes' command lines.** A worker can list them with `ps`: the coordinator's, the runner's and other runs'. The factory puts no secret in a command line; another program that does exposes it.
+- **Reads are a deny-list.** What the sandbox doesn't name stays readable: the coordinator's Claude Code temp folder `/private/tmp/claude-<uid>`, `~/Documents`, and your shell's rc files (`~/.zshrc`, `~/.zprofile`, `~/.bashrc`, `~/.profile`), for instance. Keep secrets out of those, or add their paths to `sandbox.deny-read`.
+- **The login keychain file.** The workers' login refresh needs `~/Library/Keychains` writable, so a worker could overwrite or delete your login keychain file.
+- **Unix sockets.** A worker can connect to the sockets your programs listen on, such as a Docker daemon's or an ssh-agent's: run containers through it, or sign with the keys you loaded. Stop them, or unload the keys, while the factory works if that matters to you.
+
+The design's section 15 has the rest of the accepted limits.
 
 ## Development
 

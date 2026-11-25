@@ -65,7 +65,7 @@ After the project's first intake, and before its first design ([design-phase.md]
 1. **Gather what you know** from the intake, `preferences.md` and `factory-config show`:
    - **what is being built:** its platform and technology, its size, and how much is at stake: what a bug or a leak would cost
    - **who it's for:** the owner alone, a family, or the public
-   - **the owner's profile:** their autonomy, models and efforts, as `factory-config show` lists them with `(profile)`
+   - **the owner's profile:** their autonomy, and any models and efforts they pinned, as `factory-config show` lists them with `(profile)`
 2. **Propose a shape,** the nearest of the four, and say why in one line. The shape's lines are in the plugin's defaults:
 
    | Shape | For | What it turns off |

@@ -68,6 +68,14 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **A false positive** (the product's own word that only looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going, since `factory.md` is a control file. Then run the guard again.
    - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
    - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
+   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). First, the quote-or-leak test. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product already held those words before any worker could have seen them: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
+
+     ```sh
+     git -C <integration> show <base>:<path>
+     ```
+
+     - **The product's own words, already there** (a review quoted the product, or a role prompt happens to share its wording): a quote, not a leak, and it is never rebuilt away. Add those words to `guard.allow` in `factory.md` as a ruling, with no run going, then run the guard again.
+     - **Otherwise** it is a leak: rebuild the branch without it (step 7), and find how it got there, as for a `guard-value`.
    - **Any other hit:** rebuild the branch without it (step 7).
 
    A fix run on top of the branch can't clear a hit: the guard scans every commit of the range, the one that holds it included. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
@@ -124,11 +132,13 @@ The verifier's `Satisfaction:` line is the milestone's score.
 - **Fix tasks.** Group the fix-now rows into tasks, `M2 F1`, `M2 F2`, …, and fill in the triage's `task` column. Each is an ordinary task, as above: a builder run, a full task review, fix rounds, the guard and the merge.
 - **The fix brief** is the task's text, in your own words: what's wrong, where (file and line), the expected behaviour, and the design section it follows from, then the global constraints. Never a finding's id, its reviewer, its report's words, or a scenario. A failed scenario becomes the behaviour the user expects, in your words ([briefs.md](briefs.md)). Never reuse the summary lines of `earlier-ARCH.md`, `earlier-SEC.md` or the triage: the guard reads every file under `reviews/` as report wording.
 - **Scoped re-reviews (R12).** Once a reviewer's fix tasks are merged, the reviewer that raised the findings re-reviews them, at the work branch's head: its brief says "this is a re-review" and gives its own findings under verification, with their ids, FIX_BASE (the head it reviewed) and HEAD.
-- **The verifier re-runs only the scenarios that failed:** its brief says "this is a re-run" and lists their ids; its inputs are the scenario files that hold them and its filed report.
+- **The verifier re-runs only the scenarios that failed:** its brief says "this is a re-run" and lists their ids; its inputs are the scenario files that hold them and every verifier report of the milestone filed so far.
 
   ```sh
   factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M2.md --input reviews/<milestone>/<run-id>-verifier.md
   ```
+
+- **Every later verifier run of a milestone,** a re-run or not, takes the milestone's earlier verifier reports as inputs, one `--input` each. The verifier numbers its new `VER-<m>-<n>` ids after the highest it is given, so an id names one finding across the milestone, and its triage row stays unique.
 
 - **File each re-review** as above. Findings still open, and new problems in the fixes, go into the same triage: another fix task and re-review, up to `fix-rounds.cap` rounds for a finding, then the breaker rules, as at a task's cap.
 

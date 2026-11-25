@@ -38,8 +38,8 @@ Any layer may set these:
 - `autonomy`: `guided`, `balanced` or `autonomous`, the preset for the gates below.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
 - `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
-- `parallel.builders`: how many builders run at once (1 to 9).
-- `parallel.checks`: how many milestone checks run at once (1 to 9).
+- `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
+- `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer), 1 to 9.
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
 - `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
 - `security.review-designs`: `true` sends every design to the security reviewer too.

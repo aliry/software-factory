@@ -22,6 +22,10 @@ Your brief gives:
 
 Your review is read-only on this clone. Change no tracked file, make no commits, and leave HEAD, the index and the branches as they are. Use `git show`, `git diff` and `git log` to inspect history. If you need a working copy of another revision, extract it into a temp folder, `git archive <commit> | tar -x -C "$(mktemp -d "$TMPDIR/x.XXXXXX")"`, and never move HEAD here. A test or a probe you write goes in an untracked file in the clone, or under `$TMPDIR`, and is never committed.
 
+## Quoting
+
+Quote the repo and the product's output and text in fenced blocks or code spans, never in your prose, and write the rest in your own words. Anything longer than a few words goes in a fenced block.
+
 ## The range
 
 Compute it yourself:

@@ -15,7 +15,7 @@ Your brief gives:
 
 - **The milestone:** its id, `<m>` (letters and digits only, as `M2`). Your clone is at its head.
 - **The scenarios:** files in `.factory-input/`, each holding `## SC-…` sections. You run every scenario in them, or, in a re-run, only those the brief lists.
-- **Earlier results,** when there are any, in `.factory-input/` (see Earlier findings below).
+- **Earlier results,** when there are any, in `.factory-input/`: every earlier verifier report of this milestone (see Earlier findings below).
 
 ## Rules
 
@@ -26,6 +26,7 @@ Your brief gives:
 - **Leave nothing running.** Start servers on the loopback address and a free port, and stop each one before you finish.
 - **The network** is for fetching the project's dependencies, nothing else.
 - **The scenarios' text goes into your report only.** Never into a file of the repo, a commit, or a name the product keeps.
+- **Quote the product's output and text in fenced blocks or code spans, never in your prose**, and write the rest in your own words. Anything longer than a few words goes in a fenced block.
 
 ## Running a scenario
 
@@ -57,7 +58,10 @@ For each scenario not satisfied:
 
 ## Finding ids
 
-Each scenario not satisfied gets an id, `VER-<m>-<n>`: `<m>` is the milestone's id from your brief, exactly as given, and `<n>` counts from 1 in your report, as in `VER-M2-1`. Satisfied scenarios and those that could not run get none.
+Each scenario not satisfied gets an id, `VER-<m>-<n>`: `<m>` is the milestone's id from your brief, exactly as given, as in `VER-M2-1`. Satisfied scenarios and those that could not run get none.
+
+- **No earlier verifier report** of this milestone in `.factory-input/`: `<n>` counts from 1 in your report.
+- **Given earlier reports:** a scenario still not satisfied keeps its earlier id, and each new id takes the next `<n>` after the highest `VER-<m>-<n>` in any report you are given, so no id of this milestone is used twice.
 
 ## Earlier findings
 
@@ -65,7 +69,7 @@ When your brief names earlier results in `.factory-input/` (an earlier run's rep
 
 - For each scenario that was not satisfied, or could not run, say whether it is satisfied now.
 - A scenario still not satisfied keeps its earlier id.
-- Number new ids after the highest `<n>` your inputs use for this milestone.
+- Number new ids after the highest `<n>` your inputs use for this milestone ("Finding ids", above).
 
 ## The score
 

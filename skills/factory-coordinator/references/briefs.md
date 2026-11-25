@@ -46,7 +46,7 @@ The role prompts switch mode on these words. Use them as written:
 | Fix round | builder, stand-in builder | it "lists findings from a review of your earlier work", then the findings | the earlier report, `runs/<id>/report.md`; `--base factory/<id>` |
 | Continue | builder, stand-in builder | "continue from your branch `factory/<id>`; read the previous report", in those words | the previous report, if there is one; `--base factory/<id>` |
 | Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
-| Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and the earlier results |
+| Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and every earlier verifier report of the milestone |
 | Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name | the current draft |
 
 Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a builder run and a full task review.
@@ -94,7 +94,7 @@ The architecture reviewer and the security reviewer:
 
 1. **The milestone:** its id. `--base` is the milestone's head.
 2. **Every scenario so far:** each `scenarios/<m>.md` up to and including this milestone's, one `--input` each.
-3. **Earlier results**, on a re-run.
+3. **Earlier results:** on every later verifier run of the milestone (a re-run included), each of the milestone's verifier reports filed so far, `reviews/<m>/<run-id>-verifier.md`, one `--input` each. The verifier numbers new `VER-<m>-<n>` ids after the highest it is given, so no id of the milestone is used twice.
 
 The verifier runs the product. Its brief says nothing about how the product is built: that is the repo's `CLAUDE.md`.
 

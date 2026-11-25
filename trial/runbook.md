@@ -13,7 +13,13 @@ The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its
 - `~/repos/software-factory` is on the commit to try, and `npm test` passes there.
 - `~/repos/sf-trial`, `~/factories/sf-trial` and `~/.factory-worktrees/sf-trial` don't exist yet.
 - Note `claude --version` in the results. The probes in `docs/verified-cli.md` were made on 2.1.330; on a newer version, re-run them first (the README's Development section).
-- Claude Code's own Bash sandbox is off for the coordinator's session: the runner starts each worker in a sandbox of its own, and can't from inside another. To check, run `/sandbox` in a Claude Code session, where your version has it, and look for `"sandbox"` settings in `~/.claude/settings.json`. If it is on anyway, nothing is harmed: the first worker run fails with reason `nested-sandbox`, and the coordinator tells you.
+- Claude Code's own Bash sandbox is off for the coordinator's session: the runner starts each worker in a sandbox of its own, and can't from inside another. To check, run `/sandbox` in a Claude Code session, where your version has it, and look for `"sandbox"` settings in every settings file that session reads: your own `~/.claude/settings.json`; the project's `.claude/settings.json` and the local `.claude/settings.local.json`, in the folder you start the session from (`~/factories/sf-trial` for the coordinator, once setup has made it, and your home folder for setup); and, if your Mac is managed, `/Library/Application Support/ClaudeCode/managed-settings.json`.
+
+  ```sh
+  grep -l '"sandbox"' ~/.claude/settings.json ~/.claude/settings.local.json ~/factories/sf-trial/.claude/settings.json ~/factories/sf-trial/.claude/settings.local.json ~/.claude.json 2>/dev/null
+  ```
+
+  If it is on anyway, nothing is harmed: the first worker run fails with reason `nested-sandbox`, and the coordinator tells you.
 - Keep the Mac awake while it runs, with `caffeinate -i` in a terminal of its own, for instance.
 
 ## The steps
