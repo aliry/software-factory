@@ -1,7 +1,7 @@
 # Trial fixes: the guard's self-quotes and proportion
 
 - **Date:** 2026-11-25
-- **Status:** draft for the owner's approval. It is built with the onboarding and auto-resume follow-up (`2026-11-24-onboarding-and-auto-resume.md`), in the same build and the same final review.
+- **Status:** approved by the owner (2026-11-25). It is built with the onboarding and auto-resume follow-up (`2026-11-24-onboarding-and-auto-resume.md`), in the same build and the same final review.
 - **From:** the first real trial (Task 21, 2026-11-25), recorded in the build ledger. Nine runs, all design and planning, stopped before any builder ran.
 
 ## Why
