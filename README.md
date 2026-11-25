@@ -4,7 +4,7 @@ A Claude Code plugin that sets up a software factory for a project, and runs the
 
 You talk to one session, the coordinator. It holds the intake with you, then starts headless worker sessions, one per role: an architect, a builder, reviewers, a scenario writer and a verifier, among others. Each worker runs unattended in a sandbox, in a private clone of the product repo, and sees only its brief, its role prompt and that clone. Hidden acceptance scenarios and the milestone reviewers' reports never reach the builders, and a leak guard checks every branch before it is merged. Every decision the coordinator makes for you is a ruling in the ledger, and anything on the floor (a push, sudo, credentials, money, deleting history, a change of direction) waits for you, whatever the autonomy.
 
-The design is [docs/superpowers/specs/2026-11-22-software-factory-design.md](docs/superpowers/specs/2026-11-22-software-factory-design.md), and the plan, with its rulings, is [docs/superpowers/plans/2026-11-22-software-factory.md](docs/superpowers/plans/2026-11-22-software-factory.md). How the coordinator works is its skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md).
+The design is [docs/design/design.md](docs/design/design.md), and the plan, with its rulings, is [docs/design/plan.md](docs/design/plan.md). How the coordinator works is its skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md).
 
 ## Requirements
 

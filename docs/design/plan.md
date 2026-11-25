@@ -1,5 +1,8 @@
 # Software Factory Implementation Plan
 
+> This is the plan the plugin was built from.
+> Section 15 of the design (`docs/design/design.md`) records later decisions.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A Claude Code plugin that sets up a software factory for a project and runs the project through it. The owner talks to one coordinator session. The coordinator starts sandboxed headless worker sessions, one per role, and each worker sees only its brief, its role prompt and a private clone of the product repo.
@@ -22,7 +25,7 @@ The coordinator skill reuses superpowers' process, but it starts every worker th
 - git ≥ 2.40.
 - Claude Code CLI 2.1.330.
 
-**Spec:** `docs/superpowers/specs/2026-11-22-software-factory-design.md`. It is the authority, and "design §N" below refers to it. Where this plan departs from it, a ruling below says so and why.
+**Spec:** `docs/design/design.md`. It is the authority, and "design §N" below refers to it. Where this plan departs from it, a ruling below says so and why.
 
 ## Global Constraints
 

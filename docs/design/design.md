@@ -1,5 +1,8 @@
 # Software factory: design
 
+> This is the design the plugin was built from.
+> Section 15 records later decisions.
+
 - **Date:** 2026-11-22
 - **Status:** draft for the owner's approval
 - **What it is:** a Claude Code plugin that sets up and runs a "software factory" for any new software project. The owner talks to one coordinator; the coordinator runs isolated worker agents that design, build, review, test and verify, each with only the context its job needs.
@@ -355,7 +358,7 @@ It also fixed the worktree location, which had been under the workspace (10).
 
 ## 15. Changes made while planning (2026-11-22)
 
-Planning against Claude Code and git as they actually behave found six places where the text above can't be built as written, plus one residual risk. The plan (`docs/superpowers/plans/2026-11-22-software-factory.md`, Rulings R1–R31) builds these versions, and they replace the text above where the two differ.
+Planning against Claude Code and git as they actually behave found six places where the text above can't be built as written, plus one residual risk. The plan (`docs/design/plan.md`, Rulings R1–R31) builds these versions, and they replace the text above where the two differ.
 
 1. **Clones, not worktrees (section 10).** A git worktree shares the main repo's config, so its remotes can't be removed per worktree. A worker's commits would also need writes into the main repo's `.git`. So each worker gets a local clone, with no remote, at the base commit. Its branch comes back to the coordinator as a git bundle.
 2. **A separate Claude config for workers (section 10).** Letting workers into `~/.claude` would expose the coordinator's transcripts, history and the plugin's hidden role prompts. So workers use their own Claude config folder. The cost is one sign-in by the owner, done once, during setup.
