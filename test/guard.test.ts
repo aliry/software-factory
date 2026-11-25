@@ -166,8 +166,24 @@ test("prosePieces: a fence closes only on one of its own character, at least as 
   assert.deepEqual(prosePieces(nested), ["intro prose one two three", "after prose"]);
   const mixed = ["a", "~~~", "```", "still code", "~~~~", "b", "```js", "x", "```js", "y", "```", "c"].join("\n");
   assert.deepEqual(prosePieces(mixed), ["a", "b", "c"]);
-  // An unclosed fence runs to the end, as CommonMark has it.
-  assert.deepEqual(prosePieces("p\n```\ncode"), ["p"]);
+});
+
+test("prosePieces fails closed: an unclosed fence's lines are prose, and a backtick line whose info string holds a backtick opens nothing", (t) => {
+  const hidden = "the export writes the list with a mode every other account can read";
+  assert.deepEqual(prosePieces(`p\n\`\`\`\n${hidden}`), [`p\n\`\`\`\n${hidden}`]);
+  // A closed fence after an unclosed one's opener: the opener is prose, the rest pairs as usual.
+  assert.deepEqual(prosePieces("a\n````\nb\n```\ncode\n```\nc"), ["a\n````\nb", "c"]);
+  // Here the bare line after it opens a fence that is never closed, so all of it is prose.
+  const odd = `a\n\`\`\`js \`x\`\n${hidden}\n\`\`\`\nz`;
+  assert.deepEqual(prosePieces(odd), [odd]);
+  assert.deepEqual(prosePieces(`a\n\`\`\`js \`x\`\n${hidden}\n\`\`\`\nz\n\`\`\``), [`a\n\`\`\`js \`x\`\n${hidden}`]);
+  // A tilde fence's info string may hold a backtick.
+  assert.deepEqual(prosePieces("a\n~~~ `x`\ncode\n~~~\nb"), ["a", "b"]);
+  // So a report's prose after a malformed fence still counts.
+  const g = setup(t);
+  writeFileSync(join(g.workspace, "reviews/M1/unclosed.md"), `# Review\n\n\`\`\`\n${hidden}\n`);
+  const set = loadPatterns(g.workspace, g.config(), "");
+  assert.deepEqual(scanText(`Note: ${hidden}.`, "brief", set).map((h) => h.kind), ["report-text"]);
 });
 
 test("parsePatch gives runs of added lines with their new line numbers", () => {

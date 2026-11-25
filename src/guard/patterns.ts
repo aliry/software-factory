@@ -92,46 +92,62 @@ function allMatches(re: RegExp, text: string): string[] {
 }
 
 /**
- * A prompt's or report's prose, as the pieces between its code: fenced blocks (closed as
- * CommonMark closes them, so a longer fence can hold a shorter one), and inline code
+ * A prompt's or report's prose, as the pieces between its code: fenced blocks, and inline code
  * spans over 40 characters, split it, since quoted code is the repo's own (or a fix a builder may
- * be given), not hidden text. A shorter span's words stay in the sentence around it.
+ * be given), not hidden text. A shorter span's words stay in the sentence around it. Fences are
+ * read as CommonMark reads them, and fail closed: a line opens a fence only with three or more of
+ * one character (a backtick fence's info string holding no backtick); only a fence of the same
+ * character, at least as long, with nothing after it, closes it, so a longer fence can hold a
+ * shorter one; and a fence still open at the end opens nothing: its lines are prose.
  */
 export function prosePieces(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const notFences = new Set<number>();
+  for (;;) {
+    const read = piecesOf(lines, notFences);
+    if (read.unclosed === undefined) return read.pieces;
+    notFences.add(read.unclosed);
+  }
+}
+
+/** `prosePieces` over `lines`, with the lines in `notFences` read as prose; and the line of a fence left open, if one is. */
+function piecesOf(lines: string[], notFences: Set<number>): { pieces: string[]; unclosed?: number } {
   const pieces: string[] = [];
   let fence: string | undefined;
+  let openedAt = -1;
   let current: string[] = [];
   const flush = (): void => {
     if (current.length > 0) pieces.push(current.join("\n"));
     current = [];
   };
-  for (const line of text.split(/\r?\n/)) {
+  for (const [i, line] of lines.entries()) {
     const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     const marker = m?.[1];
-    if (fence === undefined && marker !== undefined) {
-      flush();
-      fence = marker;
-      continue;
-    }
+    const rest = m?.[2] ?? "";
     if (fence !== undefined) {
-      // CommonMark: only a fence of the opening's character, at least as long, with nothing after it, closes it.
-      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && m?.[2]?.trim() === "") {
+      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && rest.trim() === "") {
         fence = undefined;
       }
       continue;
     }
-    let rest = line;
-    for (const m of line.matchAll(/`([^`]*)`/g)) {
-      if ((m[1] ?? "").length <= LONG_SPAN) continue;
-      const at = rest.indexOf(m[0]);
-      current.push(rest.slice(0, at));
+    if (marker !== undefined && !notFences.has(i) && !(marker[0] === "`" && rest.includes("`"))) {
       flush();
-      rest = rest.slice(at + m[0].length);
+      fence = marker;
+      openedAt = i;
+      continue;
     }
-    current.push(rest);
+    let left = line;
+    for (const span of line.matchAll(/`([^`]*)`/g)) {
+      if ((span[1] ?? "").length <= LONG_SPAN) continue;
+      const at = left.indexOf(span[0]);
+      current.push(left.slice(0, at));
+      flush();
+      left = left.slice(at + span[0].length);
+    }
+    current.push(left);
   }
   flush();
-  return pieces;
+  return fence === undefined ? { pieces } : { pieces, unclosed: openedAt };
 }
 
 /**
