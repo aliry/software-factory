@@ -4,5 +4,9 @@
   "version": "0.1.0",
   "author": {
     "name": "Ali"
-  }
+  },
+  "homepage": "https://github.com/aliry/software-factory",
+  "repository": "https://github.com/aliry/software-factory",
+  "license": "MIT",
+  "keywords": ["agents", "coordinator", "code-review", "acceptance-testing", "sandbox", "macos"]
 }

@@ -59,6 +59,41 @@ test("marketplace lists the plugin from the repo root", () => {
   assert.equal(first.source, "./");
 });
 
+test("the plugin manifest and its marketplace entry agree on name, version and description", () => {
+  const manifest = readJson(".claude-plugin/plugin.json");
+  const marketplace = readJson(".claude-plugin/marketplace.json");
+  assert.ok(isRecord(manifest) && isRecord(marketplace) && Array.isArray(marketplace.plugins));
+  const entry: unknown = marketplace.plugins[0];
+  assert.ok(isRecord(entry));
+  for (const field of ["name", "version", "description"]) {
+    assert.equal(typeof manifest[field], "string", `plugin.json has no ${field}`);
+    assert.equal(entry[field], manifest[field], `the marketplace entry's ${field} differs from plugin.json's`);
+  }
+});
+
+test("both manifests carry the public metadata, and the license is package.json's", () => {
+  const manifest = readJson(".claude-plugin/plugin.json");
+  const marketplace = readJson(".claude-plugin/marketplace.json");
+  const pkg = readJson("package.json");
+  assert.ok(isRecord(manifest) && isRecord(marketplace) && isRecord(pkg) && Array.isArray(marketplace.plugins));
+  const entry: unknown = marketplace.plugins[0];
+  assert.ok(isRecord(entry));
+  assert.equal(manifest.homepage, "https://github.com/aliry/software-factory");
+  assert.equal(manifest.repository, "https://github.com/aliry/software-factory");
+  assert.equal(manifest.license, "MIT");
+  assert.equal(pkg.license, "MIT");
+  assert.equal(pkg.private, true, "package.json must stay private, so it is never published to npm");
+  const keywords = manifest.keywords;
+  assert.ok(Array.isArray(keywords) && keywords.length > 0, "plugin.json has no keywords");
+  assert.ok(keywords.every((k) => typeof k === "string" && k.length > 0), "a keyword isn't a word");
+  for (const field of ["homepage", "repository", "license", "keywords"]) {
+    assert.deepEqual(entry[field], manifest[field], `the marketplace entry's ${field} differs from plugin.json's`);
+  }
+  assert.equal(typeof marketplace.description, "string", "the marketplace has no description");
+  assert.doesNotMatch(String(marketplace.description), /local/i, "the marketplace's description is still the local one");
+  assert.ok(existsSync(join(root, "LICENSE")), "LICENSE is missing");
+});
+
 test("every skill has a SKILL.md with name and description frontmatter", () => {
   for (const skill of subfolders("skills")) {
     const file = join(skill, "SKILL.md");

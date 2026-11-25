@@ -1,6 +1,6 @@
 {
   "name": "software-factory",
-  "description": "Local marketplace for the software-factory plugin",
+  "description": "The software-factory plugin for Claude Code: a coordinator session runs your project through sandboxed worker sessions that design, build, review and verify it.",
   "owner": {
     "name": "Ali"
   },
@@ -12,7 +12,11 @@
       "source": "./",
       "author": {
         "name": "Ali"
-      }
+      },
+      "homepage": "https://github.com/aliry/software-factory",
+      "repository": "https://github.com/aliry/software-factory",
+      "license": "MIT",
+      "keywords": ["agents", "coordinator", "code-review", "acceptance-testing", "sandbox", "macos"]
     }
   ]
 }
