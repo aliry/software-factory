@@ -26,7 +26,19 @@ The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its
 
 ### 1. Install the plugin
 
-In a terminal of your own, from the repo as a local marketplace (verified Q13):
+In a terminal of your own, from the repo as a local marketplace (verified Q13). A marketplace name can be registered only once, so first look for one named `software-factory`, such as the GitHub one:
+
+```sh
+claude plugin marketplace list
+```
+
+If it is listed, remove it. This also uninstalls the plugin installed from it, with its saved data:
+
+```sh
+claude plugin marketplace remove software-factory
+```
+
+Then add the local one and install from it:
 
 ```sh
 claude plugin validate ~/repos/software-factory

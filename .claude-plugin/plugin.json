@@ -8,5 +8,8 @@
   "homepage": "https://github.com/aliry/software-factory",
   "repository": "https://github.com/aliry/software-factory",
   "license": "MIT",
-  "keywords": ["agents", "coordinator", "code-review", "acceptance-testing", "sandbox", "macos"]
+  "keywords": ["agents", "coordinator", "code-review", "acceptance-testing", "sandbox", "macos"],
+  "network": {
+    "hosts": ["api.anthropic.com", "github.com"]
+  }
 }

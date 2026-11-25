@@ -376,10 +376,8 @@ test("repo with ~/ expands against the temp HOME", (t) => {
   const s = setup(t, VALID);
   const c = loadConfig(s.workspace, s.l);
   assert.deepEqual(entry(c, "repo"), { value: join(s.home, "code/demo"), source: "project" });
-  assert.deepEqual(entry(c, "sandbox.deny-read"), {
-    value: join(s.home, "repos/software-factory"),
-    source: "defaults",
-  });
+  // The defaults deny no extra path: the installed plugin's own folder is always denied by the profile.
+  assert.equal(entry(c, "sandbox.deny-read"), undefined);
   assert.deepEqual(entry(c, "sandbox.code-root"), { value: join(s.home, "repos"), source: "defaults" });
 });
 

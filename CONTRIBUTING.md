@@ -23,4 +23,10 @@ Both must pass. The tests use temp folders, a temp `HOME` and a stand-in `claude
 - **Fixtures are synthetic.** No real personal data in the repo, tests or logs.
 - **Docs use they/them** for people.
 
+## Making a release
+
+1. Bump `version` in both `.claude-plugin/plugin.json` and the plugin entry of `.claude-plugin/marketplace.json`. A test keeps the two equal, and installed copies update only when the version changes.
+2. Add an entry for the new version at the top of [CHANGELOG.md](CHANGELOG.md).
+3. Run the tests and the typecheck.
+
 If your change relies on how Claude Code behaves, check it against [docs/verified-cli.md](docs/verified-cli.md), and say in the pull request which section it relies on.

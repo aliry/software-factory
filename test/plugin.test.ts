@@ -81,6 +81,8 @@ test("both manifests carry the public metadata, and the license is package.json'
   assert.equal(manifest.homepage, "https://github.com/aliry/software-factory");
   assert.equal(manifest.repository, "https://github.com/aliry/software-factory");
   assert.equal(manifest.license, "MIT");
+  // Information only: Claude Code lists these hosts and enforces nothing (2.1.328 or later).
+  assert.deepEqual(manifest.network, { hosts: ["api.anthropic.com", "github.com"] });
   assert.equal(pkg.license, "MIT");
   assert.equal(pkg.private, true, "package.json must stay private, so it is never published to npm");
   const keywords = manifest.keywords;

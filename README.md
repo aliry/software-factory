@@ -5,9 +5,9 @@ A Claude Code plugin that sets up a software factory for a project, and runs the
 You talk to one Claude Code session, the coordinator. It holds the intake with you, then hands the work to worker sessions, one per role: an architect, a builder, reviewers, a scenario writer and a verifier, among others.
 
 - **Isolated workers.** Each worker runs unattended in a macOS sandbox, in a private clone of your product repo, and sees only its brief, its role prompt and that clone.
-- **Reviews by other agents.** Every task is reviewed by an agent that didn't write it. Each milestone gets architecture and security reviews, and the whole branch a final review before merge.
-- **Hidden acceptance scenarios.** A scenario writer turns the approved design into acceptance scenarios that the builders never see. A verifier runs them against each milestone's build. A leak guard checks every branch before it is merged.
-- **Adjustable autonomy.** You choose how much the coordinator decides alone, gate by gate. Every decision it makes for you is a ruling in its ledger. Some things always wait for you, whatever the setting: a push, sudo, credentials, spending money, deleting history, a change of direction.
+- **Reviews by other agents.** Every task is reviewed by an agent that didn't write it. In the fuller factories (the `product` and `critical` shapes), each milestone also gets architecture and security reviews, and the whole branch a final review before merge.
+- **Hidden acceptance scenarios.** In those shapes, a scenario writer turns the approved design into acceptance scenarios that the builders never see, and a verifier runs them against each milestone's build. A leak guard checks every branch before it is merged.
+- **Adjustable autonomy.** You choose how much the coordinator decides alone, gate by gate. Every decision it makes for you is a ruling in its ledger. Some things always wait for you, whatever the setting: sudo, credentials, spending money, deleting history, a change of direction, and a push, unless you name a remote the coordinator may push the main branch to.
 
 ## Status
 
@@ -25,6 +25,8 @@ Version 0.1.0. The plugin is built and reviewed, and its tests pass, but it has 
 
 ## Install
 
+The repo stays private until its first full trial passes. Until then, these commands work only for a GitHub account with access to it.
+
 In a Claude Code session:
 
 ```text
@@ -38,6 +40,23 @@ Or the same from a terminal:
 claude plugin marketplace add aliry/software-factory
 claude plugin install software-factory@software-factory
 ```
+
+### Updating
+
+The plugin's version is pinned in its manifest, so a new release reaches you when its version changes. Refresh the marketplace, in a session:
+
+```text
+/plugin marketplace update software-factory
+```
+
+or from a terminal, which is also where the plugin itself is updated (`claude plugin update` has no session form):
+
+```sh
+claude plugin marketplace update software-factory
+claude plugin update software-factory@software-factory
+```
+
+The new version loads in your next session, or after `/reload-plugins` in a running one.
 
 ## Quick start
 
@@ -84,17 +103,17 @@ factory-init --check-login
 
 A finding reaches a builder only as an ordinary task: what's wrong, where, and the behaviour expected. By default the design, architecture, security and final reviewers run on Fable, and every other role on Opus. A role's model is never downgraded, and its effort is set on every run.
 
-**The lifecycle.** Intake with you, then a design (drafted by the architect, checked and reviewed), a plan, and the hidden scenarios. Then each milestone: tasks, each built and reviewed with fix rounds; architecture, security and verifier checks on the milestone; triage; fixes; metrics and a summary. Then a final review of the whole branch, and the merge. The ledger records every step, so a session that ends, or a usage limit, loses nothing: the next session resumes from it. The coordinator's skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md), has each step in its references.
+**The lifecycle.** Intake with you, then a design (drafted by the architect, checked and reviewed), a plan, and the hidden scenarios. Then each milestone: tasks, each built and reviewed with fix rounds; architecture, security and verifier checks on the milestone, where the shape runs them; triage; fixes; metrics and a summary. Then a final review of the whole branch, and the merge. The ledger records every step, so a session that ends, or a usage limit, loses nothing: the next session resumes from it. The coordinator's skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md), has each step in its references.
 
-**Autonomy and gates.** `autonomy` is `guided`, `balanced` or `autonomous` (the default). Each is a preset of gates (design, plan, scenarios, intent questions, milestone summaries, merge), and each gate can be set on its own. Whatever the setting, the floor always waits for you: anything that leaves your machine (a push, a publish, a release), sudo and credentials, spending money beyond the AI calls, deleting data or history, and a change of the project's direction.
+**Autonomy and gates.** `autonomy` is `guided`, `balanced` or `autonomous` (the default). Each is a preset of gates (design, plan, scenarios, intent questions, milestone summaries, merge, new features), and each gate can be set on its own. Whatever the setting, the floor always waits for you: anything that leaves your machine (a push, a publish, a release), sudo and credentials, spending money beyond the AI calls, deleting data or history, and a change of the project's direction. The one exception you can make is `push.remote` in a project's `factory.md`: with a remote named there, the coordinator pushes the main branch to it after a merge, as the merge gate allows, without asking. A force-push, another branch, a tag or a release still waits for you.
 
-**Shapes and stages.** After the first intake, the coordinator proposes this project's factory from one of four shapes: `prototype`, `tool`, `product` or `critical`, from the lightest process to the most careful. A project also has a stage, `exploring`, `building`, `hardening` or `maintaining`, and each stage adjusts the settings: deeper checks while hardening, for instance. You confirm every stage change.
+**Shapes and stages.** After the first intake, the coordinator proposes this project's factory from one of four shapes: `prototype`, `tool`, `product` or `critical`, from the lightest process to the most careful. Task reviews run in every shape. `product` and `critical` run every check: the milestone reviews, the final review, the scenarios and the verifier, and `critical` adds a security review of every design and deeper scenarios. `prototype` and `tool` turn some of those off. A project also has a stage, `exploring`, `building`, `hardening` or `maintaining`, and each stage adjusts the settings: `exploring` turns the scenarios and the architecture review off, and `hardening` deepens the scenarios and the security review, for instance. You confirm every stage change.
 
 **Learning.** The coordinator keeps what you want for the project in `preferences.md`, and holds a short retrospective at each milestone's end. It then adjusts the factory: a model or effort raised where work kept failing, a check added where bugs escaped, a gate loosened where you always approved. Small changes follow your autonomy setting; bigger ones, such as removing a check or adding a role, go to you. Every change is recorded in `factory-changes.md`. Nothing learned removes the floor. The details are in [references/learning.md](skills/factory-coordinator/references/learning.md).
 
 ## The tools
 
-The coordinator runs these as bare commands from the workspace: the plugin's `bin/` is on its Bash tool's `PATH`. From a terminal of your own, run them by their path in the plugin's `bin/`. Each prints its usage on a usage error, and exits 64.
+The coordinator runs these as bare commands from the workspace: the plugin's `bin/` is on its Bash tool's `PATH`. From a terminal of your own, run them by their path in the installed plugin's `bin/`: for a GitHub install that is `~/.claude/plugins/cache/software-factory/software-factory/<version>/bin/`, and `claude plugin list --json` prints the folder as `installPath`. Each prints its usage on a usage error, and exits 64.
 
 ```text
 usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]
@@ -132,6 +151,8 @@ factory-config show
 
 Workers run as your own macOS account, inside a `sandbox-exec` profile, in clones with no remotes, with a clean environment and their own Claude login. The sandbox denies reads of your code root (except the product repo), your credential folders and the factory's private places, and it denies writes everywhere except the worker's clone, its temp folder and what Claude Code itself needs. It narrows what a worker can do; it is not a separate user.
 
+**Network access.** Workers have general outbound network access: they install dependencies and call the Claude API. Only git pushes are cut off (below). So whatever a worker can read, it could send out: the product repo, the readable files of your home folder listed under the known limits, and the workers' own login. The plugin's manifest lists the hosts the plugin itself reaches (`network.hosts`: the Claude API and GitHub) for information only: Claude Code doesn't enforce that list (it reads it from version 2.1.328).
+
 **Pushing with another app's token.** A worker that sets out to read another app's token from your login Keychain, through `/usr/bin/security`, could push with it. Claude Code needs that program for its own login, so the sandbox can't deny it. What remains in its way:
 
 - the worker's clone has no remotes
@@ -140,7 +161,7 @@ Workers run as your own macOS account, inside a `sandbox-exec` profile, in clone
 - `~/.ssh`, `~/.git-credentials`, `~/.config/gh` and `~/.netrc` can't be read
 - Claude Code's auto mode classifier
 
-Closing this would cost the subscription login, or a separate macOS user per worker. The workers' own login is, by design, a token within their reach.
+Closing this would cost the subscription login, or a separate macOS user per worker. The workers' own login is, by design, a token within their reach. The same program likely lets a worker read your own Claude login item too, not only the workers' (inferred, not tested).
 
 **Known limits.** These are accepted, and you should know them:
 
