@@ -419,8 +419,11 @@ const STANDING_RULES = [
   "use they/them for people",
 ];
 
+/** The check-in's prompt, word for word as section 5.3 of the onboarding and auto-resume design has it. */
 const CHECK_IN_PROMPT =
-  "Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner; otherwise reply in one line.";
+  "Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; " +
+  "continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row " +
+  "with nothing to do, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
 const RULING_FORMAT = "- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>";
 
@@ -444,6 +447,34 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
     "auto-memory",
   ]) {
     assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor.trim()}`);
+  }
+});
+
+test("the check-in is made only at auto-resume: on, and a limit stop waits for the owner at off", () => {
+  const files: [string, string, string[]][] = [
+    [
+      "SKILL.md",
+      coordinatorFile("SKILL.md"),
+      [CHECK_IN_PROMPT, "factory-config get auto-resume", "CronList", "CronDelete", "check-in-idle", "never polled"],
+    ],
+    [
+      "runs.md",
+      coordinatorFile("references/runs.md"),
+      [
+        "no run is live or limit-stopped",
+        "CronDelete",
+        "### At `auto-resume: on`",
+        "### At `auto-resume: off`",
+        "nothing restarts until",
+        "when the owner asks where things stand",
+      ],
+    ],
+    ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
+    ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
+    ["README.md", readFileSync(join(root, "README.md"), "utf8"), ["auto-resume"]],
+  ];
+  for (const [name, text, anchors] of files) {
+    for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
   }
 });
 
@@ -841,7 +872,7 @@ function blocksOf(text: string, lang: string): string[] {
 
 /** The first parts of the settings keys (defaults/factory.md's key list), as a `key: value` span starts. */
 const SETTING_SPAN =
-  /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages)\.[a-z0-9.-]+): /;
+  /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|auto-resume|scope|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages)\.[a-z0-9.-]+): /;
 
 /**
  * A temp workspace (and HOME, and repo folder) holding learning.md's sample role files in `roles/`,

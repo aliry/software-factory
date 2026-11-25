@@ -77,7 +77,7 @@ cd ~/factories/sf-trial && claude
 
 The start-up briefing appears. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
 
-After the intake, the coordinator designs this factory with you. Agree to shape `product`, every role enabled, stage `building` and autonomy `autonomous`. Turn no role off: the trial's first check is that every role of `product` ran.
+After the intake, the coordinator designs this factory with you. Agree to shape `product`, every role enabled, stage `building`, autonomy `autonomous` and `auto-resume: on`, since step 5 tests the restart after a usage limit. Turn no role off: the trial's first check is that every role of `product` ran.
 
 ### 5. Ask once for a simulated usage limit
 

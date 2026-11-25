@@ -44,6 +44,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **A change of `auto-resume`,** either way, as `auto-resume: on`: it decides when the owner's usage pool is spent. A change made mid-session also makes or deletes the check-in ([the coordinator skill](../SKILL.md), step 3).
 - **Anything you aren't sure is small.**
 
 **Small changes follow `autonomy`** (`factory-config get autonomy`): at `guided`, propose each to the owner and make it at their yes; at `balanced` or `autonomous`, make it as a ruling, and the next milestone summary names it. Small means the factory checks more, or asks the owner more:
@@ -83,7 +84,8 @@ After the project's first intake, and before its first design ([design-phase.md]
    - **the stage:** `stage: building` as setup wrote it, or `stage: exploring` for a project that starts with spikes
    - **in the prose of `factory.md`,** above the block, since no setting holds them: the test kinds and stand-ins the project needs, and its own rules
 4. **Ask only what those sources can't answer,** one question at a time: who will use it, when the intake didn't say; whether it holds personal data; how involved the owner wants to be in this project, when it differs from their profile.
-5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, the stage, and only the overrides. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
+   - **Always ask about `auto-resume`,** as one question, whatever the sources say. Say what each value means: at `off`, nothing spends the owner's usage pool while they are away, and a run a usage limit stops waits for their go; at `on`, it restarts on its own after the limit resets, and a check-in runs every 20 minutes while work is in flight. Propose the value it has now, the profile's (`factory-config get auto-resume`). Say the cost of `off`, once: a run that hangs without exiting is seen only when the owner returns or asks.
+5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, the stage, and only the overrides. `auto-resume: <value>` goes in only when the owner's answer differs from the profile's value. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
 
    ```factory
    project: sample-app

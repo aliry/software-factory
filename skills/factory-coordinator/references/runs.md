@@ -58,8 +58,12 @@ factory-run builder --brief <brief> --base <base> --spike
 - Start each run with the Bash tool's `run_in_background`, one run per call. Never wait in the foreground, poll, or sleep.
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
-- Meanwhile, do other work, or end your turn.
-- A notice can be lost: a session can end, or the run can outlast the session. The briefing and the check-ins cover that. A run that is still `running` with its process gone shows up as "process gone".
+- Meanwhile, do other work, or end your turn. Completion notices are the signal: a live run is never polled, by a check-in or otherwise.
+- **The check-in** exists only at `auto-resume: on` (`factory-config get auto-resume`), and only while work is in flight ([the coordinator skill](../SKILL.md), step 3):
+  - Starting a run makes it when CronList shows none for this workspace.
+  - Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
+  - At `off` there is none: if CronList shows this workspace's check-in, delete it with CronDelete.
+- A notice can be lost: a session can end, or the run can outlast the session. The briefing covers that, and at `on` the check-in too. A run that is still `running` with its process gone shows up as "process gone".
 
 ## Runs the briefing lists
 
@@ -166,10 +170,24 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 ## stopped-limit: a usage limit
 
 - **`resetsAt`** in `run.json` (also the status line's last field) is when the limit resets, in local time. It is absent when the runner couldn't tell.
+- Count each limit stop for the milestone's metrics, at either setting.
+- What follows depends on `factory-config get auto-resume`.
+
+### At `auto-resume: on`
+
 - **Add a one-shot check-in at the reset**, with CronCreate, if it offers a one-shot job. Its prompt names this workspace and the run. Without one, or with no reset time, the 20-minute check-in picks the run up once the time has passed.
 - **After the reset,** start it again ("Starting a run again", below).
 - **Or ask the owner** whether to switch models meanwhile. Never to a smaller one, and never on your own.
-- Count each limit stop for the milestone's metrics.
+
+### At `auto-resume: off`
+
+Nothing spends the owner's usage pool without them: no check-in and no one-shot.
+
+- **Report the stop to the owner at once:** the run, its role, its reset time in local time (or "unknown"), and that nothing restarts until they say so.
+- **Start no new run** until their go, since all runs share the limit, and let the runs still going end.
+- **At their go after the reset,** start it again ("Starting a run again", below). A go before the reset gets the reset time, and you wait for another go: no timer holds the run.
+- **A `stopped-limit` run the briefing lists** at a session's start is reported the same way, even when its reset has passed.
+- **Your own session at a limit** simply stops. Runs going in the background carry on, and their completion notices, or the next session's briefing, pick them up when the owner returns.
 
 ## Starting a run again
 
@@ -189,6 +207,8 @@ The run's `--milestone`, if it had one, goes on the new run too, so the mileston
 
 ## stopped, and "process gone"
 
+A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
+
 - **`stopped`** (a signal, exit 4): start it again ("Starting a run again", above).
 - **"running, process gone"** in the briefing: the runner died and left the record `running`. Its worker may still run.
   1. List the worker's processes by its run marker, `FACTORY_RUN=<project>.<run-id>`, which is in the environment of every process of the run. Never kill by a name pattern. This prints the pids that carry the marker, or `ps failed`:
@@ -197,14 +217,14 @@ The run's `--milestone`, if it had one, goes on the new run too, so the mileston
      if out=$(/bin/ps -E -ww -ax -o pid=,command=); then printf '%s\n' "$out" | /usr/bin/awk -v k=FACTORY_RUN -v id="<project>.<run-id>" 'index($0 " ", " " k "=" id " ") { print $1 }'; else echo "ps failed"; fi
      ```
 
-     On `ps failed`, or any error, decide nothing: no kill and no restart. Wait for the next check-in, or ask the owner if it keeps failing. An empty list means no process carries the marker only when `ps` itself ran.
+     On `ps failed`, or any error, decide nothing: no kill and no restart. At `auto-resume: on`, wait for the next check-in, and ask the owner if it keeps failing; at `off`, ask the owner. An empty list means no process carries the marker only when `ps` itself ran.
   2. `kill` each listed pid. List them again after a few seconds, and use `kill -KILL` only for one still there.
   3. Start it again ("Starting a run again", above). Its branch never came back, so this is the same brief, base and inputs.
   4. Ledger it, then close the old run, which records it `failed` with reason `runner-gone` ("Closing a run", above). The close refuses (`run-live`) while any process still carries the marker.
   5. Leave its clone (see `kept` above).
 - **"running, pid unverified":** the pid is alive, but the briefing can't tell whether it is the runner's. Check by the run marker before acting, as in step 1:
   - Processes carry the marker: the run is alive. Wait.
-  - `ps failed`: decide nothing, and wait for the next check-in.
+  - `ps failed`: decide nothing. Wait for the next check-in at `auto-resume: on`; at `off`, ask the owner.
   - None: run `/bin/ps -o command= -p <pid>`. If the pid is still the runner (`src/run/cli.ts`), it is finishing: wait. If it is another program, the run is "process gone". On an error or an empty answer, decide nothing.
 
 ## Integrity: exit 2
