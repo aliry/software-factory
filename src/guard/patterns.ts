@@ -1,10 +1,20 @@
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { FINDING_ID, HIDDEN_PHRASES, SCENARIO_ID, parseScenarios, readScenarios, shingles, tokens } from "./text.ts";
+import { RUN_ID_FORM } from "../run/args.ts";
+import {
+  FINDING_ID,
+  HIDDEN_PHRASES,
+  SCENARIO_ID,
+  parseScenarios,
+  readScenarios,
+  shingleFinder,
+  shingles,
+  tokens,
+} from "./text.ts";
 
 /*
  * What the guard looks for (R17), loaded from the workspace and the plugin's role prompts.
@@ -47,6 +57,12 @@ export const RUN_FOLDERS: readonly string[] = [".factory-input", ".factory-outpu
 /** The plugin's own role prompts. */
 const PLUGIN_ROLES = join(dirname(fileURLToPath(import.meta.url)), "../../roles");
 
+/**
+ * A report's run, from its file name's start (R48): a run id as `RUN_ID_FORM` has it, then `-`, as
+ * `r0003-design-reviewer.md`. Built from `RUN_ID_FORM`'s source, so the run-id form is defined once.
+ */
+export const REPORT_RUN = new RegExp(`^(${RUN_ID_FORM.source.replace(/^\^/, "").replace(/\$$/, "")})-`);
+
 /** An inline code span longer than this splits a report's prose; a shorter one is read as words. */
 const LONG_SPAN = 40;
 
@@ -88,6 +104,40 @@ function markdownFiles(dir: string, recursive: boolean, seen = new Set<string>()
     else if (st?.isFile() && name.endsWith(".md")) out.push(path);
   }
   return out;
+}
+
+/**
+ * The regular files under `path`, at any depth, sorted, `path` included. Links aren't followed,
+ * `path` itself included: a link, anywhere, is left out.
+ */
+function regularFiles(path: string): string[] {
+  let st: Stats;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw e;
+  }
+  if (st.isFile()) return [path];
+  if (!st.isDirectory()) return [];
+  return readdirSync(path).sort().flatMap((name) => regularFiles(join(path, name)));
+}
+
+/**
+ * The members of `runs` (a report's own 10-word runs) found in its run's copy of its inputs (R47,
+ * R48): `runs/<id>/input/`, when the report's file name starts with a run id (`REPORT_RUN`) and
+ * that folder exists. Each regular file under it is read on its own, as `tokens` of its text.
+ */
+function heldByItsInputs(workspace: string, report: string, runs: ReadonlySet<string>): Set<string> {
+  const held = new Set<string>();
+  const id = REPORT_RUN.exec(basename(report))?.[1];
+  if (id === undefined || runs.size === 0) return held;
+  const files = regularFiles(join(workspace, "runs", id, "input"));
+  if (files.length === 0) return held;
+  const find = shingleFinder(runs);
+  for (const file of files) for (const run of find(tokens(readFileSync(file, "utf8")))) held.add(run);
+  return held;
 }
 
 /** Adds `seq` to `list` unless it is empty, allowed, or there already. */
@@ -228,7 +278,11 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  * - the hidden phrases with `guard.extra-phrases`, less `guard.allow`
  * - the ids, guard values and story shingles of `scenarios/*.md`, each of which must parse
  *   (`scenario-format`, exit 65)
- * - the finding ids and prose shingles of `reviews/**\/*.md`
+ * - the finding ids and prose shingles of `reviews/**\/*.md`. A report filed as `<run-id>-<role>.md`
+ *   whose run kept a copy of its inputs (`runs/<id>/input/`) adds only the shingles that copy
+ *   doesn't hold, since what its reviewer was handed isn't its own (R48). They are dropped per
+ *   report, before its shingles join the set, so a report that holds the same words itself still
+ *   adds them. Finding ids are unchanged: every report adds all of its own.
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
@@ -269,7 +323,10 @@ export function loadPatterns(workspace: string, c: Effective): PatternSet {
   for (const file of markdownFiles(join(workspace, "reviews"), true)) {
     const text = readFileSync(file, "utf8");
     for (const id of allMatches(FINDING_ID, text)) addSeq(set.findingIds, tokens(id), allow);
-    for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
+    const own = new Set<string>();
+    for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) own.add(x);
+    const given = heldByItsInputs(workspace, file, own);
+    for (const x of own) if (!given.has(x)) set.reportShingles.add(x);
   }
   for (const file of [...markdownFiles(PLUGIN_ROLES, true), ...markdownFiles(join(workspace, "roles"), true)]) {
     const text = readFileSync(file, "utf8");

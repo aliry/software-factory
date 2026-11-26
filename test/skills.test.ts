@@ -848,6 +848,7 @@ test("runs.md covers the run states, the exit codes and the refusals, each as th
     "process gone",
     "pid unverified",
     "continue from your branch",
+    "`runs/<id>/input/`",
   ]) {
     assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
   }

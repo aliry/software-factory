@@ -11,7 +11,7 @@ import { layout } from "../src/lib/paths.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { HIDDEN_PHRASES, heldShingles, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
-import { loadPatterns, prosePieces } from "../src/guard/patterns.ts";
+import { REPORT_RUN, loadPatterns, prosePieces } from "../src/guard/patterns.ts";
 import { promotionDirs, scanRange, scanText, withBase } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
@@ -969,4 +969,88 @@ test("parseGuardArgs takes a range or --base-words, never both", () => {
   for (const argv of [["main..x", "--base-words", "HEAD"], ["--base-words", ""], ["--base-words"]]) {
     assert.throws(() => parseGuardArgs(argv), { code: "usage", exitCode: 64 });
   }
+});
+
+/** A sentence of a design a reviewer was handed, which its report quotes (Task 19). */
+const QUOTED = "the export command writes each note as one line of plain text, oldest first";
+/** A sentence of the reviewer's own. */
+const OWN = "a reader with thousands of notes waits on one unbuffered write for every line";
+/** A design report holding both, in its prose. */
+const QUOTING_REPORT = `# Design review\n\nThe design says that ${QUOTED}.\n\nThe problem: ${OWN}.\n`;
+
+/** Files `report` as `reviews/design/<name>`, and each of `copy`'s files as `runs/<id>/input/<path>`. */
+function fileReport(g: G, name: string, report: string, copy?: { id: string; files: Record<string, string> }): void {
+  mkdirSync(join(g.workspace, "reviews/design"), { recursive: true });
+  writeFileSync(join(g.workspace, "reviews/design", name), report);
+  for (const [path, text] of Object.entries(copy?.files ?? {})) {
+    const to = join(g.workspace, "runs", copy?.id ?? "", "input", path);
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
+  }
+}
+
+test("REPORT_RUN is a run id, as RUN_ID_FORM has it, at the start of a file name", () => {
+  assert.equal(REPORT_RUN.source, /^(r\d{4,})-/.source);
+  assert.equal(REPORT_RUN.exec("r0003-design-reviewer.md")?.[1], "r0003");
+  assert.equal(REPORT_RUN.exec("r12345-x.md")?.[1], "r12345");
+  for (const name of ["r003-design-reviewer.md", "notes.md", "xr0003-a.md", "r0003.md"]) {
+    assert.equal(REPORT_RUN.exec(name), null, name);
+  }
+});
+
+test("a report's quote of its own run's input passes; its own words still hit", (t) => {
+  const g = setup(t);
+  const copy = { id: "r0003", files: { "design-v1.md": `# Design\n\n${QUOTED}.\n` } };
+  fileReport(g, "r0003-design-reviewer.md", QUOTING_REPORT, copy);
+  g.commit({ "docs/design/notes.md": `# Notes\n\n${QUOTED}.\n` });
+  assert.deepEqual(g.scan(), []);
+  const sha = g.commit({ "src/a.ts": `// ${OWN}\n` });
+  assert.deepEqual(g.scan(), [{ kind: "report-text", where: `${sha7(sha)} src/a.ts:1` }]);
+});
+
+test("a report whose run kept no copy, or whose name names no run, hits on its quotes as before", (t) => {
+  for (const name of ["r0004-design-reviewer.md", "notes.md"]) {
+    const g = setup(t);
+    // r0003's copy holds the words, but neither report is r0003's.
+    fileReport(g, name, QUOTING_REPORT, { id: "r0003", files: { "design-v1.md": `${QUOTED}.\n` } });
+    const sha = g.commit({ "docs/design/notes.md": `# Notes\n\n${QUOTED}.\n` });
+    assert.deepEqual(g.scan(), [{ kind: "report-text", where: `${sha7(sha)} docs/design/notes.md:3` }], name);
+  }
+});
+
+test("a report quoting an earlier report it was given still hits on that report's own words", (t) => {
+  const g = setup(t);
+  fileReport(g, "r0003-design-reviewer.md", QUOTING_REPORT, { id: "r0003", files: { "design-v1.md": `${QUOTED}.\n` } });
+  fileReport(g, "r0005-design-reviewer.md", `# Re-review\n\nStill open: ${OWN}.\n`, {
+    id: "r0005",
+    files: { "r0003-design-reviewer.md": QUOTING_REPORT },
+  });
+  const sha = g.commit({ "src/a.ts": `// ${OWN}\n` });
+  assert.deepEqual(g.scan(), [{ kind: "report-text", where: `${sha7(sha)} src/a.ts:1` }]);
+  // r0005's own copy lets its quote through: without r0003's report, nothing holds the words.
+  rmSync(join(g.workspace, "reviews/design/r0003-design-reviewer.md"));
+  assert.deepEqual(g.scan(), []);
+});
+
+test("a run's copy is read at any depth, and a link in it isn't followed", (t) => {
+  const g = setup(t);
+  const elsewhere = join(g.home, "elsewhere.md");
+  writeFileSync(elsewhere, `${QUOTED}.\n`);
+  fileReport(g, "r0003-design-reviewer.md", QUOTING_REPORT);
+  mkdirSync(join(g.workspace, "runs/r0003/input"), { recursive: true });
+  symlinkSync(elsewhere, join(g.workspace, "runs/r0003/input/linked.md"));
+  const sha = g.commit({ "docs/design/notes.md": `# Notes\n\n${QUOTED}.\n` });
+  const hit = [{ kind: "report-text", where: `${sha7(sha)} docs/design/notes.md:3` }];
+  assert.deepEqual(g.scan(), hit);
+  // Nor is an input/ that is itself a link.
+  const folder = join(g.home, "elsewhere");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "q.md"), `${QUOTED}.\n`);
+  rmSync(join(g.workspace, "runs/r0003/input"), { recursive: true });
+  symlinkSync(folder, join(g.workspace, "runs/r0003/input"));
+  assert.deepEqual(g.scan(), hit);
+  rmSync(join(g.workspace, "runs/r0003/input"));
+  const deep = { id: "r0003", files: { "pack/deep/q.md": `${QUOTED}.\n` } };
+  fileReport(g, "r0003-design-reviewer.md", QUOTING_REPORT, deep);
+  assert.deepEqual(g.scan(), []);
 });

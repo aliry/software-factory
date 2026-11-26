@@ -401,6 +401,40 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(fakeRecord(f, "r0001").inputs["notes.md"], "synthetic notes\n");
   });
 
+  test("a run keeps its staged inputs, and a report's quote of one doesn't stop its next version", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const quoted = "the export command writes each note as one line of plain text, oldest first";
+    const notes = join(f.workspace, "proposals/notes");
+    mkdirSync(join(f.workspace, "proposals/pack"), { recursive: true });
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(join(notes, "design-v1.md"), `# Design\n\n${quoted}.\n`);
+    writeFileSync(join(f.workspace, "proposals/pack/a.md"), "synthetic pack\n");
+    const inputs = ["--input", join(notes, "design-v1.md"), "--input", join(f.workspace, "proposals/pack")];
+    const reviewed = await runIn(f, "design-reviewer", inputs);
+    assert.equal(reviewed.code, 0, reviewed.stderr);
+    const kept = join(runDir(f, "r0001"), "input");
+    // Only the inputs: no role.md or brief.md.
+    assert.deepEqual(readdirSync(kept).sort(), ["design-v1.md", "pack"]);
+    assert.equal(readFileSync(join(kept, "design-v1.md"), "utf8"), readFileSync(join(notes, "design-v1.md"), "utf8"));
+    assert.equal(readFileSync(join(kept, "pack/a.md"), "utf8"), "synthetic pack\n");
+
+    const built = await runIn(f, "builder");
+    assert.equal(built.code, 0, built.stderr);
+    assert.equal(existsSync(join(runDir(f, "r0002"), "input")), false);
+
+    mkdirSync(join(f.workspace, "reviews/design"), { recursive: true });
+    const report = join(f.workspace, "reviews/design/r0001-design-reviewer.md");
+    writeFileSync(report, `# Design review\n\nThe design says that ${quoted}.\n`);
+    writeFileSync(join(notes, "design-v2.md"), `# Design\n\n${quoted}.\n`);
+    const next = ["--dry-run", "--input", join(notes, "design-v2.md")];
+    const passed = await runIn(f, "architect", next);
+    assert.equal(passed.code, 0, passed.stderr);
+    renameSync(report, join(f.workspace, "reviews/design/r0009-design-reviewer.md"));
+    const refused = await runIn(f, "architect", next);
+    assert.equal(refused.code, 65, refused.stderr);
+    assert.match(refused.stderr, /hidden-input/);
+  });
+
   test("folders already at the run's places are refused (clone-exists), and left as they were", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const clone = f.clone("r0001");

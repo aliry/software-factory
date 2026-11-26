@@ -11,7 +11,16 @@ import type { Layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
-import { checkBaseTree, checkInputs, checkRepo, createClone, ownerGitEnv, runnerDir, stageInputs } from "./clone.ts";
+import {
+  checkBaseTree,
+  checkInputs,
+  checkRepo,
+  createClone,
+  keepInputs,
+  ownerGitEnv,
+  runnerDir,
+  stageInputs,
+} from "./clone.ts";
 import { workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
@@ -393,11 +402,15 @@ export function claimPlaces(plan: Plan, p: Placed, io: RunIo): void {
   }
 }
 
-/** Step 7, once the places are claimed: the clone, at the base, with the run's temp folder and the inputs staged. */
+/**
+ * Step 7, once the places are claimed: the clone, at the base, with the run's temp folder and the
+ * inputs staged, and a copy of the inputs, as staged, kept in the run folder (`input/`).
+ */
 export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
   mkdirSync(p.runTmp, { mode: 0o700 });
   createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
   stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs, plan.inputSources);
+  keepInputs(p.clone, p.runDir, plan.inputs);
 }
 
 /** The run's folders still in the worktrees: the clone, where it is (taken or not), and its temp folder. */
