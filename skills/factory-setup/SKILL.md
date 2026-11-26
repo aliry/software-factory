@@ -20,7 +20,7 @@ Take them from the arguments: the first word is the project name, a path is the 
 
 - **The project name** is lowercase letters, digits and hyphens, starting with a letter or digit, at most 41 characters. If the given name isn't, suggest one that is, and ask.
 - **The repo** is the top folder of an existing git repo, which is adopted untouched on its current branch, or a new or empty folder, where a repo is created on `main`. It may also be a folder with code but no git, which setup offers to make a repo, on the owner's OK of what its first commit holds ("A folder with code and no git", in step 2).
-- **The workspace** goes elsewhere than `~/factories/<project>` only when the owner asks. Add `--workspace <dir>` to both commands in step 2 then.
+- **The workspace** goes elsewhere than `~/factories/<project>` only when the owner asks. Add `--workspace <dir>` to every `factory-init <project>` command in step 2 then, the `--git-init` runs included, or the folder is adopted into the default workspace.
 
 ## 2. Run factory-init
 
@@ -31,7 +31,7 @@ factory-init <project> --repo <repo> --dry-run
 ```
 
 Show a short summary, not the raw list:
-- the workspace folder, which is the path of the first `git-init` line
+- the workspace folder: the path of the first line whose kind is `git-init` exactly (under `--git-init`, the `git-init-in-place <repo>` line comes before it, and names the repo)
 - whether the repo will be created or adopted
 - whether the profile will be created
 - what the `repo:` lines found: whether the repo holds work, and any uncommitted changes

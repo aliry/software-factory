@@ -1097,6 +1097,48 @@ test("every guard.allow entry is the owner's: proposed with its ruling, and made
   }
 });
 
+/** The section of `text` from the heading `start` to the next heading of its level, or the end. */
+function sectionOf(text: string, start: string): string {
+  const at = text.indexOf(start);
+  assert.ok(at >= 0, `no ${start}`);
+  const level = /^#+/.exec(start)?.[0] ?? "#";
+  const rest = text.slice(at + start.length);
+  const next = rest.search(new RegExp(`^${level} `, "m"));
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+test("the final review's prose fixes: base words at each summary, scopes, re-reviews, workspaces, runbook and specs", () => {
+  const milestones = coordinatorFile("references/milestones.md");
+  assert.ok(
+    sectionOf(milestones, "## The summary").includes("factory-guard --base-words work/<slug>"),
+    "milestones.md's summary doesn't list the base words the milestone's merges brought",
+  );
+  assert.ok(
+    coordinatorFile("references/onboarding.md").includes("(`docs/design/current-system.md` by default"),
+    "onboarding.md doesn't say docs/design is promote.design-dir's default",
+  );
+  const design = coordinatorFile("references/design-phase.md").split("\n");
+  const reviewerBrief = design.find((l) => l.startsWith("   - **The design reviewer:**"));
+  assert.ok(reviewerBrief?.includes("With a `scope` set, the scope too"), "design-phase.md's design reviewer brief has no scope");
+  const reReview = design.find((l) => l.startsWith("   - **The design reviewer** re-reviews"));
+  assert.ok(reReview?.includes("when it has Blocker or Major fixes to verify"), "design-phase.md re-reviews a Minor-only revision");
+
+  const setup = readRepo("skills/factory-setup/SKILL.md");
+  assert.ok(setup.includes("to every `factory-init <project>` command in step 2"), "the setup skill's --workspace misses some runs");
+  assert.equal(setup.includes("the path of the first `git-init` line"), false, "the setup skill names the workspace by the first git-init line");
+  assert.ok(setup.includes("whose kind is `git-init` exactly"), "the setup skill doesn't say which git-init line is the workspace's");
+
+  const onboardingRunbook = readRepo("trial/onboarding/runbook.md");
+  assert.equal(onboardingRunbook.includes('"$base..main"'), false, "the onboarding runbook still uses an unchecked $base");
+  assert.equal(onboardingRunbook.split('"${base:?}..main"').length - 1, 2, "the onboarding runbook's base checks don't stop on an unset base");
+
+  const fixes = sectionOf(readRepo("docs/design/2026-11-25-trial-fixes.md"), "## 1. The guard");
+  assert.ok(fixes.includes("the open inputs its run was given"), "trial fixes §1 isn't amended for R47");
+  const master = readRepo("docs/design/design.md");
+  assert.equal(master.includes("its own run's inputs"), false, "design.md still says its own run's inputs");
+  assert.ok(master.includes("found in its own run's open inputs"), "design.md doesn't say open inputs");
+});
+
 test("every later verifier run of a milestone takes its earlier verifier reports, and numbers new ids after the highest", () => {
   const verifier = readRepo("roles/verifier.md");
   assert.match(verifier, /each new id takes the next `<n>` after the highest `VER-<m>-<n>` in any report you are given/);

@@ -48,7 +48,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
 2. **The checks.** Each reads the current version, passed as the one file, never the folder. They may run at once, within `parallel.checks`:
    - **The design checker:** the domain and the draft's file name. It returns ranked questions, or `nothing important left`.
-   - **The design reviewer:** the decisions in the owner's words, the constraints, the budget when there is one, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`.
+   - **The design reviewer:** the decisions in the owner's words, the constraints, the budget when there is one, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`. With a `scope` set, the scope too, so its check of the files outside it can run ([briefs.md](briefs.md)).
    - **The security reviewer too,** where `security.review-designs` is `true`: its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
 
    ```sh
@@ -72,7 +72,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    ```
 
    After each revision, its length first, as in step 1:
-   - **The design reviewer** re-reviews in its scoped mode, unless the revision starts a new round (below): its brief says "this is a re-review" and gives the findings under verification, copied from its own report with their ids, and both versions are its inputs: the version it reviewed and the revision. It is the one worker that is ever given a superseded version.
+   - **The design reviewer** re-reviews in its scoped mode when it has Blocker or Major fixes to verify, unless the revision starts a new round (below); a revision of Minor findings only gets none: its brief says "this is a re-review" and gives the findings under verification, copied from its own report with their ids, and both versions are its inputs: the version it reviewed and the revision. It is the one worker that is ever given a superseded version.
    - **The security reviewer,** if it reviewed, reviews the new version afresh, with its filed report as an input and what was decided about each finding in its brief.
    - **The design checker** reads it again only when the revision changed the approach or added sections.
 

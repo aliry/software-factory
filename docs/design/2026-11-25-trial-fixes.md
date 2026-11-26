@@ -24,7 +24,7 @@ The trial showed two faults that would stop or bloat any project, not just the t
 
 ## 1. The guard: text a reviewer was given isn't its own
 
-**The rule.** A 10-word run of a review report is hidden only if the reviewer didn't already have it. Runs that also appear in the documents its run was given as input are dropped from the report's shingles, as runs found in the base docs are dropped today.
+**The rule.** A 10-word run of a review report is hidden only if the reviewer didn't already have it. Runs that also appear in the open inputs its run was given are dropped from the report's shingles, as runs found in the base docs are dropped today. *Amended (the plan's R47, as ruled at its review):* a run keeps a copy only of the inputs an open role could have been handed, never one from the workspace's hidden places (scenarios, reviews, the ledger, runs), so a report's quotes of a hidden input stay hidden text, and a run whose inputs are all hidden keeps no copy.
 
 **Approaches.**
 - **(Chosen) Provenance by run.** A filed report is tied to the run that wrote it, by the `r<NNNN>-` start of its file name. `factory-run` keeps a copy of each run's inputs in the run's folder, and `loadPatterns` drops a report's runs found in that copy. This is exact: only what that reviewer was handed is let through.

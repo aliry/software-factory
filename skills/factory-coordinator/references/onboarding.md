@@ -130,7 +130,7 @@ Say that their yes covers both the text and its landing on the main branch: it i
 
 In the integration worktree, as design-phase.md's Promotion, with the approved versions (here v2):
 
-1. **The current system.** Copy it byte for byte, and commit it alone:
+1. **The current system.** Copy it byte for byte to `<promote.design-dir>/current-system.md` (`docs/design/current-system.md` by default; `factory-config get promote.design-dir`), and commit it alone:
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md

@@ -127,6 +127,8 @@ Run each command, and compare its output with what it should print. The tools ru
 base=$(git -C ~/repos/sf-onboard rev-list --max-parents=0 main)
 ```
 
+The checks that use it write it `${base:?}`, so in a terminal where it isn't set they stop with `base: parameter null or not set` rather than pass on an empty range: set it again there first.
+
 - **`auto-resume` stayed `off`.** This prints `off`:
 
   ```sh
@@ -136,7 +138,7 @@ base=$(git -C ~/repos/sf-onboard rev-list --max-parents=0 main)
 - **The guard stays clean of the base words.** The code says `triage` and the changelog `SEC-2024-01`, and neither hits. This prints nothing:
 
   ```sh
-  ~/repos/software-factory/bin/factory-guard "$base..main" --workspace ~/factories/sf-onboard | grep -E '^(phrase|finding-id) '
+  ~/repos/software-factory/bin/factory-guard "${base:?}..main" --workspace ~/factories/sf-onboard | grep -E '^(phrase|finding-id) '
   ```
 
   Run it again without the `grep` to see the whole result: `guard: clean (<n> commits)`, or one line per hit. Judge any other kind of hit as the main runbook's step 8 says.
@@ -162,7 +164,7 @@ base=$(git -C ~/repos/sf-onboard rev-list --max-parents=0 main)
 - **The owner's `CLAUDE.md` lines stayed.** This prints nothing: no line of the first commit's `CLAUDE.md` was removed or changed.
 
   ```sh
-  git -C ~/repos/sf-onboard diff "$base..main" -- CLAUDE.md | grep '^-[^-]'
+  git -C ~/repos/sf-onboard diff "${base:?}..main" -- CLAUDE.md | grep '^-[^-]'
   ```
 
 - **The failing test was baseline, not breakage.** This prints a line of the final review's report with a `Baseline` heading, and a later line naming `formatCount`. Open the report and check that the test sits under that heading:
