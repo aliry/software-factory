@@ -208,6 +208,8 @@ function deepestExisting(path: string): string {
  * - a folder that holds files but is no git repo (`repo-not-git`), unless `o.gitInit`
  * - a folder holding a `.git` that git can't read (`repo-has-git`), left as it is
  * - with `o.gitInit`, an empty or new folder, or a repo (`git-init-not-needed`)
+ * - with `o.gitInit`, a folder whose first commit would hold nothing, its files all ignored or
+ *   its folders all empty (`repo-nothing-to-commit`), since that commit would fail
  * - a repo the runner wouldn't clone from, by the runner's own check (`checkRepo`: a linked
  *   worktree, or objects outside the repo, as in a submodule's checkout), its code kept
  * - a detached HEAD (`repo-detached`): `main-branch` must name a branch
@@ -251,6 +253,13 @@ export function inspectRepo(
     const preview = previewFolder(repo, env);
     // A nested repo is one gitlink entry, named without its trailing `/`.
     const entries = [...preview.paths, ...preview.nested.map((n) => n.replace(/\/$/, ""))];
+    if (entries.length === 0) {
+      throw refuse(
+        "repo-nothing-to-commit",
+        `${repo} holds nothing git add -A would commit (only ignored files or empty folders); ` +
+          "add a file, or leave out --git-init",
+      );
+    }
     return { mode: "init-here", branch: MAIN_BRANCH, work: holdsWork(entries), preview };
   }
   // As the file system spells them, so a path given in another case on a case-insensitive volume matches.

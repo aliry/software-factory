@@ -560,3 +560,25 @@ test("parseInitArgs: --git-init and --accept-flagged; --accept-flagged without -
     );
   }
 });
+
+test("a folder whose first commit would hold nothing is refused before anything is made, dry run too", (t) => {
+  const e = setup(t);
+  put(e.home, { ".config/git/ignore": "*.log\n" });
+  const ignored = codeFolder(e, "ignored", { "a.log": "log\n", "logs/b.log": "log\n" });
+  const hollow = join(e.home, "code/hollow");
+  mkdirSync(join(hollow, "empty/deeper"), { recursive: true });
+  for (const folder of [ignored, hollow]) {
+    const before = listing(folder);
+    for (const extra of [[], ["--dry-run"]]) {
+      const r = init(e, ["proj", "--repo", folder, "--git-init", ...extra]);
+      assert.equal(r.status, 65, `${folder} ${extra.join(" ")}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^factory-init: repo-nothing-to-commit: /m);
+      assert.ok(r.stderr.includes(folder), r.stderr);
+      assert.equal(r.stdout, "");
+      assert.equal(existsSync(join(folder, ".git")), false);
+      assert.deepEqual(listing(folder), before);
+    }
+  }
+  nothingMade(e, "proj");
+  assert.deepEqual(readdirSync(e.tmp), []);
+});
