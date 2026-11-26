@@ -77,7 +77,7 @@ One line per decision made for the owner:
 - 2026-11-25 [base words] Ruling: 3f9c2a7 holds triage; verifier; base-ids 2 — the repo's own code and changelog use them, so the guard and the runner let them through — a slip of mine with these words isn't caught
 ```
 
-A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([design-phase.md](design-phase.md)), gets a `[base words]` ruling of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`.
+A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([design-phase.md](design-phase.md)), gets a `[base words]` ruling of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`. It is proposed with the `guard.allow` entry, and both wait for the owner's yes before the edit of `factory.md`.
 
 ## `reviews/`
 

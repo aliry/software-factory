@@ -537,6 +537,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "scenario-in-base",
       "outside the scope",
       "[base words]",
+      "the owner's yes before the edit",
     ],
   ],
   [
@@ -563,6 +564,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "the baseline's gaps",
       "not at the range's base",
       "scenario-in-base",
+      "the main branch's list also holds",
+      "the owner's yes before the edit",
     ],
   ],
   [
@@ -579,6 +582,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "apart from the baseline's tests",
       "ran at the baseline and now can't",
       "factory-guard --base-words <main-branch>",
+      "the main branch's list also holds",
+      "git -C <integration> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
+      "An entry the work added or reworded isn't baseline",
     ],
   ],
   [

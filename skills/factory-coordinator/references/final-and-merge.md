@@ -57,7 +57,13 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
 
 ### The `gates.merge` gate
 
-**The baseline's tests** are the tests that the "Test baseline" section of `<promote.design-dir>/current-system.md` lists, at the head being merged, as failing or unable to run. A task that fixes one removes it from that list. A listed test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
+**The baseline's tests** are the entries of the "Test baseline" section of `<promote.design-dir>/current-system.md`, at the head being merged, that the main branch's list also holds, word for word: the tests that failed, or couldn't run, before the work began. The work can only shrink that list: a task that fixes a listed test removes its entry. An entry the work added or reworded isn't baseline, since a builder edits that file too: it is a new failure, and goes to the owner. This shows what the work changed in the file, `-` lines being entries it removed and `+` lines entries it added or reworded:
+
+```sh
+git -C <integration> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md
+```
+
+A baseline test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
 
 - **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
 - **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there. The merge is a ruling.

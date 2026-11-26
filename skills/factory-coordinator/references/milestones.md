@@ -69,7 +69,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
    - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
    - **`scenario-in-base`,** at `scenarios/<m>.md <SC-id>`: the work branch, the range's base, already holds that scenario's id or one of its guard values, so the scenario protects nothing. It isn't the task's doing, so the task's branch isn't rebuilt, but the hit blocks the merge, as on every guard run until it is dealt with. Deal with it as at the scenario check ([design-phase.md](design-phase.md), Scenarios), with `work/<slug>` as its `<base>`, and as for an earlier milestone's file there, whichever milestone's file it names: every file is past its gate by now.
-     - **The id:** let it through, as every other id the base holds already passes: `guard.allow`, with a `[base words]` ruling that names it, with no run going. New guard values couldn't clear it.
+     - **The id:** propose letting it through, as every other id the base holds already passes: a `guard.allow` entry and a `[base words]` ruling that names it. The edit of `factory.md` waits for the owner's yes before the edit, and is made with no run going. New guard values couldn't clear it.
      - **A guard value:** the scenario file goes back to the writer for new guard values, and stays in place meanwhile. Copy that revision run's output over the file the hit names, and only that file: its `scenarios.md` over `scenarios/<m>.md`, or its `scenarios-existing.md` over `scenarios/<m>-existing.md`.
 
      Then run the guard again on the task's branch, with the same range, and merge on exit 0.
@@ -138,7 +138,7 @@ Into `reviews/<m>/triage.md`, one row per finding ([ledger.md](ledger.md)):
   - **It can't run there:** there is no telling which. `ask the owner`, with both results.
 
   Its results decide the first run's rows, and its own ids for the same scenarios take the same decisions. New-behaviour scenarios, those of `scenarios/<m>.md`, never get the base re-run: what this work added is this work's to fix, as above.
-- **A test the baseline lists,** failing or not running as it did there, isn't new breakage, and is never triaged as one. The baseline's tests are those the "Test baseline" section of `<promote.design-dir>/current-system.md` lists at the milestone's head; workers report them under a heading of their own, `Baseline`. A listed test that now fails another way, a new failure, or a test that ran at the baseline and now can't, is a finding like any other. With no baseline (the repo had no onboarding), every test counts.
+- **A test the baseline lists,** failing or not running as it did there, isn't new breakage, and is never triaged as one. The baseline's tests are the entries of the "Test baseline" section of `<promote.design-dir>/current-system.md` that the main branch's list also holds ([final-and-merge.md](final-and-merge.md), the merge gate); workers report them under a heading of their own, `Baseline`. An entry the work added to that list, or reworded, is a new failure, triaged like any other. A listed test that now fails another way, a new failure, or a test that ran at the baseline and now can't, is a finding like any other. With no baseline (the repo had no onboarding), every test counts.
 - **A finding that questions what the owner decided:** `ask the owner`, always.
 - **Each `won't fix`,** and each deferral the design doesn't make itself, is a ruling.
 
@@ -180,7 +180,7 @@ Then tell the owner, in a few lines:
 - the findings by severity, per reviewer
 - what was fixed, deferred or ruled
 - the satisfaction score, and the metrics row
-- the baseline's gaps, when there is a baseline: each test the "Test baseline" section still lists, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
+- the baseline's gaps, when there is a baseline: each of the baseline's tests (the entries that the main branch's list also holds) still listed, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
 - the new rulings: every ruling since the last summary
 - the factory changes since the last summary (`factory-changes.md`)
 - any tentative preference to confirm ([learning.md](learning.md))
