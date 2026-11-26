@@ -18,7 +18,9 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
+import { InitFailed, applyInit } from "../src/init/apply.ts";
 import { NEXT_ONBOARDING } from "../src/init/plan.ts";
+import type { Action } from "../src/init/plan.ts";
 import { LARGE_BYTES, flaggedPaths, formatSize, previewFolder, previewLines } from "../src/init/preview.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
@@ -265,6 +267,61 @@ test("refusals", (t) => {
   );
 });
 
+/**
+ * A bare repo at `<home>/code/bare.git`, and a repo with one commit: folders where
+ * `git rev-parse --show-toplevel` fails as it does outside any repo, though they are git's own.
+ */
+function gitInternals(t: TestContext, e: Env): { bare: string; bareSub: string; hooks: string; dotGit: string } {
+  const bare = join(e.home, "code/bare.git");
+  runOk("git", ["init", "-q", "--bare", bare], { env: gitEnv(e.home) });
+  const dotGit = join(tempRepo(t, e.home), ".git");
+  return { bare, bareSub: join(bare, "info"), hooks: join(dotGit, "hooks"), dotGit };
+}
+
+/**
+ * A `git` first on PATH that runs the real one as if every repo were another account's, so git
+ * refuses it for its ownership (`safe.directory`), as for a folder under another account's repo.
+ */
+function foreignOwnerGit(t: TestContext, e: Env): void {
+  const real = runOk("/usr/bin/which", ["git"], { env: e.env }).stdout.trim();
+  const bin = tempDir(t);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '${real}' "$@"\n`, { mode: 0o755 });
+  e.env.PATH = `${bin}:${e.env.PATH ?? ""}`;
+}
+
+test("the preview refuses a bare repo and a repo's git folder as git's, and a folder git refuses to read", (t) => {
+  const e = setup(t);
+  const inside = gitInternals(t, e);
+  const before = { home: listing(e.home), dotGit: listing(inside.dotGit) };
+  for (const folder of [inside.bare, inside.bareSub, inside.hooks, inside.dotGit]) {
+    const r = preview(e, folder);
+    assert.equal(r.status, 65, `${folder}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /^factory-init: repo-is-git: /, folder);
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(listing(inside.dotGit), before.dotGit);
+  assert.deepEqual(listing(e.home), before.home);
+
+  const sub = join(tempRepo(t, e.home), "code");
+  put(sub, { "a.js": "x\n" });
+  foreignOwnerGit(t, e);
+  const r = preview(e, sub);
+  assert.equal(r.status, 65, r.stdout + r.stderr);
+  assert.match(r.stderr, /^factory-init: repo-git-refused: /);
+  assert.match(r.stderr, /dubious ownership/);
+  assert.equal(r.stdout, "");
+  assert.deepEqual(readdirSync(e.tmp), []);
+});
+
+test("the preview lists a file a .gitignore ignores only in another case, as a case-sensitive volume would commit it", (t) => {
+  const e = setup(t);
+  const folder = tempDir(t);
+  put(folder, { ".gitignore": "*.key\n", "server.KEY": "not a real key\n", "src/a.js": "x\n" });
+  const r = preview(e, folder);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(lines(r.stdout).includes("secret? server.KEY"), r.stdout);
+});
+
 test("parseInitArgs: --git-preview takes one folder and nothing else", () => {
   assert.deepEqual(parseInitArgs(["--git-preview", "/f"]), { gitPreview: "/f" });
   assert.deepEqual(parseInitArgs(["--git-preview", "f"]), { gitPreview: join(process.cwd(), "f") });
@@ -431,6 +488,39 @@ test("a failure after the first commit removes that .git too", (t) => {
   nothingMade(e, "proj");
 });
 
+test("the apply side never takes a .git it found for its own: its undo leaves the owner's history", async (t) => {
+  const e = setup(t);
+  const repo = tempRepo(t, e.home);
+  put(repo, { "untracked.txt": "x\n" });
+  const taken = join(e.home, "taken.txt");
+  writeFileSync(taken, "x\n");
+  // A write that fails (`wx` over a file), so the run undoes what it recorded.
+  const failing: Action = { kind: "write", path: taken, detail: "y\n" };
+  const before = listing(repo);
+  const folder = codeFolder(e, "proj", { "src/a.js": "export const a = 1;\n" });
+  const fresh = listing(folder);
+  for (const [actions, code] of [
+    [[{ kind: "git-init-in-place", path: repo, detail: "main" }, failing], "repo-has-git"],
+    [[{ kind: "git-commit-all", path: repo, detail: "initial commit" }], "internal-error"],
+    [
+      [
+        { kind: "git-init-in-place", path: folder, detail: "main" },
+        { kind: "git-commit-all", path: repo, detail: "initial commit" },
+      ],
+      "internal-error",
+    ],
+  ] as const satisfies readonly (readonly [readonly Action[], string])[]) {
+    await assert.rejects(
+      applyInit([...actions], e.env),
+      (err: unknown) => err instanceof InitFailed && err.code === code && err.leftBehind.length === 0,
+      code,
+    );
+    assert.deepEqual(listing(repo), before, `${code}: the repo, its .git and history are as they were`);
+    assert.deepEqual(listing(folder), fresh, `${code}: the .git this run made is removed`);
+  }
+  assert.equal(git(e, repo, "rev-list", "--count", "HEAD").trim(), "1");
+});
+
 test("through a symlinked path, the .git is made in the real folder", (t) => {
   const e = setup(t);
   const real = join(e.home, "real");
@@ -513,6 +603,61 @@ test("--git-init on an empty or new folder, or a git repo, is not needed; a .git
   }
   assert.deepEqual(listing(broken), before, "the .git file is byte-identical");
   nothingMade(e, "proj");
+});
+
+test("a bare repo, a folder in a repo's git folder, and a folder git refuses to read are refused, --git-init or not", (t) => {
+  const e = setup(t);
+  const inside = gitInternals(t, e);
+  const before = { home: listing(e.home), dotGit: listing(inside.dotGit) };
+  for (const folder of [inside.bare, inside.bareSub, inside.hooks, inside.dotGit]) {
+    for (const args of [["--git-init", "--accept-flagged", "--dry-run"], ["--git-init", "--accept-flagged"], []]) {
+      const r = init(e, ["proj", "--repo", folder, ...args]);
+      assert.equal(r.status, 65, `${folder} ${args.join(" ")}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^factory-init: repo-not-top: /m, `${folder} ${args.join(" ")}`);
+      assert.equal(r.stdout, "");
+    }
+  }
+  assert.deepEqual(listing(inside.dotGit), before.dotGit, "the repo's git folder is as it was");
+  assert.deepEqual(listing(e.home), before.home, "nothing is made in the bare repo or anywhere else");
+
+  const sub = join(tempRepo(t, e.home), "code");
+  put(sub, { "a.js": "x\n" });
+  const inRepo = listing(sub);
+  foreignOwnerGit(t, e);
+  for (const args of [["--git-init", "--dry-run"], ["--git-init"], []]) {
+    const r = init(e, ["proj", "--repo", sub, ...args]);
+    assert.equal(r.status, 65, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /^factory-init: repo-git-refused: /m, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(listing(sub), inRepo);
+  nothingMade(e, "proj");
+  assert.deepEqual(readdirSync(e.tmp), []);
+});
+
+test("the home folder, or a folder above it, is refused repo-too-wide before any preview, flag or listing", (t) => {
+  const e = setup(t);
+  put(e.home, { ".env": "TOKEN=made-up\n", "notes/a.txt": "x\n" });
+  const before = listing(e.home);
+  // A TMPDIR that doesn't exist: a preview, which makes its throwaway git dir there, would fail.
+  e.env.TMPDIR = join(e.tmp, "nowhere");
+  for (const folder of [e.home, dirname(e.home)]) {
+    for (const args of [
+      ["proj", "--repo", folder, "--dry-run"],
+      ["proj", "--repo", folder, "--git-init", "--dry-run"],
+      ["proj", "--repo", folder, "--git-init"],
+      ["proj", "--repo", folder, "--git-init", "--accept-flagged"],
+      ["--git-preview", folder],
+    ]) {
+      const r = init(e, args);
+      assert.equal(r.status, 65, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^factory-init: repo-too-wide: /, args.join(" "));
+      assert.equal(r.stderr.includes(".env"), false, "no name under the folder is printed");
+      assert.equal(r.stdout, "");
+    }
+  }
+  assert.deepEqual(listing(e.home), before);
+  assert.equal(existsSync(join(e.home, ".git")), false);
 });
 
 test("--git-init --dry-run lists the in-place actions and makes nothing", (t) => {

@@ -50,21 +50,55 @@ function refuse(code: string, message: string): FactoryError {
 }
 
 /**
+ * Where `dir` stands to git: in a work tree, at `top`; in git's own folders (`git-dir`: a bare
+ * repo, or a repo's `.git` or a folder in it), where `--show-toplevel` fails just as outside any
+ * repo; in no repo (`none`); or `refused`, with git's first line, when git fails for another
+ * reason: a repo it won't read for its owner (`safe.directory`), a `.git` file that points
+ * nowhere, or no git at all. Only git's own "not a git repository (or any …)" is `none`, read in
+ * the C locale so its words are git's English ones.
+ */
+export type GitPlace =
+  | { kind: "work-tree"; top: string }
+  | { kind: "git-dir" }
+  | { kind: "none" }
+  | { kind: "refused"; message: string };
+
+const NOT_A_REPO = /^fatal: not a git repository \(or any (?:of the parent directories|parent up to mount point [^)]*)\)/m;
+
+export function gitPlace(dir: string, gitEnv: NodeJS.ProcessEnv): GitPlace {
+  const run = (args: string[]): { status: number | null; out: string; err: string } => {
+    const r = spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], {
+      env: { ...gitEnv, LC_ALL: "C" },
+      encoding: "utf8",
+    });
+    return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim(), err: r.error ? r.error.message : (r.stderr ?? "") };
+  };
+  const top = run(["rev-parse", "--show-toplevel"]);
+  if (top.status === 0) return { kind: "work-tree", top: top.out };
+  if (run(["rev-parse", "--git-dir"]).status === 0) return { kind: "git-dir" };
+  if (top.status !== null && NOT_A_REPO.test(top.err)) return { kind: "none" };
+  const first = top.err.split("\n").find((line) => line.trim() !== "") ?? `exit ${top.status ?? "?"}`;
+  return { kind: "refused", message: first.replace(/^fatal: /, "").trim() };
+}
+
+/**
  * The folder `folder` names, realpathed. Refuses (65) a missing path (`repo-missing`), anything
- * but a folder (`repo-not-folder`), and a folder that is in a git repo or holds a `.git`
- * (`repo-is-git`).
+ * but a folder (`repo-not-folder`), a folder that is in a git repo, in git's own folders (a bare
+ * repo, a `.git`) or holds a `.git` (`repo-is-git`), and one git refuses to read
+ * (`repo-git-refused`), which is never taken for a folder outside any repo.
  */
 function checkFolder(folder: string, gitEnv: NodeJS.ProcessEnv): string {
   const st = statSync(folder, { throwIfNoEntry: false });
   if (st === undefined) throw refuse("repo-missing", `${folder} does not exist`);
   if (!st.isDirectory()) throw refuse("repo-not-folder", `${folder} is not a folder`);
   const dir = realpathSync.native(folder);
-  const top = spawnSync("git", ["--no-optional-locks", "-C", dir, "rev-parse", "--show-toplevel"], {
-    env: gitEnv,
-    stdio: "ignore",
-  });
-  if (top.status === 0 || lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== undefined) {
-    throw refuse("repo-is-git", `${dir} is in a git repo already; adopt it with --repo`);
+  const place = gitPlace(dir, gitEnv);
+  const ownGit = lstatSync(join(dir, ".git"), { throwIfNoEntry: false }) !== undefined;
+  if (place.kind === "work-tree" || place.kind === "git-dir" || ownGit) {
+    throw refuse("repo-is-git", `${dir} is in a git repo or git's own folders already; adopt a repo's top folder with --repo`);
+  }
+  if (place.kind === "refused") {
+    throw refuse("repo-git-refused", `git can't say whether ${dir} is in a repo: ${place.message}`);
   }
   return dir;
 }
@@ -87,6 +121,10 @@ function untracked(dir: string, gitEnv: NodeJS.ProcessEnv): string[] {
         "core.fsmonitor=false",
         "-c",
         "core.untrackedCache=false",
+        // The throwaway dir takes its case-folding from the temp volume, not the folder's: compare
+        // case exactly, so a name a case-sensitive volume would commit is listed (more flags, never fewer).
+        "-c",
+        "core.ignoreCase=false",
         "ls-files",
         "--others",
         "--exclude-standard",

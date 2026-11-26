@@ -1,15 +1,16 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { parseFactoryBlock } from "../config/parse.ts";
+import type { Layer } from "../config/parse.ts";
 import { knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { canonicalLoose, isWithin, realpathLoose } from "../lib/paths.ts";
+import { canonicalLoose, isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
-import { flaggedPaths, previewFolder, shown } from "./preview.ts";
+import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
 /**
@@ -163,14 +164,52 @@ function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string
   return repo.branch === undefined || repo.branch === MAIN_BRANCH ? text : addSetting(text, "main-branch", repo.branch);
 }
 
+/** The plugin's defaults and the owner's profile (the template's, when there is none yet), read. */
+function ownerLayers(l: Layout): { defaults: Layer; profile: Layer } {
+  const defaults = parseFactoryBlock(readFileSync(join(l.pluginRoot, "defaults/factory.md"), "utf8"), "defaults");
+  const profileFile = existsSync(l.profileFile) ? l.profileFile : join(templatesDir(l), "profile.md");
+  return { defaults, profile: parseFactoryBlock(readFileSync(profileFile, "utf8"), "profile") };
+}
+
 /** The settings of the new workspace, from the repo's state already gathered. */
 function settingsOf(o: InitOptions, l: Layout, repo: RepoInfo): Effective {
-  const t = templatesDir(l);
-  const defaults = parseFactoryBlock(readFileSync(join(l.pluginRoot, "defaults/factory.md"), "utf8"), "defaults");
-  const profileFile = existsSync(l.profileFile) ? l.profileFile : join(t, "profile.md");
-  const profile = parseFactoryBlock(readFileSync(profileFile, "utf8"), "profile");
   const project = parseFactoryBlock(factoryMd(o, l, repo, new Date()), "project");
-  return resolveLayers({ defaults, profile, project }, targets(o, l).workspace, l);
+  return resolveLayers({ ...ownerLayers(l), project }, targets(o, l).workspace, l);
+}
+
+/**
+ * Why `repo` can't be a product repo (`repoTooWide`), or undefined when it can: the home folder or
+ * a folder above it, or one that is or holds the code root `c` resolves to, `workspace` (when
+ * given), the factories folder or the workers' clones.
+ */
+function widthOf(repo: string, l: Layout, c: Effective, workspace?: string): string | undefined {
+  const codeRoot = c.values.get("sandbox.code-root")?.value;
+  return repoTooWide(repo, {
+    home: l.home,
+    factoriesRoot: l.factoriesRoot,
+    worktreesRoot: l.worktreesRoot,
+    ...(workspace === undefined ? {} : { workspace }),
+    ...(codeRoot !== undefined && isAbsolute(codeRoot) ? { codeRoot } : {}),
+  });
+}
+
+function tooWide(repo: string, why: string): FactoryError {
+  return refuse(
+    "repo-too-wide",
+    `the product repo can't be ${repo}: ${why}, which workers must never read; name the product's own repo folder`,
+  );
+}
+
+/**
+ * `--git-preview`'s width check: refuses (`repo-too-wide`, 65) a folder that is the home folder or
+ * above it, or that is or holds the code root of the defaults and the owner's profile, the
+ * factories folder or the workers' clones. It reads the settings, never the folder, so such a
+ * folder's names are never listed.
+ */
+export function checkPreviewWidth(folder: string, l: Layout): void {
+  const project: Layer = { source: "project", entries: new Map() };
+  const why = widthOf(folder, l, resolveLayers({ ...ownerLayers(l), project }, l.factoriesRoot, l));
+  if (why !== undefined) throw tooWide(folder, why);
 }
 
 /**
@@ -204,7 +243,10 @@ function deepestExisting(path: string): string {
  * How the product repo is set up: `create` (a new repo, in a new or empty folder) or `adopt` (an
  * existing repo, at its top folder, left as it is, with its current branch); with `o.gitInit`,
  * `init-here` (a folder of code to be made a repo on `main`), and nothing else. Refuses (65):
- * - a path inside another repo, existing or not (`repo-not-top`)
+ * - a path inside another repo, existing or not, or in git's own folders: a bare repo, or a repo's
+ *   `.git` or a folder in it (`repo-not-top`)
+ * - a path git refuses to read, as a repo it won't trust for its owner (`repo-git-refused`): never
+ *   taken for a folder outside any repo (`gitPlace`)
  * - a folder that holds files but is no git repo (`repo-not-git`), unless `o.gitInit`
  * - a folder holding a `.git` that git can't read (`repo-has-git`), left as it is
  * - with `o.gitInit`, an empty or new folder, or a repo (`git-init-not-needed`)
@@ -234,13 +276,23 @@ export function inspectRepo(
   const notNeeded = (what: string): FactoryError =>
     refuse("git-init-not-needed", `${repo} is ${what}; leave out --git-init`);
   const empty = existsSync(repo) ? isEmptyFolder(repo, "repo") : true;
-  const top = git(deepestExisting(repo), ["rev-parse", "--show-toplevel"]);
-  if (top.status !== 0) {
+  const place = gitPlace(deepestExisting(repo), gitEnv);
+  if (place.kind === "git-dir") {
+    throw refuse(
+      "repo-not-top",
+      `${repo} is a bare repo or inside a repo's git folder; give a repo's top folder, or another`,
+    );
+  }
+  const ownGit = (): boolean => existsSync(repo) && lstatSync(join(repo, ".git"), { throwIfNoEntry: false }) !== undefined;
+  if (place.kind === "refused" && !ownGit()) {
+    throw refuse("repo-git-refused", `git can't say whether ${repo} is in a repo: ${place.message}`);
+  }
+  if (place.kind !== "work-tree") {
     if (empty) {
       if (o.gitInit === true) throw notNeeded(existsSync(repo) ? "an empty folder" : "a new folder");
       return { mode: "create", work: false };
     }
-    if (lstatSync(join(repo, ".git"), { throwIfNoEntry: false }) !== undefined) {
+    if (ownGit()) {
       throw refuse("repo-has-git", `${repo} holds a .git that git can't read; mend or remove it, then run again`);
     }
     if (o.gitInit !== true) {
@@ -263,9 +315,9 @@ export function inspectRepo(
     return { mode: "init-here", branch: MAIN_BRANCH, work: holdsWork(entries), preview };
   }
   // As the file system spells them, so a path given in another case on a case-insensitive volume matches.
-  const isTop = top.out !== "" && existsSync(repo) && realpathSync.native(top.out) === realpathSync.native(repo);
+  const isTop = place.top !== "" && existsSync(repo) && realpathSync.native(place.top) === realpathSync.native(repo);
   if (!isTop) {
-    throw refuse("repo-not-top", `${repo} is inside the git repo ${top.out}; give that repo's top folder, or another`);
+    throw refuse("repo-not-top", `${repo} is inside the git repo ${place.top}; give that repo's top folder, or another`);
   }
   if (o.gitInit === true) throw notNeeded("a git repo already");
   checkRepo(repo, gitEnv);
@@ -297,11 +349,13 @@ export function inspectRepo(
  * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
  * the folders `factory-briefing` briefs. Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
+ * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't
+ *   read (`repo-placement`), then a repo too wide (`repo-too-wide`: the home folder or above it, or
+ *   one holding the code root, the workspace or the factory's roots), both before the repo is read
  * - a repo `inspectRepo` refuses
  * - with `o.gitInit`, a first commit that would hold a flagged path (`repo-flagged`), unless
  *   `o.acceptFlagged`
- * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't read
- * - settings that `factory-config check` would refuse (a repo too wide, a profile below the floor)
+ * - settings that `factory-config check` would refuse (a profile below the floor, say)
  */
 export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Action[] {
   const { workspace, repo } = targets(o, l);
@@ -321,6 +375,9 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       throw refuse("repo-placement", `the product repo can't be in ${what}, which workers can't read`);
     }
   }
+  // Before the repo is read: a folder too wide is never previewed, flagged or offered a `.gitignore`.
+  const wide = widthOf(repo, l, settingsOf(o, l, { mode: "create", work: false }), workspace);
+  if (wide !== undefined) throw tooWide(repo, wide);
   const info = inspectRepo(repo, env, { gitInit: o.gitInit });
   const flagged = info.preview === undefined ? [] : flaggedPaths(info.preview);
   if (flagged.length > 0 && o.acceptFlagged !== true) {

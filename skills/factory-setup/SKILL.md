@@ -45,6 +45,10 @@ factory-init <project> --repo <repo>
 
 **When it refuses** (exit 65), nothing was changed. Say why, in the owner's terms, ask what to change, and run it again with the corrected arguments. Exit 64 means the arguments themselves are wrong. Exit 1 means an action failed: it removed what it had made, and a `left behind:` line names anything it couldn't remove. Exit 130 or 143 means a signal (Ctrl-C, or a stop) ended it, and it cleaned up the same way.
 
+**When it refuses `repo-too-wide`**, the folder is the home folder or a folder above it, or it holds the code root or the factory's own folders: workers must never read it. Ask for the product's own folder. Never preview such a folder or offer it a `.gitignore`: init refuses it before reading anything in it.
+
+**When it refuses `repo-git-refused`**, git won't read the repo the folder is in, often because another account owns it (git's `safe.directory` check), and git's own words follow the code. Whether to trust that repo is the owner's to settle, never yours: say so, and ask for another folder.
+
 **When the dry run refuses `repo-not-git`**, the folder holds files but isn't a git repo. Go on with "A folder with code and no git", below.
 
 **With `--dry-run`**, stop after the summary. Say that nothing was changed, and that the same command without `--dry-run` sets the project up.
@@ -68,7 +72,7 @@ Say what was found, and offer to make the folder a repo: setup first lists what 
    - `gitignore: absent` or `gitignore: present`, for the folder's own `.gitignore`
    - `suggested .gitignore:` and its lines, indented, which cover what it flagged, or `suggested .gitignore: none`
 
-   A path holding a control character is printed JSON-quoted: show it as printed. Show the owner the file count, every flagged path (all of them, never a sample) and the suggested `.gitignore`. Never open a flagged file to check it: whether it holds a secret is the owner's to say. A refusal here is `repo-missing`, `repo-not-folder` or `repo-is-git` (65), and changed nothing.
+   A path holding a control character is printed JSON-quoted: show it as printed. Show the owner the file count, every flagged path (all of them, never a sample) and the suggested `.gitignore`. Never open a flagged file to check it: whether it holds a secret is the owner's to say. A refusal here (65) changed nothing. It is `repo-missing` or `repo-not-folder`; `repo-too-wide`, refused before anything in the folder is read, as above; `repo-is-git`, a folder in a repo or in git's own folders (a bare repo, or a `.git` or a folder in it); or `repo-git-refused`, as above.
 2. **The `.gitignore`.** Skip this at `suggested .gitignore: none`.
    - At `gitignore: absent`, offer to write the suggested lines, as printed without their indent, as `<repo>/.gitignore`. Write it only on the owner's OK, with the lines they agreed to, and write nothing else in their folder.
    - At `gitignore: present`, the file is theirs: show the lines the suggestion would add, and they add the ones they want. Never edit it.

@@ -7,7 +7,7 @@ import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
-import { initSettings, inspectRepo, planInit, targets } from "./plan.ts";
+import { checkPreviewWidth, initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
 
 export const USAGE = [
@@ -199,10 +199,12 @@ function checkLoginOnly(env: NodeJS.ProcessEnv): number {
 
 /**
  * `--git-preview <folder>`: prints `previewLines` (names, sizes and counts only) and exits 0; 65
- * on a refusal, 1 when git fails. Nothing is changed.
+ * on a refusal, a folder too wide (`checkPreviewWidth`) refused before anything in it is listed; 1
+ * when git fails. Nothing is changed.
  */
 function gitPreviewOnly(folder: string, env: NodeJS.ProcessEnv): number {
   try {
+    checkPreviewWidth(folder, layout(env));
     process.stdout.write(previewLines(previewFolder(folder, env)).map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {

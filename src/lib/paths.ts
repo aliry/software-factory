@@ -46,15 +46,15 @@ export function isWithin(path: string, folder: string): boolean {
  * Why `repo` can't be a product repo, or undefined when it can: the profile reads the repo back
  * before its denies, and a repo that held the home folder, a workspace, the factory's roots or the
  * owner's code root would make them readable to workers, or (denied) leave the clone without its
- * objects.
+ * objects. With no `workspace` (a preview, before there is a project), that check is left out.
  */
 export function repoTooWide(
   repo: string,
-  r: { home: string; workspace: string; factoriesRoot: string; worktreesRoot: string; codeRoot?: string },
+  r: { home: string; workspace?: string; factoriesRoot: string; worktreesRoot: string; codeRoot?: string },
 ): string | undefined {
   if (isWithin(r.home, repo)) return "it is the home folder or a folder above it";
   if (r.codeRoot !== undefined && isWithin(r.codeRoot, repo)) return "it is or holds the code root (sandbox.code-root)";
-  if (isWithin(r.workspace, repo)) return "it is or holds the factory's workspace";
+  if (r.workspace !== undefined && isWithin(r.workspace, repo)) return "it is or holds the factory's workspace";
   if (isWithin(r.factoriesRoot, repo)) return "it is or holds the factories folder";
   if (isWithin(r.worktreesRoot, repo)) return "it is or holds the workers' clones";
   return undefined;

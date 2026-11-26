@@ -387,6 +387,9 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "factory-init <project> --repo <repo> --git-init",
     "--accept-flagged",
     "repo-flagged",
+    // Refused before any preview, and never read as "not in a repo" (final review, Important 2 and 3).
+    "repo-too-wide",
+    "repo-git-refused",
     "secret?",
     "build?",
     "large:",
@@ -398,6 +401,13 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "never commits, stashes, cleans or switches branches",
   ]) {
     assert.ok(body.includes(anchor), `the setup skill doesn't say ${anchor}`);
+  }
+  // Every refusal code the skill names is one factory-init has.
+  const source = ["plan.ts", "preview.ts", "apply.ts", "cli.ts"]
+    .map((f) => readFileSync(join(root, "src/init", f), "utf8"))
+    .join("\n");
+  for (const [, code] of body.matchAll(/`((?:repo|git-init)-[a-z-]+)`/g)) {
+    assert.ok(source.includes(`"${code}"`), `the setup skill names ${code ?? ""}, which factory-init doesn't refuse with`);
   }
   // The login runs in the owner's own terminal, never through the session, and its check is init's.
   for (const gone of ["! <command>", "env -i"]) {
