@@ -76,10 +76,10 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - **The security reviewer,** if it reviewed, reviews the new version afresh, with its filed report as an input and what was decided about each finding in its brief.
    - **The design checker** reads it again only when the revision changed the approach or added sections.
 
-   **Rounds,** up to `factory-config get budget.review-rounds` (at `not-set`, 2). A round is one full review by the design reviewer, as in step 2, and one revision of what it found:
-   - **Blocker and Major fixes** get one scoped re-review, as above, which isn't a new round.
+   **Rounds,** up to `factory-config get budget.review-rounds` (at `not-set`, 2). A round is one full review by the design reviewer, as in step 2, with the security reviewer's review where it reviews designs, and one revision of what they found:
+   - **Blocker and Major fixes** get one scoped re-review by the design reviewer, and the security reviewer's fresh review of the revision, as above, which isn't a new round: both count in the round whose findings they check.
    - **Minor findings** are folded into the same revision, with no re-review.
-   - **A Blocker or Major the re-review leaves open** starts the next round: a revision, then a full review of that version, with the earlier filed reports as inputs. At the last round, it goes to the owner instead, with both sides in your words, as the floor says.
+   - **A Blocker or Major still open after those reviews,** either reviewer's, starts the next round: a revision, then a full review of that version, with the earlier filed reports as inputs. At the last round, every Blocker or Major still open, the security reviewer's included, goes to the owner instead, with both sides in your words, as the floor says.
 4. **Intent questions** follow `gates.intent`:
    - `ask`: every question about what the product is for goes to the owner, one at a time.
    - `decide`: answer what the design, the intake and `preferences.md` answer, each as a ruling, and ask the owner the rest.

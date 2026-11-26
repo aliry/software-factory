@@ -544,6 +544,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "wc -l <",
       "keep every decision, drop the rest",
       "isn't a new round",
+      "the security reviewer's included",
     ],
   ],
   [
@@ -636,6 +637,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "2,000",
       "scope:",
       "whatever `gates.design` says",
+      "whatever `size` says",
     ],
   ],
 ];

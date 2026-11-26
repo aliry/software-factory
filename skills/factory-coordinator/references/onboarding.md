@@ -97,7 +97,7 @@ Settle the review's findings and questions as in steps 3 and 4 of [design-phase.
 factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
 ```
 
-Copy its outputs to `current-system-v2.md` and `conventions-v2.md`, and in `STATUS.md` mark each v1 `superseded by v2` and each v2 `under review`. Then the design reviewer re-reviews in its scoped mode, with both versions of both drafts as its inputs, as design-phase.md says. A revision with no finding under verification, one that only folds in the baseline, needs no re-review: the owner reads the baseline themselves. Revise until no Blocker or Major is open; a finding still open after two revisions goes to the owner, with both sides in your words.
+Copy its outputs to `current-system-v2.md` and `conventions-v2.md`, and in `STATUS.md` mark each v1 `superseded by v2` and each v2 `under review`. Then the design reviewer re-reviews in its scoped mode, with both versions of both drafts as its inputs, as design-phase.md says. A revision with no finding under verification, one that only folds in the baseline, needs no re-review: the owner reads the baseline themselves. Revise until no Blocker or Major is open; a finding still open after two revisions goes to the owner, with both sides in your words. A survey, and a re-survey, has no length budget, no length check and no cut, and keeps this cap of two revisions, whatever `size` says: design-phase.md's length check and its rounds are for designs and plans.
 
 ## The base words
 
