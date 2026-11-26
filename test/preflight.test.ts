@@ -97,7 +97,7 @@ function setup(t: TestContext): P {
   writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
   writeFileSync(join(workspace, "roles/security-reviewer.md"), SECURITY_ROLE);
   const c = loadConfig(workspace, layout({ HOME: home }));
-  const set = loadPatterns(workspace, c, "");
+  const set = loadPatterns(workspace, c);
   const role = (text: string, name: string): RolePrompt => parseRoleFile(text, join(workspace, "roles", `${name}.md`));
   const roles = {
     builder: role(BUILDER_ROLE, "builder"),
@@ -149,7 +149,7 @@ describe("the hidden material behind links (followed, as findRole follows a role
     symlinkSync(join(outside, "M3"), join(p.workspace, "reviews/M3"));
     symlinkSync(join(outside, "missing.md"), join(p.workspace, "reviews/M1/gone.md"));
     symlinkSync(join(p.workspace, "reviews"), join(p.workspace, "reviews/M1/loop"));
-    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })), "");
+    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })));
     assert.deepEqual(kinds("We should buy Zephyrine walnut.", set), ["guard-value"]);
     assert.deepEqual(kinds("Fix VER-M2-7.", set), ["finding-id"]);
     assert.deepEqual(kinds("Fix SEC-M3-2.", set), ["finding-id"]);
@@ -161,7 +161,7 @@ describe("the hidden material behind links (followed, as findRole follows a role
     writeFileSync(outside, "# Notes\n\nNot a scenario.\n");
     symlinkSync(outside, join(p.workspace, "scenarios/notes.md"));
     const c = loadConfig(p.workspace, layout({ HOME: p.home }));
-    refused(() => loadPatterns(p.workspace, c, ""), "scenario-format", /scenarios\/notes\.md/);
+    refused(() => loadPatterns(p.workspace, c), "scenario-format", /scenarios\/notes\.md/);
   });
 
   test("a hidden role file of the workspace's that is a link: an open role's prompt holding its prose is refused", (t) => {
@@ -333,7 +333,7 @@ describe("preflight: the role's prompt", () => {
   test("the plugin's open roles pass, composed as a run composes them; a hidden role's prompt isn't scanned", (t) => {
     const p = setup(t);
     writeFileSync(join(p.workspace, "reviews/M1/architecture.md"), "## ARCH-M1-1\n\nThe list command has no limit.\n");
-    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })), "");
+    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })));
     const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root, set };
     let open = 0;
     for (const name of readdirSync(join(root, "roles")).filter((n) => n.endsWith(".md") && !n.startsWith("_"))) {

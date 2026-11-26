@@ -200,7 +200,7 @@ function checkScenarioFormat(file: string, text: string): void {
   }
 }
 
-/** `set` without the shingles that occur in `text` (the promoted design and plan, R17). */
+/** `set` without the shingles that occur in `text` (an allowed entry). */
 export function withoutShingles(set: PatternSet, text: string): PatternSet {
   const known = shingles(tokens(text));
   const keep = (s: Set<string>): Set<string> => new Set([...s].filter((x) => !known.has(x)));
@@ -221,9 +221,9 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  * - the finding ids and prose shingles of `reviews/**\/*.md`
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
- * Shingles found in `baseDocsText`, or in an allowed entry, are dropped.
+ * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
  */
-export function loadPatterns(workspace: string, c: Effective, baseDocsText: string): PatternSet {
+export function loadPatterns(workspace: string, c: Effective): PatternSet {
   const allowed = listSetting(c, "guard.allow");
   const allow = new Set(allowed.map((a) => tokens(a).join(" ")).filter((a) => a !== ""));
   const set: PatternSet = {
@@ -259,7 +259,7 @@ export function loadPatterns(workspace: string, c: Effective, baseDocsText: stri
     const text = readFileSync(file, "utf8");
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.roleShingles.add(x);
   }
-  let out = withoutShingles(set, baseDocsText);
+  let out = set;
   for (const a of allowed) out = withoutShingles(out, a);
   return out;
 }

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { ALLOWED_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
-import { baseDocsText } from "../guard/repo.ts";
+import { baseText, promotionDirs, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -185,11 +185,15 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const prompt = composePrompt(common, role);
   checkInputs(args.inputs);
   checkBaseTree(repo, base.stdout.trim(), io.env);
-  // What an open role never gets: patterns less the wording the promoted docs at the base already
-  // hold. A hidden-clearance role is given its material, and needs none (nor well-formed scenarios).
+  // What an open role never gets: patterns, letting through what the promoted docs at the base
+  // already hold. A hidden-clearance role is given its material, and needs none (nor well-formed
+  // scenarios).
   const set =
     role.clearance === "open"
-      ? loadPatterns(c.workspace, c, baseDocsText(repo, [base.stdout.trim()], c, io.env))
+      ? withBase(
+          loadPatterns(c.workspace, c),
+          baseText(repo, [base.stdout.trim()], io.env, { paths: promotionDirs(c) }),
+        )
       : undefined;
   const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };

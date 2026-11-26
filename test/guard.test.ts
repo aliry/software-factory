@@ -10,9 +10,9 @@ import { WORKER_IDENTITY } from "../src/run/profile.ts";
 import { layout } from "../src/lib/paths.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
-import { HIDDEN_PHRASES, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
+import { HIDDEN_PHRASES, heldShingles, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
 import { loadPatterns, prosePieces } from "../src/guard/patterns.ts";
-import { scanRange, scanText } from "../src/guard/scan.ts";
+import { promotionDirs, scanRange, scanText, withBase } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
 import { parsePatch } from "../src/guard/patch.ts";
@@ -81,8 +81,7 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; sce
   };
   const config = (): Effective => loadConfig(workspace, layout({ HOME: home }));
   const scan = (range = "main..work"): Hit[] => {
-    const c = config();
-    return scanRange(repo, range, loadPatterns(workspace, c, ""), c, env);
+    return scanRange(repo, range, loadPatterns(workspace, config()), env);
   };
   const g: G = { home, repo, workspace, env, git, commit, config, scan };
   o.base?.(g);
@@ -188,7 +187,7 @@ test("prosePieces fails closed: an unclosed fence's lines are prose, and a backt
   // So a report's prose after a malformed fence still counts.
   const g = setup(t);
   writeFileSync(join(g.workspace, "reviews/M1/unclosed.md"), `# Review\n\n\`\`\`\n${hidden}\n`);
-  const set = loadPatterns(g.workspace, g.config(), "");
+  const set = loadPatterns(g.workspace, g.config());
   assert.deepEqual(scanText(`Note: ${hidden}.`, "brief", set).map((h) => h.kind), ["report-text"]);
 });
 
@@ -561,7 +560,7 @@ test("a scenario file the guard can't fully read is refused, by counts", (t) => 
   ];
   for (const [scenarios, message] of forms) {
     const g = setup(t, { scenarios });
-    assert.throws(() => loadPatterns(g.workspace, g.config(), ""), { code: "scenario-format", exitCode: 65, message });
+    assert.throws(() => loadPatterns(g.workspace, g.config()), { code: "scenario-format", exitCode: 65, message });
     g.commit({ "a.txt": "a\n" });
     const r = runBin("factory-guard", ["main..work"], { env: g.env, cwd: g.workspace });
     assert.equal(r.status, 65);
@@ -662,6 +661,142 @@ test("a base that isn't a commit of the repo is scan-failed, exit 70", (t) => {
   assert.throws(() => baseText(g.repo, shas, g.env), { code: "scan-failed", exitCode: 70 });
 });
 
+test("heldShingles finds the wanted runs a token list holds, and only those", () => {
+  const words = Array.from({ length: 30 }, (_, i) => `w${i}`);
+  const toks = tokens(words.join(" "));
+  const run = (at: number): string => words.slice(at, at + 10).join(" ");
+  const held = [run(0), run(7), run(20)];
+  const oneOff = [...words.slice(3, 12), "nope"].join(" ");
+  const absent = words.slice(0, 10).reverse().join(" ");
+  assert.deepEqual([...heldShingles(toks, new Set([...held, oneOff, absent]))].sort(), held.sort());
+  assert.deepEqual([...heldShingles(toks.slice(0, 9), new Set(held))], []);
+});
+
+/** The first sentence of SECURITY_REPORT's finding. */
+const FINDING_SENTENCE = SECURITY_REPORT.split("\n").slice(4, 6).join("\n");
+
+test("what the base holds passes the guard; each still hits when the base lacks it", (t) => {
+  const work = (g: G): void => {
+    g.commit({ "src/sort.ts": "// Triaged first: triageQueue()\n", "notes.md": `See SEC-2024-01.\n${FINDING_SENTENCE}\n` });
+  };
+  const base = {
+    "src/queue.ts": "// triage the queue\n",
+    "CHANGELOG.md": "Fixed SEC-2024-01.\n",
+    "docs/notes.md": `# Notes\n\n${FINDING_SENTENCE}\n`,
+  };
+  const based = setup(t, { base: (b) => b.commit(base) });
+  work(based);
+  assert.deepEqual(based.scan(), []);
+  const bare = setup(t);
+  work(bare);
+  assert.deepEqual([...new Set(bare.scan().map((h) => h.kind))].sort(), ["finding-id", "phrase", "report-text"]);
+});
+
+test("a phrase the base holds only inflected, in camelCase or wrapped over CRLF lines is let through", (t) => {
+  for (const [held, line] of [
+    ["const reTriaged = 1;\r\n", "triage"],
+    ["satisfaction\r\nscore", "Satisfaction Score"],
+  ] as const) {
+    const based = setup(t, { base: (b) => b.commit({ "src/a.ts": held }) });
+    based.commit({ "b.md": `${line}\n` });
+    assert.deepEqual(based.scan(), [], line);
+    const bare = setup(t);
+    const sha = bare.commit({ "b.md": `${line}\n` });
+    assert.deepEqual(bare.scan(), [{ kind: "phrase", where: `${sha7(sha)} b.md:1` }], line);
+  }
+});
+
+test("withBase lets the brief-only phrases the base holds through, and never the workspace path or the staging folders", (t) => {
+  const g = setup(t);
+  const set = loadPatterns(g.workspace, g.config());
+  const out = withBase(set, ["the Verifier module\n"]);
+  assert.ok(out.allow.has("verifier"));
+  assert.ok(!out.allow.has("scenario"));
+  assert.deepEqual(out.paths, set.paths);
+  assert.deepEqual(out.folders, set.folders);
+  const inBase = withBase(set, [`${g.workspace}/notes.md and .factory-input/brief.md\n`]);
+  assert.deepEqual(inBase.paths, set.paths);
+  assert.deepEqual(inBase.folders, set.folders);
+  assert.deepEqual(scanText(`${g.workspace}\n.factory-input\n`, "t", inBase).map((h) => h.kind), [
+    "workspace-path",
+    "factory-folder",
+  ]);
+});
+
+test("past the cap, the rest of the base is unread, so its words still hit", (t) => {
+  const { g } = baseRepo(t, [{ "a.txt": "filler words\n".repeat(160), "z.txt": "triage\n" }]);
+  const set = loadPatterns(g.workspace, g.config());
+  const kinds = (o: { cap?: number }): string[] =>
+    scanText("triage", "t", withBase(set, baseText(g.repo, ["main"], g.env, o))).map((h) => h.kind);
+  assert.deepEqual(kinds({ cap: 1024 }), ["phrase"]);
+  assert.deepEqual(kinds({}), []);
+});
+
+test("promotionDirs leaves out a promotion folder that names the repo's top, which as a path reads the whole tree", (t) => {
+  assert.deepEqual(promotionDirs(setup(t).config()), ["docs/design", "docs/plans"]);
+  const top = setup(t, { lines: ["promote.design-dir: .", "promote.plan-dir: ./"] });
+  top.commit({ "a.md": "triage\n" });
+  assert.deepEqual(baseText(top.repo, ["work"], top.env, { paths: ["."] }), ["# test repo\n", "triage\n"]);
+  assert.deepEqual(promotionDirs(top.config()), []);
+  assert.deepEqual(baseText(top.repo, ["work"], top.env, { paths: promotionDirs(top.config()) }), []);
+  const one = setup(t, { lines: ["promote.design-dir: ./docs/design/", "promote.plan-dir: ."] });
+  assert.deepEqual(promotionDirs(one.config()), ["./docs/design/"]);
+});
+
+/** A seeded generator of 32-bit numbers (mulberry32). */
+function seeded(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let x = Math.imul(a ^ (a >>> 15), 1 | a);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return (x ^ (x >>> 14)) >>> 0;
+  };
+}
+
+test("a base of 10,000 files and 100 MB of text is let through within a few seconds", (t) => {
+  const g = setup(t);
+  const next = seeded(42);
+  const syllables = ["ka", "lo", "mi", "ren", "tas", "vo", "pel", "dun", "ri", "sa", "bek", "nu", "zo", "fi", "gar"];
+  const vocab = Array.from({ length: 2000 }, () =>
+    Array.from({ length: 1 + (next() % 3) }, () => syllables[next() % syllables.length]).join(""),
+  );
+  /** 10,000 bytes of words, `lead` first. */
+  const file = (lead: string[]): string => {
+    const words = [...lead];
+    for (let length = 0; length < 10_000; ) {
+      const w = vocab[next() % vocab.length] ?? "ka";
+      words.push(w);
+      length += w.length + 1;
+    }
+    return `${words.join(" ").slice(0, 9_999)}\n`;
+  };
+  const parts = ["commit refs/heads/big\ncommitter T <t@example.invalid> 1700000000 +0000\ndata 4\nbig\n"];
+  for (let i = 0; i < 10_000; i++) {
+    const last = i === 9_999;
+    const path = last ? "zz/9999.txt" : `${String(Math.floor(i / 100)).padStart(2, "0")}/${i}.txt`;
+    const text = file(last ? ["holdout"] : []);
+    parts.push(`M 100644 inline ${path}\ndata ${text.length}\n${text}\n`);
+  }
+  execFileSync("git", ["-C", g.repo, "fast-import", "--quiet"], { env: g.env, input: parts.join("") });
+  const base = g.git("rev-parse", "big");
+  const listed = g.git("ls-tree", "-r", "-l", base).split("\n");
+  assert.equal(listed.length, 10_000);
+  assert.ok(listed.every((l) => / 10000\t/.test(l)));
+  assert.match(listed.at(-1) ?? "", /\tzz\/9999\.txt$/);
+  const c = g.config();
+  const cpu = process.cpuUsage();
+  const started = performance.now();
+  const out = withBase(loadPatterns(g.workspace, c), baseText(g.repo, [base], g.env));
+  const used = process.cpuUsage(cpu);
+  const wall = performance.now() - started;
+  t.diagnostic(`${used.user + used.system} µs of CPU, ${Math.round(wall)} ms`);
+  assert.ok(used.user + used.system <= 5_000_000, `${used.user + used.system} µs of CPU`);
+  assert.ok(wall <= 15_000, `${Math.round(wall)} ms`);
+  assert.ok(out.allow.has("holdout"));
+  assert.ok(!out.phrases.some((p) => p.join(" ") === "holdout"));
+});
+
 test("guard.allow removes a phrase; guard.extra-phrases adds one", (t) => {
   const lines = ["guard.allow: triage; ARCH-M1-3", "guard.extra-phrases: nightly bake; ; quality gate"];
   const g = setup(t, { lines });
@@ -696,7 +831,7 @@ test("a path that carries hidden text is never printed", (t) => {
 test("scanText names the line, and a merge's own changes are scanned", (t) => {
   const g = setup(t);
   const c = g.config();
-  const set = loadPatterns(g.workspace, c, "");
+  const set = loadPatterns(g.workspace, c);
   assert.deepEqual(scanText("Build the list.\nAsk the final\nreviewer.\n", "brief", set), [
     { kind: "phrase", where: "brief:2" },
   ]);

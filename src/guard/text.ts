@@ -24,6 +24,69 @@ export function shingles(toks: string[], n = 10): Set<string> {
   return out;
 }
 
+/** FNV-1a of a token's characters, as an unsigned 32-bit number. */
+function tokenHash(t: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/** The base of the windows' polynomial hash: odd, so its powers never vanish mod 2^32. */
+const WINDOW_BASE = 0x9e3779b1;
+
+/** The polynomial hash of `hashes`, each a token's, mod 2^32. */
+function windowHash(hashes: readonly number[]): number {
+  let h = 0;
+  for (const x of hashes) h = (Math.imul(h, WINDOW_BASE) + x) | 0;
+  return h >>> 0;
+}
+
+/**
+ * The members of `wanted` that occur in `toks`: each an `n`-token run joined by single spaces, as
+ * `shingles` joins it. A member that isn't `n` tokens is never found.
+ */
+export function heldShingles(toks: string[], wanted: ReadonlySet<string>, n = 10): Set<string> {
+  return shingleFinder(wanted, n)(toks);
+}
+
+/**
+ * `heldShingles` for many token lists against one `wanted`, which is hashed once. A rolling hash
+ * over the token windows finds the candidates in one pass, so a long text costs one hash per
+ * token, never a joined key per window; a candidate is confirmed by its joined key.
+ */
+export function shingleFinder(wanted: ReadonlySet<string>, n = 10): (toks: string[]) => Set<string> {
+  const targets = new Set<number>();
+  for (const w of wanted) {
+    const parts = w.split(" ");
+    if (parts.length === n) targets.add(windowHash(parts.map(tokenHash)));
+  }
+  // WINDOW_BASE^(n-1), which takes a window's first token out of its hash.
+  let top = 1;
+  for (let i = 1; i < n; i++) top = Math.imul(top, WINDOW_BASE);
+  return (toks) => {
+    const out = new Set<string>();
+    if (toks.length < n || targets.size === 0) return out;
+    // The window's token hashes, as a ring: the one at `i % n` leaves as the next comes in.
+    const ring = new Int32Array(n);
+    let h = 0;
+    for (let i = 0; i < n; i++) {
+      ring[i] = tokenHash(toks[i] ?? "");
+      h = (Math.imul(h, WINDOW_BASE) + (ring[i] ?? 0)) | 0;
+    }
+    for (let i = 0; ; i++) {
+      if (targets.has(h >>> 0)) {
+        const key = toks.slice(i, i + n).join(" ");
+        if (wanted.has(key)) out.add(key);
+      }
+      if (i + n >= toks.length) break;
+      const coming = tokenHash(toks[i + n] ?? "");
+      h = (Math.imul(h - Math.imul(ring[i % n] ?? 0, top), WINDOW_BASE) + coming) | 0;
+      ring[i % n] = coming;
+    }
+    return out;
+  };
+}
+
 /**
  * A word and its plurals and inflections: `s`, `es`, `ed`, `ing`, and for a word ending in `e`,
  * `d` and `-ing` without the `e`; in `y`, `ies` and `ied`; and with the last consonant doubled.

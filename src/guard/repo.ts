@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 
@@ -158,34 +157,4 @@ export function baseText(
     at = end + 1;
   }
   return texts;
-}
-
-/**
- * The text of every file under the promotion folders (`promote.design-dir`, `promote.plan-dir`) at
- * each of `bases`, joined: what the guard and the runner's brief check take as already in the repo.
- * Links, submodules and files with a NUL byte are left out.
- */
-export function baseDocsText(
-  repo: string,
-  bases: string[],
-  c: Effective,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const git = gitIn(repo, env);
-  const dirs = [
-    c.values.get("promote.design-dir")?.value ?? "docs/design",
-    c.values.get("promote.plan-dir")?.value ?? "docs/plans",
-  ];
-  const texts: string[] = [];
-  for (const base of bases) {
-    const listing = git.text(["ls-tree", "-r", "-z", "--full-tree", "--end-of-options", base, "--", ...dirs]);
-    for (const entry of listing.split("\0")) {
-      const tab = entry.indexOf("\t");
-      const [mode, type, oid] = entry.slice(0, tab).split(" ");
-      if (tab < 0 || type !== "blob" || mode === "120000" || oid === undefined || !OID.test(oid)) continue;
-      const text = git.text(["cat-file", "blob", oid]);
-      if (!text.includes("\0")) texts.push(text);
-    }
-  }
-  return texts.join("\n\n");
 }

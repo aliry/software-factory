@@ -57,7 +57,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     const repo = c.values.get("repo")?.value;
     if (repo === undefined) throw new FactoryError("no-repo", "factory.md names no repo", 65);
     const { commits } = resolveRange(repo, args.range, env);
-    const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c, ""), c, env);
+    const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c), env);
     if (hits.length === 0) {
       process.stdout.write(`guard: clean (${commits.length} commits)\n`);
       return 0;

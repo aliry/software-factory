@@ -67,7 +67,7 @@ function briefSet(t: TestContext): PatternSet {
   mkdirSync(workspace, { recursive: true });
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\nproject: demo\nrepo: ${home}/repos/demo\n\`\`\`\n`);
   const c = loadConfig(workspace, layout({ HOME: home }));
-  return briefPatterns(loadPatterns(workspace, c, ""));
+  return briefPatterns(loadPatterns(workspace, c));
 }
 
 test("every role in the defaults has a role file; frontmatter valid; name matches the file; clearance per R22; commits per R22", () => {

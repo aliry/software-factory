@@ -938,7 +938,7 @@ test("learning.md's settings lines and sample role files pass factory-config che
 
   // The open samples are checked under the first block's settings, its guard.extra-phrases included.
   const { workspace, repo, c } = sampleWorkspace(t, (blocks[0] ?? "").split("\n"), roleFiles);
-  const set = loadPatterns(workspace, c, "");
+  const set = loadPatterns(workspace, c);
   const commonPath = join(root, "roles/_common.md");
   const common = readFileSync(commonPath, "utf8");
   let open = 0;

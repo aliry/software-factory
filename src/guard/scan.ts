@@ -1,13 +1,14 @@
+import { posix } from "node:path";
 import type { Effective } from "../config/resolve.ts";
 import { isUtf8, linesOf, parseCommitObject, parsePatch, parseRaw, printableStrings } from "./patch.ts";
 import type { Line, RawEntry } from "./patch.ts";
-import { RUN_FOLDERS, withoutShingles } from "./patterns.ts";
+import { RUN_FOLDERS } from "./patterns.ts";
 import type { PatternSet } from "./patterns.ts";
-import { baseDocsText, gitIn, resolveRange } from "./repo.ts";
+import { baseText, gitIn, resolveRange } from "./repo.ts";
 import type { Git } from "./repo.ts";
-import { FINDING_ID, SCENARIO_ID, inflections, tokens } from "./text.ts";
+import { BRIEF_PHRASES, FINDING_ID, SCENARIO_ID, inflections, shingleFinder, tokens } from "./text.ts";
 
-export { baseDocsText, resolveRange } from "./repo.ts";
+export { baseText, resolveRange } from "./repo.ts";
 
 /*
  * The scan (design §10, R17). Everything it reads from the product repo is a worker's and
@@ -113,6 +114,23 @@ const ID_PATTERNS: readonly [RegExp, HitKind][] = [
 ];
 
 /**
+ * Calls `found` with each match of the index's sequences in `words`: where it starts, and the
+ * sequence. All but a sequence's last token must match as they are; its last may be any of `last`.
+ */
+function eachSeqMatch(words: readonly string[], index: SeqIndex, found: (at: number, s: Seq) => void): void {
+  for (let i = 0; i < words.length; i++) {
+    const candidates = index.get(words[i] ?? "");
+    if (candidates === undefined) continue;
+    for (const s of candidates) {
+      const n = s.seq.length;
+      let head = true;
+      for (let j = 0; head && j < n - 1; j++) head = words[i + j] === s.seq[j];
+      if (head && s.last.has(words[i + n - 1] ?? "")) found(i, s);
+    }
+  }
+}
+
+/**
  * What one block of consecutive lines holds. Tokens run on across the block's lines, so a phrase
  * or a 10-word run wrapped over two lines matches, at the line where it starts. A run of
  * overlapping matching shingles counts once.
@@ -131,14 +149,11 @@ function scanBlock(lines: Line[], set: PatternSet): Found[] {
     }
   }
   const toks = lines.flatMap(({ text, line }) => tokens(text).map((t) => ({ t, line })));
-  const index = seqIndex(set);
-  for (const [i, { t, line }] of toks.entries()) {
-    for (const { seq, last, kind } of index.get(t) ?? []) {
-      const n = seq.length;
-      const head = seq.slice(0, -1).every((s, j) => toks[i + j]?.t === s);
-      if (head && last.has(toks[i + n - 1]?.t ?? "")) found.push({ kind, line });
-    }
-  }
+  eachSeqMatch(
+    toks.map((x) => x.t),
+    seqIndex(set),
+    (at, { kind }) => found.push({ kind, line: toks[at]?.line ?? 0 }),
+  );
   const shingleSets = [
     [set.scenarioShingles, "scenario-text"],
     [set.reportShingles, "report-text"],
@@ -157,6 +172,62 @@ function scanBlock(lines: Line[], set: PatternSet): Found[] {
     }
   }
   return found;
+}
+
+/**
+ * `set`, letting through what `files` hold (design 4.9, step 2), as `guard.allow` lets things
+ * through. Each file is matched on its own (R37), so a phrase or run that spans two files isn't
+ * held:
+ * - a scenario, report or role 10-word run found in a file is dropped
+ * - a phrase of `set.phrases` or of `BRIEF_PHRASES`, found by the scan's own matcher (any case,
+ *   camelCase joins, wrapped over lines, its last word inflected: R36), and a scenario id, guard
+ *   value or finding id of `set`, found in a file, is dropped from its list, and its joined tokens
+ *   are added to `allow`, which keeps a brief-only phrase out of `withBriefPhrases`
+ * - every match of `SCENARIO_ID` and `FINDING_ID` in a file has its joined tokens added to `allow`
+ *
+ * The workspace's path and the staging folders' names are never let through.
+ */
+export function withBase(set: PatternSet, files: readonly string[]): PatternSet {
+  const brief = BRIEF_PHRASES.map((p) => tokens(p)).filter((seq) => seq.length > 0);
+  const index = seqIndex({ ...set, phrases: [...set.phrases, ...brief] });
+  const runs = new Set([...set.scenarioShingles, ...set.reportShingles, ...set.roleShingles]);
+  const findRuns = shingleFinder(runs, SHINGLE);
+  const held = new Set<string>();
+  const found = new Set<string>();
+  for (const text of files) {
+    const norm = text.normalize("NFKC");
+    const words = tokens(norm);
+    for (const run of findRuns(words)) held.add(run);
+    eachSeqMatch(words, index, (_, { seq }) => found.add(seq.join(" ")));
+    for (const [re] of ID_PATTERNS) for (const m of norm.matchAll(re)) found.add(tokens(m[0]).join(" "));
+  }
+  const keep = (list: string[][]): string[][] => list.filter((seq) => !found.has(seq.join(" ")));
+  const drop = (runs: Set<string>): Set<string> => new Set([...runs].filter((run) => !held.has(run)));
+  return {
+    ...set,
+    phrases: keep(set.phrases),
+    scenarioIds: keep(set.scenarioIds),
+    guardValues: keep(set.guardValues),
+    findingIds: keep(set.findingIds),
+    scenarioShingles: drop(set.scenarioShingles),
+    reportShingles: drop(set.reportShingles),
+    roleShingles: drop(set.roleShingles),
+    allow: new Set([...set.allow, ...found]),
+  };
+}
+
+/**
+ * The promotion folders, `promote.design-dir` and `promote.plan-dir`, as `baseText`'s `paths`,
+ * for a caller that reads only them (R38). One that names the repo's top (`.`, `./`) is left out:
+ * as a path it would read the whole tree, more than was asked for, and base text only lets
+ * things through.
+ */
+export function promotionDirs(c: Effective): string[] {
+  const dirs = [
+    c.values.get("promote.design-dir")?.value ?? "docs/design",
+    c.values.get("promote.plan-dir")?.value ?? "docs/plans",
+  ];
+  return dirs.filter((d) => d.trim() !== "" && posix.normalize(`${d}/`) !== "./");
 }
 
 /** Hits in order (by line, then kind), each kind and place once. */
@@ -286,19 +357,13 @@ function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet
 /**
  * The hits in `range` of `repo` (design §10): each commit's headers and message, and the files it
  * adds or changes: their names, and their added lines (a merge's against its first parent), in runs
- * of consecutive lines so a wrapped phrase still hits, at the line where a match starts. Shingles
- * in the promotion folders at the range's bases are dropped first. Throws `bad-range` or
- * `nothing-to-scan` (exit 64), or `scan-failed` (exit 70).
+ * of consecutive lines so a wrapped phrase still hits, at the line where a match starts. What the
+ * whole tracked tree at the range's bases holds is let through first (`withBase`, `baseText`).
+ * Throws `bad-range` or `nothing-to-scan` (exit 64), or `scan-failed` (exit 70).
  */
-export function scanRange(
-  repo: string,
-  range: string,
-  set: PatternSet,
-  c: Effective,
-  env: NodeJS.ProcessEnv = process.env,
-): Hit[] {
+export function scanRange(repo: string, range: string, set: PatternSet, env: NodeJS.ProcessEnv = process.env): Hit[] {
   const { commits, bases } = resolveRange(repo, range, env);
-  const s = withoutShingles(set, baseDocsText(repo, bases, c, env));
+  const s = withBase(set, baseText(repo, bases, env));
   const git = gitIn(repo, env);
   const hits = new Hits();
   for (const sha of commits) {

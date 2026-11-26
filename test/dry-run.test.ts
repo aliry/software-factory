@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFil
 import { join, relative } from "node:path";
 import { ROLES, loadConfig } from "../src/config/resolve.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
-import { baseDocsText } from "../src/guard/scan.ts";
+import { baseText, promotionDirs, withBase } from "../src/guard/scan.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { preflight } from "../src/run/preflight.ts";
@@ -107,7 +107,7 @@ test("factory-init sf-trial, its settings, and a dry run of every role, which ma
   const l = layout(env);
   const c = loadConfig(workspace, l);
   const main = runOk("git", ["-C", repo, "rev-parse", "main"], { env: gitEnv(home) }).stdout.trim();
-  const set = loadPatterns(workspace, c, baseDocsText(repo, [main], c, env));
+  const set = withBase(loadPatterns(workspace, c), baseText(repo, [main], env, { paths: promotionDirs(c) }));
   const commonPath = join(l.pluginRoot, "roles/_common.md");
   const common = readFileSync(commonPath, "utf8");
   const open: string[] = [];

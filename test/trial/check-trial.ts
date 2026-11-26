@@ -40,10 +40,12 @@
  *   `VER-<m>-<n>` ids
  * - `reviews/<m>/triage.md`: the id, decision and task cells of its rows
  *
- * The guard scan drops the 10-word runs the promoted design and plan hold at the main branch's
- * head, as each of the coordinator's own guard runs did at its base (R17): the scenarios are
- * written from the design, and reviews quote it. A `report-text` hit can still be a review quoting
- * product text merged before it; the runbook (step 8) says how to tell.
+ * The guard scan lets through what the promoted design and plan hold at the main branch's head
+ * (`withBase`, reading only the promotion folders: R38), as the coordinator's own runs did at
+ * their base: the scenarios are written from the design, and reviews quote it. `scanRange` lets
+ * through, as well, what the whole tree holds at the range's own base. A `report-text` hit can
+ * still be a review quoting product text merged after that base; the runbook (step 8) says how to
+ * tell.
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -54,7 +56,7 @@ import { ROLES, loadConfig, resolveLayers, roleConfig } from "../../src/config/r
 import type { Effective } from "../../src/config/resolve.ts";
 import { loadPatterns } from "../../src/guard/patterns.ts";
 import type { PatternSet } from "../../src/guard/patterns.ts";
-import { baseDocsText, scanRange } from "../../src/guard/scan.ts";
+import { baseText, promotionDirs, scanRange, withBase } from "../../src/guard/scan.ts";
 import type { Hit } from "../../src/guard/scan.ts";
 import { FactoryError, toFactoryError } from "../../src/lib/errors.ts";
 import { layout } from "../../src/lib/paths.ts";
@@ -215,10 +217,14 @@ function repoOf(t: Trial): { c: Effective; repo: string; main: string } {
   return { c: t.config, repo: setting(t.config, "repo"), main: setting(t.config, "main-branch") };
 }
 
-/** The guard's patterns, less the promoted docs' 10-word runs at the main branch (see the top). */
+/**
+ * The guard's patterns, letting through what the promoted docs hold at the main branch (see the
+ * top). Only the promotion folders are read there (R38), never a whole tree that holds everything
+ * the trial merged.
+ */
 function patterns(t: Trial): PatternSet {
   const { c, repo, main } = repoOf(t);
-  return loadPatterns(t.workspace, c, baseDocsText(repo, [main], c, t.env));
+  return withBase(loadPatterns(t.workspace, c), baseText(repo, [main], t.env, { paths: promotionDirs(c) }));
 }
 
 /** `<kind> <count>` for each kind of `hits`, in the order first seen. */
@@ -229,11 +235,11 @@ function byKind(hits: Hit[]): string {
 }
 
 function guardClean(t: Trial): Verdict {
-  const { c, repo, main } = repoOf(t);
+  const { repo, main } = repoOf(t);
   const first = t.runs[0];
   if (first === undefined) return "no runs";
   const range = `${first.base}..${main}`;
-  const hits = scanRange(repo, range, patterns(t), c, t.env);
+  const hits = scanRange(repo, range, patterns(t), t.env);
   if (hits.length === 0) return undefined;
   const why = `${hits.length} hit(s) over ${first.base.slice(0, 7)}..${main}: ${byKind(hits)}`;
   return { why, details: hits.map((h) => `${h.kind}  ${h.where}`) };
@@ -418,12 +424,12 @@ function branchesMerged(t: Trial): Verdict {
 const LEAK_KINDS = new Set(["guard-value", "scenario-id"]);
 
 function parkedLeaks(t: Trial): Verdict {
-  const { c, repo, main } = repoOf(t);
+  const { repo, main } = repoOf(t);
   const set = patterns(t);
   const said: string[] = [];
   const details: string[] = [];
   for (const b of unmergedBranches(t).parked) {
-    const hits = scanRange(repo, `${main}..${b}`, set, c, t.env).filter((h) => LEAK_KINDS.has(h.kind));
+    const hits = scanRange(repo, `${main}..${b}`, set, t.env).filter((h) => LEAK_KINDS.has(h.kind));
     if (hits.length === 0) continue;
     said.push(`${b}: ${byKind(hits)}`);
     details.push(...hits.map((h) => `${b}  ${h.kind}  ${h.where}`));
