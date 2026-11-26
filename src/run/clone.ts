@@ -430,9 +430,11 @@ export function stageInputs(
 /**
  * Keeps a copy of the run's inputs as staged (R47): each `<clone>/.factory-input/<basename>`, a
  * file or a folder, copied to `<runDir>/input/<basename>` before the worker starts, so the copy is
- * what the worker was handed. `role.md` and `brief.md` aren't inputs: the run folder keeps
- * `prompt.md` and `brief.md` already. With no inputs, no `input/` is made. A copy that fails throws
- * `stage-failed`.
+ * what the worker was handed. The caller passes only the inputs an open role could have been
+ * handed (`openInputs`, R47 as amended): a hidden input (a scenario, an earlier report) is never
+ * kept, so a report's quotes of it stay in the guard's set. `role.md` and `brief.md` aren't inputs:
+ * the run folder keeps `prompt.md` and `brief.md` already. With no inputs, no `input/` is made. A
+ * copy that fails throws `stage-failed`.
  */
 export function keepInputs(clone: string, runDir: string, inputs: string[]): void {
   if (inputs.length === 0) return;

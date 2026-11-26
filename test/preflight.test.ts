@@ -12,7 +12,7 @@ import { loadPatterns } from "../src/guard/patterns.ts";
 import type { PatternSet } from "../src/guard/patterns.ts";
 import { scanText, withBase } from "../src/guard/scan.ts";
 import { stageInputs } from "../src/run/clone.ts";
-import { briefPatterns, preflight } from "../src/run/preflight.ts";
+import { briefPatterns, openInputs, preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
@@ -476,6 +476,32 @@ describe("preflight: the inputs", () => {
   test("verifier --input scenarios/M1.md → runs", (t) => {
     const p = setup(t);
     p.check(p.roles.verifier, BRIEF, [join(p.workspace, "scenarios/M1.md"), join(p.workspace, "reviews")]);
+  });
+
+  test("openInputs: an input is open when an open role could have been handed every entry of it", (t) => {
+    const p = setup(t);
+    pastRun(p, "r0003", "builder");
+    pastRun(p, "r0004", "verifier");
+    const linking = join(p.workspace, "proposals/linking");
+    mkdirSync(linking);
+    symlinkSync(join(p.workspace, "scenarios/M1.md"), join(linking, "M1.md"));
+    const outside = join(tempDir(t), "notes.md");
+    writeFileSync(outside, "synthetic\n");
+    const judged: [string, boolean][] = [
+      [p.file("proposals/notes/design-v1.md"), true],
+      [join(p.workspace, "proposals"), false], // it holds the link into scenarios/
+      [join(p.repo, "README.md"), true],
+      [join(p.workspace, "runs/r0003"), true],
+      [join(p.workspace, "runs/r0004"), false],
+      [join(p.workspace, "scenarios/M1.md"), false],
+      [join(p.workspace, "reviews"), false],
+      [join(p.workspace, "ledger/rulings.md"), false],
+      [linking, false],
+      [outside, false],
+      [join(p.workspace, "proposals/missing.md"), false],
+    ];
+    const o = { workspace: p.workspace, repo: p.repo, pluginRoot: root };
+    assert.deepEqual(openInputs({ ...o, inputs: judged.map(([path]) => path) }), judged.map(([, open]) => open));
   });
 
   test("an input outside the workspace and the repo → 65 input-outside, for every role", (t) => {

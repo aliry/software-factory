@@ -26,7 +26,7 @@ import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
-import { preflight } from "./preflight.ts";
+import { openInputs, preflight } from "./preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
@@ -65,6 +65,11 @@ export interface Plan {
   inputs: string[];
   /** Their real paths, as `preflight` checked them: what staging copies. */
   inputSources: string[];
+  /**
+   * Those of `inputs` an open role could have been handed (`openInputs`): the ones the run folder
+   * keeps a copy of (R47, as amended). A hidden input isn't kept, so a report's quotes of it count.
+   */
+  keptInputs: string[];
   codeRoot: string;
   extraWritable: string[];
   extraDenyRead: string[];
@@ -204,6 +209,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };
   const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, ...(set ? { set } : {}) });
+  const open = openInputs({ ...o, inputs: inputSources });
+  const keptInputs = args.inputs.filter((_, i) => open[i] === true);
   const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);
@@ -222,6 +229,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     prompt,
     inputs: args.inputs,
     inputSources,
+    keptInputs,
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable,
     extraDenyRead: paths(c, "sandbox.deny-read"),
@@ -404,13 +412,14 @@ export function claimPlaces(plan: Plan, p: Placed, io: RunIo): void {
 
 /**
  * Step 7, once the places are claimed: the clone, at the base, with the run's temp folder and the
- * inputs staged, and a copy of the inputs, as staged, kept in the run folder (`input/`).
+ * inputs staged, and a copy of those an open role could have been handed, as staged, kept in the
+ * run folder (`input/`).
  */
 export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
   mkdirSync(p.runTmp, { mode: 0o700 });
   createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
   stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs, plan.inputSources);
-  keepInputs(p.clone, p.runDir, plan.inputs);
+  keepInputs(p.clone, p.runDir, plan.keptInputs);
 }
 
 /** The run's folders still in the worktrees: the clone, where it is (taken or not), and its temp folder. */

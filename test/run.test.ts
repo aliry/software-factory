@@ -435,6 +435,40 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(refused.stderr, /hidden-input/);
   });
 
+  test("a run keeps no copy of a hidden input, so a report's quote of one still stops a document", async (t) => {
+    const f = factory(t);
+    const title = "Exports every note to one plain text file, oldest note first";
+    mkdirSync(join(f.workspace, "scenarios"));
+    const scenarios = join(f.workspace, "scenarios/M1.md");
+    writeFileSync(
+      scenarios,
+      [
+        "# M1 scenarios",
+        "",
+        `## SC-M1-01: ${title}`,
+        "Who: someone moving their list to another program",
+        "Does: runs the export",
+        "Sees: a file they can open anywhere",
+        "Guard: Quenby oat milk",
+        "",
+      ].join("\n"),
+    );
+    const notes = join(f.workspace, "proposals/notes");
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(join(notes, "plan.md"), "synthetic plan\n");
+    const verified = await runIn(f, "verifier", ["--input", scenarios, "--input", join(notes, "plan.md")]);
+    assert.equal(verified.code, 0, verified.stderr);
+    // Only the input an open role could have been handed is kept.
+    assert.deepEqual(readdirSync(join(runDir(f, "r0001"), "input")), ["plan.md"]);
+
+    mkdirSync(join(f.workspace, "reviews/M1"), { recursive: true });
+    writeFileSync(join(f.workspace, "reviews/M1/r0001-verifier.md"), `# Results\n\nChecked: ${title}.\n`);
+    writeFileSync(join(notes, "design-v2.md"), `# Design\n\n${title}.\n`);
+    const r = await runIn(f, "builder", ["--dry-run", "--input", join(notes, "design-v2.md")]);
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /hidden-input/);
+  });
+
   test("folders already at the run's places are refused (clone-exists), and left as they were", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const clone = f.clone("r0001");

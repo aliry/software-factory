@@ -152,57 +152,23 @@ function partsBelow(path: string, folder: string): string[] | undefined {
 }
 
 /**
- * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
- * and returns each input's real path, which staging copies from:
- * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
- *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
- *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
- *   but holds a hidden role's text. Of those 10-word runs, only the ones `set.roleShingles` still
- *   holds count (R39): the runs the base holds, or `guard.allow` holds, are let through, as in
- *   the brief and the inputs. The refusal names each hit's file and line, by `prompt.sources`
- *   (`promptSources`)
- * - `brief-leak`: the brief holds hidden material (`briefPatterns`, with the brief-only phrases), for an open role
- * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
- *   outside both the workspace and the repo, for every role
- * - `hidden-input`, for an open role: an input, or anything in one, is in the workspace (and not in
- *   the repo) but not in `proposals/` or the folder of a run whose role is open (`openRun`); or is
- *   a workspace file with another hard link (whose other name could be anywhere); or, outside the
- *   repo, holds hidden material
- * A hidden-clearance role is given what it asks for, from the workspace or the repo, and needs no
- * `set`: an open role's check throws `internal-error` without one. `pluginRoot` is the layout's,
- * where a run's role file is looked for after the workspace's.
+ * Where an entry of an input lies, for an open role (design §5.3): `repo`, every worker's to read;
+ * `open`, a workspace place an open role may be handed (`proposals/`, or the folder of a run whose
+ * role is open); `closed`, any other place of the workspace; `linked`, a file in an open place with
+ * another hard link, whose other name could be anywhere in the workspace; `outside`, neither.
  */
-export function preflight(o: {
-  role: RolePrompt;
-  prompt: { text: string; sources: readonly string[] };
-  briefText: string;
-  inputs: string[];
+export type Place = "repo" | "open" | "closed" | "linked" | "outside";
+
+/**
+ * The place check that `preflight` refuses an open role's inputs by (`hidden-input`), and that
+ * `openInputs` judges which inputs a run keeps a copy of by (R47, as amended by the Task 19
+ * review): the place of an entry, by its realpath `at` and its stat `st`.
+ */
+export function placeCheck(o: {
   workspace: string;
   repo: string;
   pluginRoot: string;
-  set?: PatternSet;
-}): string[] {
-  const open = o.role.clearance === "open";
-  if (open && o.set === undefined) {
-    throw new FactoryError("internal-error", "preflight has no pattern set for an open role");
-  }
-  const set = open && o.set ? briefPatterns(o.set) : undefined;
-  if (set && o.set) {
-    const briefSet = withBriefPhrases(set);
-    // R39: the hidden role files' runs less those the guard's set no longer holds.
-    const held = o.set.roleShingles;
-    const roleShingles = new Set([...hiddenRoleShingles(o.workspace, o.pluginRoot)].filter((x) => held.has(x)));
-    const promptSet = { ...briefSet, roleShingles };
-    const inPrompt = scanText(o.prompt.text, "prompt", promptSet);
-    if (inPrompt.length > 0) {
-      const where = saidOfPrompt(inPrompt, o.prompt.sources);
-      throw refuse("prompt-leak", `the role's prompt holds hidden material, which an open role never gets: ${where}`);
-    }
-    const hits = scanText(o.briefText, "brief", briefSet);
-    if (hits.length > 0) {
-      throw refuse("brief-leak", `the brief holds hidden material, which an open role never gets: ${said(hits)}`);
-    }
-  }
+}): (at: string, st: Stats) => Place {
   const workspace = realpathSync.native(o.workspace);
   const repo = realpathSync.native(o.repo);
   const runs = new Map<string, boolean>();
@@ -242,20 +208,121 @@ export function preflight(o: {
     if (foldName(top) === PROPOSALS) return true;
     return foldName(top) === RUNS && run !== undefined && openRun(run);
   };
+  return (at, st) => {
+    if (partsBelow(at, repo) !== undefined) return "repo";
+    const inWorkspace = partsBelow(at, workspace);
+    if (inWorkspace === undefined) return "outside";
+    if (!openPlace(inWorkspace)) return "closed";
+    if (!st.isDirectory() && st.nlink > 1) return "linked";
+    return "open";
+  };
+}
+
+/**
+ * Every entry of the input at `path`, following links as staging's copy does, each passed to
+ * `visit` with its realpath and stat; a folder in `seen` is walked once. Returns the input's real
+ * path. One that can't be resolved is refused (`missing-input`), one that can't be read
+ * (`unreadable-input`).
+ */
+function walkInput(path: string, seen: Set<string>, visit: (at: string, st: Stats) => void): string {
+  const at = real(path);
+  const st = reading(at, () => statSync(at));
+  visit(at, st);
+  if (!st.isDirectory() || seen.has(at)) return at;
+  seen.add(at);
+  for (const name of reading(at, () => readdirSync(at)).sort()) walkInput(join(at, name), seen, visit);
+  return at;
+}
+
+/**
+ * For each of `inputs`, true when an open role could have been handed it: every entry of it, links
+ * followed as staging follows them, is in the repo or an open place of the workspace (`placeCheck`).
+ * Only those are kept in the run's folder (R47, as amended), so a report's quotes of a hidden input
+ * (a scenario, an earlier report) stay in the guard's set. One that can't be walked is false.
+ */
+export function openInputs(o: { inputs: string[]; workspace: string; repo: string; pluginRoot: string }): boolean[] {
+  const placeOf = placeCheck(o);
+  return o.inputs.map((input) => {
+    let open = true;
+    try {
+      walkInput(input, new Set(), (at, st) => {
+        const where = placeOf(at, st);
+        if (where !== "repo" && where !== "open") open = false;
+      });
+    } catch {
+      return false;
+    }
+    return open;
+  });
+}
+
+/**
+ * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
+ * and returns each input's real path, which staging copies from:
+ * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
+ *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
+ *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
+ *   but holds a hidden role's text. Of those 10-word runs, only the ones `set.roleShingles` still
+ *   holds count (R39): the runs the base holds, or `guard.allow` holds, are let through, as in
+ *   the brief and the inputs. The refusal names each hit's file and line, by `prompt.sources`
+ *   (`promptSources`)
+ * - `brief-leak`: the brief holds hidden material (`briefPatterns`, with the brief-only phrases), for an open role
+ * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
+ *   outside both the workspace and the repo, for every role
+ * - `hidden-input`, for an open role: an input, or anything in one, is in the workspace (and not in
+ *   the repo) but not in `proposals/` or the folder of a run whose role is open (`placeCheck`); or is
+ *   a workspace file with another hard link (whose other name could be anywhere); or, outside the
+ *   repo, holds hidden material
+ * A hidden-clearance role is given what it asks for, from the workspace or the repo, and needs no
+ * `set`: an open role's check throws `internal-error` without one. `pluginRoot` is the layout's,
+ * where a run's role file is looked for after the workspace's.
+ */
+export function preflight(o: {
+  role: RolePrompt;
+  prompt: { text: string; sources: readonly string[] };
+  briefText: string;
+  inputs: string[];
+  workspace: string;
+  repo: string;
+  pluginRoot: string;
+  set?: PatternSet;
+}): string[] {
+  const open = o.role.clearance === "open";
+  if (open && o.set === undefined) {
+    throw new FactoryError("internal-error", "preflight has no pattern set for an open role");
+  }
+  const set = open && o.set ? briefPatterns(o.set) : undefined;
+  if (set && o.set) {
+    const briefSet = withBriefPhrases(set);
+    // R39: the hidden role files' runs less those the guard's set no longer holds.
+    const held = o.set.roleShingles;
+    const roleShingles = new Set([...hiddenRoleShingles(o.workspace, o.pluginRoot)].filter((x) => held.has(x)));
+    const promptSet = { ...briefSet, roleShingles };
+    const inPrompt = scanText(o.prompt.text, "prompt", promptSet);
+    if (inPrompt.length > 0) {
+      const where = saidOfPrompt(inPrompt, o.prompt.sources);
+      throw refuse("prompt-leak", `the role's prompt holds hidden material, which an open role never gets: ${where}`);
+    }
+    const hits = scanText(o.briefText, "brief", briefSet);
+    if (hits.length > 0) {
+      throw refuse("brief-leak", `the brief holds hidden material, which an open role never gets: ${said(hits)}`);
+    }
+  }
+  const placeOf = placeCheck(o);
 
   /** Checks one entry of an input: its realpath `at`, and its stat `st`. */
   const check = (at: string, st: Stats): void => {
+    const where = placeOf(at, st);
     // The repo is every worker's to read.
-    if (partsBelow(at, repo) !== undefined) return;
-    const inWorkspace = partsBelow(at, workspace);
-    if (inWorkspace === undefined) {
+    if (where === "repo") return;
+    if (where === "outside") {
       throw refuse("input-outside", `input ${at} is outside both the workspace and the repo`);
     }
     if (!set) return;
-    if (!openPlace(inWorkspace)) {
+    if (where === "closed") {
       throw refuse("hidden-input", `input ${at} is in a place of the workspace no open role is given`);
     }
-    if (!st.isDirectory() && st.nlink > 1) {
+    if (where === "linked") {
       throw refuse("hidden-input", `input ${at} has another hard link, which could be anywhere in the workspace`);
     }
     if (!st.isFile()) return;
@@ -270,19 +337,7 @@ export function preflight(o: {
     }
   };
 
+  // A folder seen once, in any input, is walked once.
   const seen = new Set<string>();
-  /**
-   * Every entry of an input, following links as staging's copy does; a folder seen once is walked
-   * once. Returns the input's real path.
-   */
-  const walk = (path: string): string => {
-    const at = real(path);
-    const st = reading(at, () => statSync(at));
-    check(at, st);
-    if (!st.isDirectory() || seen.has(at)) return at;
-    seen.add(at);
-    for (const name of reading(at, () => readdirSync(at)).sort()) walk(join(at, name));
-    return at;
-  };
-  return o.inputs.map(walk);
+  return o.inputs.map((path) => walkInput(path, seen, check));
 }

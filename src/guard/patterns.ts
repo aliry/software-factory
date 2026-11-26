@@ -125,8 +125,8 @@ function regularFiles(path: string): string[] {
 }
 
 /**
- * The members of `runs` (a report's own 10-word runs) found in its run's copy of its inputs (R47,
- * R48): `runs/<id>/input/`, when the report's file name starts with a run id (`REPORT_RUN`) and
+ * The members of `runs` (a report's own 10-word runs) found in its run's copy of its open inputs
+ * (R47, R48): `runs/<id>/input/`, when the report's file name starts with a run id (`REPORT_RUN`) and
  * that folder exists. Each regular file under it is read on its own, as `tokens` of its text.
  */
 function heldByItsInputs(workspace: string, report: string, runs: ReadonlySet<string>): Set<string> {
@@ -280,9 +280,11 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  *   (`scenario-format`, exit 65)
  * - the finding ids and prose shingles of `reviews/**\/*.md`. A report filed as `<run-id>-<role>.md`
  *   whose run kept a copy of its inputs (`runs/<id>/input/`) adds only the shingles that copy
- *   doesn't hold, since what its reviewer was handed isn't its own (R48). They are dropped per
- *   report, before its shingles join the set, so a report that holds the same words itself still
- *   adds them. Finding ids are unchanged: every report adds all of its own.
+ *   doesn't hold, since what its reviewer was handed isn't its own (R48). The copy holds only the
+ *   inputs an open role could have been handed (R47, as amended), so a quote of a scenario or an
+ *   earlier report still counts. They are dropped per report, before its shingles join the set, so
+ *   a report that holds the same words itself still adds them. Finding ids are unchanged: every
+ *   report adds all of its own.
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.

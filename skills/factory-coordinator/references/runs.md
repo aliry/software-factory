@@ -125,7 +125,7 @@ factory-run --close <run-id> --abandoned
   - `exitCode`, `numTurns`, `costUsd` and `durationMs`
 - **`runs/<id>/report.md`:** the worker's report. Its first line is `STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`.
 - **`runs/<id>/output/`:** anything else the worker wrote (`design.md`, `plan.md`, `scenarios.md`).
-- **`runs/<id>/input/`:** the run's inputs as they were staged for the worker, each by its file name (a folder with its files). The brief and the role prompt aren't in it. The guard reads it: a report filed as `<run-id>-<role>.md` doesn't count the words it quotes from what its run was handed, so the next version of a document that report quoted isn't refused for them. A report filed under any other name hits on its quotes as before. Leave the folder as it is.
+- **`runs/<id>/input/`:** the run's inputs as they were staged for the worker, each by its file name (a folder with its files), but only those an open role could have been handed: from the repo, `proposals/`, or an open role's run folder. An input from `scenarios/`, `reviews/`, `ledger/` or another hidden place isn't kept, so a report's quotes of it still count. The brief and the role prompt aren't in it. The guard reads it: a report filed as `<run-id>-<role>.md` doesn't count the words it quotes from what its run was handed, so the next version of a document that report quoted isn't refused for them. A report filed under any other name hits on its quotes as before. Leave the folder as it is.
 - **`runs/<id>/stderr.log`, `failure.log` and `log.jsonl`:** the worker's stderr, the runner's failure messages, and the worker's transcript. Read them only to find out why a run failed.
 
 The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
