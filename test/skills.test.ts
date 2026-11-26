@@ -1108,3 +1108,16 @@ test("the README, the changelog and the design say what this follow-up added", (
     "the runbook's step 8 doesn't say a hit can only be words not at the range's base",
   );
 });
+
+test("the re-trial, the README, the changelog and the design say what the trial fixes added", () => {
+  const runbook = readRepo("trial/runbook.md");
+  for (const anchor of ["## The re-trial", "size: small", "two tasks are merged", "factory-guard <main-branch>..work/<slug>"]) {
+    assert.ok(runbook.includes(anchor), `the runbook doesn't hold ${anchor}`);
+  }
+  assert.ok(readRepo("README.md").includes("budget.design-lines"), "the README doesn't name budget.design-lines");
+  assert.ok(readRepo("CHANGELOG.md").includes("budget"), "the changelog doesn't name the budgets");
+  assert.ok(
+    readRepo("docs/design/design.md").includes("2026-11-25-trial-fixes.md"),
+    "design.md doesn't point to the trial fixes",
+  );
+});

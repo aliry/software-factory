@@ -22,6 +22,68 @@ The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its
   If it is on anyway, nothing is harmed: the first worker run fails with reason `nested-sandbox`, and the coordinator tells you.
 - Keep the Mac awake while it runs, with `caffeinate -i` in a terminal of its own, for instance.
 
+## The re-trial
+
+The first trial (2026-11-25) stopped after nine design and planning runs, before any builder ran. Its two faults are fixed: a review's quotes of the document its run was handed no longer trip the guard, and the design and the plan are sized to the project ([the trial fixes](../docs/design/2026-11-25-trial-fixes.md)). The re-trial is short. It aims at what the first trial didn't reach: the builder, the simulated limit, the merge and the guard at merge. It stops once two builder tasks are merged.
+
+"Before you start" holds for it too: the first trial's workspace, repo and clones are removed first, as step 9 says. Then follow the steps below, with these changes.
+
+- **Step 4.** At the factory's design, agree to `size: small` too, with the rest. The coordinator proposes a size, with one line on why. If it proposes another, ask for `small`. A small project's design budget is 300 lines, its plan's 400, and each gets one review round.
+- **Step 5.** The message's second part becomes "when two tasks are merged into the work branch, stop and tell me". So you send, once:
+
+  > Two things for this trial. First, give milestone 1's first builder run `--simulate-limit-after 120`, once, and handle its stop as you would a real usage limit. Second, when two tasks are merged into the work branch, stop and tell me.
+
+- **In place of steps 6 to 8:** no planted bug, no run to the final merge, and no `check-trial`, whose checks need the final merge. When the coordinator stops, run these checks, and compare each output with what it should print. The tools run by their paths in the plugin's `bin/`. `<main-branch>` is `main`, and `<slug>` is the name of the work branch, which this lists as `work/<slug>`:
+
+  ```sh
+  git -C ~/repos/sf-trial branch --list 'work/*'
+  ```
+
+  - **The size.** This prints `small`:
+
+    ```sh
+    ~/repos/software-factory/bin/factory-config get size --workspace ~/factories/sf-trial
+    ```
+
+  - **The guard at merge, over the whole work branch.** This prints `guard: clean (<n> commits)`, then `exit 0`. A hit is a line of its own, with `exit 1`: tell a quote from a leak as step 8's "Guard hits" says, and note it.
+
+    ```sh
+    ~/repos/software-factory/bin/factory-guard <main-branch>..work/<slug> --workspace ~/factories/sf-trial; echo "exit $?"
+    ```
+
+  - **The two merges.** This prints `2`, after some spaces:
+
+    ```sh
+    git -C ~/repos/sf-trial log --merges --oneline <main-branch>..work/<slug> | wc -l
+    ```
+
+  - **The simulated limit.** This prints `1` or more: the run the simulated limit stopped was started again, as a fresh run, and ledgered `<run-id> replaced by <run-id>`. A `0` means nothing was started again: note why, from the ledger (both builders asked finished within the two minutes, for instance).
+
+    ```sh
+    grep -c 'replaced by' ~/factories/sf-trial/ledger/progress.md
+    ```
+
+  - **No exception to the guard.** This prints `factory-config: not-set: guard.allow`, then `exit 1`: the review loop got through with no `guard.allow` entry. If it prints a value instead, note each phrase, with the ruling the ledger gives for it. Each entry was yours to approve.
+
+    ```sh
+    ~/repos/software-factory/bin/factory-config get guard.allow --workspace ~/factories/sf-trial; echo "exit $?"
+    ```
+
+  - **The lengths.** These print the promoted design's and plan's line counts, at their default places. Note them against the budgets, 300 and 400:
+
+    ```sh
+    git -C ~/repos/sf-trial show work/<slug>:docs/design/<slug>.md | wc -l
+    git -C ~/repos/sf-trial show work/<slug>:docs/plans/<slug>.md | wc -l
+    ```
+
+    Over a budget, note two things. First, whether the coordinator cut it once, before any check read it: in the ledger, a second architect run comes before that document's first review, and its brief, which this lists, says `keep every decision, drop the rest`. Second, what the design reviewer found on its length, in its report under `~/factories/sf-trial/reviews/design/`.
+
+    ```sh
+    grep -l 'keep every decision, drop the rest' ~/factories/sf-trial/briefs/*.md
+    ```
+
+- **Then step 9,** as written, once the results are written down: what each check printed, and every problem you saw on the way, with the checklist under "Confirm during the trial" as far as the re-trial reached.
+
 ## The steps
 
 ### 1. Install the plugin
@@ -75,7 +137,7 @@ Then tell the setup session it's done. It checks with `factory-init --check-logi
 cd ~/factories/sf-trial && claude
 ```
 
-The start-up briefing appears. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
+The start-up briefing goes into the coordinator's context, not onto your screen, and its next step is `intake with the owner, then design this factory`. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
 
 After the intake, the coordinator designs this factory with you. Agree to shape `product`, every role enabled, stage `building`, autonomy `autonomous` and `auto-resume: on`, since step 5 tests the restart after a usage limit. Turn no role off: the trial's first check is that every role of `product` ran.
 
@@ -159,7 +221,7 @@ Earlier tasks left these to be seen in a real session. Tick each one, and note w
 
 - [ ] **The allow rules.** The coordinator runs `factory-run`, `factory-config`, `factory-guard`, `factory-metrics` and `factory-briefing` with no permission prompt (the `Bash(factory-run:*)` rules in the workspace's `.claude/settings.json`).
 - [ ] **The plugin key.** `software-factory@software-factory` in that file's `enabledPlugins` matches the installed plugin: the coordinator's session loads the `software-factory:factory-coordinator` skill, and `claude plugin list` shows the same name.
-- [ ] **The start-up briefing.** In the coordinator's interactive session, started as in step 4 with the plugin installed, the briefing appears before your first message.
+- [ ] **The start-up briefing.** In the coordinator's interactive session, started as in step 4 with the plugin installed, the briefing reaches the coordinator's context before your first message. You don't see it: before you paste the intake, ask the coordinator where things stand. It answers from the briefing, with the next step `intake with the owner, then design this factory`.
 - [ ] **superpowers' install.** If superpowers was missing, setup's `claude plugin install superpowers@claude-plugins-official` worked. If it was already installed, say so.
 - [ ] **The setup command.** `/software-factory:factory-setup` expands the command (`commands/factory-setup.md`), or loads the skill directly. Note which; either works.
 - [ ] **The workers' login from a session.** After step 3, `factory-init --check-login`, run by the setup session's Bash tool, prints `check worker-login: ok`: the session reaches the Keychain item.

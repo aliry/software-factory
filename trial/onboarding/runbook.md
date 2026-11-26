@@ -98,6 +98,7 @@ The start-up briefing goes into the coordinator's context, and its next step is 
 Paste the text of [intake.md](intake.md), below its line: "add a `--json` flag to the list command". Answer the coordinator's questions. At the factory's design, agree to:
 
 - shape `tool`
+- `size: small`, since the kit is one small CLI. The coordinator proposes a size, with one line on why; if it proposes another, ask for `small`.
 - `roles.scenario-writer.enabled: true`, `roles.verifier.enabled: true`, and `scenarios.depth: standard`, since `tool` sets `none`
 - `auto-resume: off`
 
