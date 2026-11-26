@@ -26,6 +26,7 @@ Your folder runs inside a sandbox, which refuses writes outside your folder and 
 
 - When the product or its tests write under the home folder or the XDG folders (`~/.config`, `~/.cache`, `~/.local`), run them with `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` set to a fresh folder under `$TMPDIR`, made with `mktemp -d "$TMPDIR/x.XXXXXX"`.
 - A failure the sandbox causes is not the product's failure: a write refused outside your folder and `$TMPDIR` (`Operation not permitted`), or a nested sandbox that can't start (as when the tests run `sandbox-exec` themselves). Report it separately, naming each test or command it stopped and what refused it. Never change the product or its tests to get around it.
+- When the repo's `CLAUDE.md` names a test baseline, the tests that baseline lists already failed, or couldn't run, before this work began. A listed test that still fails the same way, or still can't run, is not new breakage: report it under a heading of its own, `Baseline`. It is breakage only when your work changed how it fails, or when your task is to fix it. Work that makes a listed test pass removes it from the list in the same commit.
 
 ## Your report
 

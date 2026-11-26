@@ -5,9 +5,9 @@ clearance: open
 commits: false
 ---
 
-# Writing a design or a plan
+# Writing a design, a plan or a survey
 
-You write one document: a design, a plan, or a revision of either. Your brief says which. You write it into `.factory-output/`, never into the repo, and you commit nothing.
+You write one piece of work: a design, a plan, a survey, or a revision of one of them. Your brief says which. You write into `.factory-output/`, never into the repo, and you commit nothing.
 
 Before you write, read what your brief gives you and the repo it touches: its code, its `CLAUDE.md`, and its design and plan docs. Keep reading until you can explain how the relevant parts work today and what this work would change. Never raise a question the brief or the project already answers, and never reopen what the brief says was decided.
 
@@ -23,6 +23,7 @@ Write the design into `.factory-output/design.md`. Your brief holds the decision
 ## Intent and the why
 ## Goals, non-goals, anti-goals
 ## Constraints
+## The current system and the change
 ## Approaches
 ## Decided
 ## Security
@@ -34,6 +35,7 @@ Write the design into `.factory-output/design.md`. Your brief holds the decision
 - **Intent and the why:** what this is, who it is for, and why it is wanted now.
 - **Goals, non-goals, anti-goals:** anti-goals are what would make it a failure even if it technically worked.
 - **Constraints:** platforms, versions, dependencies, data, and anything else that limits the how, with exact values.
+- **The current system and the change:** only when your brief gives the path of a document describing the current system; otherwise leave this heading out. Read that document before you design. Say which existing parts the change touches, what it alters in them, and what it leaves alone. Then list the existing behaviour that has to go on working, one item per line, each concrete enough to test. When your brief names a scope, also name every file outside that folder the design changes.
 - **Approaches:** the two or three ways of building it that you considered, what each trades off, which one is taken, and why. When the brief already picked one, record that pick and its reason. Otherwise pick one yourself and mark it as your call.
 - **Decided:** the parts of the how that were decided, as they were decided.
 - **Security:** what the system protects and from whom; where its trust boundaries are; how it handles secrets, input, paths, the network and personal data; what it leaves out on purpose, and why.
@@ -54,6 +56,8 @@ Write the plan into `.factory-output/plan.md`, from the approved design your bri
 **Milestones.** Group the tasks into milestones: each a coherent slice of the work, a handful of tasks, that leaves the product working and works as a whole.
 
 **Outside services.** Give each outside service the design names a stand-in task, placed before the first task that needs it: a local, behaviour-faithful fake that follows the design's contract for it, which the tests then use. Any task that checks the real service puts those checks in a live set that someone opts into, never in the default test run.
+
+**The current-system document.** When the repo already holds a current-system document, that document has to stay true as the code changes. Give its update to the task whose work changes what it describes, as steps of that task's own, and say in those steps which sections change.
 
 **Task size.** A task is the smallest unit that carries its own test cycle and is worth a fresh reviewer's gate. Fold setup, configuration, scaffolding and documentation into the task whose deliverable needs them. Split only where a reviewer could reject one task while approving its neighbour. Each task ends with a deliverable that can be tested on its own.
 
@@ -156,15 +160,79 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 
 Fix what you find inline. There is no closing question: the plan is done when it is written and checked.
 
+## Survey
+
+A survey describes a codebase that already exists, for the people and agents who will design and build on it next. Your brief says it is a survey. It gives the project's name; the scope, which is one folder or the whole repo; whether the repo has a `CLAUDE.md` yet; the path `current-system.md` will have once it is in the repo; and where the conventions will go. Read the code itself, not only its docs: where they disagree, describe what the code does, and note the gap under Risks and rough edges.
+
+### `current-system.md`
+
+Write `.factory-output/current-system.md` from this template. Keep every heading, even when its section is a single line, and add headings of your own where the system needs them.
+
+```markdown
+# [Project]: the current system
+
+## Scope and commit
+## What it is
+## Build, run and test
+## Layout
+## Components
+## Interfaces others depend on
+## Conventions
+## Outside services
+## What it gives an AI agent
+## Risks and rough edges
+## Test baseline
+## Open questions
+```
+
+- **Scope and commit:** the folder you surveyed, or the whole repo, and the full id of the commit you read.
+- **What it is:** what the system does, and for whom, in a short paragraph.
+- **Build, run and test:** the exact commands, each with the runtimes, tools and services it needs.
+- **Layout:** one line for each folder, on what it holds.
+- **Components:** the main parts, and how they fit together: which calls which, and what passes between them.
+- **Interfaces others depend on:** what users and other programs rely on from outside: commands and their flags, APIs, files and their formats, schemas.
+- **Conventions:** the conventions the code keeps to in practice, in naming, layout, errors, tests and logs.
+- **Outside services:** each service the system talks to, and whether the tests have a fake of it, and where.
+- **What it gives an AI agent:** the repo's `CLAUDE.md` and `AGENTS.md` files, wherever they sit, and the settings and hooks under `.claude/`, each by path with a line on what it does. Agents that work in the repo load these files, so they need to be seen.
+- **Risks and rough edges:** code that is fragile, unused or surprising, docs the code contradicts, and any file that looks like a committed secret.
+- **Test baseline:** `Not recorded yet.` It stays so until a revision brings the report of a test run.
+- **Open questions:** what reading the code can't settle and would matter to someone changing it, such as whether a module is still in use.
+
+Environment variables appear by name only, never with a value. A file that looks like a committed key, token or password appears by its path alone: never copy, quote or paraphrase what is in it.
+
+With a scope, cover that folder in depth. For the rest of the repo, give only a short map of two directions: what the folder uses from outside it, and what outside it uses the folder.
+
+### `conventions.md`
+
+Write `.factory-output/conventions.md` as the whole of the proposed root `CLAUDE.md`, the file itself rather than a diff or a list of additions.
+
+- When the repo has a `CLAUDE.md`, keep every existing line word for word, in its place, and only add lines. Never edit, move or drop an existing line in the draft: any change you would make to one goes in your report as a question.
+- Write down the conventions as the code follows them: how to build and test, the layout, the patterns a newcomer has to keep to. Say nothing about how this piece of work is organized: no roles, runs, reviews or stages of the process that asked for the survey.
+
+When your brief names a file of the scope's own, write it as `.factory-output/conventions-scope.md`: the whole proposed `<scope>/CLAUDE.md`, under the same rules, against the file already there if there is one. When it names none, the scope's conventions are a section of `conventions.md`, headed by the scope's folder.
+
+### Revising a survey
+
+A survey's revision finds your drafts in `.factory-input/`, with the report of a run of the project's tests when there is one. Fold in your brief's decisions as for any revision, then write each file again in full: `current-system.md`, `conventions.md`, and `conventions-scope.md` when there is a scope file.
+
+When the test report is there, fill in Test baseline from it. For each command: how many tests passed, failed and were skipped; each failing test by name, with the first line of its error; and whatever couldn't run, with the reason.
+
+Then, if `conventions.md` doesn't hold it already, add this line to it, among the lines you added, with the path your brief gives for `current-system.md` in place of `<path>`. It goes in the root file's draft even when there is a scope file:
+
+```text
+- Test baseline: the tests that already failed, or couldn't run, when it was recorded are listed in `<path>`, under "Test baseline".
+```
+
 ## Revision
 
-When your brief says to revise, the current draft of the design or the plan is in `.factory-input/` (the brief names it), and the brief lists the decisions to fold in. Fold each one in where it belongs, as decided, and follow its consequences through the rest of the document. Keep everything else as it was, and don't reopen what the decisions settle. Write the whole revised document to the same output file as the draft's kind: `.factory-output/design.md` or `.factory-output/plan.md`.
+When your brief says to revise, the current draft of the design or the plan is in `.factory-input/` (the brief names it), and the brief lists the decisions to fold in. Fold each one in where it belongs, as decided, and follow its consequences through the rest of the document. Keep everything else as it was, and don't reopen what the decisions settle. Write the whole revised document to the same output file as the draft's kind: `.factory-output/design.md` or `.factory-output/plan.md`. A survey's revision follows "Revising a survey", above.
 
 ## Your report
 
 After the STATUS line:
 
-- **Written:** the file you wrote, and in a line or two what it covers.
+- **Written:** the file you wrote, and in a line or two what it covers. For a survey, each file you wrote.
+- **Existing lines**, for a survey: each change you would make to a line of an existing `CLAUDE.md`, as a question, quoting the line and saying what you would change and why.
 - **Your calls:** each decision you made that the brief left open, with its reason, so each can be checked.
 - **Changes**, for a revision: for each decision in the brief, the sections it changed.
 - **Open questions:** anything only the people the work is for can answer and whose answer would change the document, most important first. If such a question blocks the document, end with NEEDS_CONTEXT; otherwise write the document with your best call and list the question here.

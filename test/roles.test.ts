@@ -395,6 +395,49 @@ test("_common.md says how to run the product beside the sandbox; the roles that 
   assert.match(role("final-reviewer").body, /dependencies/, "the final reviewer fetches the dependencies first");
 });
 
+/** The headings of the survey's `current-system.md` (spec 4.4), in the architect's template. */
+const CURRENT_SYSTEM_HEADINGS = [
+  "Scope and commit",
+  "What it is",
+  "Build, run and test",
+  "Layout",
+  "Components",
+  "Interfaces others depend on",
+  "Conventions",
+  "Outside services",
+  "What it gives an AI agent",
+  "Risks and rough edges",
+  "Test baseline",
+  "Open questions",
+];
+
+test("the architect surveys the current system, and designs and plans against it", () => {
+  const body = role("architect").body;
+  const lines = body.split("\n");
+  for (const heading of ["## Survey", ...CURRENT_SYSTEM_HEADINGS.map((h) => `## ${h}`)]) {
+    assert.ok(lines.includes(heading), `architect.md has no line "${heading}"`);
+  }
+  assert.ok(lines.includes("## The current system and the change"), "architect.md lacks the design's new section");
+  for (const s of [
+    ".factory-output/current-system.md",
+    ".factory-output/conventions.md",
+    ".factory-output/conventions-scope.md",
+    "every existing line",
+    "Test baseline: the tests that already failed",
+  ]) {
+    assert.ok(body.includes(s), `architect.md lacks ${s}`);
+  }
+  assert.ok(body.indexOf("\n## Survey\n") > body.indexOf("\n## Plan\n"), "## Survey comes after ## Plan");
+  assert.ok(body.indexOf("\n## Survey\n") < body.indexOf("\n## Revision\n"), "## Survey comes before ## Revision");
+});
+
+test("_common.md says how a listed baseline failure is reported", () => {
+  const section = new RegExp(`^## ${RUNNING}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(common())?.[1] ?? "";
+  for (const s of ["test baseline", "not new breakage", "`Baseline`", "removes it from the list in the same commit"]) {
+    assert.ok(section.includes(s), `_common.md's "${RUNNING}" lacks ${s}`);
+  }
+});
+
 test("the scenario writer's guard values are plain ASCII; the verifier rounds and blocks on no scenarios", () => {
   assert.ok(role("scenario-writer").body.includes("plain ASCII letters and digits"));
   const verifier = role("verifier").body;
