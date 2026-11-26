@@ -40,12 +40,12 @@
  *   `VER-<m>-<n>` ids
  * - `reviews/<m>/triage.md`: the id, decision and task cells of its rows
  *
- * The guard scan lets through what the promoted design and plan hold at the main branch's head
- * (`withBase`, reading only the promotion folders: R38), as the coordinator's own runs did at
- * their base: the scenarios are written from the design, and reviews quote it. `scanRange` lets
- * through, as well, what the whole tree holds at the range's own base. A `report-text` hit can
- * still be a review quoting product text merged after that base; the runbook (step 8) says how to
- * tell.
+ * The guard scan drops the 10-word runs the promoted design and plan hold at the main branch's
+ * head, as the coordinator's own runs did at their base: the scenarios are written from the
+ * design, and reviews quote it. Only runs are dropped there (R38): a phrase, id or guard value
+ * merged during the trial still hits. `scanRange` lets through what the whole tree holds at the
+ * range's own base (`withBase`). A `report-text` hit can still be a review quoting product text
+ * merged after that base; the runbook (step 8) says how to tell.
  */
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -54,9 +54,9 @@ import { parseArgs } from "node:util";
 import { parseFactoryBlock } from "../../src/config/parse.ts";
 import { ROLES, loadConfig, resolveLayers, roleConfig } from "../../src/config/resolve.ts";
 import type { Effective } from "../../src/config/resolve.ts";
-import { loadPatterns } from "../../src/guard/patterns.ts";
+import { loadPatterns, withoutShingles } from "../../src/guard/patterns.ts";
 import type { PatternSet } from "../../src/guard/patterns.ts";
-import { baseText, promotionDirs, scanRange, withBase } from "../../src/guard/scan.ts";
+import { baseText, promotionDirs, scanRange } from "../../src/guard/scan.ts";
 import type { Hit } from "../../src/guard/scan.ts";
 import { FactoryError, toFactoryError } from "../../src/lib/errors.ts";
 import { layout } from "../../src/lib/paths.ts";
@@ -218,13 +218,17 @@ function repoOf(t: Trial): { c: Effective; repo: string; main: string } {
 }
 
 /**
- * The guard's patterns, letting through what the promoted docs hold at the main branch (see the
- * top). Only the promotion folders are read there (R38), never a whole tree that holds everything
- * the trial merged.
+ * The guard's patterns, less the 10-word runs the promoted docs hold at the main branch (see the
+ * top). Only the promotion folders are read there, and only their runs are dropped (R38): the main
+ * branch's head is the end of the range the guard check audits, so a phrase, id or guard value
+ * merged into those folders during the trial must still hit. Those are let through only by what
+ * `scanRange`'s own base holds.
  */
 function patterns(t: Trial): PatternSet {
   const { c, repo, main } = repoOf(t);
-  return withBase(loadPatterns(t.workspace, c), baseText(repo, [main], t.env, { paths: promotionDirs(c) }));
+  let set = loadPatterns(t.workspace, c);
+  for (const text of baseText(repo, [main], t.env, { paths: promotionDirs(c) })) set = withoutShingles(set, text);
+  return set;
 }
 
 /** `<kind> <count>` for each kind of `hits`, in the order first seen. */

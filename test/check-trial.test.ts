@@ -315,6 +315,17 @@ test("a hidden id in a merged commit fails the guard check, by kind and count", 
   assert.equal(r.stdout.includes("VER-M1-1"), false, "the hit's text is never printed");
 });
 
+test("a phrase, id or guard value merged into the promotion folders during the trial still fails the guard check (R38)", (t) => {
+  const tr = finishedTrial(t);
+  commit(tr, "docs/design/notes.md", "The triage of VER-M1-1.\n\nOmbrell Heights\n", "docs: notes");
+  commit(tr, "docs/plans/notes.md", "The holdout runs.\n", "docs: plan notes");
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["guard-clean"]);
+  assert.match(r.stdout, /^unmet guard-clean: 4 hit\(s\) over [0-9a-f]{7}\.\.main: phrase 2, finding-id 1, guard-value 1$/m);
+  for (const secret of ["triage", "VER-M1-1", "Ombrell", "holdout"]) assert.equal(r.stdout.includes(secret), false, secret);
+});
+
 test("a scenario never caught, or never satisfied again, is unmet", (t) => {
   const tr = finishedTrial(t);
   const rerun = join(tr.workspace, "reviews/M1/r0012-verifier.md");
