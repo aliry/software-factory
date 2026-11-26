@@ -68,7 +68,12 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **A false positive** (the product's own word that only looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going, since `factory.md` is a control file. Then run the guard again.
    - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
    - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
-   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). First, the quote-or-leak test. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product already held those words before any worker could have seen them: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
+   - **`scenario-in-base`,** at `scenarios/<m>.md <SC-id>`: the work branch, the range's base, already holds that scenario's id or one of its guard values, so the scenario protects nothing. It isn't the task's doing, so the task's branch isn't rebuilt, but the hit blocks the merge, as on every guard run until it is dealt with. Deal with it as at the scenario check ([design-phase.md](design-phase.md), Scenarios), with `work/<slug>` as its `<base>`, and as for an earlier milestone's file there, whichever milestone's file it names: every file is past its gate by now.
+     - **The id:** let it through, as every other id the base holds already passes: `guard.allow`, with a `[base words]` ruling that names it, with no run going. New guard values couldn't clear it.
+     - **A guard value:** the scenario file goes back to the writer for new guard values, and stays in place meanwhile. Copy that revision run's output over the file the hit names, and only that file: its `scenarios.md` over `scenarios/<m>.md`, or its `scenarios-existing.md` over `scenarios/<m>-existing.md`.
+
+     Then run the guard again on the task's branch, with the same range, and merge on exit 0.
+   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). The guard lets through every 10-word run that the whole tracked tree at the range's base holds, so these hits are only ever words that were not at the range's base: the task's commits brought them in. The quote-or-leak test is for that case. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product held those words earlier, before any worker could have seen them, in a file since changed or removed: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
 
      ```sh
      git -C <integration> show <base>:<path>
@@ -109,10 +114,10 @@ Once every task is merged, at the milestone's head (the work branch's head, in f
 ```sh
 factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-ARCH.md
 factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-SEC.md
-factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md
+factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
 ```
 
-- **Briefs** per [briefs.md](briefs.md). `earlier-ARCH.md` and `earlier-SEC.md` are passed only when there are earlier findings of that kind; without any, pass none, and the brief says so. The verifier gets every scenario file so far.
+- **Briefs** per [briefs.md](briefs.md). `earlier-ARCH.md` and `earlier-SEC.md` are passed only when there are earlier findings of that kind; without any, pass none, and the brief says so. The verifier gets every scenario file so far, each `scenarios/<m>-existing.md` included.
 - **File each report as soon as its run ends,** as `reviews/<m>/<run-id>-<role>.md`, the verifier's results included.
 
 ## Triage
@@ -122,6 +127,18 @@ Into `reviews/<m>/triage.md`, one row per finding ([ledger.md](ledger.md)):
 - **Blocker, Critical, High, Major or Medium:** fix now, unless the design defers it (`deferred`, with where), it is wrong (`won't fix`, with why), or it needs the owner (`ask the owner`).
 - **Minor and Low:** deferred to the final review, as `deferred (Minor, for the final review)`, unless it is cheap and in this milestone's code.
 - **A scenario not satisfied:** fix now. When the scenario asks for what the design leaves out, `won't fix`; when it shows the design missed what the owner wants, `ask the owner`. A scenario that could not run: find out why. A missing stand-in is a fix task; a limit of the sandbox is a ruling, or the owner's.
+- **An existing-behaviour scenario not satisfied,** one from `scenarios/<m>-existing.md`: first find out whether the product already failed it before this milestone's work. One verifier re-run, at the milestone's base from the ledger, takes all of them. Its brief says "this is a re-run", gives their ids, and says it runs at the milestone's base. Its inputs are the existing-behaviour files that hold them and every verifier report of the milestone filed so far, so its `VER-<m>-<n>` ids continue the milestone's. File its report as `reviews/<m>/<run-id>-verifier.md`, like any.
+
+  ```sh
+  factory-run verifier --brief <brief> --base <base> --milestone <milestone> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
+  ```
+
+  - **It passes there:** the milestone broke it. That is a regression, to fix now.
+  - **It fails there too:** the current system already behaves so, and fixing it is new scope: `ask the owner`.
+  - **It can't run there:** there is no telling which. `ask the owner`, with both results.
+
+  Its results decide the first run's rows, and its own ids for the same scenarios take the same decisions. New-behaviour scenarios, those of `scenarios/<m>.md`, never get the base re-run: what this work added is this work's to fix, as above.
+- **A test the baseline lists,** failing or not running as it did there, isn't new breakage, and is never triaged as one. The baseline's tests are those the "Test baseline" section of `<promote.design-dir>/current-system.md` lists at the milestone's head; workers report them under a heading of their own, `Baseline`. A listed test that now fails another way, a new failure, or a test that ran at the baseline and now can't, is a finding like any other. With no baseline (the repo had no onboarding), every test counts.
 - **A finding that questions what the owner decided:** `ask the owner`, always.
 - **Each `won't fix`,** and each deferral the design doesn't make itself, is a ruling.
 
@@ -163,6 +180,7 @@ Then tell the owner, in a few lines:
 - the findings by severity, per reviewer
 - what was fixed, deferred or ruled
 - the satisfaction score, and the metrics row
+- the baseline's gaps, when there is a baseline: each test the "Test baseline" section still lists, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
 - the new rulings: every ruling since the last summary
 - the factory changes since the last summary (`factory-changes.md`)
 - any tentative preference to confirm ([learning.md](learning.md))

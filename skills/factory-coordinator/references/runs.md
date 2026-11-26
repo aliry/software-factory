@@ -7,6 +7,12 @@ Every worker is one `factory-run`, started from the workspace. The runner makes 
 Draft the brief in `briefs/` first. The runner copies it into the run's folder. Leave `--run` out, and the runner picks the next id; pass it only after a `clone-exists` refusal (below). Inputs are staged in the clone's `.factory-input/` by their file names.
 
 ```sh
+# Onboarding, at the onboarding base: the survey, then its review and the test baseline at once, then the revision
+factory-run architect --brief briefs/onboarding-survey.md --base <base>
+factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
+factory-run builder --brief briefs/onboarding-baseline.md --base <base>
+factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
+
 # Design: the draft, its checks, a revision (the draft goes back as an input)
 factory-run architect --brief <brief> --base <base>
 factory-run design-checker --brief <brief> --base <base> --input proposals/<slug>/design-v1.md
@@ -28,7 +34,10 @@ factory-run builder --brief <brief> --base factory/<run-id> --milestone <milesto
 # Milestone checks, at the milestone's head: earlier findings of the reviewer's own kind as input
 factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-ARCH.md
 factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-SEC.md
-factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md
+factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
+
+# The verifier's re-run at the milestone's base, for failed existing-behaviour scenarios: the earlier verifier reports as inputs
+factory-run verifier --brief <brief> --base <base> --milestone <milestone> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
 
 # The final review, at the work branch's head
 factory-run final-reviewer --brief <brief> --base work/<slug> --input <path>
@@ -38,13 +47,13 @@ factory-run builder --brief <brief> --base <base> --spike
 ```
 
 - **Inputs, by role:**
-  - architect: none for a draft; the draft for a revision
-  - design checker and design reviewer: the draft; for the reviewer's re-review, both versions
+  - architect: none for a draft or a survey; the draft for a revision; for the survey's revision, both survey drafts and the baseline's report
+  - design checker and design reviewer: the draft; for the reviewer's re-review, both versions; for the survey review, both survey drafts
   - scenario writer: earlier milestones' scenario files
-  - builder: none for a first run; the previous report for a fix round or a continue run
+  - builder: none for a first run or the test baseline; the previous report for a fix round or a continue run
   - task reviewer: the builder's latest report
   - milestone reviewers: their kind's earlier findings, when there are any
-  - verifier: every scenario file so far
+  - verifier: every scenario file so far, each `<m>-existing.md` included; for a re-run, the files that hold its scenarios and the milestone's earlier verifier reports ([milestones.md](milestones.md))
   - final reviewer: the deferred findings ([final-and-merge.md](final-and-merge.md))
 - **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**

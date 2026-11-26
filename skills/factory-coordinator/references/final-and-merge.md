@@ -28,7 +28,7 @@ Into `reviews/final/triage.md`, with the same table as a milestone's ([ledger.md
 - **Minor issues:** fix now, unless you park one with a ruling.
 - **Deferred findings it marked "must fix before merge":** fix now. Those it marked "can wait" stay deferred, with where they will be picked up.
 - **Its "Declined to Judge" lines:** rule on each, one ruling each, or take it to the owner.
-- **A test run that failed or didn't finish:** fix now, with the cause in your words. A failure the sandbox caused goes to the owner.
+- **A test run that failed or didn't finish:** fix now, with the cause in your words, apart from the baseline's tests, each failing or not running as it did there (below). A failure the sandbox caused goes to the owner.
 
 ## The fix wave
 
@@ -51,15 +51,17 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    - wrong or contestable, or real but nothing builds on it: park it, with a ruling
    - real and load-bearing: take it to the owner, with what it is, what leaving it costs, and what fixing it would take
 
-   A test run that fails: no merge, and the owner decides.
+   A test run that fails, apart from the baseline's tests as above: no merge, and the owner decides.
 
 ## The merge
 
 ### The `gates.merge` gate
 
+**The baseline's tests** are the tests that the "Test baseline" section of `<promote.design-dir>/current-system.md` lists, at the head being merged, as failing or unable to run. A task that fixes one removes it from that list. A listed test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
+
 - **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
-- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full. The merge is a ruling.
-- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, tests that failed or didn't all run, a main checkout that isn't ready (below), and anything but a fast-forward.
+- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there. The merge is a ruling.
+- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run), a main checkout that isn't ready (below), and anything but a fast-forward.
 
 ### The steps (R27)
 
@@ -82,7 +84,7 @@ Merge with no run going: the merge changes the main checkout, which every run ch
    Exit 0: the work branch already holds it, so go to step 4. Exit 1: it moved, so step 3. Anything else: read the error, and decide nothing.
 3. **Bring it in,** on the work branch: `git -C <integration> merge --no-ff --no-edit <main-branch>`.
    - **On a conflict,** `git -C <integration> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
-   - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure is a fix task with its task review, or the owner's.
+   - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
 
      ```sh
      factory-run builder --brief briefs/<slug>-merge-check.md --base work/<slug>
@@ -96,6 +98,14 @@ Merge with no run going: the merge changes the main checkout, which every run ch
    ```
 
    The commit that lands is exactly the commit that was tested. If git refuses, the main branch moved again: back to step 1. Never another kind of merge here.
+
+   Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought:
+
+   ```sh
+   factory-guard --base-words <main-branch>
+   ```
+
+   Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. A word that none of them lists is new: record a `[base words]` ruling of its own, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently. The end-of-work message lists it with this work's other rulings.
 5. **Ledger it:** `merge: work/<slug> fast-forwarded`, with the main branch's new head in the result line. Commit this folder.
 
 ### A push

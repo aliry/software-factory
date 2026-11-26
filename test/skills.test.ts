@@ -557,6 +557,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "this is a re-run",
       "not-descendant",
       "to `scenarios/<m>.md` again",
+      "--input scenarios/<milestone>-existing.md",
+      "a regression",
+      "never get the base re-run",
+      "the baseline's gaps",
+      "not at the range's base",
+      "scenario-in-base",
     ],
   ],
   [
@@ -570,6 +576,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "this is a re-review",
       "escaped bug",
       "nothing to fix",
+      "apart from the baseline's tests",
+      "ran at the baseline and now can't",
+      "factory-guard --base-words <main-branch>",
     ],
   ],
   [
@@ -663,6 +672,16 @@ test("the coordinator's lifecycle references exist, are linked from SKILL.md, an
     const text = coordinatorFile(`references/${ref}`);
     assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${ref} doesn't say ${anchor}`);
+  }
+});
+
+test("runs.md starts onboarding's runs and the verifier's re-run at a milestone's base", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "factory-run builder --brief briefs/onboarding-baseline.md --base <base>",
+    "--input scenarios/<milestone>-existing.md",
+  ]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
   }
 });
 
