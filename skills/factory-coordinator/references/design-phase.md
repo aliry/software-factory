@@ -2,12 +2,14 @@
 
 Each piece of work starts here: the intake, the design and its promotion, the plan and its promotion, then each milestone's scenarios. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md). The milestones themselves are in [milestones.md](milestones.md).
 
+A repo that already held work when the factory adopted it goes through [onboarding.md](onboarding.md) first, before the first intake: the ledger's first next step says so. Onboarding lands the document of the current system, `<promote.design-dir>/current-system.md`, and may set a `scope` line in the project's `factory.md`: the one folder the work focuses on, absent or empty for the whole repo. Every design, plan and set of scenarios after it is made against that document.
+
 ## Intake
 
 - **With the owner, in this session only.** Use superpowers' brainstorming skill for the conversation: find out what they want and why, cover the goals, non-goals and anti-goals, lay out the approaches, and play each part back. No worker ever brainstorms or talks to the owner.
 - **Where the factory departs from that skill.** Brainstorming ends with a design doc written into the repo, a builder check by a subagent, and superpowers' writing-plans. Here those are workers' jobs: the architect writes the design and the plan, and the design checker does the builder check. So stop once the decisions are settled and the owner has picked an approach. Write no design doc, start no subagent, and don't invoke writing-plans.
 - **A spike** the conversation calls for is a `--spike` run ([runs.md](runs.md)). Its findings come back into the intake in your words.
-- **The sandbox's code root.** Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo.
+- **The sandbox's code root,** when there was no onboarding. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo. After an onboarding it is already confirmed: onboarding checks it at its start, before the survey, the first worker run.
 - **Name the work** with a slug: lowercase letters and digits only, as `notesexport`. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
 - **Record it:**
   - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's rulings are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
@@ -20,7 +22,15 @@ After a project's first intake, and before its first design, design this project
 
 ## Design
 
-1. **The draft.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
+**The base words, at a factory's first design with no onboarding.** The guard and the runner let through every hidden word and id that the repo already holds at a base, so the net no longer catches a slip of yours with those words. Before the first design's draft, list what the main branch holds:
+
+```sh
+factory-guard --base-words <main-branch>
+```
+
+It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that ruling exists already, and the owner has seen it.
+
+1. **The draft.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
    ```sh
    factory-run architect --brief briefs/<slug>-design-v1-architect.md --base <main-branch>
@@ -66,11 +76,13 @@ After a project's first intake, and before its first design, design this project
    - `owner`: show the owner the current version (its path in this folder), the rulings made on it and the questions left. Their changes go back to the architect as a revision, in their words. Their yes approves it.
    - `coordinator`: approve it once the design checker's questions are answered and no Blocker or Major of the reviewers is open. The approval is a ruling.
 
+   **A design that changes files outside the scope** goes to the owner, whatever `gates.design` says: the scope was theirs. With a `scope` set, the design's section on the current system and the change names every file outside that folder it changes. If it names any, show the owner the design as at `owner`, with those files, and wait for their yes.
+
 ## Promotion
 
 The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge.
 
-1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second:
+1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `git switch -c` in it, never `git worktree add`:
 
    ```sh
    git -C <repo> worktree add -b work/<slug> ~/.factory-worktrees/<project>/integration <main-branch>
@@ -94,7 +106,16 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    - **Exit 1:** one `<kind>  <where>` line per hit, never the matched text.
      - A false positive (the product's own word that looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going (`factory.md` is a control file), and run the guard again.
      - Hidden material in the text itself: take it out of the copy, `git -C <integration> commit -q --amend --no-edit`, and run the guard again until it is clean. Make the same change in the proposal, so the two stay the same, and record it as a ruling. A change to what the design says is a revision instead: back to the architect, then amend the commit with the approved revision.
+     - `scenario-in-base`, at `scenarios/<m>.md <SC-id>`: not the commit's, but a scenario whose id or guard value the base already holds. Send that file back to the writer, as at the scenario check (Scenarios, below).
    - **Exit 65,** `scenario-format`: a file in `scenarios/` isn't a scenario file (Scenarios, below). **Exit 64** is a bad range, and **70** a failure of git or the guard: read the message.
+
+   Once it is clean, list the hidden words the work branch now holds, since every later run's base holds what this promotion added:
+
+   ```sh
+   factory-guard --base-words work/<slug>
+   ```
+
+   Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. A word that none of them lists is new: record a `[base words]` ruling of its own, with only what is new, as [ledger.md](ledger.md) says, and list it in the next summary to the owner, so nothing loosens silently.
 4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
 
 ## Plan
@@ -113,7 +134,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    ```
 
 3. **The `gates.plan` gate:** `owner` or `coordinator`, as for the design.
-4. **Promotion,** as for the design, on the work branch as it stands: the copy goes to `<promote.plan-dir>/<slug>.md` (`docs/plans/<slug>.md` by default), committed alone as `docs: <slug> plan`, then `factory-guard <base>..work/<slug>` and `plan-v1: promoted <sha7>`.
+4. **Promotion,** as for the design, on the work branch as it stands: the copy goes to `<promote.plan-dir>/<slug>.md` (`docs/plans/<slug>.md` by default), committed alone as `docs: <slug> plan`, then `factory-guard <base>..work/<slug>`, the base words, and `plan-v1: promoted <sha7>`.
 
 The plan's milestones become the workspace's milestone ids ([milestones.md](milestones.md)).
 
@@ -121,10 +142,10 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
 
 - **Skipped** at `scenarios.depth: none`, or when this factory has no scenario writer. The milestones then have no verifier run.
 - **When.** The scenario writer works one milestone at a time, and its brief needs the milestone's id, title and goal, which the plan settles. So each milestone's scenarios are written once the plan is promoted, before that milestone's first task, before any of its code exists.
-- **The run.** The brief follows [briefs.md](briefs.md): the milestone's id, and its title and goal in your own words; the approved design's path; the owner's words; and the depth. Never the plan's path or its text: the writer reads only the design and its inputs. Every earlier `scenarios/<m>.md` is an input:
+- **The run.** The brief follows [briefs.md](briefs.md): the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path (`<promote.design-dir>/current-system.md`); the owner's words; and the depth. Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs. Every earlier file in `scenarios/`, each `<m>.md` and each `<m>-existing.md`, is an input:
 
   ```sh
-  factory-run scenario-writer --brief <brief> --base work/<slug> --milestone <milestone> --input scenarios/M1.md
+  factory-run scenario-writer --brief <brief> --base work/<slug> --milestone <milestone> --input scenarios/M1.md --input scenarios/M1-existing.md
   ```
 
 - **The copy.** Copy its output to `scenarios/<m>.md`, as it is: the writer's `#` title and its `## SC-…` sections, and nothing else. Notes, results and anything of yours never go in `scenarios/`.
@@ -133,20 +154,28 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
   cp runs/<run-id>/output/scenarios.md scenarios/<milestone>.md
   ```
 
+  When the brief named a current-system document, the writer also wrote the existing-behaviour scenarios, in a second file of the same format, whose ids continue the first file's. Copy it the same way, as it is:
+
+  ```sh
+  cp runs/<run-id>/output/scenarios-existing.md scenarios/<milestone>-existing.md
+  ```
+
+  Everything below holds for both files: "the new file" is either of them, and the gate reads both.
 - **The check.** `factory-guard` reads every file in `scenarios/` and refuses one it can't parse (`factory-config` doesn't read them). Run it at once, on the work so far:
 
   ```sh
   factory-guard <main-branch>..work/<slug>
   ```
 
-  - **Exit 65,** `scenario-format`: the copy isn't a scenario file. Remove it from `scenarios/` at once, since every open role's run is refused while it is there (`scenario-format`); the writer's original stays in its run folder. Then a revision: the brief asks the writer to "revise", says what to fix, and the draft, `runs/<run-id>/output/scenarios.md`, is its input.
-  - **Exit 1:** read each hit's kind. Only three concern the new file:
-    - `guard-value`, `scenario-id` or `scenario-text` that points at the new file's own values or words (look at the place the hit names): the work branch already holds them, because the writer took them from the design or chose them too close to the product. A revision, with new guard values or the story in other words.
+  - **Exit 65,** `scenario-format`: the copy isn't a scenario file. Remove it from `scenarios/` at once, since every open role's run is refused while it is there (`scenario-format`); the writer's original stays in its run folder. Then a revision: the brief asks the writer to "revise", says what to fix, and the drafts, `runs/<run-id>/output/scenarios.md` and, when there is one, `runs/<run-id>/output/scenarios-existing.md`, are its inputs.
+  - **Exit 1:** read each hit's kind.
+    - `scenario-in-base`, at `scenarios/<m>.md <SC-id>`: the repo already holds that scenario's id or one of its guard values at the range's base, so it protects nothing. The guard reports it on every run until the file is revised. At the new file, send it back as for `scenario-format`: remove it from `scenarios/`, and a revision whose brief asks for new guard values for the scenario the hit names. At an earlier milestone's file, that file goes back to the writer too: a revision for new guard values, with that milestone's id, the file as its input, and its output copied over the file.
+    - Of the other kinds, only three concern the new file: `guard-value`, `scenario-id` or `scenario-text` that points at the new file's own values or words (look at the place the hit names). The work branch already holds them, because the writer took them from the design or chose them too close to the product. A revision, with new guard values or the story in other words.
     - Any other kind, or one of those three that points at an earlier milestone's file: a hit on the work branch itself, whatever the new file holds. A false positive is handled as at a task's merge: `guard.allow`, as a ruling, with no run going ([milestones.md](milestones.md)). A real hit goes to the owner: the work branch already holds the commit, and clearing it means rewriting that branch's history. Bring them the hit's kind and place, how it got there, and how it would be cleared, and wait for their answer before the milestone's first task.
   - **Exit 0:** the gate.
 - **The `gates.scenarios` gate:**
   - `owner`: the owner reads the file, and approves it or asks for changes, which go to the writer as a revision in their words.
   - `owner-skim`: show the owner each scenario's id, title and `Sees:` line, and go on at their yes, or revise.
-  - `coordinator`: read the file against the design, the plan and the owner's words: the main paths covered, the edge and failure cases a person would meet, nothing the design leaves out. Approve it as a ruling, or revise.
+  - `coordinator`: read the file against the design, the plan and the owner's words: the main paths covered, the edge and failure cases a person would meet, nothing the design leaves out. Read an existing-behaviour file against the design's list of what must keep working, most at risk first. Approve it as a ruling, or revise.
 
   Ledger the approval, and commit this folder.

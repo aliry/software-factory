@@ -48,6 +48,8 @@ The role prompts switch mode on these words. Use them as written:
 | Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
 | Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and every earlier verifier report of the milestone |
 | Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name | the current draft |
+| Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
+| Survey review | design reviewer | "this is a survey review", and `<doc>` `survey1` | both survey drafts |
 
 Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a builder run and a full task review.
 
@@ -93,16 +95,37 @@ The architecture reviewer and the security reviewer:
 ## The verifier
 
 1. **The milestone:** its id. `--base` is the milestone's head.
-2. **Every scenario so far:** each `scenarios/<m>.md` up to and including this milestone's, one `--input` each.
+2. **Every scenario so far:** each `scenarios/<m>.md` up to and including this milestone's, and each `scenarios/<m>-existing.md` of those milestones, the existing-behaviour scenarios, one `--input` each.
 3. **Earlier results:** on every later verifier run of the milestone (a re-run included), each of the milestone's verifier reports filed so far, `reviews/<m>/<run-id>-verifier.md`, one `--input` each. The verifier numbers new `VER-<m>-<n>` ids after the highest it is given, so no id of the milestone is used twice.
 
 The verifier runs the product. Its brief says nothing about how the product is built: that is the repo's `CLAUDE.md`.
 
 ## The other roles
 
-- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)).
+- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one.
 - **Architect, plan:** the approved design's path in the repo, and the decisions since.
 - **Design checker:** the domain, and the draft's file name.
-- **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path.
-- **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
+- **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too.
+- **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
 - **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).
+
+## Onboarding
+
+The briefs of [onboarding.md](onboarding.md), each drafted in `briefs/` under the name that file gives it. The base is the onboarding base throughout.
+
+- **The survey** (architect): it asks the architect to "survey the code as it is", then gives:
+  - the project's name
+  - the scope: the folder `scope` names, or the whole repo
+  - whether the repo has a `CLAUDE.md`
+  - the path `current-system.md` will have in the repo: `<promote.design-dir>/current-system.md`
+  - where the conventions go: the root `CLAUDE.md`, and with a scope, a section of it headed by the scope's folder
+
+  No inputs: the architect reads the code in its clone.
+- **The survey review** (design reviewer): "this is a survey review", the project's name, the scope, and `<doc>` `survey1`. Its inputs are both drafts, `current-system-v1.md` and `conventions-v1.md`.
+- **The survey's revision** (architect): it asks the architect to "revise" the survey, lists the decisions in your words, with no finding's id, reviewer or wording, and names the drafts. Its inputs are both drafts and the baseline's report, `runs/<run-id>/report.md`, whose results it writes into the current-system draft. The re-review after it is the design reviewer's scoped mode, as in the modes table, with both versions of both drafts as inputs.
+- **The baseline** (builder): in the merge check's form ([final-and-merge.md](final-and-merge.md)). One line of context; then the task: run the build and the full suite with the commands the survey's draft gives, written out in your words; change nothing; commit nothing. For each command, report:
+  - the counts passed, failed and skipped
+  - each failing test's name, with its first error line
+  - what couldn't run, and why: the sandbox, a missing service or a missing tool
+
+  With a scope, it runs the folder's tests where the repo's tooling can select them, and the whole suite otherwise. No inputs: the commands are in the brief, in your words.

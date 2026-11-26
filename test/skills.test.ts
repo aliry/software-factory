@@ -530,6 +530,13 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "`scenario-id`",
       "`scenario-text`",
       "rewriting that branch's history",
+      "[onboarding.md](onboarding.md)",
+      "factory-guard --base-words <main-branch>",
+      "factory-guard --base-words work/<slug>",
+      "cp runs/<run-id>/output/scenarios-existing.md scenarios/<milestone>-existing.md",
+      "scenario-in-base",
+      "outside the scope",
+      "[base words]",
     ],
   ],
   [
@@ -715,11 +722,15 @@ const MODE_WORDING: [role: string, phrase: string][] = [
   ["verifier", "this is a re-run"],
   ["architect", "revise"],
   ["scenario-writer", "revise"],
+  ["architect", "survey the code as it is"],
+  ["design-reviewer", "this is a survey review"],
 ];
 
 test("briefs.md says how a brief is made: task-brief, the modes' wording, and what never goes in", () => {
   const text = coordinatorFile("references/briefs.md");
-  for (const anchor of ["task-brief", "-C", "FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/"]) {
+  const anchors = ["task-brief", "-C", "FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/"];
+  anchors.push("## Onboarding", "first error line", "current-system.md");
+  for (const anchor of anchors) {
     assert.ok(text.includes(anchor), `briefs.md doesn't say ${anchor}`);
   }
   for (const [role, phrase] of MODE_WORDING) {

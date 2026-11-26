@@ -162,7 +162,7 @@ Fix what you find inline. There is no closing question: the plan is done when it
 
 ## Survey
 
-A survey describes a codebase that already exists, for the people and agents who will design and build on it next. Your brief says it is a survey. It gives the project's name; the scope, which is one folder or the whole repo; whether the repo has a `CLAUDE.md` yet; the path `current-system.md` will have once it is in the repo; and where the conventions will go. Read the code itself, not only its docs: where they disagree, describe what the code does, and note the gap under Risks and rough edges.
+A survey describes a codebase that already exists, for the people and agents who will design and build on it next. Your brief asks you to survey the code as it is. It gives the project's name; the scope, which is one folder or the whole repo; whether the repo has a `CLAUDE.md` yet; the path `current-system.md` will have once it is in the repo; and where the conventions will go. Read the code itself, not only its docs: where they disagree, describe what the code does, and note the gap under Risks and rough edges.
 
 ### `current-system.md`
 

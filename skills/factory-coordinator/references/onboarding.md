@@ -53,7 +53,7 @@ Onboarding may be scoped to one folder of the repo. A scope narrows only what is
 
 ## The survey
 
-An architect run in its survey mode, at the onboarding base. Its brief says **survey**, and gives:
+An architect run in its survey mode, at the onboarding base. Its brief asks it to "survey the code as it is", the mode's wording in [briefs.md](briefs.md), and gives:
 - the project's name
 - the scope: the folder, or the whole repo
 - whether the repo has a `CLAUDE.md`
