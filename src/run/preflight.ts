@@ -155,10 +155,12 @@ function partsBelow(path: string, folder: string): string[] | undefined {
  * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
  * and returns each input's real path, which staging copies from:
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
- *   brief-only phrases, `withBriefPhrases`) or a hidden
- *   role file's prose (`hiddenRoleShingles`, found as `role-text`), for an open role, as when a
- *   role file of the workspace's is marked open but holds a hidden role's text. The refusal names
- *   each hit's file and line, by `prompt.sources` (`promptSources`)
+ *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
+ *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
+ *   but holds a hidden role's text. Of those 10-word runs, only the ones `set.roleShingles` still
+ *   holds count (R39): the runs the base holds, or `guard.allow` holds, are let through, as in
+ *   the brief and the inputs. The refusal names each hit's file and line, by `prompt.sources`
+ *   (`promptSources`)
  * - `brief-leak`: the brief holds hidden material (`briefPatterns`, with the brief-only phrases), for an open role
  * - `input-outside`: an input, or anything in one (links followed, as staging copies them), leads
  *   outside both the workspace and the repo, for every role
@@ -185,9 +187,12 @@ export function preflight(o: {
     throw new FactoryError("internal-error", "preflight has no pattern set for an open role");
   }
   const set = open && o.set ? briefPatterns(o.set) : undefined;
-  if (set) {
+  if (set && o.set) {
     const briefSet = withBriefPhrases(set);
-    const promptSet = { ...briefSet, roleShingles: hiddenRoleShingles(o.workspace, o.pluginRoot) };
+    // R39: the hidden role files' runs less those the guard's set no longer holds.
+    const held = o.set.roleShingles;
+    const roleShingles = new Set([...hiddenRoleShingles(o.workspace, o.pluginRoot)].filter((x) => held.has(x)));
+    const promptSet = { ...briefSet, roleShingles };
     const inPrompt = scanText(o.prompt.text, "prompt", promptSet);
     if (inPrompt.length > 0) {
       const where = saidOfPrompt(inPrompt, o.prompt.sources);

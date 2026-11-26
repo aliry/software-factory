@@ -10,7 +10,7 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import type { PatternSet } from "../src/guard/patterns.ts";
-import { scanText } from "../src/guard/scan.ts";
+import { scanText, withBase } from "../src/guard/scan.ts";
 import { stageInputs } from "../src/run/clone.ts";
 import { briefPatterns, preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -41,13 +41,15 @@ interface P {
   home: string;
   repo: string;
   workspace: string;
+  /** The workspace's pattern set as `setup` left it. */
   set: PatternSet;
   roles: { builder: RolePrompt; verifier: RolePrompt; security: RolePrompt };
   /** Writes `text` at `rel` under the workspace, and returns its path. */
   file: (rel: string, text?: string) => string;
   /**
    * `preflight` for `role` with `briefText` and `inputs`, against this workspace and repo, with the
-   * pattern set for an open role only (as `prepare` does). Returns what it returns.
+   * pattern set for an open role only, loaded from the workspace as it is now (as `prepare` does).
+   * Returns what it returns.
    */
   check: (role: RolePrompt, briefText: string, inputs?: string[]) => string[];
 }
@@ -113,7 +115,8 @@ function setup(t: TestContext): P {
   const pluginRoot = layout({ HOME: home }).pluginRoot;
   const check = (role: RolePrompt, briefText: string, inputs: string[] = []): string[] => {
     const o = { role, prompt: promptOf(role), briefText, inputs, workspace, repo, pluginRoot };
-    return preflight({ ...o, ...(role.clearance === "open" ? { set } : {}) });
+    if (role.clearance !== "open") return preflight(o);
+    return preflight({ ...o, set: loadPatterns(workspace, loadConfig(workspace, layout({ HOME: home }))) });
   };
   return { home, repo, workspace, set, roles, file, check };
 }
@@ -540,6 +543,60 @@ describe("preflight: the inputs", () => {
     p.check(p.roles.verifier, BRIEF, [design]);
     // The staging folders' names are no hit in an input either.
     p.check(p.roles.builder, BRIEF, [p.file("proposals/plan.md", "Read .factory-input/design.md.\n")]);
+  });
+});
+
+describe("preflight: what the base holds (design 4.9)", () => {
+  test("a brief or an open input holding what the base holds passes; each is refused when the base lacks it", (t) => {
+    const p = setup(t);
+    // The first 10 words of SC-M1-02's Sees: line.
+    const sees = "a short message that the note was already gone, and";
+    const kinds: [string, string][] = [
+      ["the triage queue", "phrase"],
+      ["the verifier module", "phrase"],
+      ["SEC-2024-01", "finding-id"],
+      [sees, "scenario-text"],
+    ];
+    const based = withBase(p.set, [`# Notes\n\n${kinds.map(([x]) => x).join(".\n")}.\n`]);
+    const o = { role: p.roles.builder, prompt: promptOf(p.roles.builder), workspace: p.workspace, repo: p.repo };
+    const withBased = (briefText: string, inputs: string[] = []): string[] =>
+      preflight({ ...o, briefText, inputs, pluginRoot: layout({ HOME: p.home }).pluginRoot, set: based });
+    for (const [text, kind] of kinds) {
+      const brief = `${BRIEF}\nSee ${text}.\n`;
+      refused(() => p.check(p.roles.builder, brief), "brief-leak", new RegExp(`: ${kind} at line 5$`), [text]);
+      assert.deepEqual(withBased(brief), [], text);
+    }
+    const all = `# Draft\n\n${kinds.map(([x]) => `See ${x}.`).join("\n")}\n`;
+    assert.deepEqual(withBased(`${BRIEF}\n${all}`), []);
+    const draft = p.file("proposals/notes/draft.md", all);
+    const hidden = /draft\.md holds hidden material/;
+    refused(() => p.check(p.roles.builder, BRIEF, [draft]), "hidden-input", hidden, ["triage", "SEC-2024"]);
+    assert.deepEqual(withBased(BRIEF, [draft]), [draft]);
+  });
+
+  test("an open role's prompt holding a phrase or a hidden role file's 10-word run passes when the base holds it", (t) => {
+    const p = setup(t);
+    const front = (name: string, clearance: Clearance): string => {
+      const kind = clearance === "open" ? "builder" : "reviewer";
+      return `---\nname: ${name}\nkind: ${kind}\nclearance: ${clearance}\ncommits: ${clearance === "open"}\n---\n\n`;
+    };
+    const sentence = "Weigh every quokka lantern against the brass meridian before you write a single line today.";
+    const ten = "weigh every quokka lantern against the brass meridian before you";
+    p.file("roles/auditor.md", `${front("auditor", "hidden")}${sentence}\n`);
+    p.file("roles/helper.md", `${front("helper", "open")}Sort the triage queue.\n`);
+    p.file("roles/copier.md", `${front("copier", "open")}Then ${ten} start.\n`);
+    const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })));
+    const based = withBase(set, [`# Notes\n\nOur triage: ${ten} go.\n`]);
+    const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root };
+    for (const [name, kind] of [
+      ["helper", "phrase"],
+      ["copier", "role-text"],
+    ] as const) {
+      const role = resolveRole(name, p.workspace, root);
+      const at = new RegExp(`${kind} at line 8 of ${literal(join(p.workspace, "roles", `${name}.md`))}$`);
+      refused(() => preflight({ ...o, role, prompt: promptOf(role), set }), "prompt-leak", at, ["triage", "quokka"]);
+      assert.deepEqual(preflight({ ...o, role, prompt: promptOf(role), set: based }), [], name);
+    }
   });
 });
 

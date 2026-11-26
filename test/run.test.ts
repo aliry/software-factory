@@ -366,6 +366,26 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(state(), before);
   });
 
+  test("an open run's brief is checked against the whole tree at its base", async (t) => {
+    const f = factory(t);
+    writeFileSync(f.brief, "# Task 1\n\nRename the verifier module.\n");
+    f.git("switch", "-q", "-c", "withword");
+    mkdirSync(join(f.repo, "src"));
+    writeFileSync(join(f.repo, "src/verifier.ts"), "// the verifier checks receipts\n");
+    f.git("add", "src/verifier.ts");
+    f.git("commit", "-q", "-m", "a module");
+    f.git("switch", "-q", "main");
+
+    const without = await runIn(f, "builder", ["--dry-run", "--base", "main"]);
+    assert.equal(without.code, 65, without.stderr);
+    assert.match(without.stderr, /brief-leak: .*phrase at line 3$/m);
+    assert.doesNotMatch(without.stderr, /verifier/i);
+    const held = await runIn(f, "builder", ["--dry-run", "--base", "withword"]);
+    assert.equal(held.code, 0, held.stderr);
+    assert.equal(held.stdout.split("\n")[0], "would run r0001 builder");
+    assertNothingCreated(f);
+  });
+
   test("--input is staged; --milestone stored; --spike names spike/r0001", async (t) => {
     const f = factory(t, { commit: { path: "spike.txt", content: "s\n" } });
     const input = join(f.workspace, "proposals/notes.md");
