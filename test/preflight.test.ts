@@ -611,6 +611,7 @@ describe("preflight: what the base holds (design 4.9)", () => {
     p.file("roles/auditor.md", `${front("auditor", "hidden")}${sentence}\n`);
     p.file("roles/helper.md", `${front("helper", "open")}Sort the triage queue.\n`);
     p.file("roles/copier.md", `${front("copier", "open")}Then ${ten} start.\n`);
+    p.file("roles/repeater.md", `${front("repeater", "open")}${sentence}\n`);
     const set = loadPatterns(p.workspace, loadConfig(p.workspace, layout({ HOME: p.home })));
     const based = withBase(set, [`# Notes\n\nOur triage: ${ten} go.\n`]);
     const o = { briefText: BRIEF, inputs: [], workspace: p.workspace, repo: p.repo, pluginRoot: root };
@@ -623,6 +624,12 @@ describe("preflight: what the base holds (design 4.9)", () => {
       refused(() => preflight({ ...o, role, prompt: promptOf(role), set }), "prompt-leak", at, ["triage", "quokka"]);
       assert.deepEqual(preflight({ ...o, role, prompt: promptOf(role), set: based }), [], name);
     }
+    // The base holds one of the hidden sentence's six runs, and only that one is let through: a
+    // prompt repeating the whole sentence still hits on the five the base lacks.
+    const repeater = resolveRole("repeater", p.workspace, root);
+    const at = new RegExp(`role-text at line 8 of ${literal(join(p.workspace, "roles/repeater.md"))}$`);
+    const prompt = promptOf(repeater);
+    refused(() => preflight({ ...o, role: repeater, prompt, set: based }), "prompt-leak", at, ["quokka"]);
   });
 });
 
