@@ -9,13 +9,16 @@ import { canonicalLoose, isWithin, realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
+import { flaggedPaths, previewFolder, shown } from "./preview.ts";
+import type { Preview } from "./preview.ts";
 
 /**
  * One step of `factory-init`: a folder to make, a file to write (`detail` is its text), git's, or
- * the workspace's line to add to the list of workspaces (`path` is the list's file).
+ * the workspace's line to add to the list of workspaces (`path` is the list's file). The
+ * `-in-place` and `-all` git steps make an existing folder of code a repo (`--git-init`).
  */
 export interface Action {
-  kind: "mkdir" | "write" | "git-init" | "git-commit" | "register";
+  kind: "mkdir" | "write" | "git-init" | "git-commit" | "git-init-in-place" | "git-commit-all" | "register";
   path: string;
   /** A write's text; a git-init's branch; a git-commit's message; the workspace a register adds. */
   detail?: string;
@@ -27,6 +30,10 @@ export interface InitOptions {
   /** `~/factories/<project>` when left out. */
   workspace?: string;
   dryRun: boolean;
+  /** Make the repo folder, which holds code but no git, a repo in place (spec 4.2). */
+  gitInit?: boolean;
+  /** With `gitInit`: commit the paths the preview flags too, on the owner's yes to them (R34). */
+  acceptFlagged?: boolean;
 }
 
 export const MAIN_BRANCH = "main";
@@ -101,14 +108,22 @@ export function addSetting(text: string, key: string, value: string): string {
   return lines.join("\n");
 }
 
-/** How the product repo is set up, and, for an adopted repo, its current branch and what it holds. */
+/**
+ * How the product repo is set up, and, for an adopted repo, its current branch and what it holds.
+ * `init-here` is a folder of code to be made a repo in place, then adopted (`--git-init`).
+ */
 export interface RepoInfo {
-  mode: "create" | "adopt";
+  mode: "create" | "adopt" | "init-here";
   branch?: string;
-  /** Whether the current branch holds work (`holdsWork`); never for a new repo or a branch with no commits. */
+  /**
+   * Whether the current branch holds work (`holdsWork`); never for a new repo or a branch with no
+   * commits. For `init-here`, whether the first commit will.
+   */
   work: boolean;
   /** An adopted repo's uncommitted changes, counted: tracked paths changed (a rename once), and untracked files. */
   uncommitted?: { changed: number; untracked: number };
+  /** For `init-here`: what the first commit will hold (`previewFolder`). */
+  preview?: Preview;
 }
 
 /** Top-level boilerplate (R32): `README*`, `LICENSE*`, `CLAUDE.md`, `.gitignore`, `.gitattributes`, any case. */
@@ -167,7 +182,7 @@ export function initSettings(
   o: InitOptions,
   l: Layout,
   env: NodeJS.ProcessEnv = process.env,
-  info: RepoInfo = inspectRepo(targets(o, l).repo, env),
+  info: RepoInfo = inspectRepo(targets(o, l).repo, env, { gitInit: o.gitInit }),
 ): Effective {
   return settingsOf(o, l, info);
 }
@@ -187,9 +202,12 @@ function deepestExisting(path: string): string {
 
 /**
  * How the product repo is set up: `create` (a new repo, in a new or empty folder) or `adopt` (an
- * existing repo, at its top folder, left as it is, with its current branch). Refuses (65):
+ * existing repo, at its top folder, left as it is, with its current branch); with `o.gitInit`,
+ * `init-here` (a folder of code to be made a repo on `main`), and nothing else. Refuses (65):
  * - a path inside another repo, existing or not (`repo-not-top`)
- * - a folder that holds files but is no git repo (`repo-not-git`)
+ * - a folder that holds files but is no git repo (`repo-not-git`), unless `o.gitInit`
+ * - a folder holding a `.git` that git can't read (`repo-has-git`), left as it is
+ * - with `o.gitInit`, an empty or new folder, or a repo (`git-init-not-needed`)
  * - a repo the runner wouldn't clone from, by the runner's own check (`checkRepo`: a linked
  *   worktree, or objects outside the repo, as in a submodule's checkout), its code kept
  * - a detached HEAD (`repo-detached`): `main-branch` must name a branch
@@ -197,25 +215,50 @@ function deepestExisting(path: string): string {
  * An adopted repo holds work when its current branch's tree does (`holdsWork`, from
  * `git ls-tree`), and none while that branch has no commits. Its uncommitted changes are counted
  * from `git status`, every untracked file listed and renames found whatever the owner's config
- * says. Neither git command writes to the repo.
+ * says. Neither git command writes to the repo. A folder to be made a repo holds work when its
+ * first commit will (`previewFolder`, which leaves the folder untouched): its files, and each
+ * nested repo, which `git add -A` adds as one entry.
  */
-export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env): RepoInfo {
+export function inspectRepo(
+  repo: string,
+  env: NodeJS.ProcessEnv = process.env,
+  o: { gitInit?: boolean } = {},
+): RepoInfo {
   const gitEnv = ownerGitEnv(env);
   const git = (dir: string, args: string[]): { status: number | null; out: string } => {
     const r = spawnSync("git", ["--no-optional-locks", "-C", dir, ...args], { env: gitEnv, encoding: "utf8" });
     return { status: r.error ? null : r.status, out: (r.stdout ?? "").trim() };
   };
+  const notNeeded = (what: string): FactoryError =>
+    refuse("git-init-not-needed", `${repo} is ${what}; leave out --git-init`);
   const empty = existsSync(repo) ? isEmptyFolder(repo, "repo") : true;
   const top = git(deepestExisting(repo), ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0) {
-    if (empty) return { mode: "create", work: false };
-    throw refuse("repo-not-git", `${repo} holds files but is not a git repo; give an empty folder or a git repo`);
+    if (empty) {
+      if (o.gitInit === true) throw notNeeded(existsSync(repo) ? "an empty folder" : "a new folder");
+      return { mode: "create", work: false };
+    }
+    if (lstatSync(join(repo, ".git"), { throwIfNoEntry: false }) !== undefined) {
+      throw refuse("repo-has-git", `${repo} holds a .git that git can't read; mend or remove it, then run again`);
+    }
+    if (o.gitInit !== true) {
+      throw refuse(
+        "repo-not-git",
+        `${repo} holds files but is not a git repo; give an empty folder or a git repo, ` +
+          `or, to make it one, start with factory-init --git-preview ${repo}`,
+      );
+    }
+    const preview = previewFolder(repo, env);
+    // A nested repo is one gitlink entry, named without its trailing `/`.
+    const entries = [...preview.paths, ...preview.nested.map((n) => n.replace(/\/$/, ""))];
+    return { mode: "init-here", branch: MAIN_BRANCH, work: holdsWork(entries), preview };
   }
   // As the file system spells them, so a path given in another case on a case-insensitive volume matches.
   const isTop = top.out !== "" && existsSync(repo) && realpathSync.native(top.out) === realpathSync.native(repo);
   if (!isTop) {
     throw refuse("repo-not-top", `${repo} is inside the git repo ${top.out}; give that repo's top folder, or another`);
   }
+  if (o.gitInit === true) throw notNeeded("a git repo already");
   checkRepo(repo, gitEnv);
   const head = git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (head.status !== 0 || head.out === "") {
@@ -236,14 +279,18 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
 }
 
 /**
- * The actions that set up `o.project` (design §9, R28), in order: the owner's profile from
- * `templates/profile.md` when there is none; the workspace from `templates/workspace/` with its
- * first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
+ * The actions that set up `o.project` (design §9, R28), in order: with `o.gitInit`, first the
+ * folder of code made a repo on `main` in place, with one commit of what `git add -A` adds (spec
+ * 4.2), so a missing git identity or a refusing hook fails before anything else is made, then
+ * adopted as below; the owner's profile from `templates/profile.md` when there is none; the
+ * workspace from `templates/workspace/` with its first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
  * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`); last, the
  * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
  * the folders `factory-briefing` briefs. Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
  * - a repo `inspectRepo` refuses
+ * - with `o.gitInit`, a first commit that would hold a flagged path (`repo-flagged`), unless
+ *   `o.acceptFlagged`
  * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't read
  * - settings that `factory-config check` would refuse (a repo too wide, a profile below the floor)
  */
@@ -265,13 +312,24 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       throw refuse("repo-placement", `the product repo can't be in ${what}, which workers can't read`);
     }
   }
-  const info = inspectRepo(repo, env);
+  const info = inspectRepo(repo, env, { gitInit: o.gitInit });
+  const flagged = info.preview === undefined ? [] : flaggedPaths(info.preview);
+  if (flagged.length > 0 && o.acceptFlagged !== true) {
+    throw refuse(
+      "repo-flagged",
+      `${flagged.length} flagged path(s) would be committed: ${flagged.map(shown).join(", ")}`,
+    );
+  }
   const v = values(o, l, info, now);
   const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l));
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
   }
 
+  if (info.mode === "init-here") {
+    actions.push({ kind: "git-init-in-place", path: repo, detail: MAIN_BRANCH });
+    actions.push({ kind: "git-commit-all", path: repo, detail: REPO_COMMIT });
+  }
   if (!existsSync(l.profileFile)) {
     if (!existsSync(l.configRoot)) actions.push({ kind: "mkdir", path: l.configRoot });
     const text = render(readFileSync(join(t, "profile.md"), "utf8"), v);

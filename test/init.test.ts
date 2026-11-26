@@ -656,7 +656,8 @@ test('refusals: a non-empty workspace path → 65; a non-empty non-git repo path
   writeFileSync(join(plain, "file.txt"), "x\n");
   const notGit = init(e, ["plain", "--repo", plain]);
   assert.equal(notGit.status, 65, notGit.stderr);
-  assert.match(notGit.stderr, /repo-not-git/);
+  assert.match(notGit.stderr, /^factory-init: repo-not-git: /m);
+  assert.ok(notGit.stderr.includes(`factory-init --git-preview ${plain}`), notGit.stderr);
 
   const named = init(e, ["My Project", "--repo", join(e.home, "repos/mine")]);
   assert.equal(named.status, 64);
@@ -692,9 +693,23 @@ test("parseInitArgs: usage errors are 64; the workspace defaults to ~/factories/
   usage(["demo", "--repo", "/r", "--bogus"]);
   usage(["demo", "--repo", "/r\nx"]);
   const a = parseInitArgs(["demo", "--repo", "/r", "--dry-run"]);
-  assert.deepEqual(a, { project: "demo", repo: "/r", workspace: undefined, dryRun: true });
+  assert.deepEqual(a, {
+    project: "demo",
+    repo: "/r",
+    workspace: undefined,
+    dryRun: true,
+    gitInit: false,
+    acceptFlagged: false,
+  });
   const b = parseInitArgs(["demo", "--repo", "/r", "--workspace", "/w"]);
-  assert.deepEqual(b, { project: "demo", repo: "/r", workspace: "/w", dryRun: false });
+  assert.deepEqual(b, {
+    project: "demo",
+    repo: "/r",
+    workspace: "/w",
+    dryRun: false,
+    gitInit: false,
+    acceptFlagged: false,
+  });
 });
 
 test("dry run lists the actions and creates nothing", (t) => {

@@ -199,7 +199,7 @@ export function formatSize(bytes: number): string {
 }
 
 /** A path as printed: as it is, or JSON-quoted when it holds a control character, so it stays on its line. */
-function shown(path: string): string {
+export function shown(path: string): string {
   return /[\u0000-\u001f\u007f]/.test(path) ? JSON.stringify(path) : path;
 }
 

@@ -4,6 +4,7 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -107,6 +108,11 @@ function undo(made: Made[]): string[] {
  *   after the last one still undoes the run.
  * - A staged folder is made with a plain mkdir (the umask's mode); one renamed over an existing
  *   empty folder first takes that folder's mode.
+ * - A `git-init-in-place` makes an existing folder of code a repo where it is (`--git-init`): it
+ *   refuses (`repo-has-git`, 65) a `.git` already there, else records `<folder>/.git` for undo
+ *   and runs `git init`. Its `git-commit-all` runs `git add -A` and the commit there, as the
+ *   owner, with their identity and excludes. An undo removes that `.git` and nothing else in
+ *   the folder.
  */
 export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const gitEnv = ownerGitEnv(env);
@@ -194,6 +200,21 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
         }
         // The briefing ignores a list its group or others can write, so it is made 0600 either way.
         fsStep("register", a.path, () => chmodSync(a.path, 0o600));
+      } else if (a.kind === "git-init-in-place") {
+        const dotGit = join(a.path, ".git");
+        // Never recorded unless this run makes it, so an undo can't remove a .git it found.
+        if (lstatSync(dotGit, { throwIfNoEntry: false }) !== undefined) {
+          throw new FactoryError("repo-has-git", `${a.path} holds a .git already`, 65);
+        }
+        made.push({ kind: "tree", path: dotGit });
+        await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", a.path]);
+      } else if (a.kind === "git-commit-all") {
+        // Only in a repo this run made: never a commit in a repo it found.
+        if (a.detail === undefined || !made.some((m) => m.path === join(a.path, ".git"))) {
+          throw new FactoryError("internal-error", `no git-init-in-place or no message for the commit in ${a.path}`);
+        }
+        await git(a.path, "add", ["-C", a.path, "add", "-A"]);
+        await git(a.path, "commit", ["-C", a.path, "commit", "-q", "-m", a.detail]);
       } else if (a.kind === "git-init") {
         await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);
       } else {

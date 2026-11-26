@@ -11,7 +11,7 @@ import { initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
 
 export const USAGE = [
-  "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]",
+  "usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--accept-flagged]] [--dry-run]",
   "       factory-init --check-login",
   "       factory-init --git-preview <folder>",
 ].join("\n");
@@ -23,6 +23,10 @@ export interface InitArgs {
   /** Absolute; `~/factories/<project>` when undefined. */
   workspace: string | undefined;
   dryRun: boolean;
+  /** Make the repo folder, which holds code but no git, a repo in place first. */
+  gitInit: boolean;
+  /** With `gitInit`: commit the flagged paths too. */
+  acceptFlagged: boolean;
 }
 
 /** `--check-login`: only the workers' login check, with no project. */
@@ -47,8 +51,8 @@ function checkPath(flag: string, p: string): string {
 }
 
 /**
- * One project name (lowercase letters, digits, hyphens) and `--repo`; or `--check-login` alone; or
- * `--git-preview <folder>` alone. Throws `usage` (exit 64).
+ * One project name (lowercase letters, digits, hyphens) and `--repo`, `--accept-flagged` only with
+ * `--git-init`; or `--check-login` alone; or `--git-preview <folder>` alone. Throws `usage` (exit 64).
  */
 export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPreviewArgs {
   let parsed;
@@ -59,6 +63,8 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
         repo: { type: "string" },
         workspace: { type: "string" },
         "dry-run": { type: "boolean" },
+        "git-init": { type: "boolean" },
+        "accept-flagged": { type: "boolean" },
         "check-login": { type: "boolean" },
         "git-preview": { type: "string" },
       },
@@ -84,12 +90,17 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
   if (rest.length > 0) throw usage("one project name only");
   if (!PROJECT_NAME.test(project)) throw usage("the project name is lowercase letters, digits and hyphens");
   if (parsed.values.repo === undefined) throw usage("no --repo");
+  const gitInit = parsed.values["git-init"] === true;
+  const acceptFlagged = parsed.values["accept-flagged"] === true;
+  if (acceptFlagged && !gitInit) throw usage("--accept-flagged goes with --git-init");
   const ws = parsed.values.workspace;
   return {
     project,
     repo: checkPath("repo", parsed.values.repo),
     workspace: ws === undefined ? undefined : checkPath("workspace", ws),
     dryRun: parsed.values["dry-run"] === true,
+    gitInit,
+    acceptFlagged,
   };
 }
 
@@ -111,7 +122,8 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
  * `profile:`, `repo:` and the `check` lines; a check only reports. After the `repo:` line come
  * `repo: holds work` for an adopted repo with work, and `repo: uncommitted: <n> changed, <m>
- * untracked` for one with uncommitted changes: counts only, never a name (spec 4.1, 4.3).
+ * untracked` for one with uncommitted changes: counts only, never a name (spec 4.1, 4.3). With
+ * `--git-init`, the folder is made a repo first and then adopted (spec 4.2).
  * 64 on a usage error, 65 on a refusal (nothing is changed then), 1 when an action fails (what it
  * made is removed then, and a `left behind:` line names whatever couldn't be), 130 or 143 when
  * SIGINT or SIGTERM stopped it (cleaned up the same way). With `--check-login` it runs only the
@@ -134,7 +146,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const actions = planInit(args, l, env);
     const { repo } = targets(args, l);
     // Before any action, so a repo this run creates reads as the new repo it was.
-    const info = inspectRepo(repo, env);
+    const info = inspectRepo(repo, env, { gitInit: args.gitInit });
     const codeRoot = initSettings(args, l, env, info).values.get("sandbox.code-root")?.value;
     const profileCreated = actions.some((a) => a.kind === "write" && a.path === l.profileFile);
     const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
