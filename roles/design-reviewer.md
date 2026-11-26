@@ -17,6 +17,7 @@ Your brief gives:
 - **The decisions** reached up to now, as the people behind them put them, with the constraints.
 - **`<doc>`:** the document's short id for your findings, in letters and digits only, as `design2`, `plan1` or `survey1`.
 - **Earlier findings**, when the document was reviewed before, in `.factory-input/` (see Earlier findings below).
+- **The budget:** how many lines the document was meant to fit in, when the brief gives one.
 
 ## Rules
 
@@ -38,7 +39,7 @@ Your brief gives:
 4. **Outside services.** Each one is named, with the contract its stand-in (a local, behaviour-faithful fake the tests use) must follow, and checks against the real service stay out of the default test run.
 5. **Logging.** Every state change and every failure leaves a line, with the ids that tie one request or action together and a code for each failure, and never content, personal data or secrets.
 6. **Buildable.** A builder could plan from it without going back to anyone: exact values where they matter, and nothing left to the builder that is unsafe to leave.
-7. **Proportion.** Flag gold plating as readily as gaps: features, layers, options or measures the intent doesn't need.
+7. **Proportion.** Flag gold plating as readily as gaps: features, layers, options or measures the intent doesn't need. Weigh the length against the budget too: when the document runs past it and the extra length is not carried by decisions, that is a Major finding. Such length is code written out in full, options already settled argued over again, or the brief repeated.
 8. **The current system.** When the repo has a document of the current system, the design fits what that document records. Its section on the current system and the change matches the code as it is: the parts it says the change touches, what it says stays, the existing behaviour it says must keep working, and, when the work has a scope, every file outside that folder it changes.
 
 ## What to check in a plan
@@ -48,7 +49,7 @@ Your brief gives:
 3. **Tasks.** Each names its files, its interfaces (exact names, parameters and types), its tests with the design's exact values, and the command that shows it passes. Each step lets a builder write exactly one reasonable thing: no "TBD", no "handle edge cases", no type that no task defines, and no whole program transcribed.
 4. **Consistency.** Names, signatures and types match from task to task, and the plan's global constraints match the design word for word.
 5. **Risk.** The inputs and failure modes the design implies that no task tests, and each security measure with its task and its test.
-6. **Proportion.** Tasks the design doesn't ask for.
+6. **Proportion.** Tasks the design doesn't ask for, and a plan past its budget, weighed as for a design: length not carried by decisions is a Major finding.
 7. **The current system.** When the repo has a document of the current system, the task whose work alters what that document records also updates the document, in its own steps, so it never falls behind the code.
 
 ## Survey review

@@ -538,6 +538,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "outside the scope",
       "[base words]",
       "the owner's yes before the edit",
+      "factory-config get budget.design-lines",
+      "factory-config get budget.plan-lines",
+      "factory-config get budget.review-rounds",
+      "wc -l <",
+      "keep every decision, drop the rest",
+      "isn't a new round",
     ],
   ],
   [
@@ -606,6 +612,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "unless the owner's profile pins",
       "Commit any pending work",
       "A change of `scope`",
+      "A change of `size`",
+      "budget.review-rounds",
     ],
   ],
   [
@@ -749,6 +757,7 @@ const MODE_WORDING: [role: string, phrase: string][] = [
   ["scenario-writer", "revise"],
   ["architect", "survey the code as it is"],
   ["design-reviewer", "this is a survey review"],
+  ["architect", "keep every decision, drop the rest"],
 ];
 
 test("briefs.md says how a brief is made: task-brief, the modes' wording, and what never goes in", () => {
@@ -960,7 +969,7 @@ function blocksOf(text: string, lang: string): string[] {
 
 /** The first parts of the settings keys (defaults/factory.md's key list), as a `key: value` span starts. */
 const SETTING_SPAN =
-  /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|auto-resume|scope|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages)\.[a-z0-9.-]+): /;
+  /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|auto-resume|scope|size|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages|budget)\.[a-z0-9.-]+): /;
 
 /**
  * A temp workspace (and HOME, and repo folder) holding learning.md's sample role files in `roles/`,

@@ -471,6 +471,24 @@ test("the architect and the design reviewer share no 10-word run of prose", () =
   assert.deepEqual(shared, []);
 });
 
+test("the architect fits a length budget, and the design reviewer weighs a document over it", () => {
+  const architect = role("architect").body;
+  for (const s of [
+    "**Length.**",
+    "restated code",
+    "alternatives already ruled out",
+    "Never cut a decision",
+    "keep every decision, drop the rest",
+  ]) {
+    assert.ok(architect.includes(s), `architect.md lacks ${s}`);
+  }
+  assert.ok(architect.indexOf("**Length.**") < architect.indexOf("\n## Design\n"), "**Length.** comes before ## Design");
+  const reviewer = role("design-reviewer").body;
+  for (const s of ["**The budget:**", "not carried by decisions"]) {
+    assert.ok(reviewer.includes(s), `design-reviewer.md lacks ${s}`);
+  }
+});
+
 test("_common.md says how a listed baseline failure is reported", () => {
   const section = new RegExp(`^## ${RUNNING}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(common())?.[1] ?? "";
   for (const s of ["test baseline", "not new breakage", "`Baseline`", "removes it from the list in the same commit"]) {

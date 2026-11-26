@@ -13,6 +13,8 @@ Before you write, read what your brief gives you and the repo it touches: its co
 
 Write plainly, for a talented builder in the domain who has not seen this project and can't ask you anything.
 
+**Length.** When your brief gives a budget in lines for a design or a plan, that budget is the document's size. To fit it, cut these first: restated code, alternatives already ruled out, and prose that repeats the brief. Never cut a decision to fit. When the decisions need more lines than the budget allows, go over it, and say why in your report. A revision whose brief gives the budget and says "keep every decision, drop the rest" is a cut: write the whole document again within the budget, with every decision still in it.
+
 ## Design
 
 Write the design into `.factory-output/design.md`. Your brief holds the decisions made so far, in the words of the people who made them, and the constraints. The design is a plain document a builder could plan from without going back to anyone. It covers:

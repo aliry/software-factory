@@ -30,16 +30,25 @@ factory-guard --base-words <main-branch>
 
 It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that ruling exists already, and the owner has seen it.
 
-1. **The draft.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
+1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
    ```sh
    factory-run architect --brief briefs/<slug>-design-v1-architect.md --base <main-branch>
    mkdir -p proposals/<slug> && cp runs/<run-id>/output/design.md proposals/<slug>/design-v1.md
    ```
 
+   **The length,** when there is a budget: count each version the architect writes, this draft and every revision after it, before any check reads it:
+
+   ```sh
+   wc -l < proposals/<slug>/design-v<n>.md
+   ```
+
+   - **Over the budget, with this design not cut yet:** the cut, once, before any check reads the version. It is a revision: `factory-run architect` with the version as its input, and a brief that asks it to "revise", gives the budget, and says "keep every decision, drop the rest", with nothing else to fold in. Its output is the next version, with its `STATUS.md` lines (`design-v1: superseded by v2`, `design-v2: under review`), and the checks read that one.
+   - **Over the budget, after the cut,** the cut's own output included: it goes on as it is, and the design reviewer judges its length.
+
 2. **The checks.** Each reads the current version, passed as the one file, never the folder. They may run at once, within `parallel.checks`:
    - **The design checker:** the domain and the draft's file name. It returns ranked questions, or `nothing important left`.
-   - **The design reviewer:** the decisions in the owner's words, the constraints, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`.
+   - **The design reviewer:** the decisions in the owner's words, the constraints, the budget when there is one, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`.
    - **The security reviewer too,** where `security.review-designs` is `true`: its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
 
    ```sh
@@ -56,17 +65,21 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - a question about the product's intent that none of those answer: step 4
    - a finding marked `decided`, which questions a decision the owner made: the owner's, always
 
-   The revision goes back to the architect as decisions, never as review text. Its brief asks it to "revise", lists the decisions in your words, with no finding's id, reviewer or wording, and names the draft's file; the draft is its input. The design reviewer's report is filed under `reviews/design/` by then, so a brief that repeats its words is refused (`brief-leak`): rephrase. Copy the output to `design-v2.md`, and in `STATUS.md` add `design-v1: superseded by v2` and `design-v2: under review`.
+   The revision goes back to the architect as decisions, never as review text. Its brief asks it to "revise", lists the decisions in your words, with no finding's id, reviewer or wording, and names the draft's file; the draft is its input. The design reviewer's report is filed under `reviews/design/` by then, so a brief that repeats its words is refused (`brief-leak`): rephrase. Copy the output to the next version, as `design-v2.md` after `design-v1.md`, and in `STATUS.md` add `design-v1: superseded by v2` and `design-v2: under review`.
 
    ```sh
    factory-run architect --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
    ```
 
-   After each revision:
-   - **The design reviewer** re-reviews in its scoped mode: its brief says "this is a re-review" and gives the findings under verification, copied from its own report with their ids, and both versions are its inputs: the version it reviewed and the revision. It is the one worker that is ever given a superseded version.
+   After each revision, its length first, as in step 1:
+   - **The design reviewer** re-reviews in its scoped mode, unless the revision starts a new round (below): its brief says "this is a re-review" and gives the findings under verification, copied from its own report with their ids, and both versions are its inputs: the version it reviewed and the revision. It is the one worker that is ever given a superseded version.
    - **The security reviewer,** if it reviewed, reviews the new version afresh, with its filed report as an input and what was decided about each finding in its brief.
    - **The design checker** reads it again only when the revision changed the approach or added sections.
-   - Revise until no Blocker or Major is open. A finding still open after two revisions goes to the owner, with both sides in your words.
+
+   **Rounds,** up to `factory-config get budget.review-rounds` (at `not-set`, 2). A round is one full review by the design reviewer, as in step 2, and one revision of what it found:
+   - **Blocker and Major fixes** get one scoped re-review, as above, which isn't a new round.
+   - **Minor findings** are folded into the same revision, with no re-review.
+   - **A Blocker or Major the re-review leaves open** starts the next round: a revision, then a full review of that version, with the earlier filed reports as inputs. At the last round, it goes to the owner instead, with both sides in your words, as the floor says.
 4. **Intent questions** follow `gates.intent`:
    - `ask`: every question about what the product is for goes to the owner, one at a time.
    - `decide`: answer what the design, the intake and `preferences.md` answer, each as a ruling, and ask the owner the rest.
@@ -120,14 +133,14 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
 
 ## Plan
 
-1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo and the decisions since. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`:
+1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo, the decisions since, and the plan's budget, from `factory-config get budget.plan-lines`, which every revision's brief gives too. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`, then count its length as for the design (step 1), with `plan-v<n>.md`: one cut at most, before any check reads it:
 
    ```sh
    factory-run architect --brief <brief> --base work/<slug>
    cp runs/<run-id>/output/plan.md proposals/<slug>/plan-v1.md
    ```
 
-2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions and the constraints; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4). The design checker doesn't read plans.
+2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions, the constraints and the budget when there is one; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4), in rounds up to `budget.review-rounds`: the plan's rounds are counted on their own, apart from the design's. The design checker doesn't read plans.
 
    ```sh
    factory-run design-reviewer --brief <brief> --base work/<slug> --input proposals/<slug>/plan-v1.md

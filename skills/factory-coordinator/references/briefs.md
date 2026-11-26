@@ -47,7 +47,7 @@ The role prompts switch mode on these words. Use them as written:
 | Continue | builder, stand-in builder | "continue from your branch `factory/<id>`; read the previous report", in those words | the previous report, if there is one; `--base factory/<id>` |
 | Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
 | Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and every earlier verifier report of the milestone |
-| Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name | the current draft |
+| Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name. The architect's cut, of a design or a plan over its budget, gives the budget and says "keep every decision, drop the rest" | the current draft |
 | Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
 | Survey review | design reviewer | "this is a survey review", and `<doc>` `survey1` | both survey drafts |
 
@@ -102,10 +102,10 @@ The verifier runs the product. Its brief says nothing about how the product is b
 
 ## The other roles
 
-- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one.
-- **Architect, plan:** the approved design's path in the repo, and the decisions since.
+- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design's budget, `budget.design-lines`, when it is set.
+- **Architect, plan:** the approved design's path in the repo, and the decisions since. The plan's budget, `budget.plan-lines`, when it is set.
 - **Design checker:** the domain, and the draft's file name.
-- **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too.
+- **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too. With a budget set, the document's: `budget.design-lines` for a design, `budget.plan-lines` for a plan.
 - **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
 - **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).
 

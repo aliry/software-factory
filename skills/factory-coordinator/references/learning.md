@@ -45,6 +45,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
 - **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
+- **A change of `size`,** or of a `budget.*` line, as `budget.review-rounds: 3`: they set the factory's proportion, how long a design or a plan may run and how many full reviews each gets.
 - **A change of `auto-resume`,** from `off` to `on` or back: it decides when the owner's usage pool is spent. A change made mid-session also makes or deletes the check-in ([the coordinator skill](../SKILL.md), step 3).
 - **Anything you aren't sure is small.**
 
@@ -68,7 +69,7 @@ After the project's first intake, and before its first design ([design-phase.md]
    - **what is being built:** its platform and technology, its size, and how much is at stake: what a bug or a leak would cost
    - **who it's for:** the owner alone, a family, or the public
    - **the owner's profile:** their autonomy, and any models and efforts they pinned, as `factory-config show` lists them with `(profile)`
-2. **Propose a shape,** the nearest of the four, and say why in one line. The shape's lines are in the plugin's defaults:
+2. **Propose a shape and a size,** each with one line on why. The owner confirms both in one answer. The shape is the nearest of the four, and its lines are in the plugin's defaults:
 
    | Shape | For | What it turns off |
    |---|---|---|
@@ -76,6 +77,14 @@ After the project's first intake, and before its first design ([design-phase.md]
    | `tool` | small, for the owner | the security reviewer, the scenario writer, the verifier and the stand-in builder; `scenarios.depth: none` |
    | `product` | for others, or long-lived | nothing: every role, scenarios, stand-ins |
    | `critical` | money, health, personal data | nothing, and it adds `security.review-designs: true` and `scenarios.depth: deep` |
+
+   The size follows from what step 1 gathered: what is built, how big it is, and what is at stake. It sets the budgets, the most lines a design and a plan should have and the most full review rounds each gets ([design-phase.md](design-phase.md)):
+
+   | Size | Fits | `budget.design-lines` | `budget.plan-lines` | `budget.review-rounds` |
+   |---|---|---|---|---|
+   | `small` | a tool, or a change of a few files | 300 | 400 | 1 |
+   | `medium` | an app or a service of several parts | 800 | 1200 | 2 |
+   | `large` | many parts, or much at stake | 2000 | 2500 | 3 |
 
 3. **Adjust each line** from there, and say each change in a few words:
    - **roles:** one the shape turns off that this project needs, or a custom role (below)
@@ -86,13 +95,14 @@ After the project's first intake, and before its first design ([design-phase.md]
    - **in the prose of `factory.md`,** above the block, since no setting holds them: the test kinds and stand-ins the project needs, and its own rules
 4. **Ask only what those sources can't answer,** one question at a time: who will use it, when the intake didn't say; whether it holds personal data; how involved the owner wants to be in this project, when it differs from their profile.
    - **Always ask about `auto-resume`,** as one question, whatever the sources say. Say what each value means: at `off`, nothing spends the owner's usage pool while they are away, and a run a usage limit stops waits for their go; at `on`, it restarts on its own after the limit resets, and a check-in runs every 20 minutes while work is in flight. Propose the value it has now, the profile's (`factory-config get auto-resume`). Say the cost of `off`, once: a run that hangs without exiting is seen only when the owner returns or asks.
-5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, the stage, and only the overrides. `auto-resume: <value>` goes in only when the owner's answer differs from the profile's value, as `auto-resume: on` over a profile's `off`. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
+5. **Write the lines** into the `factory` block, with the owner's corrections: `shape: <shape>` in place of `shape: unset`, `size: <size>` after it, the stage, and only the overrides. `auto-resume: <value>` goes in only when the owner's answer differs from the profile's value, as `auto-resume: on` over a profile's `off`. A custom role's file goes into `roles/` before its lines, or the check reports `unknown-role`. A family app that holds personal documents might read:
 
    ```factory
    project: sample-app
    repo: ~/repos/sample-app
    stage: building
    shape: critical
+   size: medium
    gates.design: owner
    roles.privacy-reviewer.enabled: true
    roles.privacy-reviewer.model: fable
