@@ -29,6 +29,16 @@ export interface PatternSet {
   roleShingles: Set<string>;
   /** `guard.allow`, as joined tokens: a phrase, value or id with these tokens is let through. */
   allow: Set<string>;
+  /**
+   * Each scenario's id and guard values, as joined tokens, mapped to `scenarios/<file> <SC-id>`:
+   * where a writer revises it. A value two scenarios share maps to the first.
+   */
+  scenarioOf: Map<string, string>;
+  /**
+   * Sorted and unique: the `scenarios/<file> <SC-id>` of each scenario whose id or guard value
+   * `withBase` let through. It protects nothing, so the guard reports it (`scenario-in-base`).
+   */
+  inBase: string[];
 }
 
 /** The staging folders of a run (design §5.3): never part of the product. */
@@ -41,7 +51,7 @@ const PLUGIN_ROLES = join(dirname(fileURLToPath(import.meta.url)), "../../roles"
 const LONG_SPAN = 40;
 
 /** A `;`-separated setting's entries, trimmed, empty ones dropped. */
-function listSetting(c: Effective, key: string): string[] {
+export function listSetting(c: Effective, key: string): string[] {
   return (c.values.get(key)?.value ?? "")
     .split(";")
     .map((v) => v.trim())
@@ -237,6 +247,8 @@ export function loadPatterns(workspace: string, c: Effective): PatternSet {
     reportShingles: new Set(),
     roleShingles: new Set(),
     allow,
+    scenarioOf: new Map(),
+    inBase: [],
   };
   for (const p of [...HIDDEN_PHRASES, ...listSetting(c, "guard.extra-phrases")]) addSeq(set.phrases, tokens(p), allow);
 
@@ -245,6 +257,10 @@ export function loadPatterns(workspace: string, c: Effective): PatternSet {
     checkScenarioFormat(file, text);
     for (const id of allMatches(SCENARIO_ID, text)) addSeq(set.scenarioIds, tokens(id), allow);
     for (const s of parseScenarios(text)) {
+      const where = `scenarios/${basename(file)} ${s.id}`;
+      for (const key of [s.id, ...s.guard].map((v) => tokens(v).join(" "))) {
+        if (!set.scenarioOf.has(key)) set.scenarioOf.set(key, where);
+      }
       addSeq(set.scenarioIds, tokens(s.id), allow);
       for (const v of s.guard) addSeq(set.guardValues, tokens(v), allow);
       for (const x of shingles(tokens(`${s.who}\n${s.does}\n${s.sees}`))) set.scenarioShingles.add(x);

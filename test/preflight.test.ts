@@ -710,6 +710,8 @@ describe("briefPatterns", () => {
       reportShingles: new Set(),
       roleShingles: new Set(["a b c d e f g h i j"]),
       allow: new Set(),
+      scenarioOf: new Map(),
+      inBase: [],
     };
     const brief = briefPatterns(set);
     assert.deepEqual(set.folders, [".factory-input"]);

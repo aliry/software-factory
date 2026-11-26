@@ -2,11 +2,11 @@ import { posix } from "node:path";
 import type { Effective } from "../config/resolve.ts";
 import { isUtf8, linesOf, parseCommitObject, parsePatch, parseRaw, printableStrings } from "./patch.ts";
 import type { Line, RawEntry } from "./patch.ts";
-import { RUN_FOLDERS } from "./patterns.ts";
+import { RUN_FOLDERS, listSetting } from "./patterns.ts";
 import type { PatternSet } from "./patterns.ts";
 import { baseText, gitIn, resolveRange } from "./repo.ts";
 import type { Git } from "./repo.ts";
-import { BRIEF_PHRASES, FINDING_ID, SCENARIO_ID, inflections, shingleFinder, tokens } from "./text.ts";
+import { BRIEF_PHRASES, FINDING_ID, HIDDEN_PHRASES, SCENARIO_ID, inflections, shingleFinder, tokens } from "./text.ts";
 
 export { baseText, resolveRange } from "./repo.ts";
 
@@ -28,7 +28,8 @@ export type HitKind =
   | "role-text"
   | "unknown-header"
   | "bad-encoding"
-  | "binary-too-large";
+  | "binary-too-large"
+  | "scenario-in-base";
 
 /**
  * One finding. `where` is one of:
@@ -37,6 +38,8 @@ export type HitKind =
  * - `<sha7> <path>`, the file's name, or the whole file (`binary-too-large`)
  * - `<sha7> header` or `<sha7> message`, the commit's headers (all but tree and parent) or message
  * - `<label>:<line>`, from `scanText`
+ * - `scenarios/<file> <SC-id>`, a scenario whose id or guard value the range's base holds
+ *   (`scenario-in-base`), which the writer revises
  *
  * A path that itself hits, holds a space or a control or format character, or is over 120
  * characters long, is shown as `file#<n>`: the n-th line of
@@ -60,6 +63,7 @@ const KIND_ORDER: readonly HitKind[] = [
   "scenario-text",
   "report-text",
   "role-text",
+  "scenario-in-base",
 ];
 
 const SHINGLE = 10;
@@ -87,13 +91,19 @@ const indexes = new WeakMap<PatternSet, SeqIndex>();
 function seqIndex(set: PatternSet): SeqIndex {
   const cached = indexes.get(set);
   if (cached) return cached;
-  const index: SeqIndex = new Map();
-  const lists: [string[][], HitKind][] = [
+  const index = indexOf([
     [set.phrases, "phrase"],
     [set.scenarioIds, "scenario-id"],
     [set.guardValues, "guard-value"],
     [set.findingIds, "finding-id"],
-  ];
+  ]);
+  indexes.set(set, index);
+  return index;
+}
+
+/** `lists`' token sequences, by each form their first token can take; a phrase's last word inflected. */
+function indexOf(lists: readonly [string[][], HitKind][]): SeqIndex {
+  const index: SeqIndex = new Map();
   for (const [seqs, kind] of lists) {
     for (const seq of seqs) {
       const lastWord = seq.at(-1);
@@ -104,7 +114,6 @@ function seqIndex(set: PatternSet): SeqIndex {
       for (const key of seq.length === 1 ? last : [first]) index.set(key, [...(index.get(key) ?? []), entry]);
     }
   }
-  indexes.set(set, index);
   return index;
 }
 
@@ -184,6 +193,8 @@ function scanBlock(lines: Line[], set: PatternSet): Found[] {
  *   value or finding id of `set`, found in a file, is dropped from its list, and its joined tokens
  *   are added to `allow`, which keeps a brief-only phrase out of `withBriefPhrases`
  * - every match of `SCENARIO_ID` and `FINDING_ID` in a file has its joined tokens added to `allow`
+ * - each scenario whose id or guard value is let through has its `scenarioOf` place added to
+ *   `inBase`, which keeps the places it is given
  *
  * The workspace's path and the staging folders' names are never let through.
  */
@@ -203,6 +214,12 @@ export function withBase(set: PatternSet, files: readonly string[]): PatternSet 
   }
   const keep = (list: string[][]): string[][] => list.filter((seq) => !found.has(seq.join(" ")));
   const drop = (runs: Set<string>): Set<string> => new Set([...runs].filter((run) => !held.has(run)));
+  const inBase = new Set(set.inBase);
+  for (const seq of [...set.scenarioIds, ...set.guardValues]) {
+    const key = seq.join(" ");
+    const where = found.has(key) ? set.scenarioOf.get(key) : undefined;
+    if (where !== undefined) inBase.add(where);
+  }
   return {
     ...set,
     phrases: keep(set.phrases),
@@ -213,7 +230,33 @@ export function withBase(set: PatternSet, files: readonly string[]): PatternSet 
     reportShingles: drop(set.reportShingles),
     roleShingles: drop(set.roleShingles),
     allow: new Set([...set.allow, ...found]),
+    inBase: [...inBase].sort(),
   };
+}
+
+/**
+ * What of the hidden words `files` (a base's text) hold, for `factory-guard --base-words` (design
+ * 4.9, step 3), each file matched on its own and by the scan's own matcher, whatever `guard.allow`
+ * says:
+ * - `words`: the phrases of `HIDDEN_PHRASES`, `BRIEF_PHRASES` and `guard.extra-phrases`, in that
+ *   order, each once, as written there
+ * - `ids`: how many distinct `SCENARIO_ID` and `FINDING_ID` matches, by their tokens
+ */
+export function baseWords(files: readonly string[], c: Effective): { words: string[]; ids: number } {
+  const phrases = new Map<string, string>();
+  for (const p of [...HIDDEN_PHRASES, ...BRIEF_PHRASES, ...listSetting(c, "guard.extra-phrases")]) {
+    const key = tokens(p).join(" ");
+    if (key !== "" && !phrases.has(key)) phrases.set(key, p);
+  }
+  const index = indexOf([[[...phrases.keys()].map((k) => k.split(" ")), "phrase"]]);
+  const found = new Set<string>();
+  const ids = new Set<string>();
+  for (const text of files) {
+    const norm = text.normalize("NFKC");
+    eachSeqMatch(tokens(norm), index, (_, { seq }) => found.add(seq.join(" ")));
+    for (const [re] of ID_PATTERNS) for (const m of norm.matchAll(re)) ids.add(tokens(m[0]).join(" "));
+  }
+  return { words: [...phrases].filter(([key]) => found.has(key)).map(([, p]) => p), ids: ids.size };
 }
 
 /**
@@ -359,6 +402,8 @@ function scanFile(git: Git, short: string, n: number, e: RawEntry, s: PatternSet
  * adds or changes: their names, and their added lines (a merge's against its first parent), in runs
  * of consecutive lines so a wrapped phrase still hits, at the line where a match starts. What the
  * whole tracked tree at the range's bases holds is let through first (`withBase`, `baseText`).
+ * Then each scenario whose id or guard value that base holds is one `scenario-in-base` hit, at its
+ * place in the workspace, on every run until the writer revises it.
  * Throws `bad-range` or `nothing-to-scan` (exit 64), or `scan-failed` (exit 70).
  */
 export function scanRange(repo: string, range: string, set: PatternSet, env: NodeJS.ProcessEnv = process.env): Hit[] {
@@ -373,5 +418,6 @@ export function scanRange(repo: string, range: string, set: PatternSet, env: Nod
       if (!e.status.startsWith("D")) scanFile(git, sha.slice(0, 7), i + 1, e, s, hits);
     }
   }
+  for (const where of s.inBase) hits.add("scenario-in-base", where);
   return hits.list;
 }

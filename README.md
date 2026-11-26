@@ -121,7 +121,7 @@ usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--in
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]
        factory-init --check-login
-usage: factory-guard <range> [--workspace <dir>]
+usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-briefing [--hook] [--workspace <dir>]

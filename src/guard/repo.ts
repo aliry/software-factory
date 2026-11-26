@@ -55,6 +55,35 @@ export function gitIn(repo: string, env: NodeJS.ProcessEnv): Git {
   };
 }
 
+/**
+ * git in `repo` for reading revisions, never taking a lock or reading replace refs: its status and
+ * stdout. Throws `git-failed` (exit 70) when git can't be run at all.
+ */
+function revGit(repo: string, env: NodeJS.ProcessEnv): (args: string[]) => { status: number | null; stdout: string } {
+  const e = ownerGitEnv(env);
+  const pre = ["--no-replace-objects", "--no-optional-locks", "-C", repo];
+  return (args) => {
+    const r = spawnSync("git", [...pre, ...args], { env: e, encoding: "utf8", maxBuffer: MAX_OUTPUT });
+    if (r.error || r.status === null) {
+      const how = (r.error as NodeJS.ErrnoException | undefined)?.code ?? r.signal ?? "error";
+      throw new FactoryError("git-failed", `git ${args[0] ?? ""} did not run (${how})`, 70);
+    }
+    return r;
+  };
+}
+
+/**
+ * The full sha of the commit `rev` names in `repo`, a tag peeled to its commit. Throws `bad-commit`
+ * (exit 64) when it names no commit of the repo (a tree, a blob, a range, nothing); `git-failed`
+ * (exit 70) when git can't be run at all.
+ */
+export function resolveCommit(repo: string, rev: string, env: NodeJS.ProcessEnv = process.env): string {
+  const r = revGit(repo, env)(["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}^{commit}`]);
+  const sha = r.stdout.trim();
+  if (r.status !== 0 || !OID.test(sha)) throw new FactoryError("bad-commit", `not a commit of the repo: ${rev}`, 64);
+  return sha;
+}
+
 function badRange(range: string, why: string): FactoryError {
   return new FactoryError("bad-range", `${why}: ${range}`, 64);
 }
@@ -71,16 +100,7 @@ export function resolveRange(
   range: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { commits: string[]; bases: string[] } {
-  const e = ownerGitEnv(env);
-  const pre = ["--no-replace-objects", "--no-optional-locks", "-C", repo];
-  const git = (args: string[]): { status: number | null; stdout: string } => {
-    const r = spawnSync("git", [...pre, ...args], { env: e, encoding: "utf8", maxBuffer: MAX_OUTPUT });
-    if (r.error || r.status === null) {
-      const how = (r.error as NodeJS.ErrnoException | undefined)?.code ?? r.signal ?? "error";
-      throw new FactoryError("git-failed", `git ${args[0] ?? ""} did not run (${how})`, 70);
-    }
-    return r;
-  };
+  const git = revGit(repo, env);
   const parsed = git(["rev-parse", "--revs-only", "--end-of-options", range]);
   if (parsed.status !== 0) throw badRange(range, "not a range of commits in the repo");
   const revs = parsed.stdout.split("\n").filter((l) => l !== "");

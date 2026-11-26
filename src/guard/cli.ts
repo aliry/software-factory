@@ -3,45 +3,70 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
+import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "./patterns.ts";
-import { resolveRange, scanRange } from "./scan.ts";
+import { baseText, resolveCommit } from "./repo.ts";
+import { baseWords, resolveRange, scanRange } from "./scan.ts";
 
-export const USAGE = "usage: factory-guard <range> [--workspace <dir>]";
+export const USAGE = "usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]";
 
-export interface GuardArgs {
-  range: string;
-  /** Absolute; the current folder when not given. */
-  workspace: string;
-}
+/**
+ * A range to scan, or (`--base-words`) a commit whose hidden words to list. `workspace` is
+ * absolute; the current folder when not given.
+ */
+export type GuardArgs = { range: string; workspace: string } | { baseWords: string; workspace: string };
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** One range (`A..B`, `A...B` or one revision) and an optional workspace. Throws `usage` (exit 64). */
+/**
+ * One range (`A..B`, `A...B` or one revision), or `--base-words <commit>`, and an optional
+ * workspace. Throws `usage` (exit 64).
+ */
 export function parseGuardArgs(argv: string[]): GuardArgs {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      options: { workspace: { type: "string" } },
+      options: { workspace: { type: "string" }, "base-words": { type: "string" } },
       strict: true,
       allowPositionals: true,
     });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
   }
+  const workspace = resolve(parsed.values.workspace ?? ".");
+  const baseWords = parsed.values["base-words"];
+  if (baseWords !== undefined) {
+    if (baseWords === "") throw usage("no commit");
+    if (parsed.positionals.length > 0) throw usage("a range or --base-words, not both");
+    return { baseWords, workspace };
+  }
   const [range, ...rest] = parsed.positionals;
   if (range === undefined || range === "") throw usage("no range");
   if (rest.length > 0) throw usage("one range only");
-  return { range, workspace: resolve(parsed.values.workspace ?? ".") };
+  return { range, workspace };
+}
+
+/**
+ * `--base-words`: one `base-word <phrase>` line per hidden phrase the commit's whole tracked tree
+ * holds, then `base-ids <n>`, its count of id-shaped strings (design 4.9, step 3). These lists are
+ * the plugin's and the coordinator's own; no file's text is printed. Reads `factory.md` only, never
+ * `scenarios/` or `reviews/`.
+ */
+function printBaseWords(repo: string, rev: string, c: Effective, env: NodeJS.ProcessEnv): void {
+  const commit = resolveCommit(repo, rev, env);
+  const { words, ids } = baseWords(baseText(repo, [commit], env), c);
+  process.stdout.write([...words.map((w) => `base-word ${w}\n`), `base-ids ${ids}\n`].join(""));
 }
 
 /**
  * Scans the range of the factory's product repo and returns the exit code: 0 and
  * `guard: clean (<n> commits)`, or 1 and one `<kind>  <where>` line per hit (never the text that
  * matched); 64 on a usage error, a bad or empty range or no `factory.md`; 65 on a scenario file
- * that doesn't parse; 70 when git or the guard itself fails.
+ * that doesn't parse; 70 when git or the guard itself fails. With `--base-words`, lists the hidden
+ * words the commit holds and exits 0; 64 when it names no commit, 70 when git fails.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: GuardArgs;
@@ -56,6 +81,10 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     const c = loadConfig(args.workspace, layout(env));
     const repo = c.values.get("repo")?.value;
     if (repo === undefined) throw new FactoryError("no-repo", "factory.md names no repo", 65);
+    if ("baseWords" in args) {
+      printBaseWords(repo, args.baseWords, c, env);
+      return 0;
+    }
     const { commits } = resolveRange(repo, args.range, env);
     const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c), env);
     if (hits.length === 0) {

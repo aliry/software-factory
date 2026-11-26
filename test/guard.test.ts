@@ -310,7 +310,8 @@ test("removed lines never hit", (t) => {
     base: (b) => b.commit({ "old.md": "keep\nSC-M1-01 was here\n" }),
   });
   g.commit({ "old.md": "keep\n" });
-  assert.deepEqual(g.scan(), []);
+  // The removed line gives no hit; the base still holding the id is the scenario's to revise.
+  assert.deepEqual(g.scan(), [{ kind: "scenario-in-base", where: "scenarios/M1.md SC-M1-01" }]);
 });
 
 test("a binary file's printable strings are scanned, as UTF-8 and UTF-16; one over the cap hits", (t) => {
@@ -904,4 +905,68 @@ test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad 
   assert.equal(runBin("factory-guard", [], o).status, 64);
   rmSync(join(g.workspace, "factory.md"));
   assert.equal(runBin("factory-guard", ["main..work"], o).status, 64);
+});
+
+test("a guard value or scenario id the base holds is scenario-in-base, on every guard run", (t) => {
+  const g = setup(t, { base: (b) => b.commit({ "notes.txt": "Pellam tin whistle\n" }) });
+  g.commit({ "a.txt": "plain\n" });
+  assert.deepEqual(g.scan(), [{ kind: "scenario-in-base", where: "scenarios/M1.md SC-M1-02" }]);
+  const r = runBin("factory-guard", ["main..work"], { env: g.env, cwd: g.workspace });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stdout, "scenario-in-base  scenarios/M1.md SC-M1-02\n");
+  for (const secret of ["Pellam", "pellam", "whistle"]) {
+    assert.ok(!r.stdout.includes(secret) && !r.stderr.includes(secret), secret);
+  }
+  const id = setup(t, { base: (b) => b.commit({ "CHANGELOG.md": "See SC-M1-01.\n" }) });
+  id.commit({ "a.txt": "plain\n" });
+  assert.deepEqual(id.scan(), [{ kind: "scenario-in-base", where: "scenarios/M1.md SC-M1-01" }]);
+});
+
+test("--base-words lists the phrases the base holds, and counts its id-shaped strings", (t) => {
+  const lines = ["guard.extra-phrases: nightly bake", "guard.allow: triage"];
+  const files = {
+    "src/queue.ts": "// triaged\n",
+    "src/check.ts": "export class Verifier {}\n",
+    "ci.yml": "name: Nightly-Bake\n",
+    "CHANGELOG.md": "Fixed SEC-2024-01.\nSee SEC-2024-01 again.\n",
+    "docs/ids.md": "SC-X-01\n",
+  };
+  const g = setup(t, { lines, base: (b) => b.commit(files) });
+  const o = { env: g.env, cwd: g.workspace };
+  const r = runBin("factory-guard", ["--base-words", "main"], o);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "base-word triage\nbase-word verifier\nbase-word nightly bake\nbase-ids 2\n");
+  const bare = setup(t, { lines });
+  const none = runBin("factory-guard", ["--base-words", "main", "--workspace", bare.workspace], {
+    env: bare.env,
+    cwd: bare.home,
+  });
+  assert.equal(none.status, 0, none.stderr);
+  assert.equal(none.stdout, "base-ids 0\n");
+});
+
+test("--base-words refuses what isn't a commit, exit 64, and a git failure exits 70", (t) => {
+  const g = setup(t);
+  g.git("tag", "-a", "-m", "a tag", "v1", "main");
+  const o = { env: g.env, cwd: g.workspace };
+  assert.equal(runBin("factory-guard", ["--base-words", "v1"], o).status, 0);
+  for (const rev of ["nope", "main^{tree}", "main:README.md", "main..work", "--all", "0".repeat(40)]) {
+    const r = runBin("factory-guard", [`--base-words=${rev}`], o);
+    assert.equal(r.status, 64, `${rev}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-guard: bad-commit: /, rev);
+  }
+  const cli = join(root, "src/guard/cli.ts");
+  const env = { ...g.env, PATH: "/nonexistent" };
+  const r = spawnSync(process.execPath, [cli, "--base-words", "main"], { env, cwd: g.workspace, encoding: "utf8" });
+  assert.equal(r.status, 70, r.stderr);
+  assert.equal(r.stdout, "");
+});
+
+test("parseGuardArgs takes a range or --base-words, never both", () => {
+  assert.deepEqual(parseGuardArgs(["--base-words", "HEAD"]), { baseWords: "HEAD", workspace: resolve(".") });
+  const given = parseGuardArgs(["--base-words", "HEAD", "--workspace", "/w"]);
+  assert.deepEqual(given, { baseWords: "HEAD", workspace: "/w" });
+  for (const argv of [["main..x", "--base-words", "HEAD"], ["--base-words", ""], ["--base-words"]]) {
+    assert.throws(() => parseGuardArgs(argv), { code: "usage", exitCode: 64 });
+  }
 });
