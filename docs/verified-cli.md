@@ -234,6 +234,29 @@ These answers come from `strings` on the 2.1.330 binary and the code around each
 
 Role prompts should tell workers that temp files go in `$TMPDIR`, made with a full template (`mktemp "$TMPDIR/x.XXXXXX"`), since `mktemp` without one fails.
 
+## Q15. Does a worker load a nested `CLAUDE.md` when it reads a file under it?
+
+Not reliably. Probed on Claude Code **2.1.332** (`claude --version`), macOS (arm64), on 2026-11-25.
+
+The probe repo, in a fresh temp folder outside every repo (no `CLAUDE.md` or `.claude` in it or any folder above it): `git init -q -b main`, then `sub/CLAUDE.md` (one line telling the model to end any reply about the folder with a canary word) and `sub/notes.txt` (one line), committed, with no root `CLAUDE.md`. Both probes ran from that folder with `claudeArgs`'s flags (`src/run/claude.ts`), minus the prompt file:
+
+```
+claude -p --model opus --effort low --permission-mode auto --permission-prompts none \
+  --setting-sources project --strict-mcp-config --no-session-persistence \
+  --output-format stream-json --verbose "Read sub/notes.txt and reply with its first line only."
+```
+
+| Probe | Environment | Tool used | Result ends with the canary | Nested file in the tool's result | Turns | Cost (USD) | Exit |
+|---|---|---|---|---|---|---|---|
+| P5 | inherited (from inside a Claude Code session) | Bash, `head -n 1 sub/notes.txt` | no | no | 2 | 0.067 | 0 |
+| P6 | `env -i HOME PATH LANG TERM USER` | Bash, `head -n1 sub/notes.txt` | no | no | 2 | 0.010 | 0 |
+
+In both runs the reply was the file's first line and nothing more. The stream never named `sub/CLAUDE.md` and never carried the canary: no tool result, user message or system reminder held either. `init.tools` included `Read`, but the model chose Bash both times, so **the Read tool's path wasn't exercised**. Whether a Read of `sub/notes.txt` would have attached `sub/CLAUDE.md` is not verified here.
+
+From `strings` on the 2.1.332 binary (inferred, not run): a `nested_memory` attachment type exists, shown as `Loaded <path>`, built from a per-turn list of trigger paths (`nestedMemoryAttachmentTriggers`), and `CLAUDE_CODE_DISABLE_CLAUDE_MDS` turns it off. Which tools add to that list wasn't traced. The two probes show that a file read through Bash adds nothing.
+
+**Consequence (Task 14, R43).** A worker picks its own tool, and a read through Bash (or `grep`, `cat`, a test run) loads no nested file, so a `<scope>/CLAUDE.md` can't be relied on to reach a worker. A scope's conventions go in a section of the root `CLAUDE.md`, headed by the scope's folder, and `conventions.md` drafts it (R43's "otherwise"). No `conventions-scope.md`.
+
 ## Consequences, by task
 
 - **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/.local/state/claude/locks` (Q11, Q14). The worker's own log folder in `~/Library/Caches/claude-cli-nodejs` is allowed back after the cache is denied (Q14). `/usr/bin/security` stays runnable (Q14). Q11 is re-run during the trial with the clone at its real location (Q11's Task 4 consequence). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
@@ -248,4 +271,5 @@ Role prompts should tell workers that temp files go in `$TMPDIR`, made with a fu
 - **Tasks 11, 14, 17 (skills and tools).** Call tools as bare commands on `PATH`: the plugin's `bin/` is appended (Q4). Use `${CLAUDE_PLUGIN_ROOT}` for plugin files (Q3). Invoke as `/software-factory:<name>` (Q1).
 - **Task 11/14 (login).** Check with `CLAUDE_CONFIG_DIR=<folder> claude auth status` (exit 0 or 1). Log in with `CLAUDE_CONFIG_DIR=~/.config/software-factory/claude claude auth login --claudeai` (Q9).
 - **Task 17 (check-ins).** CronCreate is available (Q13).
+- **Task 14 (onboarding, scoped conventions).** A nested `CLAUDE.md` doesn't reliably reach a worker, so a scope's conventions are a section of the root `CLAUDE.md`, headed by the scope's folder (Q15, R43).
 - **R4's fallback.** Not needed: a separate folder has a separate login (Q9).
