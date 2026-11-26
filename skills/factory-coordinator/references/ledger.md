@@ -13,7 +13,7 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 - next: task review of M1 T3 on factory/r0012
 ```
 
-- **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`intake`, `design`, `plan`, `final review`, `merge`).
+- **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`onboarding`, `intake`, `design`, `plan`, `final review`, `merge`).
 - **`- run:`** `<run-id> <role> → <branch> @ <sha7>`, or `none` for a step without a run.
 - **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit.
 - **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
@@ -23,6 +23,14 @@ A run that is started gets an entry too (`M1 T3: builder started`, with its run 
 Two more lines may come before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
 - **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
+- **In onboarding's first entry,** the result line gives the onboarding base in full, and the same count ([onboarding.md](onboarding.md)):
+
+  ```text
+  ## 2026-11-25 09:10 — onboarding: started
+  - run: none
+  - result: onboarding base 3f9c2a7d5e1b8c4f6a0d2e9b7c5a3f1e8d6b4c2a on work/onboarding; rulings.md has 12 lines
+  - next: the survey: an architect run with briefs/onboarding-survey.md
+  ```
 
 **A run that didn't end `done`** stays listed by the briefing until it is closed. Once you have dealt with it, its entry's heading says so, in one of two fixed forms, and then you close it ([runs.md](runs.md)):
 
@@ -61,6 +69,13 @@ One line per decision made for the owner:
 ```
 
 `<context>` is where it was made, as `M1 T3`, `design`, or `triage M2`. The three parts after `Ruling:` are separated by ` — ` (an em dash with a space on each side).
+
+**The hidden words the repo already holds** are one ruling whose context is `[base words]`, made at onboarding from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. A later run that prints a word this ruling, or a later one, doesn't list gets a `[base words]` ruling of its own, with only the new words:
+
+```text
+- <date> [base words] Ruling: <commit> holds <phrase>; <phrase>; base-ids <n> — <why> — <cost if wrong>
+- 2026-11-25 [base words] Ruling: 3f9c2a7 holds triage; verifier; base-ids 2 — the repo's own code and changelog use them, so the guard and the runner let them through — a slip of mine with these words isn't caught
+```
 
 ## `reviews/`
 
@@ -118,6 +133,22 @@ One line per version of the proposal, kept as history:
 design-v1: superseded by v2
 design-v2: promoted 1a2b3c4
 plan-v1: under review
+```
+
+Onboarding's drafts are two, each with its own lines: while the survey is reviewed,
+
+```text
+current-system-v1: under review
+conventions-v1: under review
+```
+
+and once it is promoted, each promoted version names its own commit:
+
+```text
+current-system-v1: superseded by v2
+conventions-v1: superseded by v2
+current-system-v2: promoted 9e8d7c6
+conventions-v2: promoted 1a2b3c4
 ```
 
 - A promoted version names the repo commit that holds its copy.

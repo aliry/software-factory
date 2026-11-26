@@ -583,6 +583,29 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "one open and one hidden",
       "unless the owner's profile pins",
       "Commit any pending work",
+      "A change of `scope`",
+    ],
+  ],
+  [
+    "onboarding.md",
+    [
+      "onboarding: survey the existing code",
+      "git -C <repo> worktree add -b work/onboarding ~/.factory-worktrees/<project>/integration <main-branch>",
+      "proposals/onboarding/current-system-v1.md",
+      "proposals/onboarding/conventions-v1.md",
+      "this is a survey review",
+      "survey1",
+      "factory-guard --base-words <base>",
+      "docs: current system",
+      "docs: conventions",
+      "factory-guard <base>..work/onboarding",
+      "git -C <repo> merge --ff-only work/onboarding",
+      "branch -d work/onboarding",
+      "resurvey<yyyymmdd>",
+      "git -C <repo> ls-files",
+      "2,000",
+      "scope:",
+      "whatever `gates.design` says",
     ],
   ],
 ];
@@ -628,6 +651,7 @@ test("a rebuilt branch's old run is ledgered as replaced, so the trial's check c
 
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
   const body = coordinatorFile("SKILL.md");
+  assert.ok(body.includes("| Onboarding |"), "SKILL.md's lifecycle map has no Onboarding row");
   for (const [ref, anchors] of LIFECYCLE) {
     const text = coordinatorFile(`references/${ref}`);
     assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
@@ -805,6 +829,10 @@ test("ledger.md gives every format the coordinator writes", () => {
     "preferences.md",
     "tentative",
     "factory-changes.md",
+    "— onboarding: started",
+    "current-system-v1: under review",
+    "conventions-v2: promoted 1a2b3c4",
+    "[base words]",
   ]) {
     assert.ok(text.includes(anchor), `ledger.md doesn't give ${anchor.split("\n")[0] ?? ""}`);
   }
@@ -871,7 +899,7 @@ test("a hidden role's report is filed under reviews/ before a brief follows from
 });
 
 test("every mention of learning.md in the coordinator skill is a link", () => {
-  const refs = ["runs.md", "briefs.md", "ledger.md", "design-phase.md", "milestones.md", "final-and-merge.md"];
+  const refs = ["runs.md", "briefs.md", "ledger.md", "design-phase.md", "milestones.md", "final-and-merge.md", "onboarding.md"];
   for (const rel of ["SKILL.md", ...refs.map((r) => `references/${r}`)]) {
     const unlinked = coordinatorFile(rel).replace(/\[[^\]\n]*\]\((?:references\/)?learning\.md\)/g, "");
     assert.equal(unlinked.includes("learning.md"), false, `${rel} names learning.md without linking it`);

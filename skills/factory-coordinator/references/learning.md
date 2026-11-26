@@ -44,6 +44,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
 - **A change of `auto-resume`,** from `off` to `on` or back: it decides when the owner's usage pool is spent. A change made mid-session also makes or deletes the check-in ([the coordinator skill](../SKILL.md), step 3).
 - **Anything you aren't sure is small.**
 

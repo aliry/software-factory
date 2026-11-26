@@ -154,7 +154,8 @@ Never put factory matters into the product repo's memory or files: not the works
 | Step | What happens | Reference |
 |---|---|---|
 | Setup | `/software-factory:factory-setup` made this workspace and the repo | |
-| Intake | superpowers' brainstorming, with the owner, in this session only. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
+| Onboarding | when the ledger's next step is `onboarding: survey the existing code`, before the first intake: the survey of the existing code, its review and the test baseline, the owner's approval, then the landing of `current-system.md` and `CLAUDE.md` | [onboarding.md](references/onboarding.md) |
+| Intake | superpowers' brainstorming, with the owner, in this session only. When there was no onboarding, confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
 | The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | [learning.md](references/learning.md) |
 | Design | architect, design checker, design reviewer, the `gates.design` gate, then promotion | [design-phase.md](references/design-phase.md) |
 | Plan | architect, design reviewer, the `gates.plan` gate, then promotion | [design-phase.md](references/design-phase.md) |
