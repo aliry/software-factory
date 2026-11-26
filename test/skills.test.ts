@@ -382,6 +382,20 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "`$HOME`",
     "130",
     "143",
+    // A folder with code, made a repo on the owner's OK (spec 4.2, R34).
+    "factory-init --git-preview <repo>",
+    "factory-init <project> --repo <repo> --git-init",
+    "--accept-flagged",
+    "repo-flagged",
+    "secret?",
+    "build?",
+    "large:",
+    "gitignore: absent",
+    // Uncommitted changes, and onboarding first (spec 4.1, 4.3).
+    "repo: uncommitted:",
+    "main-checkout-changed",
+    "repo: holds work",
+    "never commits, stashes, cleans or switches branches",
   ]) {
     assert.ok(body.includes(anchor), `the setup skill doesn't say ${anchor}`);
   }

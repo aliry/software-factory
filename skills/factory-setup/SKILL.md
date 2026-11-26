@@ -19,7 +19,7 @@ The command is `/software-factory:factory-setup [<project>] [<repo path>] [--dry
 Take them from the arguments: the first word is the project name, a path is the product repo, and `--dry-run` anywhere asks for a dry run. Ask only for what's missing.
 
 - **The project name** is lowercase letters, digits and hyphens, starting with a letter or digit, at most 41 characters. If the given name isn't, suggest one that is, and ask.
-- **The repo** is either the top folder of an existing git repo, which is adopted untouched on its current branch, or a new or empty folder, where a repo is created on `main`.
+- **The repo** is the top folder of an existing git repo, which is adopted untouched on its current branch, or a new or empty folder, where a repo is created on `main`. It may also be a folder with code but no git, which setup offers to make a repo, on the owner's OK of what its first commit holds ("A folder with code and no git", in step 2).
 - **The workspace** goes elsewhere than `~/factories/<project>` only when the owner asks. Add `--workspace <dir>` to both commands in step 2 then.
 
 ## 2. Run factory-init
@@ -34,6 +34,7 @@ Show a short summary, not the raw list:
 - the workspace folder, which is the path of the first `git-init` line
 - whether the repo will be created or adopted
 - whether the profile will be created
+- what the `repo:` lines found: whether the repo holds work, and any uncommitted changes
 - what the `check` lines found
 
 Then run it for real:
@@ -44,9 +45,62 @@ factory-init <project> --repo <repo>
 
 **When it refuses** (exit 65), nothing was changed. Say why, in the owner's terms, ask what to change, and run it again with the corrected arguments. Exit 64 means the arguments themselves are wrong. Exit 1 means an action failed: it removed what it had made, and a `left behind:` line names anything it couldn't remove. Exit 130 or 143 means a signal (Ctrl-C, or a stop) ended it, and it cleaned up the same way.
 
+**When the dry run refuses `repo-not-git`**, the folder holds files but isn't a git repo. Go on with "A folder with code and no git", below.
+
 **With `--dry-run`**, stop after the summary. Say that nothing was changed, and that the same command without `--dry-run` sets the project up.
 
-Steps 3 to 6 act on the real run's lines:
+### A folder with code and no git
+
+Say what was found, and offer to make the folder a repo: setup first lists what its first commit would hold, and commits nothing until the owner says yes to that list. If they would rather not, ask for another folder and go back to the dry run. With `--dry-run`, run the preview and show it, then stop: write no `.gitignore`, and say that nothing was changed.
+
+1. **Preview** the first commit:
+
+   ```sh
+   factory-init --git-preview <repo>
+   ```
+
+   It reads names and sizes only, never a file's contents, through a throwaway git dir, so the folder isn't touched. It prints:
+   - `files: <n>, <size>`: what `git add -A` would commit, counted
+   - `secret? <path>` for each file named like a secret (`.env`, a key, `credentials*` and the like)
+   - `build? <folder>/` for dependency and build output, such as `node_modules/`, and each `.DS_Store`
+   - `large: <path> <size>` for each file over 5 MB
+   - `nested-repo? <folder>/` for a folder holding a git repo of its own, which the commit would hold as an empty link, not as its files
+   - `gitignore: absent` or `gitignore: present`, for the folder's own `.gitignore`
+   - `suggested .gitignore:` and its lines, indented, which cover what it flagged, or `suggested .gitignore: none`
+
+   A path holding a control character is printed JSON-quoted: show it as printed. Show the owner the file count, every flagged path (all of them, never a sample) and the suggested `.gitignore`. Never open a flagged file to check it: whether it holds a secret is the owner's to say. A refusal here is `repo-missing`, `repo-not-folder` or `repo-is-git` (65), and changed nothing.
+2. **The `.gitignore`.** Skip this at `suggested .gitignore: none`.
+   - At `gitignore: absent`, offer to write the suggested lines, as printed without their indent, as `<repo>/.gitignore`. Write it only on the owner's OK, with the lines they agreed to, and write nothing else in their folder.
+   - At `gitignore: present`, the file is theirs: show the lines the suggestion would add, and they add the ones they want. Never edit it.
+   - Moving or deleting a flagged file is theirs to do too.
+
+   Then preview again, and show what changed. Go round 1 and 2 until the owner is content with what will be committed.
+3. **Make it a repo.** The owner's OK is of what the last preview listed: the one run right before this step, with nothing done in the folder since. If anything changed after it, preview again and ask again. On their OK, run the dry run, then the real run:
+
+   ```sh
+   factory-init <project> --repo <repo> --git-init --dry-run
+   factory-init <project> --repo <repo> --git-init
+   ```
+
+   The dry run lists `git-init-in-place <repo>` and `git-commit-all <repo>` before the rest. Summarize it as above, adding that the folder becomes a repo on `main` with one commit, `initial commit`, of what the preview listed, made with the owner's own git identity, and is then adopted as it is.
+   - When the last preview still flagged paths, and the owner said yes to those exact paths being committed, add `--accept-flagged` to both commands (R34). It commits whatever is flagged in the folder at that moment, so it stands only for the list they saw:
+
+     ```sh
+     factory-init <project> --repo <repo> --git-init --accept-flagged
+     ```
+
+   - `repo-flagged` (65) means a flagged path would still be committed: not accepted, or new since the preview. Back to 1. Never add `--accept-flagged` to get past it.
+   - `repo-nothing-to-commit` (65) means the first commit would hold nothing: every file is ignored, or the folders are empty. Show the owner, often a `.gitignore` that ignores too much, and back to 1.
+   - `repo-has-git` (65) means the folder now holds a `.git`, which git can't read. It is theirs to mend or remove; it was left as it is.
+   - `git-init-not-needed` (65) means the folder is empty or a git repo by now: leave out `--git-init`, and go back to the dry run.
+   - Exit 1 with `git-failed` means git failed. Init removed the `.git` it made and nothing else, so a `.gitignore` setup wrote stays. At the commit (`git commit failed`), it is often a missing git identity: git's own message, printed above, asks for `user.name` and `user.email`. Tell the owner: their git config is theirs to set, so never set it. Once they have, start again at 1.
+
+   After the real run, its lines are those of any adopted repo, `repo: holds work` among them when the commit holds more than boilerplate. The steps below act on them, as on any real run.
+4. **Never run `git init`, `git add` or `git commit` in the owner's folder yourself**, not even to finish what a failed run left. `factory-init --git-init` makes the repo, and its undo removes only what it made.
+
+### What the real run printed
+
+Steps 3 to 8 act on the real run's lines:
 
 | Line from `factory-init` | Step |
 |---|---|
@@ -54,8 +108,10 @@ Steps 3 to 6 act on the real run's lines:
 | `check superpowers: missing` | 4 |
 | `check worker-login: missing` or `unknown` | 5 |
 | `profile: created <path>` | 6 |
+| `repo: uncommitted: <n> changed, <m> untracked` | 7 |
+| `repo: holds work` | 8 |
 
-Skip a step whose line didn't appear.
+Skip a step from 3 to 7 whose line didn't appear. Step 8 always runs, and `repo: holds work` adds to what it says.
 
 ## 3. The code root
 
@@ -107,7 +163,16 @@ factory-init --check-login
 
 When init printed `profile: created <path>`, this was the first project. Ask the owner to look the profile over, and give its path. It holds their settings for every project: the autonomy and the code root, and, commented out, each role's model and effort, which they uncomment only to pin one for every project. If step 3 changed it, say so. `factory-config show --workspace <workspace>` prints every setting with the layer it came from.
 
-## 7. Start the coordinator
+## 7. Uncommitted changes
+
+When init printed `repo: uncommitted: <n> changed, <m> untracked`, the adopted repo's checkout holds changes that aren't committed. The line gives counts only. To show the owner which files, run `git -C <repo> status --short`, which only reads. Tell them, in plain words:
+
+- Workers, the survey included, see only committed work at the main branch's head. Their uncommitted changes are invisible to every worker.
+- Landing the onboarding documents, and every merge after them, fast-forwards the main branch in this checkout. That needs the checkout on the main branch with nothing uncommitted, and until it is, the coordinator stops and asks.
+- What to do with the changes is theirs: commit what the factory should build on, stash it, or finish it before the first landing. The coordinator never commits, stashes, cleans or switches branches, and setup doesn't either.
+- While runs go, they leave this checkout as it is and do their own work in another clone or worktree: every run checks the checkout, and stops when it changed (`main-checkout-changed`, exit 2).
+
+## 8. Start the coordinator
 
 Tell the owner how to start it:
 
@@ -115,9 +180,11 @@ Tell the owner how to start it:
 cd <workspace> && claude
 ```
 
-That session is the factory's coordinator. It holds the intake with the owner, then designs this project's factory with them: a starting shape, the roles, the checks, the gates and the stage. Don't start the intake or the factory's design here.
+That session is the factory's coordinator. It holds the intake with the owner, then designs this project's factory with them: a starting shape, the roles, the checks, the gates and the stage. Don't start the intake, onboarding or the factory's design here.
 
-If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no `CLAUDE.md` yet. Workers read the project's conventions from it, so the coordinator will come back to it.
+If init printed `repo: holds work`, add that the coordinator's first step is onboarding, before the first intake. It surveys the code as it is, records the test baseline (which tests pass, fail or can't run today), and brings the owner a document of the current system and the repo's `CLAUDE.md`, proposed as additions to any it has, to approve.
+
+If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no `CLAUDE.md` yet. Workers read the project's conventions from it, so the coordinator will come back to it: with `repo: holds work`, at onboarding.
 
 ## Common mistakes
 
@@ -125,3 +192,6 @@ If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no 
 - Running the login command, here or as a `!` command, or asking the owner to paste anything from it.
 - Editing more of the profile than the one `sandbox.code-root` line the owner agreed to.
 - Writing `factory.md` settings during setup. The factory's design is the coordinator's, with the owner.
+- Writing or editing a `.gitignore` without the owner's OK. An existing one is never edited: the owner adds the lines.
+- Passing `--accept-flagged` for paths the owner hasn't seen in the last preview, or to get past `repo-flagged`.
+- Running git in the owner's folder: `git init`, `add`, `commit`, `stash`, a branch switch or a git config change. Init makes the repo, and the owner handles their own changes and identity. Only `git -C <repo> status --short`, which reads, may be run.
