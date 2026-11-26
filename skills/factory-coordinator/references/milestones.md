@@ -65,7 +65,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    ```
 
    On exit 0, merge. A hit blocks the merge. Read each hit's kind and the place it names:
-   - **A false positive** (the product's own word that only looks hidden): add it to `guard.allow` in `factory.md` as a ruling, with no run going, since `factory.md` is a control file. Then run the guard again.
+   - **A false positive** (the product's own word that only looks hidden): every `guard.allow` entry is the owner's ([learning.md](learning.md)), so propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going, since `factory.md` is a control file. Then run the guard again. Until their yes, the hit blocks the merge.
    - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
    - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
    - **`scenario-in-base`,** at `scenarios/<m>.md <SC-id>`: the work branch, the range's base, already holds that scenario's id or one of its guard values, so the scenario protects nothing. It isn't the task's doing, so the task's branch isn't rebuilt, but the hit blocks the merge, as on every guard run until it is dealt with. Deal with it as at the scenario check ([design-phase.md](design-phase.md), Scenarios), with `work/<slug>` as its `<base>`, and as for an earlier milestone's file there, whichever milestone's file it names: every file is past its gate by now.
@@ -79,7 +79,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
      git -C <integration> show <base>:<path>
      ```
 
-     - **The product's own words, already there** (a review quoted the product, or a role prompt happens to share its wording): a quote, not a leak, and it is never rebuilt away. Add those words to `guard.allow` in `factory.md` as a ruling, with no run going, then run the guard again.
+     - **The product's own words, already there** (a review quoted the product, or a role prompt happens to share its wording): a quote, not a leak, and it is never rebuilt away unless the owner asks. Bring the owner the hit's kind and place and where the product held the words: propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going, then run the guard again. Until their yes, the hit blocks the merge.
      - **Otherwise** it is a leak: rebuild the branch without it (step 7), and find how it got there, as for a `guard-value`.
    - **Any other hit:** rebuild the branch without it (step 7).
 

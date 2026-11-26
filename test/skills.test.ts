@@ -1074,6 +1074,29 @@ test("milestones.md tells a quoted report or role text from a leak before rebuil
   }
 });
 
+/** The one way a `guard.allow` entry is made (trial fixes §1; final review, Important 1). */
+const GUARD_ALLOW_STEP = "propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going";
+
+test("every guard.allow entry is the owner's: proposed with its ruling, and made at their yes", () => {
+  for (const [rel, times] of [
+    ["references/design-phase.md", 2],
+    ["references/milestones.md", 2],
+    ["references/runs.md", 1],
+  ] as const) {
+    const count = coordinatorFile(rel).split(GUARD_ALLOW_STEP).length - 1;
+    assert.ok(count >= times, `${rel} gives the guard.allow step ${count} time(s), not ${times}`);
+  }
+  const learning = coordinatorFile("references/learning.md");
+  const always = learning.slice(learning.indexOf("**Always the owner"), learning.indexOf("**Small changes follow"));
+  assert.match(always, /^- \*\*Any `guard\.allow` entry/m, "learning.md's Always the owner list has no guard.allow entry");
+  for (const rel of ["SKILL.md", ...markdownFiles(`${COORDINATOR}/references`).map((f) => `references/${basename(f)}`)]) {
+    const text = coordinatorFile(rel);
+    for (const line of text.split("\n").filter((l) => l.includes("guard.allow"))) {
+      assert.doesNotMatch(line, /`guard\.allow`[^.]*\b(?:as|is) a ruling\b/, `${rel} still adds to guard.allow as a ruling alone`);
+    }
+  }
+});
+
 test("every later verifier run of a milestone takes its earlier verifier reports, and numbers new ids after the highest", () => {
   const verifier = readRepo("roles/verifier.md");
   assert.match(verifier, /each new id takes the next `<n>` after the highest `VER-<m>-<n>` in any report you are given/);

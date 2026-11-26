@@ -46,6 +46,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
 - **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
 - **A change of `size`,** or of a `budget.*` line, as `budget.review-rounds: 3`: they set the factory's proportion, how long a design or a plan may run and how many full reviews each gets.
+- **Any `guard.allow` entry,** whatever it lets through: a false positive, a quoted passage, or a scenario's id the base holds. It is an exception to the guard that keeps hidden text from workers. Propose the entry and its ruling; at their yes, add it with no run going, and give it its entry in `factory-changes.md`.
 - **A change of `auto-resume`,** from `off` to `on` or back: it decides when the owner's usage pool is spent. A change made mid-session also makes or deletes the check-in ([the coordinator skill](../SKILL.md), step 3).
 - **Anything you aren't sure is small.**
 
@@ -56,8 +57,6 @@ Every change to the factory, whoever asked for it, goes the same way:
 - a gate moved toward the owner
 - a phrase added to `guard.extra-phrases`
 - a role file that adds a rule, with nothing taken out
-
-A `guard.allow` phrase added at a false positive is a ruling, as [design-phase.md](design-phase.md) and [milestones.md](milestones.md) say, and it gets its entry in `factory-changes.md` too.
 
 **Taking a change to the owner:** what would change (the lines), why, the evidence (a metric, a preference, an escaped bug), what it costs, and how it is undone. Wait for their yes. Until then the factory stays as it is, and the work goes on under it.
 
