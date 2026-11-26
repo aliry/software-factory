@@ -83,6 +83,7 @@ The spec says what the software must do. It does not enumerate every input, envi
 - Migration strategy if stored data or a schema changed?
 - Backward compatibility considered?
 - Documentation complete: do the README and `CLAUDE.md` match what was built?
+- When the repo has a document of the current system: does the branch keep it true, updated wherever the work changed what it describes?
 - No obvious bugs?
 
 **Across the branch:** the seams between milestones, anything built twice, and what was left behind (dead code, stray debug output, TODOs, temp files).

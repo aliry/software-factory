@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { parseFactoryBlock } from "../src/config/parse.ts";
 import { loadConfig } from "../src/config/resolve.ts";
-import { loadPatterns } from "../src/guard/patterns.ts";
+import { loadPatterns, prosePieces } from "../src/guard/patterns.ts";
 import type { PatternSet } from "../src/guard/patterns.ts";
 import { scanText } from "../src/guard/scan.ts";
-import { FINDING_ID, parseScenarios, readScenarios } from "../src/guard/text.ts";
+import { FINDING_ID, parseScenarios, readScenarios, shingles, tokens } from "../src/guard/text.ts";
 import { layout } from "../src/lib/paths.ts";
 import { briefPatterns } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -429,6 +429,46 @@ test("the architect surveys the current system, and designs and plans against it
   }
   assert.ok(body.indexOf("\n## Survey\n") > body.indexOf("\n## Plan\n"), "## Survey comes after ## Plan");
   assert.ok(body.indexOf("\n## Survey\n") < body.indexOf("\n## Revision\n"), "## Survey comes before ## Revision");
+});
+
+/** What each hidden role says about a survey and the current system (spec 4.5, 4.10). */
+const CURRENT_SYSTEM_ANCHORS: Record<string, string[]> = {
+  "design-reviewer": [
+    "## Survey review",
+    "this is a survey review",
+    "DREV-survey1-1",
+    "every existing line",
+    "current system",
+  ],
+  "scenario-writer": [
+    ".factory-output/scenarios-existing.md",
+    "existing-behaviour scenarios",
+    "about a third",
+    "current system",
+  ],
+  "final-reviewer": ["current system"],
+};
+
+test("the design reviewer reviews a survey; scenarios cover existing behaviour; the final review keeps the current-system document true", () => {
+  for (const [name, anchors] of Object.entries(CURRENT_SYSTEM_ANCHORS)) {
+    const body = role(name).body;
+    for (const s of anchors) assert.ok(body.includes(s), `${name}.md lacks ${s}`);
+  }
+  assert.ok(role("design-reviewer").body.split("\n").includes("## Survey review"), "## Survey review is a heading");
+});
+
+/** The 10-word runs of a role file's prose, outside its code, as the guard reads them. */
+function proseRuns(name: string): Set<string> {
+  const text = readFileSync(join(root, "roles", `${name}.md`), "utf8");
+  return new Set(prosePieces(text).flatMap((piece) => [...shingles(tokens(piece))]));
+}
+
+test("the architect and the design reviewer share no 10-word run of prose", () => {
+  // The runner's prompt-leak check drops every run an open plugin role file holds, so it never sees
+  // one these two share: a shared run hands review wording to an open worker, and only this catches it.
+  const reviewer = proseRuns("design-reviewer");
+  const shared = [...proseRuns("architect")].filter((x) => reviewer.has(x));
+  assert.deepEqual(shared, []);
 });
 
 test("_common.md says how a listed baseline failure is reported", () => {
