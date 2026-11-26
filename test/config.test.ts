@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -9,7 +9,15 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { expandHome, layout } from "../src/lib/paths.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { parseFactoryBlock } from "../src/config/parse.ts";
-import { ALLOWED_MODEL, gates, knownRoles, loadConfig, roleConfig, validate } from "../src/config/resolve.ts";
+import {
+  ALLOWED_MODEL,
+  gates,
+  knownRoles,
+  loadConfig,
+  resolveLayers,
+  roleConfig,
+  validate,
+} from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { parseConfigArgs } from "../src/config/cli.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -339,6 +347,68 @@ test("scope is the project's alone: empty or a repo-relative folder", (t) => {
   const isProjectOnly = (e: unknown) => e instanceof FactoryError && e.code === "project-only-key" && e.exitCode === 65;
   assert.throws(() => load(t, VALID, ["scope: api"]), isProjectOnly);
   assert.throws(() => load(t, [...VALID, "stages.building.scope: api"]), isProjectOnly);
+});
+
+test("size fills the budgets no line sets, from the defaults' table", (t) => {
+  const table = {
+    small: { "budget.design-lines": "300", "budget.plan-lines": "400", "budget.review-rounds": "1" },
+    medium: { "budget.design-lines": "800", "budget.plan-lines": "1200", "budget.review-rounds": "2" },
+    large: { "budget.design-lines": "2000", "budget.plan-lines": "2500", "budget.review-rounds": "3" },
+  };
+  for (const [size, budgets] of Object.entries(table)) {
+    const c = load(t, [...VALID, `size: ${size}`]);
+    assert.deepEqual(problems(c), [], size);
+    assert.deepEqual(entry(c, "size"), { value: size, source: "project" });
+    for (const [key, value] of Object.entries(budgets)) {
+      assert.deepEqual(entry(c, key), { value, source: `size:${size}@project` }, `${size} ${key}`);
+    }
+  }
+
+  const set = load(t, [...VALID, "size: small", "stages.building.budget.review-rounds: 2"], ["budget.design-lines: 500"]);
+  assert.deepEqual(problems(set), []);
+  assert.deepEqual(entry(set, "budget.design-lines"), { value: "500", source: "profile" });
+  assert.deepEqual(entry(set, "budget.review-rounds"), { value: "2", source: "stage:building@project" });
+  assert.deepEqual(entry(set, "budget.plan-lines"), { value: "400", source: "size:small@project" });
+
+  const none = load(t, VALID);
+  assert.deepEqual([...none.values.keys()].filter((k) => k.startsWith("budget.")), []);
+  const s = setup(t, VALID);
+  const get = run(["get", "budget.design-lines"], s.home, s.workspace);
+  assert.equal(get.status, 1);
+  assert.match(get.stderr, /not-set: budget\.design-lines/);
+});
+
+test("size is the project's alone, and the budgets take only their forms", (t) => {
+  const isCode = (code: string) => (e: unknown) => e instanceof FactoryError && e.code === code && e.exitCode === 65;
+  assert.throws(() => load(t, VALID, ["size: small"]), isCode("project-only-key"));
+  assert.throws(() => load(t, [...VALID, "stages.building.size: small"]), isCode("project-only-key"));
+  assert.throws(() => load(t, VALID, ["sizes.small.budget.design-lines: 100"]), isCode("defaults-only-key"));
+  for (const line of [
+    "size: tiny",
+    "size: unset",
+    "budget.design-lines: 0",
+    "budget.plan-lines: 100000",
+    "budget.review-rounds: 10",
+  ]) {
+    const key = line.slice(0, line.indexOf(":"));
+    const found = problems(load(t, [...VALID, line])).filter((p) => p.includes(` ${key} = `));
+    assert.deepEqual(codes(found), ["bad-value"], line);
+  }
+
+  // A defaults line under `sizes.` names a size and a budget, or it is unknown.
+  const s = setup(t, VALID);
+  const defaults = parseFactoryBlock(readFileSync(join(root, "defaults/factory.md"), "utf8"), "defaults");
+  const project = parseFactoryBlock(block(VALID), "project");
+  for (const [key, value, code] of [
+    ["sizes.tiny.budget.design-lines", "100", "unknown-key"],
+    ["sizes.small.parallel.builders", "2", "unknown-key"],
+    ["sizes.small.budget.design-lines", "0", "bad-value"],
+  ] as const) {
+    const withLine = { source: "defaults", entries: new Map([...defaults.entries, [key, value]]) };
+    const c = resolveLayers({ defaults: withLine, profile: undefined, project }, s.workspace, s.l);
+    const found = problems(c).filter((p) => p.includes(` ${key} = `));
+    assert.deepEqual(codes(found), [code], key);
+  }
 });
 
 test("unknown key", (t) => {

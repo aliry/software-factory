@@ -9,7 +9,7 @@ Settings are layered in this order, and a later line wins:
 3. the project's shape, from the `shapes.<shape>.*` lines below
 4. the project's `factory.md`, then its stage lines
 
-Gates layer the same way as every other key. The preset of the `autonomy` that results from the layers is the lowest layer of the gates: it fills only the gates that no line sets, stage lines included. So the hardening stage's `gates.new-feature: owner` holds whatever the `autonomy`, unless the profile or the project sets that gate itself. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
+Gates layer the same way as every other key. The preset of the `autonomy` that results from the layers is the lowest layer of the gates: it fills only the gates that no line sets, stage lines included. So the hardening stage's `gates.new-feature: owner` holds whatever the `autonomy`, unless the profile or the project sets that gate itself. The project's `size` fills the budgets the same way: its row of the sizes table below fills only the `budget.*` keys that no line sets, stage lines included, and with no `size` nothing fills them. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
 
 ## The owner's standing rules
 
@@ -30,6 +30,7 @@ Only the project's `factory.md` may set these:
 - `repo`: where the product repo is, an absolute path or one starting with `~/`. It can't be the home folder or a folder above it, or be or hold the workspace or the factory's folders: workers read the repo, and `factory-config check` refuses those.
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
 - `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
+- `size`: how big the project is, `small`, `medium` or `large`, which sets the budgets below from the sizes table. It has no default: it is absent until the factory's design, and while it is absent no budget is set.
 - `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
 - `scope`: the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it.
 
@@ -43,6 +44,9 @@ Any layer may set these:
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
 - `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer), 1 to 9.
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
+- `budget.design-lines`: the most lines a design should have (1 to 99999).
+- `budget.plan-lines`: the most lines a plan should have (1 to 99999).
+- `budget.review-rounds`: the most full review rounds each document gets, the design and the plan each counted on its own (1 to 9).
 - `scenarios.depth`: how many hidden scenarios to write: `none`, `standard` or `deep`.
 - `security.review-designs`: `true` sends every design to the security reviewer too.
 - `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself. It can't be the home folder or a folder above it: `factory-config check` refuses that, since workers couldn't then read Claude Code or their tools.
@@ -50,7 +54,7 @@ Any layer may set these:
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
 
-Only these defaults may set `presets.<preset>.gates.<gate>` and `shapes.<shape>.<key>`.
+Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<key>` and `sizes.<size>.budget.<key>`.
 
 ## The gates
 
@@ -85,6 +89,16 @@ A project starts from the nearest shape, and its own lines adjust from there.
 | `tool` | small, for the owner | plus an architecture reviewer and a final review |
 | `product` | for others, or long-lived | every role, scenarios, stand-ins |
 | `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
+
+## The sizes
+
+The project's `size` fills each budget that no line sets, and any layer may set a budget itself.
+
+| Budget key | `small` | `medium` | `large` |
+|---|---|---|---|
+| `budget.design-lines` | 300 | 800 | 2000 |
+| `budget.plan-lines` | 400 | 1200 | 2500 |
+| `budget.review-rounds` | 1 | 2 | 3 |
 
 ## The stages
 
@@ -181,6 +195,17 @@ shapes.tool.roles.stand-in-builder.enabled: false
 shapes.tool.scenarios.depth: none
 shapes.critical.security.review-designs: true
 shapes.critical.scenarios.depth: deep
+
+# Sizes (trial fixes §2)
+sizes.small.budget.design-lines: 300
+sizes.small.budget.plan-lines: 400
+sizes.small.budget.review-rounds: 1
+sizes.medium.budget.design-lines: 800
+sizes.medium.budget.plan-lines: 1200
+sizes.medium.budget.review-rounds: 2
+sizes.large.budget.design-lines: 2000
+sizes.large.budget.plan-lines: 2500
+sizes.large.budget.review-rounds: 3
 
 # Stages (design §8a)
 stages.exploring.scenarios.depth: none

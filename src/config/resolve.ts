@@ -50,6 +50,7 @@ export const ROLES: readonly string[] = [
 export const PRESETS: readonly string[] = ["guided", "balanced", "autonomous"];
 export const STAGES: readonly string[] = ["exploring", "building", "hardening", "maintaining"];
 export const SHAPES: readonly string[] = ["prototype", "tool", "product", "critical"];
+export const SIZES: readonly string[] = ["small", "medium", "large"];
 
 /** A project's name: lowercase letters, digits and hyphens. */
 export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
@@ -58,8 +59,14 @@ export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
-const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "push.remote", "scope"]);
-const DEFINITION_KINDS = new Set(["presets", "shapes", "stages"]);
+const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "size", "push.remote", "scope"]);
+/** The kinds of definition line, each with the names it may define. */
+const DEFINITION_KINDS = new Map<string, readonly string[]>([
+  ["presets", PRESETS],
+  ["shapes", SHAPES],
+  ["stages", STAGES],
+  ["sizes", SIZES],
+]);
 const ROLE_ATTRS = new Set(["enabled", "model", "effort"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
 
@@ -84,6 +91,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["repo", isHomeOrAbsolute],
   ["stage", (v) => member(STAGES, v)],
   ["shape", (v) => v === "unset" || member(SHAPES, v)],
+  ["size", (v) => member(SIZES, v)],
   ["push.remote", (v) => v === "" || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)],
   ["scope", (v) => v === "" || isRepoRelative(v)],
   [
@@ -95,6 +103,9 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
   ["fix-rounds.cap", isDigit],
+  ["budget.design-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
+  ["budget.plan-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
+  ["budget.review-rounds", isDigit],
   ["scenarios.depth", (v) => ["none", "standard", "deep"].includes(v)],
   ["security.review-designs", isBool],
   ["sandbox.code-root", isHomeOrAbsolute],
@@ -106,7 +117,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["promote.plan-dir", isRepoRelative],
 ]);
 
-/** `presets.<name>.<inner>`, `shapes.<name>.<inner>` or `stages.<name>.<inner>`; undefined for a plain key. */
+/** `<kind>.<name>.<inner>`, for `presets`, `shapes`, `stages` or `sizes`; undefined for a plain key. */
 function definition(key: string): { kind: string; name: string; inner: string } | undefined {
   const [kind = "", name = "", ...rest] = key.split(".");
   if (!DEFINITION_KINDS.has(kind)) return undefined;
@@ -145,7 +156,21 @@ function under(entries: Map<string, string>, prefix: string): Map<string, string
 }
 
 type Values = Effective["values"];
-type Presets = Map<string, Map<string, string>>;
+/** A definition table of the defaults: for each name, its lines under `prefix`, the prefix taken off. */
+type Table = Map<string, Map<string, string>>;
+
+/** The defaults' `<kind>.<name>.<prefix><key>` lines, as a table of name to key to value. */
+function table(defaults: Layer, kind: string, prefix: string): Table {
+  const out: Table = new Map();
+  for (const [key, value] of defaults.entries) {
+    const def = definition(key);
+    if (def?.kind !== kind || !def.inner.startsWith(prefix)) continue;
+    const lines = out.get(def.name) ?? new Map<string, string>();
+    lines.set(def.inner.slice(prefix.length), value);
+    out.set(def.name, lines);
+  }
+  return out;
+}
 
 function apply(values: Values, entries: Map<string, string>, source: string): void {
   for (const [key, value] of entries) values.set(key, { value, source });
@@ -155,12 +180,24 @@ function apply(values: Values, entries: Map<string, string>, source: string): vo
  * The effective `autonomy`'s preset is the lowest layer of the gates: it fills each gate that no explicit
  * line, at any layer and stage lines included, has set (the controller's ruling on R15's autonomy reset).
  */
-function fillGates(values: Values, presets: Presets): void {
+function fillGates(values: Values, presets: Table): void {
   const autonomy = values.get("autonomy");
   const preset = autonomy === undefined ? undefined : presets.get(autonomy.value);
   if (!autonomy || !preset) return;
   const source = `autonomy:${autonomy.value}@${autonomy.source}`;
   for (const [gate, value] of preset) if (!values.has(`gates.${gate}`)) values.set(`gates.${gate}`, { value, source });
+}
+
+/**
+ * The project's `size` fills the budgets the same way (R49): each `budget.<key>` that no line sets takes
+ * the defaults' `sizes.<size>.budget.<key>`. With no `size`, nothing is filled.
+ */
+function fillBudgets(values: Values, sizes: Table): void {
+  const size = values.get("size");
+  const budgets = size === undefined ? undefined : sizes.get(size.value);
+  if (!size || !budgets) return;
+  const source = `size:${size.value}@${size.source}`;
+  for (const [key, value] of budgets) if (!values.has(`budget.${key}`)) values.set(`budget.${key}`, { value, source });
 }
 
 function readLayer(file: string, source: string): Layer {
@@ -170,9 +207,10 @@ function readLayer(file: string, source: string): Layer {
 /**
  * Resolves a workspace's settings (R15): defaults, their stage lines, the profile, its stage lines,
  * the project's shape, the project, its stage lines; later wins, for gates and plain keys alike. Then
- * the effective `autonomy`'s preset fills only the gates no line has set (`fillGates`). The definition
- * lines (`presets.*`, `shapes.*`, `stages.*`) stay in the result too, so `validate` and `show` see
- * them. `repo` and the sandbox paths come back with `~/` expanded.
+ * the effective `autonomy`'s preset fills only the gates no line has set (`fillGates`), and the project's
+ * `size` only the budgets no line has set (`fillBudgets`). The definition lines (`presets.*`, `shapes.*`,
+ * `stages.*`, `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo` and the
+ * sandbox paths come back with `~/` expanded.
  */
 export function loadConfig(workspace: string, l: Layout): Effective {
   const file = join(workspace, "factory.md");
@@ -195,14 +233,8 @@ export function resolveLayers(
   const { defaults, profile, project } = layers;
   for (const layer of [defaults, profile, project]) if (layer) checkPlacement(layer);
 
-  const presets: Presets = new Map();
-  for (const [key, value] of defaults.entries) {
-    const def = definition(key);
-    if (def?.kind !== "presets" || !def.inner.startsWith("gates.")) continue;
-    const gates = presets.get(def.name) ?? new Map<string, string>();
-    gates.set(def.inner.slice("gates.".length), value);
-    presets.set(def.name, gates);
-  }
+  const presets = table(defaults, "presets", "gates.");
+  const sizes = table(defaults, "sizes", "budget.");
 
   const stage = project.entries.get("stage");
   const shape = project.entries.get("shape");
@@ -222,6 +254,7 @@ export function resolveLayers(
   if (shapeLines.size > 0) apply(values, shapeLines, `shape:${shape ?? ""}`);
   withStage(project);
   fillGates(values, presets);
+  fillBudgets(values, sizes);
 
   for (const key of ["repo", "sandbox.code-root"]) {
     const entry = values.get(key);
@@ -262,9 +295,10 @@ function settingProblem(key: string, value: string, knownRoles: string[]): strin
 function problemOf(key: string, value: string, knownRoles: string[]): string | undefined {
   const def = definition(key);
   if (!def) return settingProblem(key, value, knownRoles);
-  const names = def.kind === "presets" ? PRESETS : def.kind === "shapes" ? SHAPES : STAGES;
+  const names = DEFINITION_KINDS.get(def.kind) ?? [];
   if (!member(names, def.name) || definition(def.inner)) return "unknown-key";
   if (def.kind === "presets" && !def.inner.startsWith("gates.")) return "unknown-key";
+  if (def.kind === "sizes" && !def.inner.startsWith("budget.")) return "unknown-key";
   if (PROJECT_ONLY.has(def.inner)) return "project-only-key";
   return settingProblem(def.inner, value, knownRoles);
 }
