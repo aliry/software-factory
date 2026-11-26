@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { TestContext } from "node:test";
 
 /**
@@ -62,4 +62,23 @@ export function tempRepo(t: TestContext, home: string): string {
   git("add", "README.md");
   git("commit", "-m", "initial commit");
   return repo;
+}
+
+/** Every path under `dir`, `/`-joined and relative, with each file's bytes as hex; links by target. */
+export function listing(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      const rel = relative(dir, p);
+      if (st.isDirectory()) {
+        out.push(`${rel}/`);
+        walk(p);
+      } else if (st.isFile()) out.push(`${rel} ${readFileSync(p).toString("hex")}`);
+      else out.push(`${rel} (other)`);
+    }
+  };
+  walk(dir);
+  return out;
 }

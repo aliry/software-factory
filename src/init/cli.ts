@@ -8,10 +8,12 @@ import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
 import { initSettings, inspectRepo, planInit, targets } from "./plan.ts";
+import { previewFolder, previewLines } from "./preview.ts";
 
 export const USAGE = [
   "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]",
   "       factory-init --check-login",
+  "       factory-init --git-preview <folder>",
 ].join("\n");
 
 export interface InitArgs {
@@ -28,6 +30,12 @@ export interface CheckLoginArgs {
   checkLogin: true;
 }
 
+/** `--git-preview <folder>`: a preview of a first commit of a folder that isn't a repo yet, with no project. */
+export interface GitPreviewArgs {
+  /** Absolute. */
+  gitPreview: string;
+}
+
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
@@ -39,10 +47,10 @@ function checkPath(flag: string, p: string): string {
 }
 
 /**
- * One project name (lowercase letters, digits, hyphens) and `--repo`; or `--check-login` alone.
- * Throws `usage` (exit 64).
+ * One project name (lowercase letters, digits, hyphens) and `--repo`; or `--check-login` alone; or
+ * `--git-preview <folder>` alone. Throws `usage` (exit 64).
  */
-export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs {
+export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPreviewArgs {
   let parsed;
   try {
     parsed = parseArgs({
@@ -52,6 +60,7 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs {
         workspace: { type: "string" },
         "dry-run": { type: "boolean" },
         "check-login": { type: "boolean" },
+        "git-preview": { type: "string" },
       },
       strict: true,
       allowPositionals: true,
@@ -59,11 +68,16 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs {
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
   }
-  const { "check-login": checkLogin, ...others } = parsed.values;
+  const { "check-login": checkLogin, "git-preview": gitPreview, ...others } = parsed.values;
   if (checkLogin === true) {
-    const alone = parsed.positionals.length === 0 && Object.keys(others).length === 0;
+    const alone = parsed.positionals.length === 0 && Object.keys(others).length === 0 && gitPreview === undefined;
     if (!alone) throw usage("--check-login takes nothing else");
     return { checkLogin: true };
+  }
+  if (gitPreview !== undefined) {
+    const alone = parsed.positionals.length === 0 && Object.keys(others).length === 0;
+    if (!alone) throw usage("--git-preview takes one folder and nothing else");
+    return { gitPreview: checkPath("git-preview", gitPreview) };
   }
   const [project, ...rest] = parsed.positionals;
   if (project === undefined) throw usage("no project name");
@@ -100,10 +114,11 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
  * untracked` for one with uncommitted changes: counts only, never a name (spec 4.1, 4.3).
  * 64 on a usage error, 65 on a refusal (nothing is changed then), 1 when an action fails (what it
  * made is removed then, and a `left behind:` line names whatever couldn't be), 130 or 143 when
- * SIGINT or SIGTERM stopped it (cleaned up the same way). With `--check-login` it runs only the login check (`checkLoginOnly`).
+ * SIGINT or SIGTERM stopped it (cleaned up the same way). With `--check-login` it runs only the
+ * login check (`checkLoginOnly`), and with `--git-preview` only the preview (`gitPreviewOnly`).
  */
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  let parsed: InitArgs | CheckLoginArgs;
+  let parsed: InitArgs | CheckLoginArgs | GitPreviewArgs;
   try {
     parsed = parseInitArgs(argv);
   } catch (e) {
@@ -112,6 +127,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return e.exitCode;
   }
   if ("checkLogin" in parsed) return checkLoginOnly(env);
+  if ("gitPreview" in parsed) return gitPreviewOnly(parsed.gitPreview, env);
   const args = parsed;
   try {
     const l = layout(env);
@@ -161,6 +177,21 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 function checkLoginOnly(env: NodeJS.ProcessEnv): number {
   try {
     process.stdout.write(loginLines(layout(env), env).map((line) => `${line}\n`).join(""));
+    return 0;
+  } catch (e) {
+    const err = toFactoryError(e);
+    process.stderr.write(`factory-init: ${err.code}: ${err.message}\n`);
+    return err.exitCode;
+  }
+}
+
+/**
+ * `--git-preview <folder>`: prints `previewLines` (names, sizes and counts only) and exits 0; 65
+ * on a refusal, 1 when git fails. Nothing is changed.
+ */
+function gitPreviewOnly(folder: string, env: NodeJS.ProcessEnv): number {
+  try {
+    process.stdout.write(previewLines(previewFolder(folder, env)).map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {
     const err = toFactoryError(e);

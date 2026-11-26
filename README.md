@@ -121,6 +121,7 @@ usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--in
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]
        factory-init --check-login
+       factory-init --git-preview <folder>
 usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
@@ -128,7 +129,7 @@ usage: factory-briefing [--hook] [--workspace <dir>]
 ```
 
 - `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`. Its exit codes are in [references/runs.md](skills/factory-coordinator/references/runs.md).
-- `factory-init` makes a project's workspace and repo; setup runs it.
+- `factory-init` makes a project's workspace and repo; setup runs it. `--git-preview` lists what a first commit of a folder that isn't a git repo yet would hold, by name and size only, and flags likely secrets, build output, large files and nested repos.
 - `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.

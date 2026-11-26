@@ -50,6 +50,7 @@ const SAMPLES: Record<string, string> = {
   project: "sample-app",
   repo: "/samples/repo",
   workspace: "/samples/factories/sample-app",
+  folder: "/samples/folder",
   dir: "/samples/dir",
   file: "/samples/file.md",
   brief: "briefs/sample.md",

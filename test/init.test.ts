@@ -7,13 +7,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  lstatSync,
   rmSync,
   rmdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { parseFactoryBlock } from "../src/config/parse.ts";
@@ -29,7 +28,7 @@ import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
-import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
+import { gitEnv, listing, tempDir, tempHome } from "./helpers/tmp.ts";
 import { until } from "./helpers/factory.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -65,25 +64,6 @@ function setup(t: TestContext, b: FakeBehavior = {}, home = tempHome(t)): Env {
 
 function init(e: Env, args: string[]): { status: number | null; stdout: string; stderr: string } {
   return runBin("factory-init", args, { env: e.env, cwd: e.home });
-}
-
-/** Every path under `dir`, `/`-joined and relative, with each file's bytes as hex; links by target. */
-function listing(dir: string): string[] {
-  const out: string[] = [];
-  const walk = (d: string): void => {
-    for (const name of readdirSync(d).sort()) {
-      const p = join(d, name);
-      const st = lstatSync(p);
-      const rel = relative(dir, p);
-      if (st.isDirectory()) {
-        out.push(`${rel}/`);
-        walk(p);
-      } else if (st.isFile()) out.push(`${rel} ${readFileSync(p).toString("hex")}`);
-      else out.push(`${rel} (other)`);
-    }
-  };
-  walk(dir);
-  return out;
 }
 
 /** The files of a folder, recursively, `.git` left out. */
