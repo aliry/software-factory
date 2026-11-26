@@ -1080,3 +1080,19 @@ test("the trial's runbook looks for the sandbox setting in every settings file t
     assert.ok(runbook.includes(where), `the runbook doesn't look in ${where}`);
   }
 });
+
+test("the README, the changelog and the design say what this follow-up added", () => {
+  const readme = readRepo("README.md");
+  for (const anchor of ["--git-preview", "`scope`", "onboard"]) {
+    assert.ok(readme.includes(anchor), `the README doesn't say ${anchor}`);
+  }
+  assert.ok(readRepo("CHANGELOG.md").includes("## Unreleased"), "the changelog has no Unreleased section");
+  assert.ok(
+    readRepo("docs/design/design.md").includes("2026-11-24-onboarding-and-auto-resume.md"),
+    "design.md doesn't point to the onboarding and auto-resume design",
+  );
+  assert.ok(
+    readRepo("trial/runbook.md").includes("not at the range's base"),
+    "the runbook's step 8 doesn't say a hit can only be words not at the range's base",
+  );
+});

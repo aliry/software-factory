@@ -66,7 +66,13 @@ The new version loads in your next session, or after `/reload-plugins` in a runn
    /software-factory:factory-setup <project> <repo>
    ```
 
-   `<repo>` is an existing git repo, which is adopted as it is, or a new folder, where a repo is created. Claude Code knows a plugin's commands only by their namespaced names, so a bare `/factory-setup` does nothing. Setup makes the project's workspace, `~/factories/<project>`, writes your profile the first time, and installs superpowers if needed.
+   `<repo>` is one of three things:
+
+   - **An existing git repo**, adopted as it is. One that already holds work is onboarded before the first intake (see [Onboarding](#how-it-works)).
+   - **A new or empty folder**, where a repo is created on `main`.
+   - **A folder with code and no git.** Setup previews what a first commit would hold, by name and size only, with `factory-init --git-preview`, and shows you any likely secrets, build output or large files it flags. It makes the folder a repo, with that one commit, only on your OK.
+
+   Claude Code knows a plugin's commands only by their namespaced names, so a bare `/factory-setup` does nothing. Setup makes the project's workspace, `~/factories/<project>`, writes your profile the first time, and installs superpowers if needed.
 
 2. Log the workers in, once per Mac, in a terminal of your own (see [The workers' login](#the-workers-login)).
 
@@ -76,7 +82,7 @@ The new version loads in your next session, or after `/reload-plugins` in a runn
    cd <workspace> && claude
    ```
 
-   Then tell it what you want to build.
+   The start-up briefing goes into the coordinator's context, not onto your screen, and the coordinator picks up from it. For a repo that holds work, it starts with onboarding, and brings you what only you can answer, then the result to approve. Otherwise, tell it what you want to build.
 
 ### The workers' login
 
@@ -105,6 +111,10 @@ A finding reaches a builder only as an ordinary task: what's wrong, where, and t
 
 **The lifecycle.** Intake with you, then a design (drafted by the architect, checked and reviewed), a plan, and the hidden scenarios. Then each milestone: tasks, each built and reviewed with fix rounds; architecture, security and verifier checks on the milestone, where the shape runs them; triage; fixes; metrics and a summary. Then a final review of the whole branch, and the merge. The ledger records every step, so a session that ends, or a usage limit, loses nothing: the next session resumes from it. The coordinator's skill, [skills/factory-coordinator/](skills/factory-coordinator/SKILL.md), has each step in its references.
 
+**Onboarding.** A repo that already holds work, or a folder with code, is onboarded once, before the first intake. The architect surveys the code as it stands and writes two drafts: a document of the current system (what it is, how to build, run and test it, its layout, interfaces and conventions, its risks) and a proposed `CLAUDE.md`, which keeps every line of an existing one and only adds. The design reviewer checks both against the code, and a builder records a test baseline: which tests pass, fail or can't run today. You always approve the result, whatever the gates say, and it lands on the main branch as `current-system.md` and the repo's `CLAUDE.md`, by a fast-forward. From then on, every design is a change to that current system, about a third of each milestone's scenarios cover the existing behaviour it could break, and a test the baseline already lists as failing is not reported as new breakage. In a large repo, the coordinator may ask you for a [`scope`](#configuration), one folder to focus on.
+
+**Text the repo already holds.** Words, ids and passages that the repo's tracked files already hold at a check's base never trip the leak checks: they are let through as if `guard.allow` listed them. The coordinator shows you the hidden words your repo already uses once, at onboarding (`factory-guard --base-words`), and records any that enter later. The one exception is a hidden scenario whose id or made-up values the repo already holds: the guard reports it as `scenario-in-base`, and the scenario writer revises it, or, for an id the repo holds, it passes only by a `guard.allow` entry you approve.
+
 **Autonomy and gates.** `autonomy` is `guided`, `balanced` or `autonomous` (the default). Each is a preset of gates (design, plan, scenarios, intent questions, milestone summaries, merge, new features), and each gate can be set on its own. Whatever the setting, the floor always waits for you: anything that leaves your machine (a push, a publish, a release), sudo and credentials, spending money beyond the AI calls, deleting data or history, and a change of the project's direction. The one exception you can make is `push.remote` in a project's `factory.md`: with a remote named there, the coordinator pushes the main branch to it after a merge, as the merge gate allows, without asking. A force-push, another branch, a tag or a release still waits for you.
 
 **Shapes and stages.** After the first intake, the coordinator proposes this project's factory from one of four shapes: `prototype`, `tool`, `product` or `critical`, from the lightest process to the most careful. Task reviews run in every shape. `product` and `critical` run every check: the milestone reviews, the final review, the scenarios and the verifier, and `critical` adds a security review of every design and deeper scenarios. `prototype` and `tool` turn some of those off. A project also has a stage, `exploring`, `building`, `hardening` or `maintaining`, and each stage adjusts the settings: `exploring` turns the scenarios and the architecture review off, and `hardening` deepens the scenarios and the security review, for instance. You confirm every stage change.
@@ -130,7 +140,7 @@ usage: factory-briefing [--hook] [--workspace <dir>]
 
 - `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`. Its exit codes are in [references/runs.md](skills/factory-coordinator/references/runs.md).
 - `factory-init` makes a project's workspace and repo; setup runs it. `--git-preview` lists what a first commit of a folder that isn't a git repo yet would hold, by name and size only, and flags likely secrets, build output, large files and nested repos. `--git-init` then makes that folder a repo in place, on `main`, with one commit of what the preview listed, made with your own git identity, and adopts it. It refuses while a flagged path would be committed, unless `--accept-flagged` is given, and on failure removes the `.git` it made and nothing else.
-- `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched.
+- `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched. Text already in the tracked tree at the range's base is let through. `--base-words` lists, for a commit, the hidden words its tree holds and a count of its id-shaped strings: the ones that check lets through.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.
 - `factory-briefing` is the start-up briefing; the session-start hook and the coordinator's check-ins run it.
@@ -145,9 +155,10 @@ factory-config show
 
 - **`factory.md`**, in each workspace, is that project's factory: the repo, the stage and shape, the roles with their models and efforts, the gates, parallelism and the sandbox settings. The coordinator edits it with you, and records each change.
 - **Your profile**, `~/.config/software-factory/profile.md`, holds your settings for every project: the autonomy, `sandbox.code-root` (the folder that holds your repos, which workers can't read except the product repo), and each role's model and effort. The role lines start commented out, showing the defaults, which already apply. Uncomment only what you mean to pin: a pinned line beats the stage lines.
-- **`auto-resume`**, `off` by default, is whether the factory spends your usage pool while you are away. At `off`, a run a usage limit stopped is reported to you and restarts only at your go, and nothing is scheduled. At `on`, it restarts on its own after the limit resets, and a check-in runs every 20 minutes while work is in flight. Set it in your profile, or in a project's `factory.md`: the coordinator asks you when it designs the project's factory, and changes it only with you.
+- **`auto-resume`**, `off` by default, is whether the factory spends your usage pool while you are away. At `off`, a run a usage limit stopped is reported to you and restarts only at your go, and nothing is scheduled. At `on`, it restarts on its own after the limit resets, and the coordinator makes a 20-minute check-in, only while a run is live or limit-stopped, and deletes it once none is. After 3 check-ins in a row that changed nothing, the check-in deletes itself, except while a run waits for its reset. Set it in your profile, or in a project's `factory.md`: the coordinator asks you when it designs the project's factory, and changes it only with you.
+- **`scope`**, in a project's `factory.md` only, is the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it. The coordinator asks for one only when the repo looks like several parts, and writes it with your words.
 - **Role files.** A project can add a role, or override one of the plugin's, with a file in its workspace's `roles/`. [references/learning.md](skills/factory-coordinator/references/learning.md) has the rules.
-- **The start-up briefing** appears only in workspaces that `factory-init` made, which it lists in `~/.config/software-factory/workspaces`, one path per line. To stop a retired project's briefing, remove its line.
+- **The start-up briefing** runs only in workspaces that `factory-init` made, which it lists in `~/.config/software-factory/workspaces`, one path per line. It goes into the coordinator's context, not onto your screen. To stop a retired project's briefing, remove its line.
 
 ## Security model and known limits
 
