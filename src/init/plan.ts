@@ -7,6 +7,7 @@ import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose, isWithin, realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
+import { runOk } from "../lib/proc.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 
 /**
@@ -32,6 +33,10 @@ export const MAIN_BRANCH = "main";
 export const WORKSPACE_COMMIT = "factory created from the defaults";
 /** The product repo's first commit: nothing in it names the factory. */
 export const REPO_COMMIT = "initial commit";
+/** The ledger's first `next:` for a new repo, or an adopted one without work. */
+export const NEXT_INTAKE = "intake with the owner, then design this factory";
+/** The ledger's first `next:` for an adopted repo with work (spec 4.1). */
+export const NEXT_ONBOARDING = "onboarding: survey the existing code";
 
 function refuse(code: string, message: string): FactoryError {
   return new FactoryError(code, message, 65);
@@ -80,10 +85,10 @@ export function targets(o: InitOptions, l: Layout): { workspace: string; repo: s
   };
 }
 
-/** The values the templates are rendered with. */
-function values(o: InitOptions, l: Layout, now: Date): Record<string, string> {
+/** The values the templates are rendered with; `next` is the ledger's first step, by what the repo holds. */
+function values(o: InitOptions, l: Layout, info: RepoInfo, now: Date): Record<string, string> {
   const { workspace, repo } = targets(o, l);
-  return { project: o.project, repo, workspace, date: stamp(now) };
+  return { project: o.project, repo, workspace, date: stamp(now), next: info.work ? NEXT_ONBOARDING : NEXT_INTAKE };
 }
 
 /** `text` with `key: value` added as the last line of its factory block. */
@@ -96,15 +101,50 @@ export function addSetting(text: string, key: string, value: string): string {
   return lines.join("\n");
 }
 
-/** How the product repo is set up, and an adopted repo's current branch. */
+/** How the product repo is set up, and, for an adopted repo, its current branch and what it holds. */
 export interface RepoInfo {
   mode: "create" | "adopt";
   branch?: string;
+  /** Whether the current branch holds work (`holdsWork`); never for a new repo or a branch with no commits. */
+  work: boolean;
+  /** An adopted repo's uncommitted changes, counted: tracked paths changed (a rename once), and untracked files. */
+  uncommitted?: { changed: number; untracked: number };
+}
+
+/** Top-level boilerplate (R32): `README*`, `LICENSE*`, `CLAUDE.md`, `.gitignore`, `.gitattributes`, any case. */
+const BOILERPLATE = /^(?:readme.*|license.*|claude\.md|\.gitignore|\.gitattributes)$/is;
+
+/**
+ * Whether a tree of `/`-joined repo-relative `paths` holds work (R32): a file in any folder, or a
+ * top-level file other than the boilerplate. No paths, none.
+ */
+export function holdsWork(paths: readonly string[]): boolean {
+  return paths.some((p) => p.includes("/") || !BOILERPLATE.test(p));
+}
+
+/**
+ * `git status --porcelain=v1 -z` counted: each `??` entry is untracked, each other one changed. A
+ * rename's or copy's entry is followed by its source path, which isn't counted again.
+ */
+function countStatus(out: string): { changed: number; untracked: number } {
+  const fields = out.split("\0");
+  let changed = 0;
+  let untracked = 0;
+  for (let i = 0; i < fields.length; i++) {
+    const xy = (fields[i] ?? "").slice(0, 2);
+    if (xy === "") continue;
+    if (xy === "??") untracked++;
+    else {
+      changed++;
+      if (/[RC]/.test(xy)) i++;
+    }
+  }
+  return { changed, untracked };
 }
 
 /** The new workspace's `factory.md`: the template, plus `main-branch` for an adopted repo on another branch. */
 function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string {
-  const text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, now));
+  const text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, repo, now));
   return repo.branch === undefined || repo.branch === MAIN_BRANCH ? text : addSetting(text, "main-branch", repo.branch);
 }
 
@@ -120,10 +160,16 @@ function settingsOf(o: InitOptions, l: Layout, repo: RepoInfo): Effective {
 
 /**
  * The settings the new workspace will resolve to: the plugin's defaults, the profile (the
- * template's, when there is none yet), and the `factory.md` about to be written.
+ * template's, when there is none yet), and the `factory.md` about to be written. `info` is the
+ * repo's, from `inspectRepo`, when the caller has it already.
  */
-export function initSettings(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Effective {
-  return settingsOf(o, l, inspectRepo(targets(o, l).repo, env));
+export function initSettings(
+  o: InitOptions,
+  l: Layout,
+  env: NodeJS.ProcessEnv = process.env,
+  info: RepoInfo = inspectRepo(targets(o, l).repo, env),
+): Effective {
+  return settingsOf(o, l, info);
 }
 
 /** Whether a folder is empty; throws `<what>-not-folder` (65) for anything else there. */
@@ -147,6 +193,11 @@ function deepestExisting(path: string): string {
  * - a repo the runner wouldn't clone from, by the runner's own check (`checkRepo`: a linked
  *   worktree, or objects outside the repo, as in a submodule's checkout), its code kept
  * - a detached HEAD (`repo-detached`): `main-branch` must name a branch
+ *
+ * An adopted repo holds work when its current branch's tree does (`holdsWork`, from
+ * `git ls-tree`), and none while that branch has no commits. Its uncommitted changes are counted
+ * from `git status`, every untracked file listed and renames found whatever the owner's config
+ * says. Neither git command writes to the repo.
  */
 export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env): RepoInfo {
   const gitEnv = ownerGitEnv(env);
@@ -157,7 +208,7 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
   const empty = existsSync(repo) ? isEmptyFolder(repo, "repo") : true;
   const top = git(deepestExisting(repo), ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0) {
-    if (empty) return { mode: "create" };
+    if (empty) return { mode: "create", work: false };
     throw refuse("repo-not-git", `${repo} holds files but is not a git repo; give an empty folder or a git repo`);
   }
   // As the file system spells them, so a path given in another case on a case-insensitive volume matches.
@@ -170,7 +221,18 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
   if (head.status !== 0 || head.out === "") {
     throw refuse("repo-detached", `${repo} has a detached HEAD; check out its main branch first`);
   }
-  return { mode: "adopt", branch: head.out };
+  // Raw output: `-z` paths are NUL-separated, and a name may start or end with a space.
+  const raw = (args: string[]): string =>
+    runOk("git", ["--no-optional-locks", "-C", repo, ...args], { env: gitEnv }).stdout;
+  const born = git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).status === 0;
+  const tracked = born ? raw(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).split("\0") : [];
+  const status = raw(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--renames"]);
+  return {
+    mode: "adopt",
+    branch: head.out,
+    work: holdsWork(tracked.filter((p) => p !== "")),
+    uncommitted: countStatus(status),
+  };
 }
 
 /**
@@ -188,7 +250,6 @@ export function inspectRepo(repo: string, env: NodeJS.ProcessEnv = process.env):
 export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Action[] {
   const { workspace, repo } = targets(o, l);
   const now = new Date();
-  const v = values(o, l, now);
   const t = templatesDir(l);
   const actions: Action[] = [];
 
@@ -205,6 +266,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
     }
   }
   const info = inspectRepo(repo, env);
+  const v = values(o, l, info, now);
   const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l));
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);

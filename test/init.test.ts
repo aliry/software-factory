@@ -22,7 +22,7 @@ import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { HIDDEN_PHRASES, tokens } from "../src/guard/text.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
-import { planInit } from "../src/init/plan.ts";
+import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
 import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
@@ -336,6 +336,132 @@ test("adopt: a repo on main gets no main-branch line; a detached HEAD → 65", (
   assert.equal(detached.status, 65, detached.stderr);
   assert.match(detached.stderr, /repo-detached/);
   assert.equal(existsSync(join(e.home, "factories/detached")), false);
+});
+
+/** A repo at `repos/<name>` on main with `paths` committed (each holding its own name), or no commit when none. */
+function adoptedRepo(e: Env, name: string, paths: readonly string[]): string {
+  const repo = join(e.home, "repos", name);
+  mkdirSync(repo, { recursive: true });
+  e.git(repo, "init", "-q", "-b", "main");
+  for (const p of paths) {
+    mkdirSync(dirname(join(repo, p)), { recursive: true });
+    writeFileSync(join(repo, p), `${p}\n`);
+  }
+  if (paths.length > 0) {
+    e.git(repo, "add", "-A");
+    e.git(repo, "commit", "-q", "-m", "first");
+  }
+  return repo;
+}
+
+/** The first `- next:` line of a workspace's ledger. */
+function firstNext(e: Env, project: string): string | undefined {
+  const progress = readFileSync(join(e.home, "factories", project, "ledger/progress.md"), "utf8");
+  return progress.split("\n").find((line) => line.startsWith("- next: "));
+}
+
+/** The `repo:` lines of factory-init's output, in order. */
+function repoLines(out: string): string[] {
+  return out.split("\n").filter((line) => line.startsWith("repo: "));
+}
+
+const BOILERPLATE = ["README.md", "LICENSE", "CLAUDE.md", ".gitignore", ".gitattributes"];
+
+test("holdsWork: top-level boilerplate, matched ignoring case, holds none; any other file, or any file in a folder, is work", () => {
+  assert.equal(holdsWork([]), false);
+  assert.equal(holdsWork(BOILERPLATE), false);
+  assert.equal(holdsWork(["readme", "Readme.rst", "LICENSE-MIT", "license.txt", "claude.md", ".GitIgnore"]), false);
+  for (const work of ["docs/README.md", "src/a.js", "a.txt", "CLAUDE.md.bak", ".gitmodules", "x/LICENSE"]) {
+    assert.equal(holdsWork([...BOILERPLATE, work]), true, work);
+  }
+});
+
+test("the ledger's first next line: the intake for a new repo or one without work, onboarding for one with work", (t) => {
+  const e = setup(t);
+  const created = init(e, ["fresh", "--repo", join(e.home, "repos/fresh")]);
+  assert.equal(created.status, 0, created.stderr);
+  assert.equal(NEXT_INTAKE, "intake with the owner, then design this factory");
+  assert.equal(firstNext(e, "fresh"), "- next: intake with the owner, then design this factory");
+  assert.deepEqual(repoLines(created.stdout), ["repo: created"]);
+
+  const plain = init(e, ["plain", "--repo", adoptedRepo(e, "plain", BOILERPLATE)]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(firstNext(e, "plain"), "- next: intake with the owner, then design this factory");
+  assert.deepEqual(repoLines(plain.stdout), ["repo: adopted"]);
+
+  assert.equal(NEXT_ONBOARDING, "onboarding: survey the existing code");
+  for (const [name, path] of [
+    ["docs", "docs/README.md"],
+    ["code", "src/a.js"],
+  ] as const) {
+    const r = init(e, [name, "--repo", adoptedRepo(e, name, [...BOILERPLATE, path])]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(firstNext(e, name), "- next: onboarding: survey the existing code");
+    assert.deepEqual(repoLines(r.stdout), ["repo: adopted", "repo: holds work"], name);
+  }
+});
+
+test("an adopted repo's uncommitted changes are counted by kind, never named", (t) => {
+  const e = setup(t);
+  const repo = adoptedRepo(e, "busy", ["README.md", "src/a.js", "src/old-name.js"]);
+  // The owner's config may turn rename detection off; a rename still counts once.
+  const config = join(e.home, ".gitconfig");
+  writeFileSync(config, `${readFileSync(config, "utf8")}[status]\n\trenames = false\n`);
+  writeFileSync(join(repo, "src/a.js"), "edited\n");
+  writeFileSync(join(repo, "src/staged-new.js"), "new\n");
+  e.git(repo, "add", "src/staged-new.js");
+  e.git(repo, "mv", "src/old-name.js", "src/new-name.js");
+  mkdirSync(join(repo, "loose"));
+  writeFileSync(join(repo, "loose/one.txt"), "one\n");
+  writeFileSync(join(repo, "loose/two.txt"), "two\n");
+  const head = e.git(repo, "rev-parse", "HEAD");
+  const status = e.git(repo, "status", "--porcelain");
+  const tree = files(repo);
+
+  const r = init(e, ["busy", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(repoLines(r.stdout), [
+    "repo: adopted, no CLAUDE.md",
+    "repo: holds work",
+    "repo: uncommitted: 3 changed, 2 untracked",
+  ]);
+  for (const name of ["a.js", "staged-new", "old-name", "new-name", "loose", "one.txt", "two.txt"]) {
+    assert.equal(r.stdout.includes(name), false, name);
+  }
+  assert.equal(e.git(repo, "rev-parse", "HEAD"), head);
+  assert.equal(e.git(repo, "status", "--porcelain"), status);
+  assert.deepEqual(files(repo), tree);
+
+  const clean = init(e, ["clean", "--repo", adoptedRepo(e, "clean", ["src/a.js"])]);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.equal(clean.stdout.includes("uncommitted"), false);
+});
+
+test("an adopted repo with no commits yet holds no work: init exits 0 and the ledger's next step is the intake", (t) => {
+  const e = setup(t);
+  const repo = adoptedRepo(e, "unborn", []);
+  writeFileSync(join(repo, "notes.txt"), "not committed\n");
+  const r = init(e, ["unborn", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(firstNext(e, "unborn"), "- next: intake with the owner, then design this factory");
+  assert.deepEqual(repoLines(r.stdout), ["repo: adopted, no CLAUDE.md", "repo: uncommitted: 0 changed, 1 untracked"]);
+  assert.equal(e.git(repo, "rev-list", "--all"), "");
+});
+
+test("--dry-run prints the same repo: lines and makes nothing", (t) => {
+  const e = setup(t);
+  const repo = adoptedRepo(e, "dry", ["src/a.js"]);
+  writeFileSync(join(repo, "src/a.js"), "edited\n");
+  writeFileSync(join(repo, "loose.txt"), "loose\n");
+  const before = listing(e.home);
+  const dry = init(e, ["dry", "--repo", repo, "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(listing(e.home), before);
+  const lines = ["repo: adopted, no CLAUDE.md", "repo: holds work", "repo: uncommitted: 1 changed, 1 untracked"];
+  assert.deepEqual(repoLines(dry.stdout), lines);
+  const real = init(e, ["dry", "--repo", repo]);
+  assert.equal(real.status, 0, real.stderr);
+  assert.deepEqual(repoLines(real.stdout), lines);
 });
 
 test("adopt: a linked worktree or a submodule's checkout is refused as the runner would, and nothing is made", (t) => {

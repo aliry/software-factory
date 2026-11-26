@@ -7,7 +7,7 @@ import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
-import { initSettings, planInit, targets } from "./plan.ts";
+import { initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 
 export const USAGE = [
   "usage: factory-init <project> --repo <path> [--workspace <dir>] [--dry-run]",
@@ -95,10 +95,12 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
 
 /**
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
- * `profile:`, `repo:` and the `check` lines; a check only reports. 64 on a usage error, 65 on a
- * refusal (nothing is changed then), 1 when an action fails (what it made is removed then, and
- * a `left behind:` line names whatever couldn't be), 130 or 143 when SIGINT or SIGTERM stopped it
- * (cleaned up the same way). With `--check-login` it runs only the login check (`checkLoginOnly`).
+ * `profile:`, `repo:` and the `check` lines; a check only reports. After the `repo:` line come
+ * `repo: holds work` for an adopted repo with work, and `repo: uncommitted: <n> changed, <m>
+ * untracked` for one with uncommitted changes: counts only, never a name (spec 4.1, 4.3).
+ * 64 on a usage error, 65 on a refusal (nothing is changed then), 1 when an action fails (what it
+ * made is removed then, and a `left behind:` line names whatever couldn't be), 130 or 143 when
+ * SIGINT or SIGTERM stopped it (cleaned up the same way). With `--check-login` it runs only the login check (`checkLoginOnly`).
  */
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   let parsed: InitArgs | CheckLoginArgs;
@@ -114,8 +116,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   try {
     const l = layout(env);
     const actions = planInit(args, l, env);
-    const codeRoot = initSettings(args, l, env).values.get("sandbox.code-root")?.value;
     const { repo } = targets(args, l);
+    // Before any action, so a repo this run creates reads as the new repo it was.
+    const info = inspectRepo(repo, env);
+    const codeRoot = initSettings(args, l, env, info).values.get("sandbox.code-root")?.value;
     const profileCreated = actions.some((a) => a.kind === "write" && a.path === l.profileFile);
     const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
     const out: string[] = actions.map((a) => `${a.kind} ${a.path}`);
@@ -125,6 +129,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     out.push(profileCreated ? `profile: created ${l.profileFile}` : "profile: kept");
     const claudeMd = repoCreated || existsSync(join(repo, "CLAUDE.md"));
     out.push(`repo: ${repoCreated ? "created" : "adopted"}${claudeMd ? "" : ", no CLAUDE.md"}`);
+    if (info.work) out.push("repo: holds work");
+    const u = info.uncommitted;
+    if (u !== undefined && u.changed + u.untracked > 0) {
+      out.push(`repo: uncommitted: ${u.changed} changed, ${u.untracked} untracked`);
+    }
     out.push(`check superpowers: ${superpowersInstalled(l) ? "installed" : "missing"}`);
     out.push(...loginLines(l, env));
     if (codeRoot !== undefined && isWithin(repo, codeRoot)) out.push("check code-root: ok");
