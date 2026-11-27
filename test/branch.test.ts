@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { USAGE, parseBranchArgs } from "../src/branch/cli.ts";
@@ -11,6 +11,7 @@ import { runBin } from "./helpers/cli.ts";
 import { PROJECT, factory } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 import { gitEnv, tempDir, tempRepo } from "./helpers/tmp.ts";
+import { writeFactoryVersion } from "../src/upgrade/state.ts";
 
 /** A test factory whose integration worktree, `<worktreesRoot>/<project>/integration`, is on a detached HEAD. */
 interface BranchFactory extends Factory {
@@ -165,10 +166,11 @@ test("an existing work branch is refused (branch-exists), with nothing changed",
 });
 
 test("an integration worktree with changes is refused (integration-dirty), with nothing changed", (t) => {
-  for (const change of ["tracked", "untracked"] as const) {
+  for (const change of ["tracked", "untracked", "untracked, with status.showUntrackedFiles=no"] as const) {
     const f = branchFactory(t);
     if (change === "tracked") writeFileSync(join(f.integration, "README.md"), "# changed\n");
     else writeFileSync(join(f.integration, "notes.txt"), "synthetic\n");
+    if (change === "untracked, with status.showUntrackedFiles=no") f.git("config", "status.showUntrackedFiles", "no");
     const before = state(f);
     const r = branchBin(f, ["samplework"]);
     assert.equal(r.status, 65, change);
@@ -216,6 +218,25 @@ test("an integration folder that isn't a linked worktree of the recorded repo is
         mkdirSync(f.integration);
       },
     ],
+    [
+      "a link to a worktree of the repo elsewhere",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        const elsewhere = join(tempDir(t), "integration");
+        f.git("worktree", "add", "-q", "--detach", elsewhere, "main");
+        symlinkSync(elsewhere, f.integration);
+      },
+    ],
+    [
+      "a project folder that is a link to a folder holding a worktree of the repo",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        rmSync(join(f.worktreesRoot, PROJECT), { recursive: true, force: true });
+        const elsewhere = tempDir(t);
+        f.git("worktree", "add", "-q", "--detach", join(elsewhere, "integration"), "main");
+        symlinkSync(elsewhere, join(f.worktreesRoot, PROJECT));
+      },
+    ],
   ];
   for (const [name, setup] of cases) {
     const f = branchFactory(t);
@@ -228,6 +249,55 @@ test("an integration folder that isn't a linked worktree of the recorded repo is
     assert.equal(f.git("for-each-ref", "--format=%(refname) %(objectname)"), before, name);
     assert.equal(f.git("symbolic-ref", "HEAD"), head, name);
   }
+});
+
+test("a .git file naming another linked worktree's git folder is refused (no-integration), and that worktree is untouched", (t) => {
+  const f = branchFactory(t);
+  const other = join(tempDir(t), "owners-wt");
+  f.git("worktree", "add", "-q", "-b", "owners-feature", other, "main");
+  writeFileSync(join(other, "draft.md"), "# the owner's draft\n");
+  runOk("git", ["-C", other, "add", "draft.md"], { env: gitEnv(f.home) });
+  const admin = runOk("git", ["-C", other, "rev-parse", "--path-format=absolute", "--git-dir"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  writeFileSync(join(f.integration, ".git"), `gitdir: ${admin}\n`);
+  const head = readFileSync(join(admin, "HEAD"), "utf8");
+  const index = readFileSync(join(admin, "index")).toString("hex");
+  const refs = f.git("for-each-ref", "--format=%(refname) %(objectname)");
+  const r = branchBin(f, ["attack"]);
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /^factory-branch: no-integration: /);
+  assert.equal(readFileSync(join(admin, "HEAD"), "utf8"), head);
+  assert.equal(readFileSync(join(admin, "index")).toString("hex"), index);
+  assert.equal(f.git("for-each-ref", "--format=%(refname) %(objectname)"), refs);
+});
+
+test("a workspace that needs an upgrade or is newer than the plugin is refused before any git runs", (t) => {
+  const cases: [string, (ws: string) => void][] = [
+    ["upgrade-pending", (ws) => writeFactoryVersion(ws, { madeBy: "0.1.0", migrations: [] })],
+    ["workspace-newer", (ws) => appendFileSync(join(ws, "factory-version"), "migration: 9999-future\n")],
+  ];
+  for (const [code, setup] of cases) {
+    const f = branchFactory(t);
+    setup(f.workspace);
+    const trap = gitTrap(t);
+    const before = state(f);
+    const r = branchBin(f, ["samplework"], { ...f.env, PATH: `${trap.path}:${f.env.PATH ?? ""}` });
+    assert.equal(r.status, 65, `${code}: ${r.stderr}`);
+    assert.match(r.stderr, new RegExp(`^factory-branch: ${code}: `), code);
+    assert.equal(existsSync(trap.marker), false, `${code}: git ran`);
+    assert.equal(state(f), before, code);
+  }
+});
+
+test("branch.autoSetupMerge=always writes no branch config: the tool only makes the branch", (t) => {
+  const f = branchFactory(t);
+  f.git("config", "branch.autoSetupMerge", "always");
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  const config = run("git", ["-C", f.repo, "config", "--get-regexp", "^branch\\.work/"], { env: gitEnv(f.home) });
+  assert.equal(config.stdout, "");
 });
 
 test("an unregistered workspace is refused before any git runs, with nothing changed", (t) => {
