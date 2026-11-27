@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
-import { compare, snapshot, WORKER_CONFIG_LIMIT } from "../src/run/integrity.ts";
+import { compare, mainCheckoutChanged, snapshot, WORKER_CONFIG_LIMIT } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
@@ -671,7 +671,7 @@ describe("the integrity check", () => {
     ]);
   });
 
-  test("the main checkout: an edit, an untracked file, or another HEAD each count once", (t) => {
+  test("the main checkout: an edit, an untracked file, or another HEAD are the owner's, never an integrity entry", (t) => {
     const home = tempHome(t);
     const repo = tempRepo(t, home);
     const ws = workspaceWithControls(t);
@@ -680,14 +680,19 @@ describe("the integrity check", () => {
     const before = snapshot(repo, ws, env);
     writeFileSync(join(repo, "README.md"), "edited\n");
     writeFileSync(join(repo, "new.txt"), "n\n");
-    assert.deepEqual(compare(before, snapshot(repo, ws, env)), ["main-checkout-changed"]);
+    const edited = snapshot(repo, ws, env);
+    assert.deepEqual(compare(before, edited), []);
+    assert.equal(mainCheckoutChanged(before, edited), true);
     git("checkout", "-q", "--", "README.md");
     rmSync(join(repo, "new.txt"));
-    assert.deepEqual(compare(before, snapshot(repo, ws, env)), []);
+    const restored = snapshot(repo, ws, env);
+    assert.deepEqual(compare(before, restored), []);
+    assert.equal(mainCheckoutChanged(before, restored), false);
     git("checkout", "-q", "--detach");
     const detached = snapshot(repo, ws, env);
     assert.equal(detached.symbolicRef, "");
-    assert.deepEqual(compare(before, detached), ["main-checkout-changed"]);
+    assert.deepEqual(compare(before, detached), []);
+    assert.equal(mainCheckoutChanged(before, detached), true);
   });
 });
 
@@ -973,14 +978,31 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     return { f, code: r.code };
   }
 
-  test("a file edited in the main checkout during the run → exit 2, main-checkout-changed, state done", async (t) => {
-    const { f, code } = await runWhile(t, (f) => writeFileSync(join(f.repo, "README.md"), "edited\n"));
-    assert.equal(code, 2);
-    const rec = record(f, "r0001");
-    assert.deepEqual(rec.integrity, ["main-checkout-changed"]);
+  test("a changed HEAD or status doesn't fail a run, and a changed hook still does", async (t) => {
+    const owners = await runWhile(t, (f) => {
+      writeFileSync(join(f.repo, "owner.txt"), "the owner's own work\n");
+      f.git("add", "owner.txt");
+      f.git("commit", "-q", "-m", "The owner's commit");
+      writeFileSync(join(f.repo, "untracked.txt"), "u\n");
+    });
+    assert.equal(owners.code, 0);
+    const rec = record(owners.f, "r0001");
     assert.equal(rec.state, "done");
-    assert.equal(rec.exitCode, 2);
-    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+    assert.equal(rec.exitCode, 0);
+    assert.equal(rec.mainCheckout, "changed");
+    assert.deepEqual(rec.integrity, []);
+    assert.ok(hasRef(owners.f, "refs/heads/factory/r0001"));
+
+    const hooked = await runWhile(t, (f) => {
+      mkdirSync(join(f.repo, ".git/hooks"), { recursive: true });
+      writeFileSync(join(f.repo, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n");
+    });
+    assert.equal(hooked.code, 2);
+    const hookRec = record(hooked.f, "r0001");
+    assert.deepEqual(hookRec.integrity, ["main-checkout-changed:.git/hooks/pre-commit"]);
+    assert.equal(hookRec.state, "done");
+    assert.equal(hookRec.exitCode, 2);
+    assert.equal("mainCheckout" in hookRec, false);
   });
 
   test("factory.md edited during the run → workspace-changed:factory.md", async (t) => {
@@ -1033,13 +1055,13 @@ describe("factory-run's integrity check", { skip: process.platform !== "darwin" 
     const runner = startBin(f, "builder");
     const fake = await fakeStarted(f, "r0001");
     killGroupAfter(t, fake.pid);
-    writeFileSync(join(f.repo, "README.md"), "edited\n");
+    writeFileSync(join(f.repo, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n");
     process.kill(runner.pid, "SIGTERM");
     const r = await runner.done;
     assert.equal(r.code, 2, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["stopped", "SIGTERM", 2]);
-    assert.deepEqual(rec.integrity, ["main-checkout-changed"]);
+    assert.deepEqual(rec.integrity, ["main-checkout-changed:.git/hooks/pre-commit"]);
     assert.match(readFileSync(join(runDir(f, "r0001"), "status"), "utf8"), /^stopped builder /);
   });
 

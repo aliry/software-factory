@@ -12,6 +12,9 @@ import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
 import { CONTROL_ENV, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { workerEnv } from "../src/run/profile.ts";
 import { claudeArgs, classify, LIMIT_PATTERNS, NOT_LOGGED_IN, parseReset } from "../src/run/claude.ts";
+import { compare, mainCheckoutChanged } from "../src/run/integrity.ts";
+import type { Snapshot } from "../src/run/integrity.ts";
+import { pluginVersion } from "../src/lib/version.ts";
 import { allocateRunId, liveRuns, pidAlive, readRun, workerStatusOf, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -61,6 +64,8 @@ test("args: every option, and paths come back absolute", () => {
       "xhigh",
       "--milestone",
       "M2",
+      "--work",
+      "samplework",
       "--workspace",
       "../ws",
       "--keep",
@@ -81,6 +86,7 @@ test("args: every option, and paths come back absolute", () => {
     effort: "xhigh",
     workspace: "/home/x/ws",
     milestone: "M2",
+    work: "samplework",
     keep: true,
     spike: true,
     dryRun: true,
@@ -112,12 +118,23 @@ test("args: --milestone takes the shared milestone form (letters and digits only
   }
 });
 
-test("args: --milestone refuses design and final, in any case: they name review folders", () => {
-  for (const id of ["design", "final", "Design", "FINAL", "fInAl"]) {
+test("args: --milestone refuses design, final and decisions, in any case: they name review folders", () => {
+  for (const id of ["design", "final", "decisions", "Design", "FINAL", "fInAl", "Decisions", "DECISIONS"]) {
     throwsCode(() => parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws"), "usage", 64);
   }
-  for (const id of ["design1", "final2", "designs", "Mfinal", "predesign"]) {
+  for (const id of ["design1", "final2", "designs", "Mfinal", "predesign", "decision", "decisions2"]) {
     assert.equal(parseRunArgs([...BASE_ARGS, "--milestone", id], "/ws").milestone, id);
+  }
+});
+
+test("args: --work takes a slug of 1 to 40 lowercase letters and digits", () => {
+  assert.equal(parseRunArgs(BASE_ARGS, "/ws").work, undefined);
+  for (const slug of ["samplework", "w1", "2026", "a".repeat(40)]) {
+    assert.equal(parseRunArgs([...BASE_ARGS, "--work", slug], "/ws").work, slug);
+    assert.match(`VER-${slug}-1`, FINDING_ID);
+  }
+  for (const slug of ["Sample-1", "sample-work", "Sample", "a_b", "a.b", "-x", "a".repeat(41), "", " a"]) {
+    throwsCode(() => parseRunArgs([...BASE_ARGS, `--work=${slug}`], "/ws"), "usage", 64);
   }
 });
 
@@ -591,4 +608,53 @@ test("workerStatusOf: DONE_WITH_CONCERNS is not read as DONE; no report → miss
   assert.equal(workerStatusOf("  STATUS: DONE\n"), "missing");
   assert.equal(workerStatusOf(""), "missing");
   assert.equal(workerStatusOf(undefined), "missing");
+});
+
+// ---------------------------------------------------------------------------------------------
+// The integrity check's comparison
+
+function snap(fields: Partial<Snapshot> = {}): Snapshot {
+  return {
+    head: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    symbolicRef: "refs/heads/main",
+    status: "",
+    git: { ".git/config": "file:644:c0" },
+    files: { "factory.md": "file:644:f0" },
+    workerConfig: {},
+    workerConfigCapped: false,
+    ...fields,
+  };
+}
+
+test("compare: the main checkout's HEAD, branch and status are the owner's (mainCheckoutChanged), never an integrity entry", () => {
+  const before = snap();
+  const moved = snap({ head: "0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e", status: "?? new.txt\n" });
+  assert.deepEqual(compare(before, moved), []);
+  assert.equal(mainCheckoutChanged(before, moved), true);
+  assert.equal(mainCheckoutChanged(before, snap({ symbolicRef: "" })), true);
+  assert.equal(mainCheckoutChanged(before, snap({ status: " M README.md\n" })), true);
+  assert.equal(mainCheckoutChanged(before, snap()), false);
+  // Its git config and hooks still count.
+  const hooked = snap({ git: { ".git/config": "file:644:c0", ".git/hooks/pre-commit": "file:755:h0" } });
+  assert.deepEqual(compare(before, hooked), ["main-checkout-changed:.git/hooks/pre-commit"]);
+  assert.equal(mainCheckoutChanged(before, hooked), false);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The plugin's version
+
+test("pluginVersion: the version in .claude-plugin/plugin.json", (t) => {
+  const manifest = JSON.parse(readFileSync(join(root, ".claude-plugin/plugin.json"), "utf8")) as { version: string };
+  assert.equal(pluginVersion(root), manifest.version);
+
+  const plugin = tempDir(t);
+  mkdirSync(join(plugin, ".claude-plugin"));
+  const write = (text: string): void => writeFileSync(join(plugin, ".claude-plugin/plugin.json"), text);
+  write('{"name": "software-factory", "version": "9.8.7"}\n');
+  assert.equal(pluginVersion(plugin), "9.8.7");
+  for (const text of ['{"name": "software-factory"}', '{"version": ""}', '{"version": 1}', "[]", "null", "{"]) {
+    write(text);
+    throwsCode(() => pluginVersion(plugin), "bad-plugin-manifest", 65);
+  }
+  throwsCode(() => pluginVersion(tempDir(t)), "bad-plugin-manifest", 65);
 });

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../src/lib/proc.ts";
+import { pluginVersion } from "../src/lib/version.ts";
 import { claudeArgs } from "../src/run/claude.ts";
 import { runnerDir } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
@@ -414,6 +415,36 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.ok(hasRef(f, "refs/heads/spike/r0001"));
     assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
     assert.equal(fakeRecord(f, "r0001").inputs["notes.md"], "synthetic notes\n");
+  });
+
+  test("a run records the plugin's version and its piece of work", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const r = await runIn(f, "builder", ["--work", "samplework"]);
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.plugin, pluginVersion(root));
+    assert.equal(rec.work, "samplework");
+
+    const without = await runIn(f, "builder");
+    assert.equal(without.code, 0, without.stderr);
+    const plain = record(f, "r0002");
+    assert.equal(plain.plugin, pluginVersion(root));
+    assert.equal("work" in plain, false);
+
+    const bad = await runIn(f, "builder", ["--work", "Sample-1"]);
+    assert.equal(bad.code, 64);
+    assert.match(bad.stderr, /not a piece of work's slug: Sample-1/);
+    assert.equal(existsSync(runDir(f, "r0003")), false);
+  });
+
+  test("decisions is refused as a milestone id, in any case", async (t) => {
+    const f = factory(t);
+    for (const id of ["decisions", "Decisions"]) {
+      const r = await runIn(f, "builder", ["--milestone", id]);
+      assert.equal(r.code, 64, r.stderr);
+      assert.match(r.stderr, new RegExp(`not a milestone id: ${id}`));
+    }
+    assertNothingCreated(f);
   });
 
   test("a run keeps its staged inputs, and a report's quote of one doesn't stop its next version", async (t) => {

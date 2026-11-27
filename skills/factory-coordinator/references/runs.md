@@ -118,11 +118,12 @@ factory-run --close <run-id> --abandoned
   - `workerStatus`: the report's STATUS, or `missing`
   - `head` and `fetched`: the branch's commit, once it is back in the repo
   - `resetsAt`
-  - `integrity`
+  - `integrity`, and `mainCheckout`: `changed` when the owner's main checkout moved while the run ran (Integrity, below)
   - `failure`
   - `kept`: the folders left in `~/.factory-worktrees/`
   - `handled`: how you closed it, `replaced-by <run-id>` or `abandoned` ("Closing a run", below)
   - `exitCode`, `numTurns`, `costUsd` and `durationMs`
+  - `work`: the piece of work's slug (`--work`), and `plugin`: the version of the plugin that ran it. An older record lacks them.
 - **`runs/<id>/report.md`:** the worker's report. Its first line is `STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`.
 - **`runs/<id>/output/`:** anything else the worker wrote (`design.md`, `plan.md`, `scenarios.md`).
 - **`runs/<id>/input/`:** the run's inputs as they were staged for the worker, each by its file name (a folder with its files), but only those an open role could have been handed: from the repo, `proposals/`, or an open role's run folder. An input from `scenarios/`, `reviews/`, `ledger/` or another hidden place isn't kept, so a report's quotes of it still count. The brief and the role prompt aren't in it. The guard reads it: a report filed as `<run-id>-<role>.md` doesn't count the words it quotes from what its run was handed, so the next version of a document that report quoted isn't refused for them. A report filed under any other name hits on its quotes as before. Leave the folder as it is.
@@ -240,13 +241,15 @@ A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer
 ## Integrity: exit 2
 
 The run finished, but something outside it changed while it ran. `integrity` in `run.json` names what:
-- `main-checkout-changed` (or `main-checkout-changed:.git/<path>`): the owner's main checkout of the repo, its HEAD, branch or status, or its git config and hooks
+- `main-checkout-changed:.git/<path>`: the git config or hooks of the owner's main checkout of the repo (`.git/config`, `.git/hooks/<name>`, or where `core.hooksPath` points). A change there runs code on the owner's next git command.
 - `workspace-changed:<path>`: one of the workspace's control files: `CLAUDE.md`, `CLAUDE.local.md`, `factory.md`, `.mcp.json`, `roles/`, `.claude/`
 - `workers-config-changed:<path>`: an instruction file of the workers' Claude folder, `~/.config/software-factory/claude`: `CLAUDE.md`, `CLAUDE.local.md`, `settings.json`, `settings.local.json`, or a file under `skills/`, `agents/`, `commands/`, `rules/`, `hooks/`, `output-styles/` or `plugins/` (but `plugins/store/`). Workers can't write them, so this is the owner's change, or a worker's way past the sandbox: never yours to explain away. Don't merge the run's branch, start no other run, and tell the owner.
 - `workers-config-unchecked`: after the run, the workers' Claude folder held more instruction files than the check walks (20,000), so it couldn't be checked: treat it as `workers-config-changed`
 - `integrity-unchecked`: the check couldn't be made
 
 `.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `preferences.md` and `factory-changes.md` are never checked.
+
+The main checkout's HEAD, branch and status are the owner's: they may commit, switch branches and edit there while runs go. A run during which any of them changed is recorded with `mainCheckout: changed` in `run.json`, and that fails nothing: the run exits as it otherwise would. Its cleanliness is checked where it matters, at a fast-forward or a landing ([final-and-merge.md](final-and-merge.md), [onboarding.md](onboarding.md)).
 
 The run's own result is in `run.json` (`state`, `workerStatus`). Find the cause in this order:
 1. **Your own change.** Look at that path in the workspace's history and its uncommitted changes: `git log -p -3 -- <path>` and `git diff -- <path>`. If you changed it during the run, the run stands.
@@ -296,5 +299,6 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
 | `scenario-format` | A file in `scenarios/` isn't a scenario file. | `scenarios/` holds scenario files only. Move anything else out. |
 | `missing-brief`, `bad-brief`, `missing-input`, `unreadable-input`, `bad-base`, `unknown-role`, `bad-role` | What the code says. | Fix the path, the base or the role name. |
+| `bad-plugin-manifest` | The plugin's `.claude-plugin/plugin.json` can't be read, or names no version. | Tell the owner: the installed plugin is damaged. |
 
 Any other code: read its message, and fix the cause the same way.

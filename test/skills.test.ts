@@ -12,7 +12,7 @@ import { USAGE as GUARD_USAGE, parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
-import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, parseFactoryRunArgs } from "../src/run/args.ts";
+import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -66,7 +66,7 @@ const SAMPLES: Record<string, string> = {
   model: "opus",
   effort: "high",
   key: "autonomy",
-  slug: "sample-work",
+  slug: "samplework",
   "main-branch": "main",
 };
 
@@ -275,6 +275,7 @@ test("the samples match the forms the tools check", () => {
   assert.match(SAMPLES.id ?? "", MILESTONE_ID);
   assert.match(SAMPLES["run-id"] ?? "", RUN_ID_FORM);
   assert.match(SAMPLES.role ?? "", ROLE_NAME);
+  assert.match(SAMPLES.slug ?? "", WORK_SLUG);
 });
 
 test("every command line in a fenced block of skills/, roles/, trial/ or the README parses", () => {
@@ -711,6 +712,17 @@ test("runs.md starts onboarding's runs and the verifier's re-run at a milestone'
   }
 });
 
+test("runs.md records the owner's edits in their main checkout, and only its git config and hooks exit 2", () => {
+  const text = coordinatorFile("references/runs.md");
+  assert.ok(text.includes("`mainCheckout: changed`"), "runs.md doesn't say `mainCheckout: changed`");
+  assert.equal(
+    text.split("\n").some((l) => l.startsWith("- `main-checkout-changed` (or ")),
+    false,
+    "runs.md still says a changed HEAD, branch or status exits 2",
+  );
+  assert.ok(text.includes("`main-checkout-changed:.git/<path>`"), "runs.md no longer says the git config and hooks exit 2");
+});
+
 test("runs.md answers NEEDS_CONTEXT with a fresh run, and a restart keeps one continue line", () => {
   const text = coordinatorFile("references/runs.md");
   for (const anchor of ["ends `done`", "replace that line"]) {
@@ -833,6 +845,7 @@ const RUN_REFUSALS = [
   "already-handled",
   "unknown-run",
   "bad-run-record",
+  "bad-plugin-manifest",
 ];
 
 /** Every `.ts` file under src/, as one text. */

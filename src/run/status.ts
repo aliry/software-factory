@@ -22,6 +22,10 @@ export interface RunRecord {
   model: string;
   effort: string;
   milestone?: string;
+  /** The piece of work's slug (`--work`), when given. */
+  work?: string;
+  /** The version of the plugin whose runner wrote the record (older records lack it: "unrecorded"). */
+  plugin?: string;
   /** The base commit's sha. */
   base: string;
   branch: string;
@@ -43,12 +47,17 @@ export interface RunRecord {
   costUsd?: number;
   fetched: boolean;
   /**
-   * What changed outside the run while it ran (`compare`): `main-checkout-changed` (HEAD, its
-   * ref or the status), `main-checkout-changed:.git/<path>` (`config`, `hooks/…`),
-   * `workspace-changed:<path>` (control files only), or `integrity-unchecked`. Any entry makes it
-   * exit 2, above 3 and 4: the state stays in the record.
+   * What changed outside the run while it ran (`compare`): `main-checkout-changed:.git/<path>`
+   * (`config`, `hooks/…`), `workspace-changed:<path>` (control files only),
+   * `workers-config-changed:<path>`, `workers-config-unchecked`, or `integrity-unchecked`. Any
+   * entry makes it exit 2, above 3 and 4: the state stays in the record.
    */
   integrity: string[];
+  /**
+   * `changed` when the main checkout's HEAD, branch or status changed while the run ran
+   * (`mainCheckoutChanged`): the owner's own work, which fails nothing. Absent otherwise.
+   */
+  mainCheckout?: "changed";
   /** The code of a step after the worker (or of its reap) that failed, when one did. */
   failure?: string;
   /**

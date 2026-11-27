@@ -6,7 +6,7 @@ import type { Effort } from "../config/resolve.ts";
 
 export const USAGE = [
   "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
-  "            [--milestone <id>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
+  "            [--milestone <id>] [--work <slug>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
 ].join("\n");
 
@@ -24,6 +24,8 @@ export interface RunArgs {
   /** Absolute; the current folder when not given. */
   workspace: string;
   milestone?: string;
+  /** The piece of work the run belongs to (`WORK_SLUG`), recorded in `run.json`. */
+  work?: string;
   keep: boolean;
   spike: boolean;
   dryRun: boolean;
@@ -49,11 +51,17 @@ export const ROLE_NAME = /^[a-z][a-z0-9-]*$/;
 /**
  * A milestone id, which may name a folder (`reviews/<milestone>/`) and is part of the scenario
  * and finding ids (`SC-<m>-01`, `VER-<m>-1`): letters and digits only, 1 to 40 of them, as those
- * ids' patterns take it (so never `.`, `..` or an option-like `-x`). Never `design` or `final`, in
- * any case: `reviews/design/` and `reviews/final/` hold the reviews that have no milestone. Shared
- * by `factory-run` and `factory-metrics`.
+ * ids' patterns take it (so never `.`, `..` or an option-like `-x`). Never `design`, `final` or
+ * `decisions`, in any case: `reviews/design/` and `reviews/final/` hold the reviews that have no
+ * milestone, and `reviews/decisions/` the decision board's reports. Shared by `factory-run` and
+ * `factory-metrics`.
  */
-export const MILESTONE_ID = /^(?!(?:design|final)$)[A-Za-z0-9]{1,40}$/i;
+export const MILESTONE_ID = /^(?!(?:design|final|decisions)$)[A-Za-z0-9]{1,40}$/i;
+/**
+ * A piece of work's slug (R72), the intake's own rule: lowercase letters and digits only, 1 to 40
+ * of them, since it names finding ids. Shared by `factory-run --work` and `factory-metrics --work`.
+ */
+export const WORK_SLUG = /^[a-z0-9]{1,40}$/;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);
@@ -77,6 +85,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
         model: { type: "string" },
         effort: { type: "string" },
         milestone: { type: "string" },
+        work: { type: "string" },
         workspace: { type: "string" },
         keep: { type: "boolean" },
         spike: { type: "boolean" },
@@ -98,6 +107,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   if (!v.base) throw usage("--base is required");
   if (v.run !== undefined && !RUN_ID_FORM.test(v.run)) throw usage(`--run must look like r0001: ${v.run}`);
   if (v.milestone !== undefined && !MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
+  if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${v.work}`);
   const effort = v.effort;
   if (effort !== undefined && !isEffort(effort)) {
     throw usage(`--effort must be one of ${EFFORTS.join("|")}: ${effort}`);
@@ -118,6 +128,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
     effort,
     workspace: resolve(cwd, v.workspace ?? "."),
     milestone: v.milestone,
+    work: v.work,
     keep: v.keep ?? false,
     spike: v.spike ?? false,
     dryRun: v["dry-run"] ?? false,

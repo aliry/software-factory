@@ -1,13 +1,14 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
+import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
 import type { CloseArgs, RunArgs } from "./args.ts";
 import { closeRun } from "./close.ts";
 import { noWorkerStarted, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
-import { compare, snapshot } from "./integrity.ts";
+import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
@@ -22,7 +23,7 @@ import type { Worker } from "./worker.ts";
 
 export type { RunIo } from "./setup.ts";
 
-function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
+function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunRecord {
   return {
     id: p.id,
     role: plan.role.name,
@@ -31,6 +32,8 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed): RunRecord {
     model: plan.model,
     effort: plan.effort,
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
+    ...(args.work !== undefined ? { work: args.work } : {}),
+    plugin,
     base: plan.base,
     branch: p.branch,
     clone: p.clone,
@@ -53,13 +56,19 @@ function hurryNote(worker: boolean, reap: boolean, steps: boolean): string {
   return `a second signal came: ${what}`;
 }
 
-/** What changed outside the run (`compare`), or `integrity-unchecked` when the check can't be made. */
-function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
+/**
+ * What changed outside the run: what fails it (`compare`), or `integrity-unchecked` when the check
+ * can't be made, and whether the owner's main checkout moved meanwhile (`mainCheckoutChanged`),
+ * which only marks the record.
+ */
+function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): { integrity: string[]; mainCheckout?: "changed" } {
   try {
-    return compare(plan.before, snapshot(plan.repo, plan.workspace, io.env, plan.workers));
+    const after = snapshot(plan.repo, plan.workspace, io.env, plan.workers);
+    const integrity = compare(plan.before, after);
+    return mainCheckoutChanged(plan.before, after) ? { integrity, mainCheckout: "changed" } : { integrity };
   } catch (e) {
     r.warn(toFactoryError(e));
-    return ["integrity-unchecked"];
+    return { integrity: ["integrity-unchecked"] };
   }
 }
 
@@ -67,12 +76,12 @@ function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): string[] {
  * Steps 6-11, from the claimed id on. Every way out ends the run's record (`end`), with what it
  * left in the worktrees (`kept`): no run stays `running`, and nothing is left unrecorded.
  */
-async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Promise<number> {
+async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plugin: string): Promise<number> {
   // 6. Under the runs' lock: the cap, the id, then at once its status, so no run folder is without one.
   const { p, r } = withLock(plan.runsDir, () => {
     checkCap(plan);
     const p = place(plan, args, claimRunId(plan.runsDir, args.run));
-    const r = new RunRecorder(p.runDir, firstRecord(plan, args, p), io);
+    const r = new RunRecorder(p.runDir, firstRecord(plan, args, p, plugin), io);
     r.write();
     return { p, r };
   });
@@ -172,7 +181,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and
     // a stop (a signal, or the trial's simulated limit) is one whatever the worker's log says.
     if (gone && !failure && !args.keep) cleanUp(gone);
-    const integrity = integrityAfter(plan, io, r);
+    const { integrity, mainCheckout } = integrityAfter(plan, io, r);
     if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
     await turns(); // A signal that came during the collection or the snapshot reaches its handler.
     const { stop, late, hurried } = stopper;
@@ -195,6 +204,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper): Pr
         ...(pipesCut > 0 ? { pipesCut } : {}),
         ...(outputErrors.length > 0 ? { outputErrors } : {}),
         integrity,
+        ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
       },
       integrity.length > 0 ? 2 : undefined,
@@ -276,12 +286,13 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   try {
     // Steps 1-5, and the places the run would take: every refusal before anything is made.
     const plan = prepare(args, io);
+    const plugin = pluginVersion(plan.l.pluginRoot);
     const first = checkFirstPlaces(plan, args, io);
     if (args.dryRun) return printPlan(plan, first, io);
     // A stop asked so far (its signal is handled at this turn) claims nothing.
     await turns();
     if (stopper.stop) return stoppedBeforeStart(io, stopper);
-    return await steps(plan, args, io, stopper);
+    return await steps(plan, args, io, stopper, plugin);
   } catch (e) {
     // A stop asked meanwhile (Ctrl-C reaches git's processes too, and fails them) is said as one.
     await turns();

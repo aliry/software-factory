@@ -13,8 +13,10 @@ import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STA
  * ledger, briefs, reviews, runs/) are not control files, so they never trip it; nor do the files
  * the coordinator writes during runs (`preferences.md`, `factory-changes.md`), nor the format of
  * `.claude/settings.local.json`. The main checkout's working tree is never
- * hashed: the sandbox keeps workers out of it, and the owner's own edits there are theirs. Its git
- * config and hooks are, since a change there would run code on the owner's next git command.
+ * hashed: the sandbox keeps workers out of it, and the owner's own edits there are theirs, as are
+ * its HEAD, branch and status, which only mark the run's record (`mainCheckoutChanged`, spec 7.1).
+ * Its git config and hooks are hashed, since a change there would run code on the owner's next git
+ * command.
  * The instruction files of the workers' Claude folder are checked too: the sandbox makes them
  * read-only to workers, and this catches any write path it misses.
  */
@@ -270,9 +272,17 @@ export function snapshot(
 }
 
 /**
- * What changed from `a` to `b`: `main-checkout-changed` once, when the checkout's HEAD, symbolic
- * ref or status differs; `main-checkout-changed:<key>` for each change in its git config or
- * hooks (`.git/config`, `.git/hooks/pre-commit`, `core.hooksPath/pre-commit`); then
+ * True when the main checkout's HEAD, symbolic ref or status differs from `a` to `b`: the owner's
+ * own work there, which the run records (`mainCheckout: "changed"`) and never fails on (spec 7.1).
+ */
+export function mainCheckoutChanged(a: Snapshot, b: Snapshot): boolean {
+  return a.head !== b.head || a.symbolicRef !== b.symbolicRef || a.status !== b.status;
+}
+
+/**
+ * What changed from `a` to `b` that fails the run: `main-checkout-changed:<key>` for each change
+ * in the main checkout's git config or hooks (`.git/config`, `.git/hooks/pre-commit`,
+ * `core.hooksPath/pre-commit`), never its HEAD, branch or status (`mainCheckoutChanged`); then
  * `workspace-changed:<relative path>` for each control file changed, added or removed; then
  * `workers-config-changed:<relative path>` for each instruction file of the workers' Claude
  * folder changed, added or removed, or instead `workers-config-unchecked` alone when either walk of
@@ -280,7 +290,6 @@ export function snapshot(
  */
 export function compare(a: Snapshot, b: Snapshot): string[] {
   const out: string[] = [];
-  if (a.head !== b.head || a.symbolicRef !== b.symbolicRef || a.status !== b.status) out.push("main-checkout-changed");
   const changed = (x: Record<string, string>, y: Record<string, string>): string[] =>
     [...new Set([...Object.keys(x), ...Object.keys(y)])].sort().filter((path) => x[path] !== y[path]);
   for (const path of changed(a.git, b.git)) out.push(`main-checkout-changed:${path}`);
