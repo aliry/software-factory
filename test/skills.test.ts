@@ -1012,7 +1012,12 @@ test("the model rule says only the owner lowers a model, and a raise is a small 
   }
   const runs = coordinatorFile("references/runs.md");
   assert.ok(runs.includes("Never lower a model on your own"), "runs.md doesn't say to never lower a model");
-  assert.ok(runs.includes("A raise is allowed"), "runs.md doesn't say a raise is allowed");
+  assert.ok(runs.includes("A raise for a task that needs it is a small change"), "runs.md doesn't say a raise is a small change");
+  assert.ok(runs.includes("Never a raise to get round a usage limit"), "runs.md lets a raise get round a usage limit");
+  assert.ok(
+    coordinatorFile("SKILL.md").includes("for a task that needs it, never to get round a usage limit"),
+    "SKILL.md lets a raise get round a usage limit",
+  );
   const readme = readRepo("README.md");
   for (const anchor of ["only you do, with a line in your profile", "A raise, as a hard task's builder moved to Opus, is a small change"]) {
     assert.ok(readme.includes(anchor), `the README doesn't say ${anchor}`);
@@ -2044,7 +2049,7 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     "0.1.0 was never tagged",
     "`f4ac558`",
     "most likely ends in that version",
-    "grep -E -- '-factory-worktrees-<project>-r[0-9]{4}$'",
+    "grep -E -- '-factory-worktrees-<project>-r[0-9]{4,}$'",
     "`factory-land` doesn't",
     "shrink the list of what workers can't read",
     "settles each open finding with the breaker rules, as decisions by class",

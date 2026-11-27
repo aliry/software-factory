@@ -205,7 +205,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 - **Add a one-shot check-in at the reset**, with CronCreate, if it offers a one-shot job. Its prompt names this workspace and the run. Without one, or with no reset time, the 20-minute check-in picks the run up once the time has passed.
 - **After the reset,** start it again ("Starting a run again", below).
-- **Or ask the owner** whether to switch models meanwhile. Never to a smaller one, and never on your own.
+- **Or ask the owner** whether to switch models meanwhile. Never to another one on your own, a larger one included.
 
 ### At `auto-resume: off`
 
@@ -283,7 +283,7 @@ factory-run --stop <run-id>
 ## Integrity: exit 2
 
 The run finished, but something outside it changed while it ran. `integrity` in `run.json` names what:
-- `main-checkout-changed:.git/<path>`: the git config or hooks of the owner's main checkout of the repo (`.git/config`, `.git/hooks/<name>`, or where `core.hooksPath` points). A change there runs code on the owner's next git command.
+- `main-checkout-changed:.git/<path>` or `main-checkout-changed:core.hooksPath/<name>`: the git config or hooks of the owner's main checkout of the repo (`.git/config`, `.git/hooks/<name>`, the first form, or a hook in the folder `core.hooksPath` points to, the second). A change there runs code on the owner's next git command.
 - `workspace-changed:<path>`: one of the workspace's control files: `CLAUDE.md`, `CLAUDE.local.md`, `factory.md`, `.mcp.json`, `roles/`, `.claude/`
 - `workers-config-changed:<path>`: an instruction file of the workers' Claude folder, `~/.config/software-factory/claude`: `CLAUDE.md`, `CLAUDE.local.md`, `settings.json`, `settings.local.json`, or a file under `skills/`, `agents/`, `commands/`, `rules/`, `hooks/`, `output-styles/` or `plugins/` (but `plugins/store/`). Workers can't write them, so this is the owner's change, or a worker's way past the sandbox: never yours to explain away. Don't merge the run's branch, start no other run, and tell the owner.
 - `workers-config-unchecked`: after the run, the workers' Claude folder held more instruction files than the check walks (20,000), so it couldn't be checked: treat it as `workers-config-changed`
@@ -333,7 +333,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. As the message says, pass `--run` with a free id: one with neither a `runs/` folder nor a clone there. Or ask the owner. |
 | `run-exists` | `--run` names an id that is taken. | Leave `--run` out. |
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
-| `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise is allowed ([learning.md](learning.md), Raising a model or an effort). |
+| `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise for a task that needs it is a small change: yours, as a decision, at `major-decisions` and `autonomous`; the owner's yes at `all-decisions` ([learning.md](learning.md), Raising a model or an effort). Never a raise to get round a usage limit. |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
 | `bad-config` | The settings have problems. | `factory-config check` lists them. |
 | `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |
