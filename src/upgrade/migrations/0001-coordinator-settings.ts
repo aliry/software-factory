@@ -373,6 +373,10 @@ const migration: Migration = {
     "the owner's edits in the main checkout no longer fail a run",
     "small work after the first merge takes the light lane, and the maintaining stage proposes it",
     "fix-rounds.cap at size: small falls from 5 to 3, which checks less",
+    "the default models change, for every project: builders and the stand-in builder run on Sonnet (was Opus), " +
+      "the final reviewer on Opus at xhigh (was Fable at high), the design checker on Fable (was Opus) and the " +
+      "task reviewer at xhigh (was high); a roles line in your profile or factory.md keeps the model and effort you want",
+    "the verifier and the scenario writer run at medium effort (was high and xhigh), which checks less",
     "the base words are reported at the start and at each merge only",
     "at autonomous, a major decision, turning down a reviewer's Blocker or Major among them, now goes to a " +
       "board of three or five seats, three to ten runs, which spends more usage",
