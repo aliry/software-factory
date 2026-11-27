@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { checkRecordedRepo } from "../config/repo-record.ts";
+import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
@@ -66,9 +66,13 @@ function setting(c: Effective, key: string): string {
  * - `bad-run-record`: its `run.json` can't be read, or names another run
  * - `run-not-live`: the record isn't `running`, or its runner is gone or can't be shown to be the
  *   run's (`unverified`), which the owner stops by hand
+ * - `workspace-unregistered`: the workspace isn't one `factory-init` made, so its records aren't the
+ *   runner's (ruling S13)
  */
 export function stopRun(args: StopArgs, io: RunIo): number {
-  const c = loadConfig(args.workspace, layout(io.env));
+  const l = layout(io.env);
+  const c = loadConfig(args.workspace, l);
+  checkRegistered(c.workspace, l);
   const runDir = join(c.workspace, "runs", args.stop);
   if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${args.stop} in runs/`);
   let r: RunRecord;
@@ -129,19 +133,21 @@ function keptClones(dir: string): string[] {
  * `<id>.runner` or `<id>.tmp`; `no-record` when its run has no readable record), then `branch
  * <name> merged|unmerged` for each `factory/*` and `spike/*` branch, against `main-branch`;
  * `leftovers: none` when there are neither. Returns 0.
- * Refuses (65) `bad-config` for a project or `main-branch` that isn't set, or a `main-branch` the
- * repo lacks, `bad-repo` for a repo that isn't one, and `repo-unrecorded` or `repo-mismatch` for one
- * that isn't the repo the workspace recorded, before git runs in it.
+ * Refuses (65) `workspace-unregistered` for a workspace `factory-init` didn't make, `bad-config` for a
+ * project or `main-branch` that isn't set, or a `main-branch` the repo lacks, `bad-repo` for a repo
+ * that isn't one, and `repo-unrecorded` or `repo-mismatch` for one that isn't the repo the workspace
+ * recorded, before git runs in it.
  */
 export function leftovers(args: LeftoversArgs, io: RunIo): number {
   const l = layout(io.env);
-  const c = loadConfig(args.workspace, l);
-  const project = setting(c, "project");
+  const loaded = loadConfig(args.workspace, l);
+  checkRegistered(loaded.workspace, l);
+  const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
-  const repo = setting(c, "repo");
-  const main = setting(c, "main-branch");
+  const main = setting(loaded, "main-branch");
   const env = ownerGitEnv(io.env);
-  checkRecordedRepo(c.workspace, repo, io.env);
+  // The recorded repo's path, never factory.md's string (rulings S11, S12).
+  const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);
   if (run("git", ["-C", repo, "rev-parse", "--git-dir"], { env }).status !== 0) {
     throw refuse("bad-repo", `not a git repository: ${repo}`);
   }

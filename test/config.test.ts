@@ -836,3 +836,23 @@ test("CLI", (t) => {
   assert.equal(usage.status, 64);
   assert.match(usage.stderr, /usage: factory-config/);
 });
+
+test("sandbox.writable counts only from the owner's profile: from factory.md or a stage line, check reports it (ruling S14)", (t) => {
+  const outside = (lines: string[], profile?: string[]): string[] =>
+    problems(load(t, lines, profile)).filter((p) => p.startsWith("writable-outside-profile: "));
+  const project = outside([...VALID, "sandbox.writable: /tmp/cache"]);
+  assert.equal(project.length, 1, project.join("\n"));
+  assert.match(project[0] ?? "", /^writable-outside-profile: sandbox\.writable = \/tmp\/cache {2}\(project\) — /);
+  const stage = outside([...VALID, "stages.building.sandbox.writable: /tmp/cache"]);
+  assert.match(stage[0] ?? "", /\(stage:building@project\) — /);
+  // A stage line of the profile's is refused too: the project picks the stage.
+  const profileStage = outside(VALID, ["stages.building.sandbox.writable: /tmp/cache"]);
+  assert.match(profileStage[0] ?? "", /\(stage:building@profile\) — /);
+  // From the profile itself, it counts.
+  assert.deepEqual(outside(VALID, ["sandbox.writable: /tmp/cache"]), []);
+
+  const s = setup(t, [...VALID, "sandbox.writable: /tmp/cache"]);
+  const r = run(["check"], s.home, s.workspace);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /writable-outside-profile: sandbox\.writable = \/tmp\/cache {2}\(project\)/);
+});

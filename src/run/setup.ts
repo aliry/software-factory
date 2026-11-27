@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { checkRecordedRepo } from "../config/repo-record.ts";
+import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
@@ -175,25 +175,27 @@ function readText(path: string, code: string, what: string): string {
 }
 
 /**
- * Steps 1-5: the workspace at the plugin's migrations (`checkUpgradeState`, R57), the settings,
- * the repo the workspace recorded (`checkRecordedRepo`, before any git runs in it), the role, the
- * repo and the base, the folders above the clones, the brief and the inputs, and
- * what an open role never gets (`preflight`). Every refusal here comes before anything is made.
+ * Steps 1-5: a workspace `factory-init` made (`checkRegistered`, S13), at the plugin's migrations
+ * (`checkUpgradeState`, R57), the settings, the repo the workspace recorded (`useRecordedRepo`,
+ * before any git runs in it, whose path every later step uses: S11, S12), the role, the repo and the
+ * base, the folders above the clones, the brief and the inputs, and what an open role never gets
+ * (`preflight`). Every refusal here comes before anything is made.
  */
 export function prepare(args: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
-  const c = loadConfig(args.workspace, l);
+  const loaded = loadConfig(args.workspace, l);
+  checkRegistered(loaded.workspace, l);
   // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
-  checkUpgradeState(c.workspace, l.pluginRoot);
-  const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
+  checkUpgradeState(loaded.workspace, l.pluginRoot);
+  const problems = validate(loaded, knownRoles(loaded.workspace, l), builderRoles(loaded.workspace, l.pluginRoot));
   if (problems.length > 0) {
     io.stderr.write(problems.map((p) => `factory-run: ${p}\n`).join(""));
     throw refuse("bad-config", `${problems.length} problem(s) in the settings; factory-config check lists them`);
   }
-  const project = setting(c, "project");
-  const repo = setting(c, "repo");
-  // Before any git runs in it: the repo the workspace recorded, never another (ruling S11).
-  checkRecordedRepo(c.workspace, repo, io.env);
+  const project = setting(loaded, "project");
+  // Before any git runs in it: the repo the workspace recorded, never another, and from here on its
+  // recorded path, never factory.md's string (rulings S11, S12).
+  const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);
 
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
   const rc = roleConfig(c, args.role);

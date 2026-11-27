@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { checkRegistered } from "../config/repo-record.ts";
 import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -27,12 +28,14 @@ function refuse(code: string, message: string): FactoryError {
  * - `run-done`: it ended `done`, and needs no closing
  * - `run-live`: it may still live (`runMayLive`)
  * - `already-handled`: it was closed another way
+ * - `workspace-unregistered`: the workspace isn't one `factory-init` made (ruling S13)
  * A dead `running` record becomes `failed`, with reason `runner-gone`. Every closed record gets
  * `handled`: `replaced-by <run-id>` or `abandoned`.
  */
 export function closeRun(args: CloseArgs, io: RunIo): number {
   const l = layout(io.env);
   const c = loadConfig(args.workspace, l);
+  checkRegistered(c.workspace, l);
   const project = c.values.get("project")?.value ?? "";
   if (project === "") throw refuse("bad-config", "project is not set");
   const runsDir = join(c.workspace, "runs");

@@ -401,6 +401,16 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
         "name the folder that holds the repos",
     );
   }
+  // A folder workers may write is the owner's to grant: `factory.md` and its stage lines are the
+  // coordinator's to edit, and a worker could plant a program there for the coordinator to run (S14).
+  const writable = c.values.get("sandbox.writable");
+  if (writable && writable.value.trim() !== "" && writable.source !== "profile") {
+    problems.push(
+      `writable-outside-profile: sandbox.writable = ${writable.value}  (${writable.source}) — it is honoured ` +
+        "only from the owner's profile, ~/.config/software-factory/profile.md, never a stage line: the owner " +
+        "adds it there",
+    );
+  }
   const repo = c.values.get("repo");
   const root = codeRoot && isAbsolute(codeRoot.value) ? { codeRoot: codeRoot.value } : {};
   const why = repo && isAbsolute(repo.value) ? repoTooWide(repo.value, { ...c, ...root }) : undefined;

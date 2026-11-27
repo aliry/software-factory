@@ -14,6 +14,7 @@ import { factoryRun } from "../src/run/main.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
 import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
+import { plantRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
@@ -326,6 +327,63 @@ describe("factory-run --stop and --leftovers", { skip: process.platform !== "dar
     assert.equal(r.code, 0, r.stderr);
     const lines = ["clone r0002 failed abandoned", "clone r0007 no-record", "branch factory/r0001 merged"];
     assert.equal(r.stdout, `${[...lines, "branch factory/r0002 unmerged"].join("\n")}\n`);
+  });
+
+  test("a workspace factory-init didn't make is workspace-unregistered in every mode, and --stop signals nothing (ruling S13)", async (t) => {
+    const f = factory(t);
+    // A whole workspace a worker could build where its sandbox writes, the workers' Claude folder,
+    // whose run record names one of the owner's processes, started before the record says.
+    const fake = join(f.home, ".config/software-factory/claude/fake");
+    mkdirSync(join(fake, "runs/r0001"), { recursive: true });
+    writeFileSync(join(fake, "factory.md"), readFileSync(join(f.workspace, "factory.md"), "utf8"));
+    writeCurrentVersion(fake);
+    const victim = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    t.after(() => victim.kill("SIGKILL"));
+    const pid = victim.pid ?? 0;
+    const forged = { id: "r0001", role: "builder", pid, state: "running", startedAt: new Date().toISOString() };
+    writeFileSync(join(fake, "runs/r0001/run.json"), JSON.stringify(forged));
+    for (const argv of [
+      ["--stop", "r0001", "--workspace", fake],
+      ["--close", "r0001", "--abandoned", "--workspace", fake],
+      ["--leftovers", "--workspace", fake],
+      ["builder", "--brief", f.brief, "--base", "main", "--dry-run", "--workspace", fake],
+    ]) {
+      const r = await control(f, argv);
+      assert.equal(r.code, 65, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, /^factory-run: workspace-unregistered: /, argv.join(" "));
+    }
+    assert.ok(alive(pid) && victim.signalCode === null, "the owner's process was signalled");
+    // The control: listed as a workspace factory-init made, the same forged record is signalled.
+    registerWorkspace(fake, f.home);
+    const sent = await control(f, ["--stop", "r0001", "--workspace", fake]);
+    assert.equal(sent.code, 0, sent.stderr);
+    await until(() => victim.signalCode === "SIGTERM");
+  });
+
+  test("a run uses the repo path it checked: a link factory.md names, swapped mid-run, reaches nothing (ruling S12)", async (t) => {
+    const { f, go } = gated(t);
+    const env = gitEnv(f.home);
+    // factory.md names the recorded repo through a link, which passes the check.
+    const link = join(f.workspace, "repo-link");
+    symlinkSync(f.repo, link);
+    const md = join(f.workspace, "factory.md");
+    writeFileSync(md, readFileSync(md, "utf8").replace(`repo: ${f.repo}\n`, `repo: ${link}\n`));
+    const marker = join(f.home, "planted-ran");
+    const plant = join(f.home, "plant");
+    plantRepo(plant, f.repo, marker, env)();
+    // Its hooks folder too: the run's fetch back would run its reference-transaction.
+    mkdirSync(join(plant, "hooks"));
+    writeFileSync(join(plant, "hooks/reference-transaction"), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    const run = runIn(f, "builder");
+    await fakeStarted(f, "r0001");
+    // Once the check has passed, the link is sent to the planted repo.
+    rmSync(link);
+    symlinkSync(plant, link);
+    writeFileSync(go, "");
+    const r = await run;
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(existsSync(marker), false, "git ran in the planted repo");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back into the recorded repo");
   });
 });
 

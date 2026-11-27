@@ -1,19 +1,57 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import type { Effective } from "./resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 
 /*
- * The product repo a workspace was made for, recorded as `factory.repo` in the workspace's own
- * `.git/config` (ruling S11). `factory.md`, which names the repo the tools read, is the
- * coordinator's to edit; that file is not (its edit tools are denied the workspace's `.git/`). Every
- * tool that runs git in the repo calls `checkRecordedRepo` before it does, so a repo planted where
- * the coordinator or a worker can write, whose config and hooks would run programs, is never one a
- * tool runs git in. `factory-init` records the repo; migration 0001 records it for an older
- * workspace (`recordRepo`); an owner who moves the repo sets it with `git config` (the README).
+ * Which workspace, and which product repo, the tools trust: what the coordinator and the workers
+ * can't change.
+ *
+ * - The workspace must be one `factory-init` made: a line of `~/.config/software-factory/workspaces`
+ *   (`checkRegistered`, ruling S13), as the briefing requires. The tools take a workspace from
+ *   `--workspace` or the current folder, and a folder a worker can write could otherwise hold a
+ *   whole workspace of its own: a `factory.md`, run records, a `.git/config`.
+ * - The product repo is the one the workspace recorded as `factory.repo` in its own `.git/config`
+ *   (ruling S11). `factory.md`, which names the repo the tools read, is the coordinator's to edit;
+ *   that file is not (its edit tools are denied the workspace's `.git/`). Every tool that runs git in
+ *   the repo checks the two agree before it does (`useRecordedRepo`), then uses the recorded path,
+ *   never `factory.md`'s string, which a link swapped after the check could send elsewhere (ruling
+ *   S12). So a repo planted where the coordinator or a worker can write, whose config and hooks would
+ *   run programs, is never one a tool runs git in. `factory-init` records the repo; migration 0001
+ *   records it for an older workspace (`recordRepo`); an owner who moves the repo sets it with
+ *   `git config` (the README).
  */
+
+/**
+ * Refuses (`workspace-unregistered`, 65) a workspace that isn't a line of the list of workspaces
+ * `factory-init` made, `l.workspacesFile`, in its real path's on-disk case, as `factory-init` wrote
+ * it. As the briefing does, a list that isn't a regular file of this user's, or that its group or
+ * others can write, counts for nothing.
+ */
+export function checkRegistered(workspace: string, l: Pick<Layout, "workspacesFile">): void {
+  const at = canonicalLoose(workspace);
+  let lines: string[] = [];
+  try {
+    const st = statSync(l.workspacesFile);
+    if (st.isFile() && st.uid === process.geteuid?.() && (st.mode & 0o022) === 0) {
+      lines = readFileSync(l.workspacesFile, "utf8").split("\n");
+    }
+  } catch {
+    // No list, or one that can't be read: no workspace is registered.
+  }
+  if (!lines.includes(at)) {
+    throw new FactoryError(
+      "workspace-unregistered",
+      `${at} isn't a workspace factory-init made (it isn't listed in ${l.workspacesFile}): the factory's ` +
+        "tools run only in its own workspaces; if this is one, the owner adds its path, as pwd -P prints it, there",
+      65,
+    );
+  }
+}
 
 /** The key, in the workspace's `.git/config`. */
 export const REPO_KEY = "factory.repo";
@@ -69,19 +107,22 @@ export function recordedRepo(workspace: string, env: NodeJS.ProcessEnv = process
 
 /**
  * Refuses, before any git runs in `repo`, a repo that isn't the one `workspace` recorded: their real
- * paths, in on-disk case, must be the same. Throws `repo-unrecorded` (65) when the workspace recorded
- * none, and `repo-mismatch` (65) when they differ.
+ * paths, in on-disk case, must be the same. Returns the recorded one's, which is all a caller may
+ * use from then on. Throws `repo-unrecorded` (65) when the workspace recorded none, and
+ * `repo-mismatch` (65) when they differ.
  */
-export function checkRecordedRepo(workspace: string, repo: string, env: NodeJS.ProcessEnv = process.env): void {
+export function checkRecordedRepo(workspace: string, repo: string, env: NodeJS.ProcessEnv = process.env): string {
   const recorded = recordedRepo(workspace, env);
   if (recorded === undefined) {
     throw new FactoryError(
       "repo-unrecorded",
-      "the workspace records no product repo (factory.repo in its .git/config): run factory-upgrade, which records it",
+      "the workspace records no product repo (factory.repo in its .git/config): factory-upgrade records it, " +
+        "once this plugin's migration does, or the owner sets it with the README's git config line (Configuration)",
       65,
     );
   }
-  if (canonicalLoose(recorded) !== canonicalLoose(repo)) {
+  const checked = canonicalLoose(recorded);
+  if (checked !== canonicalLoose(repo)) {
     throw new FactoryError(
       "repo-mismatch",
       `factory.md's repo, ${repo}, isn't the repo this workspace was made for, ${recorded} ` +
@@ -89,4 +130,17 @@ export function checkRecordedRepo(workspace: string, repo: string, env: NodeJS.P
       65,
     );
   }
+  return checked;
+}
+
+/**
+ * `checkRecordedRepo` for `c`'s workspace and `repo`, `c`'s setting: the recorded repo's real path,
+ * and `c` with that path as its `repo`, so every git call after the check, the guard patterns'
+ * included, runs in it, never in what `factory.md`'s string names by then (ruling S12).
+ */
+export function useRecordedRepo(c: Effective, repo: string, env: NodeJS.ProcessEnv): { c: Effective; repo: string } {
+  const checked = checkRecordedRepo(c.workspace, repo, env);
+  const values = new Map(c.values);
+  values.set("repo", { value: checked, source: values.get("repo")?.source ?? "recorded" });
+  return { c: { ...c, values }, repo: checked };
 }

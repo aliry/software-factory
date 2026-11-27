@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkRecordedRepo } from "../config/repo-record.ts";
+import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { loadConfig } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -95,10 +95,11 @@ function printWords(file: string, c: Effective): void {
  * `guard: clean (<n> commits)`, or 1 and one `<kind>  <where>` line per hit (never the text that
  * matched); 64 on a usage error, a bad or empty range or no `factory.md`; 65 on a scenario file
  * that doesn't parse, a bad `factory-version`, or a workspace that needs an upgrade
- * (`upgrade-pending`) or is newer than this plugin (`workspace-newer`), or a repo that isn't the
- * one the workspace recorded (`repo-unrecorded`, `repo-mismatch`); 70 when git or the guard itself
- * fails. With `--base-words`, lists the hidden words the commit holds and exits 0; 64 when it names
- * no commit, 65 for a repo that isn't the recorded one, 70 when git fails. With `--words`, lists the
+ * (`upgrade-pending`) or is newer than this plugin (`workspace-newer`), a workspace `factory-init`
+ * didn't make (`workspace-unregistered`), or a repo that isn't the one the workspace recorded
+ * (`repo-unrecorded`, `repo-mismatch`); 70 when git or the guard itself fails. With `--base-words`,
+ * lists the hidden words the commit holds and exits 0; 64 when it names no commit, 65 for a workspace
+ * or a repo refused as a scan's are, 70 when git fails. With `--words`, lists the
  * hidden words a file holds and exits 0; 65 when the file can't be read. Neither list checks the
  * workspace's upgrades (R57).
  */
@@ -113,23 +114,26 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   }
   try {
     const l = layout(env);
-    const c = loadConfig(args.workspace, l);
+    const loaded = loadConfig(args.workspace, l);
     if ("words" in args) {
-      printWords(args.words, c);
+      printWords(args.words, loaded);
       return 0;
     }
-    const repo = c.values.get("repo")?.value;
-    if (repo === undefined) throw new FactoryError("no-repo", "factory.md names no repo", 65);
-    // git runs in the repo only once it is the one the workspace recorded (ruling S11).
+    // The modes that run git: only in a workspace factory-init made (ruling S13).
+    checkRegistered(loaded.workspace, l);
+    const named = loaded.values.get("repo")?.value;
+    if (named === undefined) throw new FactoryError("no-repo", "factory.md names no repo", 65);
+    // git runs in the repo only once it is the one the workspace recorded, and then in the recorded
+    // path, never factory.md's string (rulings S11, S12).
     if ("baseWords" in args) {
-      checkRecordedRepo(c.workspace, repo, env);
+      const { c, repo } = useRecordedRepo(loaded, named, env);
       printBaseWords(repo, args.baseWords, c, env);
       return 0;
     }
     // A range scan gates what reaches the repo: never from a workspace that needs an upgrade or
     // is newer than this plugin (R57). The word lists above are informational, and still work.
-    checkUpgradeState(c.workspace, l.pluginRoot);
-    checkRecordedRepo(c.workspace, repo, env);
+    checkUpgradeState(loaded.workspace, l.pluginRoot);
+    const { c, repo } = useRecordedRepo(loaded, named, env);
     const { commits } = resolveRange(repo, args.range, env);
     const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c, env), env);
     if (hits.length === 0) {

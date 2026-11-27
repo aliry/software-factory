@@ -20,7 +20,7 @@ import { parseGuardArgs } from "../src/guard/cli.ts";
 import { parsePatch } from "../src/guard/patch.ts";
 import { BASE_TEXT_CAP, BLOB_CAP, baseText } from "../src/guard/repo.ts";
 import { runBin } from "./helpers/cli.ts";
-import { plantRepo, recordWorkspaceRepo, writeCurrentVersion } from "./helpers/factory.ts";
+import { plantRepo, recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -71,6 +71,7 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; sce
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   writeCurrentVersion(workspace);
   recordWorkspaceRepo(workspace, repo, gitEnv(home));
+  registerWorkspace(workspace, home);
   if (o.scenarios === undefined) copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
   else writeFileSync(join(workspace, "scenarios/M1.md"), o.scenarios);
   writeFileSync(join(workspace, "reviews/M1/security.md"), SECURITY_REPORT);
@@ -913,6 +914,31 @@ test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad 
   assert.equal(runBin("factory-guard", ["main..work"], o).status, 64);
 });
 
+test("CLI: a workspace factory-init didn't make is workspace-unregistered, even one recording its own planted repo (ruling S13)", (t) => {
+  const g = setup(t);
+  // A whole workspace a worker could build in its clone, with a .git/config that records a repo
+  // planted beside it, so the record check alone passes.
+  const fake = join(g.home, ".factory-worktrees/demo/r0001");
+  mkdirSync(fake, { recursive: true });
+  const plant = join(fake, "plant");
+  const marker = join(g.home, "fsmonitor-ran");
+  plantRepo(plant, g.repo, marker, g.env)();
+  writeFileSync(join(fake, "factory.md"), `# Demo\n\n\`\`\`factory\nproject: demo\nrepo: ${plant}\n\`\`\`\n`);
+  writeCurrentVersion(fake);
+  recordWorkspaceRepo(fake, plant, g.env);
+  const o = { env: g.env, cwd: g.workspace };
+  for (const args of [[":a"], ["main..work"], ["--base-words", "main"]]) {
+    const r = runBin("factory-guard", [...args, "--workspace", fake], o);
+    assert.equal(r.status, 65, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-guard: workspace-unregistered: /, args.join(" "));
+  }
+  assert.equal(existsSync(marker), false, "git ran in the planted repo");
+  // The control: listed as a workspace factory-init made, `:a` reads the planted repo's index.
+  registerWorkspace(fake, g.home);
+  runBin("factory-guard", [":a", "--workspace", fake], o);
+  assert.equal(existsSync(marker), true, "the reproduction no longer reaches the planted repo");
+});
+
 test("CLI: a repo that isn't the one the workspace recorded is repo-mismatch, and no git runs in it (ruling S11)", (t) => {
   const g = setup(t);
   // A bare repo's files the coordinator could plant in its workspace, then name in factory.md.
@@ -939,7 +965,7 @@ test("CLI: a repo that isn't the one the workspace recorded is repo-mismatch, an
   for (const args of [["main..work"], ["--base-words", "main"]]) {
     const r = runBin("factory-guard", args, o);
     assert.equal(r.status, 65, `${args.join(" ")}: ${r.stderr}`);
-    assert.match(r.stderr, /^factory-guard: repo-unrecorded: .*factory-upgrade/, args.join(" "));
+    assert.match(r.stderr, /^factory-guard: repo-unrecorded: .*factory-upgrade.*git config/, args.join(" "));
   }
 });
 

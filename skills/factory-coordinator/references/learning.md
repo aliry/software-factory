@@ -35,6 +35,8 @@ Every change to the factory, whoever asked for it, goes the same way:
 
 **Undoing a change** is a new change: the old line back, and an entry in `factory-changes.md` that names the one it undoes. `git log -p -- factory.md roles/` shows every version.
 
+**A folder workers may write is never a `factory.md` line.** `sandbox.writable` counts only in the owner's profile, `~/.config/software-factory/profile.md`: in `factory.md` or a stage line, `factory-config check` reports it (`writable-outside-profile`) and every run is refused. When a toolchain check shows a cache that has to last between runs, propose the folder to the owner, with why. They add it to their profile, or approve the prompt when you edit the profile at their yes. Record it as any change, in `factory-changes.md` and the ledger, with the owner as its approver.
+
 ### Who approves
 
 **Always the owner, at every autonomy level** (design §8a):

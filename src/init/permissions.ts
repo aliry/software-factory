@@ -83,9 +83,10 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * nested repo's, reached through a path named `.git`, which they are denied too. The main checkout's
  * rules only read, and its work tree and config are the owner's, outside the folders the coordinator
  * edits. `factory-plan` writes only into the workspace's `briefs/`, never a `.git` or `.claude`
- * folder, a link or a pipe. The tools that run git in the product repo (`factory-run`,
- * `factory-guard`) run it only in the repo the workspace recorded in its `.git/config`, never one
- * that `factory.md`, the coordinator's to edit, names instead (`checkRecordedRepo`, ruling S11).
+ * folder, a link or a pipe. `factory-run` and `factory-guard` act only in a workspace `factory-init`
+ * made, and run git only in the repo it recorded in its `.git/config`, at that recorded path, never
+ * one `factory.md`, the coordinator's to edit, names instead (`src/config/repo-record.ts`, rulings
+ * S11 to S13); `sandbox.writable` counts only from the owner's profile (S14).
  *
  * git takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,

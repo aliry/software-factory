@@ -18,6 +18,7 @@ import { factoryRun } from "../src/run/main.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
 import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
+import { registerWorkspace } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
 import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
@@ -409,8 +410,32 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     runOk("git", ["-C", f.workspace, "config", "--unset", "factory.repo"], { env: gitEnv(f.home) });
     const unrecorded = await runIn(f, "builder", ["--dry-run"]);
     assert.equal(unrecorded.code, 65, unrecorded.stderr);
-    assert.match(unrecorded.stderr, /^factory-run: repo-unrecorded: .*factory-upgrade/m);
+    assert.match(unrecorded.stderr, /^factory-run: repo-unrecorded: .*factory-upgrade.*git config/m);
     assertNothingCreated(f);
+  });
+
+  test("sandbox.writable counts only from the owner's profile: from factory.md or a stage line, bad-config (ruling S14)", async (t) => {
+    for (const [lines, source] of [
+      [["sandbox.writable: ~/cache"], "project"],
+      [["stage: building", "stages.building.sandbox.writable: ~/cache"], "stage:building@project"],
+    ] as const) {
+      const f = factory(t, {}, { lines: [...lines] });
+      const r = await runIn(f, "builder", ["--dry-run"]);
+      assert.equal(r.code, 65, r.stderr);
+      const value = `sandbox.writable = ${join(f.home, "cache")}  (${source}) — `;
+      assert.ok(r.stderr.includes(`factory-run: writable-outside-profile: ${value}`), r.stderr);
+      assert.match(r.stderr, /^factory-run: bad-config: /m);
+      assertNothingCreated(f);
+    }
+    // From the profile, the folder is writable in the worker's sandbox.
+    const f = factory(t);
+    const cache = join(f.home, "cache");
+    mkdirSync(cache);
+    const profile = join(f.home, ".config/software-factory/profile.md");
+    writeFileSync(profile, "# Profile\n\n```factory\nsandbox.writable: ~/cache\n```\n");
+    const ok = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.ok(ok.stdout.includes(`(subpath "${cache}")`), ok.stdout);
   });
 
   test("repo in an unusual state (Review Focus 3)", async (t) => {
@@ -664,6 +689,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
     const copy: Factory = { ...f, workspace: join(f.home, "factories/copy") };
     cpSync(f.workspace, copy.workspace, { recursive: true });
+    // Another factory of the owner's: factory-init would have listed it too.
+    registerWorkspace(copy.workspace, f.home);
     const first = runIn(f, "builder");
     await until(() => existsSync(join(f.clone("r0001"), ".factory-output/report.md")));
     const second = await runIn(copy, "builder");

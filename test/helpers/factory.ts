@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { TestContext } from "node:test";
+import { canonicalLoose, layout } from "../../src/lib/paths.ts";
 import { run, runOk } from "../../src/lib/proc.ts";
 import { factoryRun } from "../../src/run/main.ts";
 import type { RunIo } from "../../src/run/main.ts";
@@ -36,6 +37,17 @@ export function writeCurrentVersion(workspace: string): void {
 export function recordWorkspaceRepo(workspace: string, repo: string, env: NodeJS.ProcessEnv): void {
   runOk("git", ["init", "-q", "-b", "main", workspace], { env });
   recordRepo(workspace, repo, env);
+}
+
+/**
+ * Lists the workspace in the temp HOME's list of workspaces, `~/.config/software-factory/workspaces`,
+ * as `factory-init` does, mode 0600: the tools refuse a workspace that isn't listed (ruling S13).
+ */
+export function registerWorkspace(workspace: string, home: string): void {
+  const list = layout({ HOME: home }).workspacesFile;
+  mkdirSync(dirname(list), { recursive: true });
+  appendFileSync(list, `${canonicalLoose(workspace)}\n`, { mode: 0o600 });
+  chmodSync(list, 0o600);
 }
 
 /**
@@ -102,6 +114,7 @@ export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: strin
   writeFileSync(join(workspace, "ledger/progress.md"), "# Progress\n");
   writeCurrentVersion(workspace);
   recordWorkspaceRepo(workspace, repo, gitEnv(home));
+  registerWorkspace(workspace, home);
   writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
   writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
   const brief = join(workspace, "briefs/t1.md");
