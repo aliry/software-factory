@@ -151,6 +151,30 @@ test("0001 applied twice changes nothing the second time, and its dry run change
   assert.deepEqual(listing(w.ws), l1);
 });
 
+test("the upgrade takes what it now ignores out of the index: a lease, the guard's cache and a deploy log committed by 0.1.0's tools stay on disk, untracked", async (t) => {
+  const w = workspace010(t, (ws) => {
+    // What a 0.2.0 session and a run leave in a 0.1.0 workspace, which the commit before the upgrade stages.
+    writeFileSync(join(ws, "coordinator.lease"), "pid 1\n");
+    mkdirSync(join(ws, ".cache/guard"), { recursive: true });
+    writeFileSync(join(ws, ".cache/guard/x.json"), "[]\n");
+    writeFileSync(join(ws, "runs/deploy-20261127-1200.log"), "output\n");
+  });
+  assert.match(w.git("ls-files"), /coordinator\.lease/, "the fixture tracks the lease, as the workspace before the upgrade does");
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  const tracked = w.git("ls-files").split("\n");
+  for (const path of ["coordinator.lease", ".cache/guard/x.json", "runs/deploy-20261127-1200.log"]) {
+    assert.equal(tracked.includes(path), false, `${path} is still tracked`);
+    assert.ok(readFileSync(join(w.ws, path), "utf8") !== "", `${path} is gone from disk`);
+  }
+  assert.equal(w.git("status", "--porcelain"), "", "the workspace is clean: the lease is ignored now");
+  // A second apply finds nothing to untrack.
+  const l = layout({ HOME: w.home });
+  const c = loadConfig(w.ws, l);
+  migration.apply({ workspace: c.workspace, pluginRoot: root, c, l, env: w.env });
+  assert.equal(w.git("status", "--porcelain"), "");
+});
+
 test("it merges the allow rules, keeping the owner's entries, and sets defaultMode only when absent", async (t) => {
   const owner = { allow: ["Bash(npm test:*)", "Bash(factory-run:*)"], deny: ["Read(//secret/**)"], defaultMode: "plan" };
   const w = workspace010(t, (ws) => {

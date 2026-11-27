@@ -21,6 +21,7 @@ import {
 import { render, tooWide, widthOf } from "../../init/plan.ts";
 import { FactoryError } from "../../lib/errors.ts";
 import { canonicalLoose, repoPlacement } from "../../lib/paths.ts";
+import { runOk } from "../../lib/proc.ts";
 import { ownerGitEnv } from "../../run/clone.ts";
 import { runFolders } from "../../run/status.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
@@ -188,6 +189,20 @@ function ignoredAdded(text: string): string | undefined {
   let out = text === "" || text.endsWith("\n") ? text : `${text}\n`;
   for (const i of missing) out += `${out === "" ? "" : "\n"}${i.comment}\n${i.line}\n`;
   return out;
+}
+
+/** The pathspecs of what `IGNORED` ignores, at the workspace's top, as `git rm --cached` takes them. */
+const IGNORED_PATHSPECS = [".cache", ":(glob)coordinator.lease*", ":(glob)runs/.lock*", ":(glob)runs/deploy-*.log"];
+
+/**
+ * Takes what `.gitignore` now ignores out of the workspace's index, as the owner: git ignores only
+ * what it doesn't track, and a 0.2.0 session writes the lease in a 0.1.0 workspace, whose commit
+ * before the upgrade (or the coordinator's own `add -A`) tracks it. The files stay on disk; the
+ * upgrade's commit records the removal. Nothing tracked at those paths, nothing done.
+ */
+function untrackIgnored(u: UpgradeContext): void {
+  const args = ["-C", u.workspace, "rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ...IGNORED_PATHSPECS];
+  runOk("git", args, { env: ownerGitEnv(u.env) });
 }
 
 /** `row`, a table row, with a `—` cell put before its last cell; unchanged when it doesn't end in `|`. */
@@ -435,6 +450,7 @@ const migration: Migration = {
     }
     const ignore = ignoredAdded(textOf(join(u.workspace, GITIGNORE)) ?? "");
     if (ignore !== undefined) writeFileSync(join(u.workspace, GITIGNORE), ignore);
+    untrackIgnored(u);
     const metrics = metricsPlan(u).text;
     if (metrics !== undefined) writeFileSync(join(u.workspace, METRICS), metrics);
     const factoryMd = levelsRenamed(textOf(join(u.workspace, FACTORY_MD)) ?? "");
