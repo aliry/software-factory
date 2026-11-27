@@ -426,7 +426,10 @@ test("the seats share their report form, round 2 and adding an option, word for 
   const round2 = sectionText(role("board-product").body, "## Round 2") ?? "";
   assert.ok(round2.includes("a seat added an option"), "## Round 2 doesn't say an added option leads to it");
   // The tie-break weighs the architecture seats' ranks only among the options tied for the most votes.
-  assert.ok(role("board-architecture").body.includes("among the options tied for the most final votes"));
+  assert.ok(
+    role("board-architecture").body.includes("among the options tied for the most final votes"),
+    "board-architecture.md's tie-break isn't limited to the options tied for the most final votes",
+  );
 });
 
 /** The install rule, in `_common.md` once, so every role's prompt holds it. */

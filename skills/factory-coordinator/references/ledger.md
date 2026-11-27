@@ -110,7 +110,7 @@ One line per decision, yours, the owner's or the decision board's ([decisions.md
   - 2026-12-04 [triage M2] D0007 major board: the import keeps its own retry queue — two seats weigh the lost-write case above the extra code — one task to fold it into the shared queue — votes 2–1, dissent: board-risk
   ```
 
-- **A reopened decision** is a new line, with its own id, whose what says `replaces D<NNNN>`. The old line stays.
+- **A reopened decision** is a new line, with its own id, whose what says `replaces D<NNNN>`, or `replaces D<NNNN> <finding id>` for one finding of a board that took several. The old line stays.
 - **Older `Ruling:` lines,** from before decisions had ids, stay as they are, as history, read as unclassified.
 
 **The hidden words the repo already holds** are one minor coordinator decision whose context is `[base words]`, made at onboarding, or at the first design when there was no onboarding, from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md), [design-phase.md](design-phase.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. The later run, after each fast-forward of a piece of work onto the main branch ([final-and-merge.md](final-and-merge.md)), records the words that this decision, or a later one, doesn't list as one `[base words]` decision of its own, with only the new words:

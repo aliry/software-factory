@@ -849,6 +849,13 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "round 2's undo ranks whenever there was a round 2",
       "round 1's only when round 1 was unanimous and added no option",
       "reviews/decisions/<decision-id>/<run-id>-<role>.md",
+      // Task 28's review: the tie-break's sum, a round-2 run paired with its seat, a fixed relabelling
+      // order, and reopening one finding of a board that took several.
+      "the lowest sum of the architecture seats' undo ranks",
+      "as `r0047 board-risk continues r0043`",
+      "in order of the round-1 run id of the seat that added it",
+      "`replaces D0007 ARCH-M2-3`",
+      "each with its finding's id and tally",
       "never takes a floor item",
       "question to the owner",
       // The digest (R76).
@@ -896,6 +903,17 @@ test("a rebuilt branch's old run is ledgered as replaced, so the trial's check c
       "ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run",
     ),
   );
+});
+
+test("a board's folder is made at its framing, so no later decision takes its id while it runs (Task 28's review)", () => {
+  const text = coordinatorFile("references/decisions.md");
+  const framing = text.indexOf("### 1. The framing");
+  const round1 = text.indexOf("### 2. Round 1");
+  const made = text.indexOf("mkdir -p reviews/decisions/<decision-id>");
+  assert.ok(framing >= 0 && round1 > framing, "decisions.md has no framing step before round 1");
+  assert.ok(framing < made && made < round1, "the board's folder isn't made at its framing");
+  assert.equal(text.split("mkdir -p reviews/decisions/<decision-id>").length, 2, "the folder is made more than once");
+  assert.ok(text.includes("which each board makes at its framing"), "the id's reading doesn't count a board just framed");
 });
 
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {

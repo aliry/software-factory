@@ -90,14 +90,19 @@ At `3`, one run of each role. At `5`, a second `board-risk` run and a second `bo
 
 ### 1. The framing
 
-Take the decision's id (The decision log, below), ledger the board's start with it, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned, and `preferences.md`. Every seat gets the same brief and the same inputs.
+Take the decision's id (The decision log, below), and make its folder at once, so the next decision's id is read past it, even before any seat's report is filed:
+
+```sh
+mkdir -p reviews/decisions/<decision-id>
+```
+
+Ledger the board's start with the id, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned, and `preferences.md`. Every seat gets the same brief and the same inputs.
 
 ### 2. Round 1
 
 Start every seat at once, within `parallel.checks`, at the work branch's head, each with `--work <slug>`, and `--milestone <milestone>` within a milestone ([runs.md](runs.md)). File each report as soon as its run ends, before anything follows from it, so the guard reads its wording as report text:
 
 ```sh
-mkdir -p reviews/decisions/<decision-id>
 cp runs/<run-id>/report.md reviews/decisions/<decision-id>/<run-id>-<role>.md
 ```
 
@@ -107,9 +112,10 @@ Each report gives any option the seat added, its position from its angle, its vo
 
 A unanimous round 1 that added no option decides: go to the tally. Otherwise there is a round 2. An option added in round 1 forces round 2, even after a unanimous round 1, so every seat sees the new option, votes among all of them, and ranks them all.
 
-- **Relabel first.** A seat labels an option it adds with the next free letter, so two seats can add different options under the same letter. Give every added option a label of its own, in letters after the brief's last option, in the order of the seats' reports, and note which seat's letter became which label. Never count the votes for two added options as one: from round 1's votes on, a vote for an added option counts under its own new label.
+- **Relabel first.** A seat labels an option it adds with the next free letter, so two seats can add different options under the same letter. Give every added option a label of its own, in letters after the brief's last option, in order of the round-1 run id of the seat that added it, and note which seat's letter became which label. Never count the votes for two added options as one: from round 1's votes on, a vote for an added option counts under its own new label.
 - **The round-2 brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each added option under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo.
 - **The inputs** are round 1's, and every round-1 report as filed, each seat's own included. Start every seat again, at once, at round 1's base, and file each report as in round 1.
+- **Pair each round-2 run with its seat.** At five seats, two seats of one role differ only by their model. Ledger each round-2 run with the round-1 run it continues, as `r0047 board-risk continues r0043`, and start it with that seat's model and effort; its votes and ranks go in the row named by that round-1 run.
 
 ### 4. The tally
 
@@ -137,7 +143,7 @@ Then count it:
 factory-tally reviews/decisions/<decision-id>/tally.md
 ```
 
-It prints one result line per question, as `result: A — votes 2–1, dissent: board-risk`, or `result: paused (tie)`, and writes the same lines at the file's end, in place of an earlier count's. A majority of the final votes wins. With none, only the options tied for the most final votes are candidates, and the one the architecture seats rank easiest to undo wins; if they still tie, the decision pauses. A file not in the board's form is refused (`tally-format`): fix the file, and count it again.
+It prints one result line per question, as `result: A — votes 2–1, dissent: board-risk`, or `result: paused (tie)`, and writes the same lines at the file's end, in place of an earlier count's. A majority of the final votes wins. With none, only the options tied for the most final votes are candidates, and the one with the lowest sum of the architecture seats' undo ranks wins; if they still tie, the decision pauses. A file not in the board's form is refused (`tally-format`): fix the file, and count it again.
 
 ### 5. Filing the decision
 
@@ -151,7 +157,7 @@ Write the decision's line in `ledger/rulings.md`, with `board` as who, the winni
 
 `ledger/rulings.md` holds one line per decision, in the form [ledger.md](ledger.md) gives.
 
-- **The id** is `D` and four digits, one more than the highest yet. A board's id is taken when its brief is written, and its line written when it ends, after the lines of the decisions made meanwhile, so the highest id isn't always on the last line. Read every id, and the boards' folders, those still open included:
+- **The id** is `D` and four digits, one more than the highest yet. A board's id is taken when its brief is written, and its line written when it ends, after the lines of the decisions made meanwhile, so the highest id isn't always on the last line. Read every id, and the boards' folders, which each board makes at its framing, so one still open is counted before any seat has reported:
 
   ```sh
   grep -oE '\] D[0-9]{4} ' ledger/rulings.md
@@ -175,7 +181,7 @@ grep -E ' D[0-9]{4} [a-z]+ board: ' ledger/rulings.md
 
 ## Reopening
 
-The owner reopens any decision by its id, a board's included. When nothing builds on it yet, their new decision replaces it: a new line, with its own id, that says `replaces D<NNNN>`, and the old line stays. When work already builds on it, it is a change of course ([changing-course.md](changing-course.md)).
+The owner reopens any decision by its id, a board's included. A board that took several findings has one line per finding under one id: reopening one finding names the id and that finding's id, as `D0007 ARCH-M2-3`, and its new line says `replaces D0007 ARCH-M2-3`; the board's other findings stand. When nothing builds on it yet, their new decision replaces it: a new line, with its own id, that says `replaces D<NNNN>`, and the old line stays. When work already builds on it, it is a change of course ([changing-course.md](changing-course.md)).
 
 ## The digest
 
@@ -188,7 +194,7 @@ board: <r> runs, <h>h<mm>m worker time
 The rest: grep -E ' D[0-9]{4} ' ledger/rulings.md
 ```
 
-- **Each major decision** in one line, a board's with its tally and dissent. A board that finished as its window closed comes first.
+- **Each major decision** in one line, a board's with its tally and dissent; a board that took several findings has one line per finding, each with its finding's id and tally. A board that finished as its window closed comes first.
 - **The minor decisions** as a count, by who made them.
 - **The board's runs** are its seats' runs, and their worker time the sum of their `durationMs` in `runs/<run-id>/run.json`.
 - **It ends with how to see the rest:** the `grep` line, which lists every decision with an id.
