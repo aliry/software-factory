@@ -317,7 +317,9 @@ describe("factory-run --stop and --leftovers", { skip: process.platform !== "dar
     const other = installFakeClaude(t, { commit: { path: "other.txt", content: "o\n" } });
     f.env.PATH = `${other}:${process.env.PATH ?? ""}`;
     assert.equal((await runIn(f, "builder", ["--keep"])).code, 0);
-    f.git("merge", "--ff-only", "factory/r0001");
+    // With no auto maintenance: a merge starts it detached, and its repack would still be writing
+    // in the repo while the test's teardown removes it (ENOTEMPTY under load).
+    f.git("-c", "maintenance.auto=false", "merge", "--ff-only", "factory/r0001");
     writeStatus(runDir(f, "r0002"), { ...record(f, "r0002"), state: "failed", handled: "abandoned" });
     mkdirSync(f.clone("r0007"), { recursive: true });
     const r = await control(f, ["--leftovers"]);
