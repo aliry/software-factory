@@ -652,6 +652,15 @@ test("pluginVersion: the version in .claude-plugin/plugin.json", (t) => {
   const write = (text: string): void => writeFileSync(join(plugin, ".claude-plugin/plugin.json"), text);
   write('{"name": "software-factory", "version": "9.8.7"}\n');
   assert.equal(pluginVersion(plugin), "9.8.7");
+  write('{"version": "0.0.0"}');
+  assert.equal(pluginVersion(plugin), "0.0.0");
+  write('{"version": "10.20.30"}');
+  assert.equal(pluginVersion(plugin), "10.20.30");
+  const notSemver = ["1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "1.2.3+build", "01.2.3", "1.02.3", "1.2.03"];
+  for (const version of [...notSemver, " 1.2.3", "1.2.3\n", "a.b.c"]) {
+    write(JSON.stringify({ version }));
+    throwsCode(() => pluginVersion(plugin), "bad-plugin-manifest", 65);
+  }
   for (const text of ['{"name": "software-factory"}', '{"version": ""}', '{"version": 1}', "[]", "null", "{"]) {
     write(text);
     throwsCode(() => pluginVersion(plugin), "bad-plugin-manifest", 65);

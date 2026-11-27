@@ -1242,3 +1242,17 @@ test("the re-trial, the README, the changelog and the design say what the trial 
     "design.md doesn't point to the trial fixes",
   );
 });
+
+test("CONTRIBUTING gives the release steps and the guard's rule", () => {
+  const contributing = readRepo("CONTRIBUTING.md");
+  for (const anchor of [
+    "npm version <v> --no-git-tag-version",
+    "claude plugin tag .",
+    "src/upgrade/migrations/",
+    "**Upgrade**",
+    "no new guard pattern or hidden phrase without a trial finding",
+    "a migration step for the workspace copies",
+  ]) {
+    assert.ok(contributing.includes(anchor), `CONTRIBUTING.md doesn't hold ${anchor}`);
+  }
+});

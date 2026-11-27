@@ -71,6 +71,35 @@ test("the plugin manifest and its marketplace entry agree on name, version and d
   }
 });
 
+test("the five version fields, the changelog heading and the README's Status line agree", () => {
+  const manifest = readJson(".claude-plugin/plugin.json");
+  const marketplace = readJson(".claude-plugin/marketplace.json");
+  const pkg = readJson("package.json");
+  const lock = readJson("package-lock.json");
+  assert.ok(isRecord(manifest) && isRecord(marketplace) && isRecord(pkg) && isRecord(lock));
+  assert.ok(Array.isArray(marketplace.plugins) && isRecord(lock.packages));
+  const entry: unknown = marketplace.plugins[0];
+  const top: unknown = lock.packages[""];
+  assert.ok(isRecord(entry) && isRecord(top));
+  const v = manifest.version;
+  assert.ok(typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v), "plugin.json's version isn't MAJOR.MINOR.PATCH");
+  const fields: [where: string, value: unknown][] = [
+    ["the marketplace entry", entry.version],
+    ["package.json", pkg.version],
+    ["package-lock.json's version", lock.version],
+    ['package-lock.json\'s packages[""].version', top.version],
+  ];
+  for (const [where, value] of fields) assert.equal(value, v, `${where} differs from plugin.json's version`);
+
+  const escaped = v.replaceAll(".", "\\.");
+  const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, new RegExp(`^## ${escaped}( \\(|$)`, "m"), `CHANGELOG.md has no ## ${v} heading`);
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const status = /^## Status\n+([^\n]*)/m.exec(readme);
+  assert.ok(status, "the README has no ## Status section");
+  assert.ok(status[1]?.startsWith(`Version ${v}.`), `the README's Status section doesn't start with Version ${v}.`);
+});
+
 test("both manifests carry the public metadata, and the license is package.json's", () => {
   const manifest = readJson(".claude-plugin/plugin.json");
   const marketplace = readJson(".claude-plugin/marketplace.json");

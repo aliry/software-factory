@@ -2,9 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "./errors.ts";
 
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
 /**
  * The plugin's version, from its one source, `<pluginRoot>/.claude-plugin/plugin.json` (R55).
- * Throws `bad-plugin-manifest` (65) when the manifest can't be read or parsed, or names no version.
+ * Throws `bad-plugin-manifest` (65) when the manifest can't be read or parsed, or names no version, or one that
+ * isn't `MAJOR.MINOR.PATCH` (digits only, no leading zeros), the form the briefing's bash reader accepts.
  */
 export function pluginVersion(pluginRoot: string): string {
   const path = join(pluginRoot, ".claude-plugin/plugin.json");
@@ -17,6 +20,10 @@ export function pluginVersion(pluginRoot: string): string {
   }
   if (typeof v !== "object" || v === null || !("version" in v) || typeof v.version !== "string" || v.version === "") {
     throw new FactoryError("bad-plugin-manifest", `the plugin's manifest ${path} names no version`, 65);
+  }
+  if (!SEMVER.test(v.version)) {
+    const why = `names the version ${JSON.stringify(v.version)}, not MAJOR.MINOR.PATCH`;
+    throw new FactoryError("bad-plugin-manifest", `the plugin's manifest ${path} ${why}`, 65);
   }
   return v.version;
 }

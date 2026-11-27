@@ -22,11 +22,18 @@ Both must pass. The tests use temp folders, a temp `HOME` and a stand-in `claude
 - **Logs and records carry ids, codes, counts and durations only,** never the content of briefs, reports or scenarios.
 - **Fixtures are synthetic.** No real personal data in the repo, tests or logs.
 - **Docs use they/them** for people.
+- **The guard grows only from evidence:** no new guard pattern or hidden phrase without a trial finding of a leak that it would have caught.
+- **A template format change ships with its migration.** A change to a template whose format a tool or the skill reads ships with a migration step for the workspace copies, under `src/upgrade/migrations/`, and so takes at least a minor release. A test compares each template with the last release's, to catch a missing one.
 
 ## Making a release
 
-1. Bump `version` in both `.claude-plugin/plugin.json` and the plugin entry of `.claude-plugin/marketplace.json`. A test keeps the two equal, and installed copies update only when the version changes.
-2. Add an entry for the new version at the top of [CHANGELOG.md](CHANGELOG.md).
-3. Run the tests and the typecheck.
+Every install is a release: an installed copy updates only when the version changes, so a build anyone installs, a trial build included, gets a version of its own. Versions are `MAJOR.MINOR.PATCH`. While the plugin is 0.x, a minor release carries any migration, or a breaking change: a setting, flag, exit code or refusal code that the coordinator skill or the owner uses is removed or renamed, a workspace file the tools read changes its format, or what lands in the product repo changes. A patch release is a fix with none of those. From 1.0, the same changes take a major release.
+
+1. **Pick the version** by the rule above. If a migration has been added under `src/upgrade/migrations/` since the last tag, it is at least a minor release.
+2. **Set it in the four files:** `npm version <v> --no-git-tag-version` for `package.json` and `package-lock.json`, and the `version` of `.claude-plugin/plugin.json` and of the plugin entry of `.claude-plugin/marketplace.json` by hand. `test/plugin.test.ts` holds all five fields equal, so it catches a miss.
+3. **Rename `## Unreleased`** in [CHANGELOG.md](CHANGELOG.md) to `## <v> (<date>)`, and start the README's Status section with `Version <v>.`. When the release has migrations, its changelog entry starts with an **Upgrade** line: what the upgrade does, and every default that now checks less.
+4. **Run `npm test` and `npm run typecheck`.**
+5. **Commit `release: <v>`, then run `claude plugin tag .`** It needs a clean tree, with no untracked file outside `.gitignore`, and the two manifests agreeing, and makes the annotated local tag `software-factory--v<v>` at that commit. It pushes nothing. Never pass `--push` or `--force`.
+6. **Pushing** the commit or the tag, and any publication, is the owner's.
 
 If your change relies on how Claude Code behaves, check it against [docs/verified-cli.md](docs/verified-cli.md), and say in the pull request which section it relies on.
