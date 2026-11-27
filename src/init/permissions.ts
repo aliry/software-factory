@@ -13,6 +13,7 @@ const TOOLS = [
   "factory-metrics",
   "factory-briefing",
   "factory-plan",
+  "factory-tally",
   "factory-upgrade --dry-run",
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
@@ -82,8 +83,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * drivers, come only from config: the repo's own, which the edit tools are denied, the owner's, or a
  * nested repo's, reached through a path named `.git`, which they are denied too. The main checkout's
  * rules only read, and its work tree and config are the owner's, outside the folders the coordinator
- * edits. `factory-plan` writes only into the workspace's `briefs/`, never a `.git` or `.claude`
- * folder, a link or a pipe. `factory-run` and `factory-guard` act only in a workspace `factory-init`
+ * edits. `factory-plan` writes only into the workspace's `briefs/`, and `factory-tally` only into a
+ * decision's `tally.md` under its `reviews/decisions/`, never a `.git` or `.claude` folder, a link or
+ * a pipe. `factory-run` and `factory-guard` act only in a workspace `factory-init`
  * made, and run git only in the repo it recorded in its `.git/config`, at that recorded path, never
  * one `factory.md`, the coordinator's to edit, names instead (`src/config/repo-record.ts`, rulings
  * S11 to S13); `sandbox.writable` counts only from the owner's profile (S14).
