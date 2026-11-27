@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { ALLOWED_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
+import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
@@ -27,7 +27,7 @@ import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
 import { openInputs, preflight } from "./preflight.ts";
-import { composePrompt, promptSources, resolveRole } from "./roles.ts";
+import { builderRoles, composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -156,7 +156,7 @@ function readText(path: string, code: string, what: string): string {
 export function prepare(args: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
   const c = loadConfig(args.workspace, l);
-  const problems = validate(c, knownRoles(c.workspace, l));
+  const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
   if (problems.length > 0) {
     io.stderr.write(problems.map((p) => `factory-run: ${p}\n`).join(""));
     throw refuse("bad-config", `${problems.length} problem(s) in the settings; factory-config check lists them`);
@@ -169,6 +169,9 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
   const model = args.model ?? rc.model;
   if (!ALLOWED_MODEL.test(model)) throw refuse("model-below-floor", `model ${model} is below the floor`);
+  if (role.kind === "builder" && FABLE_MODEL.test(model)) {
+    throw refuse("fable-implements", `model ${model} on ${args.role}, a role of kind builder: Fable never implements`);
+  }
   const effort = args.effort ?? rc.effort;
 
   const env = ownerGitEnv(io.env);

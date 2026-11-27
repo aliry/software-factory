@@ -9,9 +9,13 @@ import type { Layer } from "./parse.ts";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Gate = "design" | "plan" | "scenarios" | "intent" | "milestone-summary" | "merge" | "new-feature";
 
-/** The resolved settings: each key's value and the layer it came from; the workspace and roots, realpathed. */
+/**
+ * The resolved settings: each key's value and the layer it came from; the workspace and roots,
+ * realpathed. `renamed` lists each line that held an old level name, now its new one (R83).
+ */
 export type Effective = {
   values: Map<string, { value: string; source: string }>;
+  renamed: { key: string; from: string; to: string; source: string }[];
   workspace: string;
 } & Pick<Layout, "home" | "factoriesRoot" | "worktreesRoot">;
 
@@ -47,7 +51,12 @@ export const ROLES: readonly string[] = [
   "stand-in-builder",
   "final-reviewer",
 ];
-export const PRESETS: readonly string[] = ["guided", "balanced", "autonomous"];
+export const PRESETS: readonly string[] = ["all-decisions", "major-decisions", "autonomous"];
+/** The levels' old names, each with its new one (spec 13.1). They stay valid until 1.0. */
+export const LEVEL_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["guided", "all-decisions"],
+  ["balanced", "major-decisions"],
+]);
 export const STAGES: readonly string[] = ["exploring", "building", "hardening", "maintaining"];
 export const SHAPES: readonly string[] = ["prototype", "tool", "product", "critical"];
 export const SIZES: readonly string[] = ["small", "medium", "large"];
@@ -57,6 +66,8 @@ export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 /** The floor: Opus or Fable, by alias or full name. Nothing smaller, ever (design §5.2, §8). */
 export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
+/** A Fable model, by alias or full name: never on a role of `kind: builder` (spec 5.4). */
+export const FABLE_MODEL = /^(fable|claude-fable-[a-z0-9-]+)$/;
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
 const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "size", "push.remote", "scope"]);
@@ -98,8 +109,10 @@ const PLAIN = new Map<string, (v: string) => boolean>([
     "main-branch",
     (v) => /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock"),
   ],
-  ["autonomy", (v) => member(PRESETS, v)],
+  ["autonomy", (v) => member(PRESETS, v) || LEVEL_ALIASES.has(v)],
   ["auto-resume", (v) => v === "off" || v === "on"],
+  ["models.fable", (v) => v === "available" || v === "none"],
+  ["board.size", (v) => v === "3" || v === "5"],
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
   ["fix-rounds.cap", isDigit],
@@ -189,6 +202,34 @@ function fillGates(values: Values, presets: Table): void {
 }
 
 /**
+ * An old level name becomes its new one (R83), in `autonomy` and in every line that ends in
+ * `.autonomy`, stage lines included; each rename is kept, for `check` to note.
+ */
+function renameLevels(values: Values): Effective["renamed"] {
+  const renamed: Effective["renamed"] = [];
+  for (const [key, { value, source }] of values) {
+    const to = LEVEL_ALIASES.get(value);
+    if (to === undefined || (key !== "autonomy" && !key.endsWith(".autonomy"))) continue;
+    values.set(key, { value: to, source });
+    renamed.push({ key, from: value, to, source });
+  }
+  return renamed;
+}
+
+/**
+ * `models.fable: none` (R80): every role's model of Fable's form becomes `opus`, from the layer that
+ * set that line; its effort stays. Definition lines (`stages.*`, `shapes.*`) are left as they are.
+ */
+function withoutFable(values: Values): void {
+  const setting = values.get("models.fable");
+  if (setting?.value !== "none") return;
+  for (const [key, { value }] of values) {
+    if (!/^roles\.[^.]+\.model$/.test(key) || !FABLE_MODEL.test(value)) continue;
+    values.set(key, { value: "opus", source: `models.fable@${setting.source}` });
+  }
+}
+
+/**
  * The project's `size` fills the budgets the same way (R49): each `budget.<key>` that no line sets takes
  * the defaults' `sizes.<size>.budget.<key>`. With no `size`, nothing is filled.
  */
@@ -207,10 +248,11 @@ function readLayer(file: string, source: string): Layer {
 /**
  * Resolves a workspace's settings (R15): defaults, their stage lines, the profile, its stage lines,
  * the project's shape, the project, its stage lines; later wins, for gates and plain keys alike. Then
- * the effective `autonomy`'s preset fills only the gates no line has set (`fillGates`), and the project's
- * `size` only the budgets no line has set (`fillBudgets`). The definition lines (`presets.*`, `shapes.*`,
- * `stages.*`, `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo` and the
- * sandbox paths come back with `~/` expanded.
+ * an old level name becomes its new one (`renameLevels`), the effective `autonomy`'s preset fills only
+ * the gates no line has set (`fillGates`), the project's `size` only the budgets no line has set
+ * (`fillBudgets`), and `models.fable: none` turns Fable roles to Opus (`withoutFable`). The definition
+ * lines (`presets.*`, `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and
+ * `show` see them. `repo` and the sandbox paths come back with `~/` expanded.
  */
 export function loadConfig(workspace: string, l: Layout): Effective {
   const file = join(workspace, "factory.md");
@@ -253,8 +295,10 @@ export function resolveLayers(
   if (profile) withStage(profile);
   if (shapeLines.size > 0) apply(values, shapeLines, `shape:${shape ?? ""}`);
   withStage(project);
+  const renamed = renameLevels(values);
   fillGates(values, presets);
   fillBudgets(values, sizes);
+  withoutFable(values);
 
   for (const key of ["repo", "sandbox.code-root"]) {
     const entry = values.get(key);
@@ -267,11 +311,16 @@ export function resolveLayers(
     values.set(key, { ...entry, value: expanded.join(",") });
   }
   const { home, factoriesRoot, worktreesRoot } = l;
-  return { values, workspace, home, factoriesRoot, worktreesRoot };
+  return { values, renamed, workspace, home, factoriesRoot, worktreesRoot };
 }
 
 /** The problem code for a plain key's value, or undefined when it is fine. */
-function settingProblem(key: string, value: string, knownRoles: string[]): string | undefined {
+function settingProblem(
+  key: string,
+  value: string,
+  knownRoles: string[],
+  builders: readonly string[],
+): string | undefined {
   const check = PLAIN.get(key);
   if (check) return check(value) ? undefined : "bad-value";
   const parts = key.split(".");
@@ -286,21 +335,22 @@ function settingProblem(key: string, value: string, knownRoles: string[]): strin
     if (!ROLE_ATTRS.has(attr)) return "unknown-key";
     if (!knownRoles.includes(role)) return "unknown-role";
     if (attr === "enabled") return isBool(value) ? undefined : "bad-value";
-    if (attr === "model") return ALLOWED_MODEL.test(value) ? undefined : "model-below-floor";
+    if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
+    if (attr === "model") return builders.includes(role) && FABLE_MODEL.test(value) ? "fable-implements" : undefined;
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
   return "unknown-key";
 }
 
-function problemOf(key: string, value: string, knownRoles: string[]): string | undefined {
+function problemOf(key: string, value: string, knownRoles: string[], builders: readonly string[]): string | undefined {
   const def = definition(key);
-  if (!def) return settingProblem(key, value, knownRoles);
+  if (!def) return settingProblem(key, value, knownRoles, builders);
   const names = DEFINITION_KINDS.get(def.kind) ?? [];
   if (!member(names, def.name) || definition(def.inner)) return "unknown-key";
   if (def.kind === "presets" && !def.inner.startsWith("gates.")) return "unknown-key";
   if (def.kind === "sizes" && !def.inner.startsWith("budget.")) return "unknown-key";
   if (PROJECT_ONLY.has(def.inner)) return "project-only-key";
-  return settingProblem(def.inner, value, knownRoles);
+  return settingProblem(def.inner, value, knownRoles, builders);
 }
 
 /** Every built-in role and every role a resolved line names. */
@@ -315,12 +365,13 @@ function rolesNamed(c: Effective): Set<string> {
 
 /**
  * One line per problem, as `<code>: <key> = <value>  (<source>)` (some add ` — <why>`) or
- * `missing-key: <key>`. `knownRoles` is every role that has a prompt (see `knownRoles`).
+ * `missing-key: <key>`. `knownRoles` is every role that has a prompt (see `knownRoles`), and
+ * `builders` every role of `kind: builder` (`builderRoles`), on which a Fable model is `fable-implements`.
  */
-export function validate(c: Effective, knownRoles: string[]): string[] {
+export function validate(c: Effective, knownRoles: string[], builders: readonly string[] = []): string[] {
   const problems: string[] = [];
   for (const [key, { value, source }] of c.values) {
-    const code = problemOf(key, value, knownRoles);
+    const code = problemOf(key, value, knownRoles, builders);
     if (code) problems.push(`${code}: ${key} = ${value}  (${source})`);
   }
   const codeRoot = c.values.get("sandbox.code-root");

@@ -15,7 +15,7 @@ import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts"
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, parseFactoryRunArgs } from "../src/run/args.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
-import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
+import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1014,7 +1014,8 @@ function sampleWorkspace(
   writeFileSync(join(workspace, "factory.md"), `# Sample\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   const l = layout({ HOME: home });
   const c = loadConfig(workspace, l);
-  return { problems: validate(c, knownRoles(c.workspace, l)), workspace: c.workspace, repo, c };
+  const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
+  return { problems, workspace: c.workspace, repo, c };
 }
 
 test("learning.md's settings lines and sample role files pass factory-config check and the runner's checks", (t) => {

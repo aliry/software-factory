@@ -20,6 +20,7 @@ import {
 } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { parseConfigArgs } from "../src/config/cli.ts";
+import { builderRoles } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -61,7 +62,8 @@ function entry(c: Effective, key: string): { value: string; source: string } | u
 
 /** The problems `factory-config check` would report for `c`. */
 function problems(c: Effective): string[] {
-  return validate(c, knownRoles(c.workspace, layout({ HOME: c.workspace })));
+  const l = layout({ HOME: c.workspace });
+  return validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
 }
 
 function codes(problems: string[]): string[] {
@@ -220,8 +222,8 @@ test("autonomy presets", (t) => {
   const defaults = load(t, ["project: demo"]);
   assert.deepEqual(entry(defaults, "gates.design"), { value: "coordinator", source: "autonomy:autonomous@defaults" });
 
-  const guided = gates(load(t, ["project: demo", "autonomy: guided"]));
-  assert.deepEqual(guided, {
+  const allDecisions = gates(load(t, ["project: demo", "autonomy: all-decisions"]));
+  assert.deepEqual(allDecisions, {
     design: "owner",
     plan: "owner",
     scenarios: "owner",
@@ -231,16 +233,19 @@ test("autonomy presets", (t) => {
     "new-feature": "coordinator",
   });
 
-  const alone = load(t, ["project: demo", "autonomy: balanced"], ["autonomy: guided"]);
-  assert.deepEqual(entry(alone, "gates.merge"), { value: "owner", source: "autonomy:balanced@project" });
-  assert.deepEqual(entry(alone, "gates.plan"), { value: "coordinator", source: "autonomy:balanced@project" });
-  assert.deepEqual(entry(alone, "gates.scenarios"), { value: "owner-skim", source: "autonomy:balanced@project" });
+  const alone = load(t, ["project: demo", "autonomy: major-decisions"], ["autonomy: all-decisions"]);
+  assert.deepEqual(entry(alone, "gates.merge"), { value: "owner", source: "autonomy:major-decisions@project" });
+  assert.deepEqual(entry(alone, "gates.plan"), { value: "coordinator", source: "autonomy:major-decisions@project" });
+  assert.deepEqual(entry(alone, "gates.scenarios"), {
+    value: "owner-skim",
+    source: "autonomy:major-decisions@project",
+  });
 
-  const profileGate = load(t, ["project: demo", "autonomy: balanced"], ["gates.merge: coordinator"]);
+  const profileGate = load(t, ["project: demo", "autonomy: major-decisions"], ["gates.merge: coordinator"]);
   assert.deepEqual(entry(profileGate, "gates.merge"), { value: "coordinator", source: "profile" });
   assert.equal(gates(profileGate).plan, "coordinator");
 
-  const override = load(t, ["project: demo", "autonomy: balanced", "gates.plan: owner"]);
+  const override = load(t, ["project: demo", "autonomy: major-decisions", "gates.plan: owner"]);
   assert.deepEqual(entry(override, "gates.plan"), { value: "owner", source: "project" });
 
   const kept = load(t, ["project: demo"], ["gates.merge: owner"]);
@@ -248,11 +253,11 @@ test("autonomy presets", (t) => {
 });
 
 test("an autonomy preset fills only the gates no explicit line sets", (t) => {
-  const hardening = load(t, ["project: demo", "stage: hardening", "autonomy: balanced"]);
+  const hardening = load(t, ["project: demo", "stage: hardening", "autonomy: major-decisions"]);
   assert.deepEqual(entry(hardening, "gates.new-feature"), { value: "owner", source: "stage:hardening@defaults" });
-  assert.deepEqual(entry(hardening, "gates.merge"), { value: "owner", source: "autonomy:balanced@project" });
+  assert.deepEqual(entry(hardening, "gates.merge"), { value: "owner", source: "autonomy:major-decisions@project" });
 
-  const profileAutonomy = load(t, ["project: demo", "stage: hardening"], ["autonomy: guided"]);
+  const profileAutonomy = load(t, ["project: demo", "stage: hardening"], ["autonomy: all-decisions"]);
   assert.deepEqual(entry(profileAutonomy, "gates.new-feature"), {
     value: "owner",
     source: "stage:hardening@defaults",
@@ -261,9 +266,13 @@ test("an autonomy preset fills only the gates no explicit line sets", (t) => {
   const projectWins = load(t, ["project: demo", "stage: hardening", "gates.new-feature: coordinator"]);
   assert.deepEqual(entry(projectWins, "gates.new-feature"), { value: "coordinator", source: "project" });
 
-  const profileGate = load(t, ["project: demo", "stage: hardening", "autonomy: guided"], ["gates.merge: coordinator"]);
+  const profileGate = load(
+    t,
+    ["project: demo", "stage: hardening", "autonomy: all-decisions"],
+    ["gates.merge: coordinator"],
+  );
   assert.deepEqual(entry(profileGate, "gates.merge"), { value: "coordinator", source: "profile" });
-  assert.deepEqual(entry(profileGate, "gates.plan"), { value: "owner", source: "autonomy:guided@project" });
+  assert.deepEqual(entry(profileGate, "gates.plan"), { value: "owner", source: "autonomy:all-decisions@project" });
 
   const ownStage = load(
     t,
@@ -279,11 +288,147 @@ test("an autonomy preset fills only the gates no explicit line sets", (t) => {
     source: "autonomy:autonomous@defaults",
   });
 
-  const stageAutonomy = load(t, ["project: demo", "stage: exploring", "stages.exploring.autonomy: guided"]);
+  const stageAutonomy = load(t, ["project: demo", "stage: exploring", "stages.exploring.autonomy: all-decisions"]);
   assert.deepEqual(entry(stageAutonomy, "gates.design"), {
     value: "owner",
-    source: "autonomy:guided@stage:exploring@project",
+    source: "autonomy:all-decisions@stage:exploring@project",
   });
+});
+
+/** Each old level's gates, which its new name keeps (spec 13.1). */
+const OLD_GATES = {
+  balanced: {
+    design: "owner",
+    plan: "coordinator",
+    scenarios: "owner-skim",
+    intent: "ask",
+    "milestone-summary": "inform",
+    merge: "owner",
+    "new-feature": "coordinator",
+  },
+  guided: {
+    design: "owner",
+    plan: "owner",
+    scenarios: "owner",
+    intent: "ask",
+    "milestone-summary": "wait",
+    merge: "owner",
+    "new-feature": "coordinator",
+  },
+};
+
+test("the old level names resolve as the new ones, and check notes the rename", (t) => {
+  for (const [from, to] of [
+    ["balanced", "major-decisions"],
+    ["guided", "all-decisions"],
+  ] as const) {
+    const s = setup(t, [...VALID, `autonomy: ${from}`]);
+    const c = loadConfig(s.workspace, s.l);
+    assert.deepEqual(entry(c, "autonomy"), { value: to, source: "project" }, from);
+    assert.deepEqual(c.renamed, [{ key: "autonomy", from, to, source: "project" }], from);
+    for (const [gate, value] of Object.entries(OLD_GATES[from])) {
+      assert.deepEqual(entry(c, `gates.${gate}`), { value, source: `autonomy:${to}@project` }, `${from} ${gate}`);
+    }
+    assert.deepEqual(problems(c), [], from);
+
+    const check = run(["check"], s.home, s.workspace);
+    assert.deepEqual(
+      [check.status, check.stdout],
+      [0, `note renamed-level: autonomy = ${from} → ${to}  (project)\n`],
+      check.stderr,
+    );
+    const show = run(["show"], s.home, s.workspace);
+    assert.ok(show.stdout.split("\n").includes(`autonomy = ${to}  (project)`), show.stdout);
+  }
+  assert.deepEqual(load(t, VALID).renamed, []);
+  const careful = problems(load(t, [...VALID, "autonomy: careful"]));
+  const unknownLevel = careful.filter((p) => !p.startsWith("missing-key: gates."));
+  assert.deepEqual(unknownLevel, ["bad-value: autonomy = careful  (project)"]);
+});
+
+test("an old level name in a stage line passes check with a note, in the profile and in the project", (t) => {
+  for (const [project, profile, source] of [
+    [[...VALID, "stages.building.autonomy: guided"], undefined, "project"],
+    [VALID, ["stages.building.autonomy: guided"], "profile"],
+  ] as const) {
+    const s = setup(t, [...project], profile && [...profile]);
+    const c = loadConfig(s.workspace, s.l);
+    assert.deepEqual(entry(c, "autonomy"), { value: "all-decisions", source: `stage:building@${source}` });
+    assert.deepEqual(entry(c, "gates.plan"), {
+      value: "owner",
+      source: `autonomy:all-decisions@stage:building@${source}`,
+    });
+    assert.deepEqual(problems(c), [], source);
+    const check = run(["check"], s.home, s.workspace);
+    assert.equal(check.status, 0, `${source}: ${check.stdout}${check.stderr}`);
+    assert.deepEqual(check.stdout.trimEnd().split("\n"), [
+      `note renamed-level: autonomy = guided → all-decisions  (stage:building@${source})`,
+      `note renamed-level: stages.building.autonomy = guided → all-decisions  (${source})`,
+    ]);
+  }
+
+  // A stage that isn't the current one is noted too, and a new name in a stage line is not.
+  const s = setup(t, [...VALID, "stages.hardening.autonomy: balanced", "stages.exploring.autonomy: all-decisions"]);
+  const check = run(["check"], s.home, s.workspace);
+  assert.deepEqual(
+    [check.status, check.stdout],
+    [0, "note renamed-level: stages.hardening.autonomy = balanced → major-decisions  (project)\n"],
+  );
+  const careful = problems(load(t, [...VALID, "stages.hardening.autonomy: careful"]));
+  assert.deepEqual(careful, ["bad-value: stages.hardening.autonomy = careful  (project)"]);
+});
+
+test("models.fable: none turns every Fable role to Opus at the same effort", (t) => {
+  const available = load(t, VALID);
+  assert.deepEqual(entry(available, "models.fable"), { value: "available", source: "defaults" });
+  assert.deepEqual(entry(available, "roles.design-reviewer.model"), { value: "fable", source: "defaults" });
+
+  const c = load(t, VALID, ["models.fable: none"]);
+  assert.deepEqual(entry(c, "roles.design-reviewer.model"), { value: "opus", source: "models.fable@profile" });
+  assert.deepEqual(entry(c, "roles.design-reviewer.effort"), { value: "high", source: "defaults" });
+  for (const role of ["architecture-reviewer", "security-reviewer", "final-reviewer"]) {
+    assert.deepEqual(roleConfig(c, role), { name: role, enabled: true, model: "opus", effort: "high" }, role);
+  }
+  assert.deepEqual(entry(c, "roles.builder.model"), { value: "opus", source: "defaults" });
+  assert.deepEqual(problems(c), []);
+
+  const pinned = load(t, [...VALID, "roles.final-reviewer.model: claude-fable-5"], ["models.fable: none"]);
+  assert.deepEqual(entry(pinned, "roles.final-reviewer.model"), { value: "opus", source: "models.fable@profile" });
+  assert.deepEqual(entry(pinned, "roles.final-reviewer.effort"), { value: "high", source: "defaults" });
+
+  const maybe = problems(load(t, [...VALID, "models.fable: maybe"]));
+  assert.deepEqual(maybe, ["bad-value: models.fable = maybe  (project)"]);
+});
+
+test("fable-implements, in check", (t) => {
+  const builder = setup(t, [...VALID, "roles.builder.model: fable"]);
+  const r = run(["check"], builder.home, builder.workspace);
+  assert.deepEqual([r.status, r.stdout], [1, "fable-implements: roles.builder.model = fable  (project)\n"]);
+
+  const porter = setup(t, [...VALID, "roles.porter.model: fable", "roles.porter.effort: high"]);
+  mkdirSync(join(porter.workspace, "roles"));
+  const role = "---\nname: porter\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou port one module.\n";
+  writeFileSync(join(porter.workspace, "roles/porter.md"), role);
+  const p = run(["check"], porter.home, porter.workspace);
+  assert.deepEqual([p.status, p.stdout], [1, "fable-implements: roles.porter.model = fable  (project)\n"]);
+
+  const reviewer = setup(t, [...VALID, "roles.task-reviewer.model: fable"]);
+  const ok = run(["check"], reviewer.home, reviewer.workspace);
+  assert.deepEqual([ok.status, ok.stdout], [0, ""], ok.stderr);
+
+  // A full Fable name, and a stage line, on a builder role are refused too.
+  for (const line of ["roles.stand-in-builder.model: claude-fable-5", "stages.hardening.roles.builder.model: fable"]) {
+    assert.deepEqual(codes(problems(load(t, [...VALID, line]))), ["fable-implements"], line);
+  }
+});
+
+test("board.size takes only 3 or 5, and critical sets 5", (t) => {
+  assert.deepEqual(entry(load(t, VALID), "board.size"), { value: "3", source: "defaults" });
+  const critical = load(t, ["project: demo", "repo: ~/code/demo", "shape: critical"]);
+  assert.deepEqual(entry(critical, "board.size"), { value: "5", source: "shape:critical" });
+  assert.deepEqual(problems(critical), []);
+  assert.deepEqual(problems(load(t, [...VALID, "board.size: 5"])), []);
+  assert.deepEqual(problems(load(t, [...VALID, "board.size: 4"])), ["bad-value: board.size = 4  (project)"]);
 });
 
 test("floor", (t) => {
@@ -297,9 +442,9 @@ test("floor", (t) => {
     );
   }
   for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1"]) {
-    const c = load(t, [...VALID, `roles.builder.model: ${model}`]);
+    const c = load(t, [...VALID, `roles.task-reviewer.model: ${model}`]);
     assert.deepEqual(problems(c), [], model);
-    assert.equal(roleConfig(c, "builder").model, model);
+    assert.equal(roleConfig(c, "task-reviewer").model, model);
   }
   const inStage = load(t, [...VALID, "stages.hardening.roles.builder.model: sonnet"]);
   assert.deepEqual(codes(problems(inStage)), ["model-below-floor"]);
@@ -311,7 +456,8 @@ test("push.remote outside the project", (t) => {
   assert.throws(() => load(t, VALID, ["stages.building.push.remote: origin"]), isCode("project-only-key"));
   assert.throws(() => load(t, [...VALID, "stages.building.push.remote: origin"]), isCode("project-only-key"));
   assert.throws(() => load(t, VALID, ["repo: /tmp/elsewhere"]), isCode("project-only-key"));
-  assert.throws(() => load(t, [...VALID, "presets.guided.gates.plan: coordinator"]), isCode("defaults-only-key"));
+  const preset = "presets.all-decisions.gates.plan: coordinator";
+  assert.throws(() => load(t, [...VALID, preset]), isCode("defaults-only-key"));
   assert.throws(() => load(t, VALID, ["shapes.tool.parallel.builders: 2"]), isCode("defaults-only-key"));
 
   const s = setup(t, VALID, ["push.remote: origin"]);

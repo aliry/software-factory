@@ -192,7 +192,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(readFileSync(join(f.repo, "README.md"), "utf8"), "# test repo\n");
   });
 
-  test("--model fable --effort xhigh override; --model sonnet → 65 model-below-floor, nothing created", async (t) => {
+  test("--model and --effort override; --model sonnet → 65 model-below-floor, nothing created", async (t) => {
     const f = factory(t);
     const low = await runIn(f, "builder", ["--model", "sonnet"]);
     assert.equal(low.code, 65);
@@ -200,14 +200,29 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(low.stdout, "");
     assertNothingCreated(f);
 
-    const r = await runIn(f, "builder", ["--model", "fable", "--effort", "xhigh"]);
+    const r = await runIn(f, "builder", ["--model", "claude-opus-5-5", "--effort", "xhigh"]);
     assert.equal(r.code, 0, r.stderr);
     const rec = record(f, "r0001");
-    assert.deepEqual([rec.model, rec.effort], ["fable", "xhigh"]);
+    assert.deepEqual([rec.model, rec.effort], ["claude-opus-5-5", "xhigh"]);
     const argv = fakeRecord(f, "r0001").argv;
-    assert.equal(argv[argv.indexOf("--model") + 1], "fable");
+    assert.equal(argv[argv.indexOf("--model") + 1], "claude-opus-5-5");
     assert.equal(argv[argv.indexOf("--effort") + 1], "xhigh");
     assert.ok(!argv.includes("--fallback-model"));
+  });
+
+  test("fable-implements for --model", async (t) => {
+    const f = factory(t);
+    for (const model of ["fable", "claude-fable-5"]) {
+      const r = await runIn(f, "builder", ["--model", model, "--dry-run"]);
+      assert.equal(r.code, 65, model);
+      assert.match(r.stderr, /fable-implements/, model);
+      assert.equal(r.stdout, "", model);
+      assertNothingCreated(f);
+    }
+
+    const reviewer = await runIn(f, "task-reviewer", ["--model", "fable", "--dry-run"]);
+    assert.equal(reviewer.code, 0, reviewer.stderr);
+    assert.match(reviewer.stdout, /^model: fable$/m);
   });
 
   test("ids: second run r0002; --run r0009 honored", async (t) => {

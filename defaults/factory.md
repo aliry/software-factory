@@ -37,10 +37,12 @@ Only the project's `factory.md` may set these:
 Any layer may set these:
 
 - `main-branch`: the product repo's main branch.
-- `autonomy`: `guided`, `balanced` or `autonomous`, the preset for the gates below.
+- `autonomy`: `all-decisions`, `major-decisions` or `autonomous`, the level whose preset fills the gates below. The old names `guided` (now `all-decisions`) and `balanced` (now `major-decisions`) still work until 1.0: `factory-config show` prints the new name, and `factory-config check` notes the rename.
 - `auto-resume`: `off` or `on`. With `off`, nothing spends the owner's usage pool without them: no scheduled check-ins, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and a check-in runs while work is in flight.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
-- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `models.fable`: `available` or `none`. With `none`, for an account without Fable, every role whose model would be Fable runs on `opus` instead, at the same effort, and `factory-config show` names the layer of that line (`models.fable@profile`). It is the owner's own line: nothing else lowers a model.
+- `board.size`: how many seats the decision board has, `3` or `5`. The `critical` shape sets `5`. A smaller board checks less, and a larger one spends more, so a change is the owner's.
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
 - `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer), 1 to 9.
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
@@ -58,9 +60,9 @@ Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<ke
 
 ## The gates
 
-The default is `autonomous`, and each gate can be overridden on its own.
+The default is `autonomous`, and each gate can be overridden on its own. The levels are named by the decisions that wait for the owner: `all-decisions` (once `guided`) and `major-decisions` (once `balanced`). The old names work until 1.0, with the same gates.
 
-| Gate key | `guided` | `balanced` | `autonomous` |
+| Gate key | `all-decisions` | `major-decisions` | `autonomous` |
 |---|---|---|---|
 | `gates.design` | owner | owner | coordinator |
 | `gates.plan` | owner | coordinator | coordinator |
@@ -145,6 +147,8 @@ roles.final-reviewer.effort: high
 
 # Process
 autonomy: autonomous
+models.fable: available
+board.size: 3
 auto-resume: off
 main-branch: main
 parallel.builders: 1
@@ -157,20 +161,20 @@ promote.design-dir: docs/design
 promote.plan-dir: docs/plans
 
 # Autonomy presets (design §8)
-presets.guided.gates.design: owner
-presets.guided.gates.plan: owner
-presets.guided.gates.scenarios: owner
-presets.guided.gates.intent: ask
-presets.guided.gates.milestone-summary: wait
-presets.guided.gates.merge: owner
-presets.guided.gates.new-feature: coordinator
-presets.balanced.gates.design: owner
-presets.balanced.gates.plan: coordinator
-presets.balanced.gates.scenarios: owner-skim
-presets.balanced.gates.intent: ask
-presets.balanced.gates.milestone-summary: inform
-presets.balanced.gates.merge: owner
-presets.balanced.gates.new-feature: coordinator
+presets.all-decisions.gates.design: owner
+presets.all-decisions.gates.plan: owner
+presets.all-decisions.gates.scenarios: owner
+presets.all-decisions.gates.intent: ask
+presets.all-decisions.gates.milestone-summary: wait
+presets.all-decisions.gates.merge: owner
+presets.all-decisions.gates.new-feature: coordinator
+presets.major-decisions.gates.design: owner
+presets.major-decisions.gates.plan: coordinator
+presets.major-decisions.gates.scenarios: owner-skim
+presets.major-decisions.gates.intent: ask
+presets.major-decisions.gates.milestone-summary: inform
+presets.major-decisions.gates.merge: owner
+presets.major-decisions.gates.new-feature: coordinator
 presets.autonomous.gates.design: coordinator
 presets.autonomous.gates.plan: coordinator
 presets.autonomous.gates.scenarios: coordinator
@@ -195,6 +199,7 @@ shapes.tool.roles.stand-in-builder.enabled: false
 shapes.tool.scenarios.depth: none
 shapes.critical.security.review-designs: true
 shapes.critical.scenarios.depth: deep
+shapes.critical.board.size: 5
 
 # Sizes (trial fixes §2)
 sizes.small.budget.design-lines: 300

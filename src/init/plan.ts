@@ -10,6 +10,7 @@ import { canonicalLoose, isWithin, realpathLoose, repoTooWide } from "../lib/pat
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
+import { builderRoles } from "../run/roles.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -387,7 +388,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
     );
   }
   const v = values(o, l, info, now);
-  const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l));
+  const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l), builderRoles(workspace, l.pluginRoot));
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
   }

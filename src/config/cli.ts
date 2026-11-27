@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
+import { builderRoles } from "../run/roles.ts";
 import { knownRoles, loadConfig, validate } from "./resolve.ts";
 
 export const USAGE = "usage: factory-config show|get <key>|check [--workspace <dir>]";
@@ -43,6 +44,7 @@ function byKey(a: string, b: string): number {
 /**
  * Runs one command and returns its exit code. `check` reports a settings file it can't load (bad
  * syntax, a duplicate, a key outside its layer) as one problem, and says on stderr that it stopped there.
+ * It notes each old level name after the problems (`note renamed-level: …`); a note alone exits 0.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
@@ -74,8 +76,9 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       process.stdout.write(`${entry.value}\n`);
       return 0;
     }
-    const problems = validate(c, knownRoles(c.workspace, l));
-    process.stdout.write(problems.map((p) => `${p}\n`).join(""));
+    const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
+    const notes = c.renamed.map((r) => `note renamed-level: ${r.key} = ${r.from} → ${r.to}  (${r.source})`);
+    process.stdout.write([...problems, ...notes].map((p) => `${p}\n`).join(""));
     return problems.length === 0 ? 0 : 1;
   } catch (e) {
     if (!(e instanceof FactoryError)) throw e;

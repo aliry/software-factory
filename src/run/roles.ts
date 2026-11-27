@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { ROLE_NAME } from "./args.ts";
@@ -134,6 +134,30 @@ function findRole(role: string, workspace: string, pluginRoot: string): RoleProm
     throw new FactoryError("clearance-changed", `role file ${own}: ${why}; an override keeps its clearance`, 65);
   }
   return prompt;
+}
+
+/**
+ * The roles whose prompt, as `resolveRole` finds it, has `kind: builder`: every `roles/<name>.md` of
+ * the plugin and the workspace (but `_` files) is looked at. A role whose file can't be resolved is
+ * left out: its kind is unknown, and its runs are refused anyway.
+ */
+export function builderRoles(workspace: string, pluginRoot: string): string[] {
+  const names = new Set<string>();
+  for (const dir of [join(pluginRoot, "roles"), join(workspace, "roles")]) {
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir)) {
+      if (file.endsWith(".md") && !file.startsWith("_")) names.add(file.slice(0, -".md".length));
+    }
+  }
+  const builders: string[] = [];
+  for (const name of [...names].sort()) {
+    try {
+      if (resolveRole(name, workspace, pluginRoot).kind === "builder") builders.push(name);
+    } catch (e) {
+      if (!(e instanceof FactoryError)) throw e;
+    }
+  }
+  return builders;
 }
 
 /**
