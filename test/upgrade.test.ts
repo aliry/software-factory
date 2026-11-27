@@ -334,6 +334,41 @@ test("an upgrade commits pending work first, applies in id order, records each i
   assert.deepEqual(upgradeState(w.ws, p), { kind: "same" });
 });
 
+test("a waiting runner's runs/.lock.<pid>.tmp stays out of the upgrade's commits, whether .gitignore ignores it or not", async (t) => {
+  const p = pluginWith(t, { "0001-a.ts": MIGRATION_A });
+  for (const ignored of [false, true]) {
+    const w = upgradeWorkspace(t, p);
+    if (ignored) {
+      writeFileSync(join(w.ws, ".gitignore"), ".cache/\nruns/.lock*\n");
+      w.git("commit", "-q", "-am", "ignore the lock");
+    }
+    // A runner waiting on the lock has its temp file beside it; and some pending work.
+    writeFileSync(join(w.ws, "runs/.lock.424242.tmp"), "424242\n");
+    writeFileSync(join(w.ws, "notes.txt"), "uncommitted\n");
+    const r = await w.upgrade([]);
+    assert.equal(r.stderr, "", `ignored: ${ignored}`);
+    assert.equal(r.code, 0);
+    assert.equal(w.git("ls-files", "--", "runs"), "", "no lock file was committed");
+    assert.equal(w.git("show", "--name-only", "--format=", "HEAD~1"), "notes.txt");
+    assert.equal(readFileSync(join(w.ws, "runs/.lock.424242.tmp"), "utf8"), "424242\n", "the runner's file stays");
+  }
+});
+
+test("nothing pending, with uncommitted changes: nothing to do, and a note to commit them, exit 0", async (t) => {
+  const p = pluginWith(t, { "0001-a.ts": MIGRATION_A });
+  const w = upgradeWorkspace(t, p);
+  assert.equal((await w.upgrade([])).code, 0);
+  // As a previous upgrade that failed at its final commit leaves it.
+  writeFileSync(join(w.ws, "notes.txt"), "uncommitted\n");
+  const r = await w.upgrade([]);
+  assert.deepEqual(r, {
+    code: 0,
+    stdout: "nothing to do\nnote: the workspace has uncommitted changes; commit them before the next step\n",
+    stderr: "",
+  });
+  assert.match(w.git("status", "--porcelain"), /notes\.txt/, "nothing was committed");
+});
+
 /** A `running` record of run `id`, whose runner is this test process. */
 function liveRecord(ws: string, id: string): void {
   mkdirSync(join(ws, "runs", id), { recursive: true });

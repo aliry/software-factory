@@ -15,6 +15,17 @@ export const MIGRATIONS_DIR = "src/upgrade/migrations";
 export const MIGRATION_FILE = /^(\d{4}-[a-z0-9-]+)\.ts$/;
 const MIGRATION_ID = /^\d{4}-[a-z0-9-]+$/;
 
+/**
+ * The workspace files that start as copies of `templates/workspace/` and are history from then on
+ * (R87): no migration refreshes them, whatever their template becomes.
+ */
+export const RECORDS: readonly string[] = [
+  "ledger/progress.md",
+  "ledger/rulings.md",
+  "factory-changes.md",
+  "preferences.md",
+];
+
 /** The workspace's record of its upgrades, at its top folder. */
 export const FACTORY_VERSION = "factory-version";
 

@@ -1,0 +1,332 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { recordedRepo } from "../src/config/repo-record.ts";
+import { loadConfig } from "../src/config/resolve.ts";
+import { coordinatorDeny, coordinatorRules, repoHooks } from "../src/init/permissions.ts";
+import { render } from "../src/init/plan.ts";
+import { layout } from "../src/lib/paths.ts";
+import { runOk } from "../src/lib/proc.ts";
+import { pluginVersion } from "../src/lib/version.ts";
+import { factoryRun } from "../src/run/main.ts";
+import { main as upgradeMain } from "../src/upgrade/cli.ts";
+import migration, { METRICS_HEADER, METRICS_HEADER_0_1 } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
+import { upgradeState } from "../src/upgrade/state.ts";
+import { runBin } from "./helpers/cli.ts";
+import { factory, registerWorkspace, sink, until } from "./helpers/factory.ts";
+import type { Ran } from "./helpers/factory.ts";
+import { gitEnv, listing, tempHome, tempRepo } from "./helpers/tmp.ts";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const FIXTURE = join(root, "test/fixtures/templates-0.1.0/workspace");
+const ID = "0001-coordinator-settings";
+const SUMMARY = "the coordinator's permissions, git-ignored caches, the renamed levels and the template copies";
+const NOTES = [
+  "note: the owner's edits in the main checkout no longer fail a run",
+  "note: small work after the first merge takes the light lane, and the maintaining stage proposes it",
+  "note: fix-rounds.cap at size: small falls from 5 to 3, which checks less",
+  "note: the base words are reported at the start and at each merge only",
+  "note: at autonomous, a major decision, turning down a reviewer's Blocker or Major among them, now goes to a " +
+    "board of three or five seats, three to ten runs, which spends more usage",
+];
+const REPO_NOTES = [
+  "repo note: the repo's CLAUDE.md is missing, or still setup's placeholder: the next plan's first task writes it",
+  "repo note: no toolchain probe is on record: the next intake runs one",
+];
+
+/** The regular files under `dir`, as sorted `/`-joined paths relative to it. */
+function files(dir: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(join(dir, prefix)).sort()) {
+    const rel = prefix === "" ? name : `${prefix}/${name}`;
+    if (lstatSync(join(dir, rel)).isDirectory()) out.push(...files(dir, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+interface Ws {
+  home: string;
+  repo: string;
+  ws: string;
+  env: NodeJS.ProcessEnv;
+  git: (...args: string[]) => string;
+  upgrade: (args: string[]) => Promise<Ran>;
+}
+
+/**
+ * A workspace as 0.1.0's setup made it: 0.1.0's templates rendered for `sample-app`, a temp repo
+ * and the date 2026-11-24, committed, and listed as a workspace factory-init made, with a `runs/`
+ * folder. `edit` changes its files before the commit.
+ */
+function workspace010(t: TestContext, edit: (ws: string) => void = () => {}): Ws {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
+  const ws = join(home, "factories/sample-app");
+  const values = { project: "sample-app", repo, workspace: ws, date: "2026-11-24" };
+  for (const rel of files(FIXTURE)) {
+    mkdirSync(dirname(join(ws, rel)), { recursive: true });
+    writeFileSync(join(ws, rel), render(readFileSync(join(FIXTURE, rel), "utf8"), values));
+  }
+  // As in a workspace that has had runs: the upgrade's lock is made in it.
+  mkdirSync(join(ws, "runs"));
+  edit(ws);
+  const env = gitEnv(home);
+  const git = (...args: string[]): string => runOk("git", ["-C", ws, ...args], { env }).stdout.trim();
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-q", "-m", "setup: factory created");
+  registerWorkspace(ws, home);
+  const upgrade = async (args: string[]): Promise<Ran> => {
+    const out = sink();
+    const err = sink();
+    const code = await upgradeMain([...args, "--workspace", ws], env, { stdout: out.stream, stderr: err.stream });
+    return { code, stdout: out.text(), stderr: err.text() };
+  };
+  return { home, repo, ws, env, git, upgrade };
+}
+
+/** The coordinator's paths for `w`, as factory-init gives them. */
+function paths(w: Ws) {
+  const integration = join(layout({ HOME: w.home }).worktreesRoot, "sample-app", "integration");
+  return { workspace: w.ws, repo: w.repo, integration, hooks: repoHooks(w.repo, w.env) };
+}
+
+const settingsOf = (w: Ws): { permissions: Record<string, unknown> } & Record<string, unknown> =>
+  JSON.parse(readFileSync(join(w.ws, ".claude/settings.json"), "utf8")) as {
+    permissions: Record<string, unknown>;
+  } & Record<string, unknown>;
+
+test("0001 applied twice changes nothing the second time, and its dry run changes nothing", async (t) => {
+  const w = workspace010(t);
+  const before = listing(w.ws);
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.stderr, "");
+  assert.equal(dry.code, 0);
+  assert.equal(
+    dry.stdout,
+    [
+      `migration ${ID}: ${SUMMARY}`,
+      "  write factory-version",
+      "  merge .claude/settings.json",
+      "  add-lines .gitignore",
+      "  write metrics.md",
+      ...NOTES,
+      `note: the workspace records ${w.repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
+        ".git/config): the tools then run git only there; check it is this factory's repo",
+      ...REPO_NOTES,
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(listing(w.ws), before, "the dry run changed nothing");
+
+  const r = await w.upgrade([]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  const v = pluginVersion(root);
+  assert.equal(readFileSync(join(w.ws, "factory-version"), "utf8"), `made-by: unknown\nupgraded-by: ${v}\nmigration: ${ID}\n`);
+  assert.deepEqual(upgradeState(w.ws, root), { kind: "same" });
+  assert.equal(recordedRepo(w.ws, w.env), w.repo, "factory.repo records the repo");
+  // An unchanged copy becomes the current template, byte for byte.
+  for (const rel of [".gitignore", "metrics.md"]) {
+    assert.equal(readFileSync(join(w.ws, rel), "utf8"), readFileSync(join(root, "templates/workspace", rel), "utf8"), rel);
+  }
+  assert.equal(settingsOf(w).permissions.defaultMode, "acceptEdits", "set, since it was absent");
+  assert.equal(w.git("status", "--porcelain"), "", "everything is committed");
+  assert.deepEqual(w.git("log", "--format=%s").split("\n"), [`upgrade: unrecorded → ${v}`, "setup: factory created"]);
+  const l1 = listing(w.ws);
+
+  // apply again, by itself, then the tool: nothing changes.
+  const l = layout({ HOME: w.home });
+  const c = loadConfig(w.ws, l);
+  migration.apply({ workspace: c.workspace, pluginRoot: root, c, l, env: w.env });
+  assert.deepEqual(listing(w.ws), l1, "a second apply changed something");
+  assert.deepEqual(migration.check({ workspace: c.workspace, pluginRoot: root, c, l, env: w.env }), []);
+  assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
+  assert.deepEqual(listing(w.ws), l1);
+});
+
+test("it merges the allow rules, keeping the owner's entries, and sets defaultMode only when absent", async (t) => {
+  const owner = { allow: ["Bash(npm test:*)", "Bash(factory-run:*)"], deny: ["Read(//secret/**)"], defaultMode: "plan" };
+  const w = workspace010(t, (ws) => {
+    const file = join(ws, ".claude/settings.json");
+    const s = JSON.parse(readFileSync(file, "utf8")) as { permissions: { allow: string[] } } & Record<string, unknown>;
+    const allow = [...s.permissions.allow, ...owner.allow];
+    const permissions = { ...s.permissions, allow, deny: owner.deny, defaultMode: owner.defaultMode };
+    writeFileSync(file, `${JSON.stringify({ ...s, model: "opus", permissions }, null, 2)}\n`);
+  });
+  const template = JSON.parse(readFileSync(join(FIXTURE, ".claude/settings.json"), "utf8")) as {
+    permissions: { allow: string[] };
+  } & Record<string, unknown>;
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  const s = settingsOf(w);
+  const p = paths(w);
+  const had = [...template.permissions.allow, ...owner.allow];
+  // Every entry that was there stays, in its place; each missing rule is added once, after them.
+  const added = coordinatorRules(p).filter((rule) => !had.includes(rule));
+  assert.deepEqual(s.permissions.allow, [...had, ...added]);
+  assert.deepEqual(s.permissions.deny, [...owner.deny, ...coordinatorDeny(p)]);
+  assert.deepEqual(s.permissions.additionalDirectories, [p.integration]);
+  assert.equal(s.permissions.defaultMode, "plan", "the owner's mode stays");
+  assert.equal(s.model, "opus");
+  assert.deepEqual(s.enabledPlugins, template.enabledPlugins);
+});
+
+test("metrics.md: an unchanged copy becomes the new template; a used one keeps its rows, with — under worker time", async (t) => {
+  const old = readFileSync(join(FIXTURE, "metrics.md"), "utf8");
+  const separator = `|${"---|".repeat(9)}`;
+  const rows = [
+    "| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12 | 1 | 2026-11-24 |",
+    "| M2 | 8/8 (100%) | ARCH 0B 0M 1m | 1.0/1 | 0 | 0 | builder 4, task-reviewer 4 | 0 | 2026-11-24 |",
+  ];
+  const used = `${old}\n${METRICS_HEADER_0_1}\n${separator}\n${rows.join("\n")}\n`;
+  const w = workspace010(t, (ws) => writeFileSync(join(ws, "metrics.md"), used));
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.match(dry.stdout, /^ {2}write metrics\.md$/m);
+  assert.equal((await w.upgrade([])).code, 0);
+  const expected = [
+    METRICS_HEADER,
+    `|${"---|".repeat(10)}`,
+    "| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12 | 1 | — | 2026-11-24 |",
+    "| M2 | 8/8 (100%) | ARCH 0B 0M 1m | 1.0/1 | 0 | 0 | builder 4, task-reviewer 4 | 0 | — | 2026-11-24 |",
+  ];
+  assert.equal(readFileSync(join(w.ws, "metrics.md"), "utf8"), `${old}\n${expected.join("\n")}\n`, "the prose stays");
+
+  // A copy changed by hand, with no 0.1.0 header, is left as it is, with a note.
+  const hand = "# Metrics\n\n| milestone | done |\n|---|---|\n| M1 | yes |\n";
+  const h = workspace010(t, (ws) => writeFileSync(join(ws, "metrics.md"), hand));
+  const hdry = await h.upgrade(["--dry-run"]);
+  assert.doesNotMatch(hdry.stdout, /write metrics\.md/);
+  assert.match(hdry.stdout, /^note: metrics\.md was changed by hand: its header is left as it is$/m);
+  assert.equal((await h.upgrade([])).code, 0);
+  assert.equal(readFileSync(join(h.ws, "metrics.md"), "utf8"), hand);
+});
+
+test("it renames balanced in factory.md, with a factory-changes.md entry, and only notes the profile's guided", async (t) => {
+  const profile = "# Profile\n\n```factory\nautonomy: guided\nstages.hardening.autonomy: balanced\n```\n";
+  const w = workspace010(t, (ws) => {
+    const md = join(ws, "factory.md");
+    const lines = ["autonomy:  balanced", "stages.hardening.autonomy: guided", "sandbox.writable: ~/scratch"];
+    writeFileSync(md, readFileSync(md, "utf8").replace("shape: unset\n", `shape: unset\n${lines.join("\n")}\n`));
+  });
+  const profileFile = layout({ HOME: w.home }).profileFile;
+  mkdirSync(dirname(profileFile), { recursive: true });
+  writeFileSync(profileFile, profile);
+  const changesBefore = readFileSync(join(w.ws, "factory-changes.md"), "utf8");
+
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  const out = dry.stdout.split("\n");
+  assert.deepEqual(out.slice(1, 7), [
+    "  write factory-version",
+    "  merge .claude/settings.json",
+    "  add-lines .gitignore",
+    "  write metrics.md",
+    "  write factory.md",
+    "  add-lines factory-changes.md",
+  ]);
+  for (const note of [
+    "note: the profile still says autonomy: guided, which works until 1.0; its new name is all-decisions",
+    "note: the profile still says stages.hardening.autonomy: balanced, which works until 1.0; its new name is major-decisions",
+    "note: factory.md sets sandbox.writable: ~/scratch, which is no longer honoured there: sandbox.writable belongs " +
+      "in the owner's profile now (~/.config/software-factory/profile.md); move it there by hand",
+  ]) {
+    assert.ok(out.includes(note), `${note}\n${dry.stdout}`);
+  }
+
+  assert.equal((await w.upgrade([])).code, 0);
+  const md = readFileSync(join(w.ws, "factory.md"), "utf8");
+  assert.match(md, /^autonomy: {2}major-decisions$/m, "only the value changes");
+  assert.match(md, /^stages\.hardening\.autonomy: all-decisions$/m);
+  assert.match(md, /^sandbox\.writable: ~\/scratch$/m, "left for the owner to move");
+  const changes = readFileSync(join(w.ws, "factory-changes.md"), "utf8");
+  assert.ok(changes.startsWith(changesBefore));
+  const entry = changes.slice(changesBefore.length).split("\n");
+  const heading = /^## \d{4}-\d{2}-\d{2} — autonomy level renamed by the 0\.2\.0 upgrade$/;
+  assert.equal(entry[0], "");
+  assert.match(entry[1] ?? "", heading);
+  assert.deepEqual(entry.slice(2, 5), [
+    "- what: autonomy: balanced is now major-decisions",
+    "- why: the levels are named by how they route a decision (0.2.0)",
+    "",
+  ]);
+  assert.match(entry[5] ?? "", heading);
+  assert.deepEqual(entry.slice(6), [
+    "- what: stages.hardening.autonomy: guided is now all-decisions",
+    "- why: the levels are named by how they route a decision (0.2.0)",
+    "",
+  ]);
+  assert.equal(readFileSync(profileFile, "utf8"), profile, "the profile is the owner's, and isn't edited");
+});
+
+test("a settings.json that isn't JSON: the dry run prints refused: settings-unreadable, and the upgrade exits 65, changing nothing", async (t) => {
+  const w = workspace010(t, (ws) => writeFileSync(join(ws, ".claude/settings.json"), "{ not json\n"));
+  const before = { listing: listing(w.ws), status: w.git("status", "--porcelain") };
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 65);
+  const why = "the workspace's .claude/settings.json isn't JSON; mend it by hand, then run again";
+  assert.equal(dry.stdout, `migration ${ID}: ${SUMMARY}\nrefused: settings-unreadable: ${why}\n`);
+  assert.equal(dry.stderr, `factory-upgrade: settings-unreadable: migration ${ID}: ${why}\n`);
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 65);
+  assert.match(r.stderr, /^factory-upgrade: settings-unreadable: /);
+  assert.deepEqual({ listing: listing(w.ws), status: w.git("status", "--porcelain") }, before);
+});
+
+test("a repo factory.md names inside the workspace is refused, and never recorded (repo-placement)", async (t) => {
+  // factory.md names a folder inside the workspace, where the coordinator could plant a repo.
+  const w = workspace010(t, (ws) => {
+    const md = join(ws, "factory.md");
+    mkdirSync(join(ws, "notes"));
+    writeFileSync(md, readFileSync(md, "utf8").replace(/^repo: .*$/m, `repo: ${join(ws, "notes")}`));
+  });
+  const before = listing(w.ws);
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 65);
+  assert.match(dry.stdout, /^refused: repo-placement: factory\.md's repo, .*, is in the workspace: /m);
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 65);
+  assert.match(r.stderr, /^factory-upgrade: repo-placement: /);
+  assert.equal(recordedRepo(w.ws, w.env), undefined);
+  assert.deepEqual(listing(w.ws), before);
+});
+
+test("a workspace with no factory-version is pending 0001: factory-run and factory-guard refuse upgrade-pending, and --close, --stop and --leftovers still work", async (t) => {
+  const f = factory(t);
+  rmSync(join(f.workspace, "factory-version"));
+  const run = async (argv: string[]): Promise<Ran> => {
+    const out = sink();
+    const err = sink();
+    const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream });
+    return { code, stdout: out.text(), stderr: err.text() };
+  };
+  const pending = /upgrade-pending: 1 migration\(s\) pending \(workspace last upgraded by unrecorded\)/;
+  const r = await run(["builder", "--brief", f.brief, "--base", "main", "--dry-run"]);
+  assert.equal(r.code, 65, r.stderr);
+  assert.match(r.stderr, pending);
+  const g = runBin("factory-guard", ["main"], { env: f.env, cwd: f.workspace });
+  assert.equal(g.status, 65, g.stderr);
+  assert.match(g.stderr, pending);
+
+  assert.deepEqual(await run(["--leftovers"]), { code: 0, stdout: "leftovers: none\n", stderr: "" });
+  // A live run's record, whose runner is a process of the test's, and a failed one.
+  const victim = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+  t.after(() => victim.kill("SIGKILL"));
+  const live = { id: "r0001", role: "builder", pid: victim.pid, state: "running", startedAt: new Date().toISOString() };
+  const failed = { ...live, id: "r0002", pid: 1, state: "failed", reason: "worker-exit" };
+  for (const rec of [live, failed]) {
+    mkdirSync(join(f.workspace, "runs", rec.id), { recursive: true });
+    writeFileSync(join(f.workspace, "runs", rec.id, "run.json"), JSON.stringify(rec));
+  }
+  assert.deepEqual(await run(["--stop", "r0001"]), { code: 0, stdout: "run r0001: stop sent\n", stderr: "" });
+  await until(() => victim.signalCode === "SIGTERM");
+  const closed = await run(["--close", "r0002", "--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.stdout, "run r0002: failed (worker-exit), handled: abandoned\n");
+});

@@ -183,7 +183,10 @@ function ledgerTime(d: Date): string {
 
 /**
  * The workspace's git, as the owner. Its commits leave out `runs/.lock`, which the upgrade holds
- * throughout (and git doesn't ignore).
+ * throughout, and the temp files beside it of a runner waiting for it (`runs/.lock.<pid>.tmp`), which
+ * a workspace's `.gitignore` before 0001 doesn't ignore. `add` stages everything, and those are
+ * then taken out of the index: `add` with a pathspec that excludes them fails once `.gitignore`
+ * ignores them (git refuses an exclude that names an ignored path), as it does from 0001 on.
  */
 function workspaceGit(u: UpgradeContext): { dirty: () => boolean; commit: (message: string) => void } {
   const env = ownerGitEnv(u.env);
@@ -195,15 +198,25 @@ function workspaceGit(u: UpgradeContext): { dirty: () => boolean; commit: (messa
     // A top folder that can't be resolved is no repo of the workspace's own.
   }
   if (!own) throw refuse("workspace-not-repo", "the workspace isn't a git repository of its own: factory-init makes it one");
-  const paths = ["--", ".", ":(exclude)runs/.lock"];
+  const lock = "runs/.lock*";
   const git = (...args: string[]): string => runOk("git", ["-C", u.workspace, ...args], { env }).stdout;
   return {
-    dirty: () => git("status", "--porcelain", ...paths) !== "",
+    dirty: () => git("status", "--porcelain", "--", ".", `:(exclude,glob)${lock}`) !== "",
     commit: (message) => {
-      git("add", "-A", ...paths);
+      git("add", "-A", "--", ".");
+      git("rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", `:(glob)${lock}`);
       git("commit", "-q", "-m", message);
     },
   };
+}
+
+/** True when the workspace is a git repo of its own with changes not yet committed; false when it can't tell. */
+function uncommitted(u: UpgradeContext): boolean {
+  try {
+    return workspaceGit(u).dirty();
+  } catch {
+    return false;
+  }
 }
 
 /** Adds `id` to `factory-version`, upgraded by `to`; a workspace with none is made by `unknown` (PF20). */
@@ -214,7 +227,8 @@ function recordApplied(workspace: string, id: string, to: string): void {
 }
 
 /**
- * The upgrade, holding the runs' lock throughout (spec 3.6). First its refusals, before anything
+ * The upgrade, holding the runs' lock throughout (spec 3.6). With nothing pending, `nothing to do`,
+ * and a note when the workspace has uncommitted changes. First its refusals, before anything
  * changes: `workspace-newer`, `run-live`, `work-in-flight`, then a pending migration's `check`
  * that throws (with its own code), then a ledger with no `next:` line or a workspace that isn't a
  * repo of its own. Then it commits pending work, applies each migration in id order, recording
@@ -225,6 +239,8 @@ function upgrade(u: UpgradeContext, all: Migration[], out: Writable, err: Writab
   const { pending, from } = pendingOf(u, all);
   if (pending.length === 0) {
     out.write("nothing to do\n");
+    // A previous upgrade that failed at its last commit, say, left its changes behind.
+    if (uncommitted(u)) out.write("note: the workspace has uncommitted changes; commit them before the next step\n");
     return 0;
   }
   refuseLiveRuns(u);

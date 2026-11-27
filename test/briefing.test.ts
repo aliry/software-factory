@@ -684,6 +684,7 @@ test("only ledger text and run fields are cut: a long workspace path and the Sti
   const ws = join(tempDir(t), "d".repeat(120), "e".repeat(120));
   mkdirSync(join(ws, "ledger"), { recursive: true });
   writeFileSync(join(ws, "factory.md"), "# Factory\n");
+  writeCurrentVersion(ws);
   writeFileSync(join(ws, "ledger/progress.md"), entry("2026-11-22 09:00 — x", "y"));
   appendFileSync(registry, `${ws}\n`);
   const ids: string[] = [];

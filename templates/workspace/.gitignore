@@ -6,5 +6,8 @@ runs/*/failure.log
 # The guard's cache: each filed report's runs that its run's base holds.
 .cache/
 
-# The live coordinator session (factory-briefing --hook takes it).
-coordinator.lease
+# The live coordinator session (factory-briefing --hook takes it), and its temp file while it is written.
+coordinator.lease*
+
+# The runs' lock, which a run and factory-upgrade hold, and its temp files while a runner takes it.
+runs/.lock*
