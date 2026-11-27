@@ -67,14 +67,13 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    ```
 
    On exit 0, merge. A hit blocks the merge: deal with it as [guard-hits.md](guard-hits.md) says, at a task's merge. A fix run on top of the branch can't clear a hit; where a hit calls for a rebuild, that is step 7.
-6. **The merge,** in the integration worktree, then the task's branches, the latest one and its earlier rounds', each deleted with `-d`:
+6. **The merge,** in the integration worktree:
 
    ```sh
    git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
-   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> branch -d factory/<run-id>
    ```
 
-   `-d` refuses a branch that isn't merged: leave that one, and never use `-D`. Ledger the merge with its commit.
+   Don't delete the task's branches, the latest one and its earlier rounds', now or later in an unattended run: a branch delete asks the owner, and the work goes on without it. A merged `factory/*` branch costs nothing, and `factory-run --leftovers` lists it as merged. The owner deletes them when they are back: the summary and the end-of-work message hand them the list, with the command to run. Never use `-D`. Ledger the merge with its commit.
 7. **Rebuilding a branch,** after a merge conflict (`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --abort` first) or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
    - **Its brief** is the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) one at a time with `git cherry-pick -n`, and commit each again; then run the full suite.
    - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
@@ -169,6 +168,7 @@ Tell the owner, in a few lines:
 - the host-only checks, when the repo's `CLAUDE.md` at the milestone's head lists any under `## Host-only checks` (below)
 - the decisions made since the last summary, each with its id, its class and who made it, a board's with its tally and dissent
 - the factory changes since the last summary (`factory-changes.md`)
+- the merged `factory/*` branches this milestone's tasks left, as one command for the owner to run when they are back, `git -C <repo> branch -d <names>`, which refuses any that isn't merged (step 6 doesn't delete them)
 - any tentative preference to confirm ([learning.md](learning.md))
 
 It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.

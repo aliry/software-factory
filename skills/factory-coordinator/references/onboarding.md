@@ -210,11 +210,10 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
    ```
 
    If it refuses `not-fast-forward`, the main branch moved again: back to step 1. Its other refusals are read as there. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
-5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, and delete it with `-d`:
+5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, so the owner can delete it; don't delete it yourself, since a branch delete asks the owner and an unattended run doesn't wait for one. `work/onboarding` goes in the end-of-work message's list of branches for the owner to delete:
 
    ```sh
    git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> switch --detach
-   git -C <repo> branch -d work/onboarding
    ```
 
    The next step is the intake ([design-phase.md](design-phase.md)), then the factory's design. Commit this folder.

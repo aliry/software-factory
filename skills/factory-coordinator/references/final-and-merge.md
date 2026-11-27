@@ -40,7 +40,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug> --work <slug>
    ```
 
-2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
+2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, and no branch delete (milestones.md, step 6: the owner deletes the merged branches when they are back). A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
@@ -173,14 +173,13 @@ Merge with no run going: the merge changes the main checkout, which a run going 
 
 ## After the merge
 
-- **The work branch.** Move the integration worktree off it, then delete it with `-d`, which refuses a branch that holds unmerged work:
+- **The work branch.** Move the integration worktree off it, so the owner can delete it; don't delete it yourself: a branch delete asks the owner, and an unattended run doesn't wait for one.
 
   ```sh
   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> switch --detach
-  git -C <repo> branch -d work/<slug>
   ```
 
-  List the branches left over, `git -C <repo> branch --list 'factory/*' 'spike/*'`, for the owner: deleting a branch that holds unmerged work is theirs to decide. Never `-D`. The workspace keeps everything: proposals, reviews, scenarios, runs and the ledger are the factory's record.
+  List the branches left over, `git -C <repo> branch --list 'factory/*' 'spike/*'`, with `work/<slug>`, for the owner, as the end-of-work message says: deleting a branch that holds unmerged work is theirs to decide. Never `-D`. The workspace keeps everything: proposals, reviews, scenarios, runs and the ledger are the factory's record.
 - **Escaped bugs.** A problem found after the merge, reported by the owner or found by a later milestone, is an escaped bug. Find the milestone that shipped it (the commit that brought it in, against the milestone bases in the ledger), and add it to that milestone's `escaped bugs` in `metrics.md`. Its kind goes to the next retrospective ([learning.md](learning.md)). Its fix is new work: a task of the current piece of work, or a new intake.
 - **The next piece of work** starts at intake ([design-phase.md](design-phase.md)), with a slug and a work branch of its own. Its milestone ids go on from the last ([milestones.md](milestones.md)).
 - **Stopping a piece of work** before its merge is the owner's call, never yours: bring it to them with what is on `work/<slug>`.
@@ -198,7 +197,7 @@ Then tell the owner:
 
 - what was built, and where it landed: the main branch's new head, and whether it was pushed and deployed
 - **What it took:** the work's total runs, the sum of the `runs by role` line of `factory-metrics --work <slug>`, and its worker time, its `worker time:` line
-- what is parked, and what waits on them: the kept clones, and the `factory/*` and `spike/*` branches, each marked merged or unmerged, that `factory-run --leftovers` lists; each is theirs to keep or remove
+- what is parked, and what waits on them: the kept clones, and the `factory/*` and `spike/*` branches, each marked merged or unmerged, that `factory-run --leftovers` lists; each is theirs to keep or remove. Give the merged ones, `work/<slug>` and the merged `factory/*` branches, as one command for them to run, `git -C <repo> branch -d <names>`, which refuses any that isn't merged
 - **New base words:** this merge's `[base words]` decision, when there is one, in one line: the words, and that the net no longer catches them
 - **Flaky tests:** one line each for a test the merge's evidence reported under `Flaky`, with its decision
 - **Decisions:** the decisions of this piece of work are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The digest comes first ([decisions.md](decisions.md)): each major decision in one line, a board's with its tally and dissent, then the minor ones counted by who made them, then the board's runs and their worker time, then how to see the rest:

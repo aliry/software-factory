@@ -760,7 +760,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "gates.merge",
       "push.remote",
       "reviews/final/<run-id>-<role>.md",
-      "branch -d work/<slug>",
+      "don't delete it yourself",
+      "git -C <repo> branch -d <names>",
       "this is a re-review",
       "escaped bug",
       "nothing to fix",
@@ -888,7 +889,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "docs: conventions",
       "factory-guard <base>..work/onboarding",
       "factory-land onboarding",
-      "branch -d work/onboarding",
+      "don't delete it yourself",
       "resurvey<yyyymmdd>",
       "git -C <repo> ls-files",
       "2,000",
@@ -1620,6 +1621,28 @@ function passesInWorkspace(words: readonly string[]): boolean {
   const paths = rest.filter((w) => !w.startsWith("-"));
   return paths.length > 0 && paths.every((p) => !/^[/~]/.test(p) && !p.split("/").includes("..") && !/[$*?`]/.test(p));
 }
+
+test("no sh block of the coordinator skill deletes a branch: a branch delete asks the owner, so an unattended run leaves them to the owner's return", () => {
+  const references = readdirSync(join(root, COORDINATOR, "references")).sort();
+  const failures: string[] = [];
+  for (const rel of ["SKILL.md", ...references.map((f) => `references/${f}`)]) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      block.body.split("\n").forEach((line, k) => {
+        if (/\bbranch\s+(-d|-D|--delete)\b/.test(line)) failures.push(`${rel}:${block.first + k}: ${line.trim()}`);
+      });
+    }
+  }
+  assert.deepEqual(failures, []);
+  // Each place that used to delete one says the owner does, and the summaries hand them the list.
+  for (const [file, says] of [
+    ["milestones.md", "Don't delete the task's branches"],
+    ["milestones.md", "git -C <repo> branch -d <names>"],
+    ["final-and-merge.md", "don't delete it yourself"],
+    ["onboarding.md", "don't delete it yourself"],
+  ] as const) {
+    assert.ok(coordinatorFile(`references/${file}`).includes(says), `${file} doesn't say ${says}`);
+  }
+});
 
 test("the allow rules cover every command in the coordinator skill's sh blocks", () => {
   const skill = coordinatorFile("SKILL.md");
