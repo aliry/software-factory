@@ -135,11 +135,11 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
 The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
 
-1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `git switch -c` in it, never `git worktree add`:
+1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `factory-branch`, never `git worktree add`. `factory-branch` makes `work/<slug>` from the main branch and switches the integration worktree to it; it refuses while that worktree has changes or the branch exists:
 
    ```sh
    git -C <repo> worktree add -b work/<slug> ~/.factory-worktrees/<project>/integration <main-branch>
-   git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>
+   factory-branch <slug>
    ```
 
 2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:

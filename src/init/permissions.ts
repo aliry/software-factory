@@ -14,6 +14,7 @@ const TOOLS = [
   "factory-briefing",
   "factory-plan",
   "factory-tally",
+  "factory-branch",
   "factory-upgrade --dry-run",
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
@@ -85,7 +86,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * rules only read, and its work tree and config are the owner's, outside the folders the coordinator
  * edits. `factory-plan` writes only into the workspace's `briefs/`, and `factory-tally` only into a
  * decision's `tally.md` under its `reviews/decisions/`, never a `.git` or `.claude` folder, a link or
- * a pipe. `factory-run` and `factory-guard` act only in a workspace `factory-init`
+ * a pipe. `factory-branch` takes one slug and runs one git command it builds itself, `switch -c
+ * work/<slug>` from the main branch in the integration worktree, with the repo's hooks pinned.
+ * `factory-run`, `factory-guard` and `factory-branch` act only in a workspace `factory-init`
  * made, and run git only in the repo it recorded in its `.git/config`, at that recorded path, never
  * one `factory.md`, the coordinator's to edit, names instead (`src/config/repo-record.ts`, rulings
  * S11 to S13); `sandbox.writable` counts only from the owner's profile (S14).
@@ -93,7 +96,7 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * git takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,
  * `-O`), branch deletes (`-f`), `worktree add`, `switch -c` and `branch --list` (their `--no-`
- * forms), the landing's `merge --ff-only` (`--no-ff`, `--autostash`, any ref), a git command in the
+ * forms; `factory-branch` makes a work branch instead), the landing's `merge --ff-only` (`--no-ff`, `--autostash`, any ref), a git command in the
  * session's folder or without its pinned hooks path, and `cp` and `mkdir` (any destination;
  * `acceptEdits` covers them in the workspace and the integration worktree): each asks, as does a push
  * and anything else no rule covers.

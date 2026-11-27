@@ -16,6 +16,7 @@ import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts"
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
+import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
@@ -93,6 +94,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-metrics": parseMetricsArgs,
   "factory-plan": parsePlanArgs,
   "factory-tally": parseTallyArgs,
+  "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
@@ -309,7 +311,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
@@ -571,6 +573,26 @@ test("SKILL.md's tools line names factory-tally, which counts a decision board's
     .split("\n")
     .find((line) => line.startsWith("The factory's tools ("));
   assert.ok(tools?.includes("`factory-tally`"), "the tools line doesn't name factory-tally");
+});
+
+test("SKILL.md's tools line names factory-branch, and the skill makes work branches with it, never a raw switch -c", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-branch`"), "the tools line doesn't name factory-branch");
+  for (const rel of ["references/design-phase.md", "references/small-work.md"]) {
+    const blocks = fencedBlocks(coordinatorFile(rel), "sh").map((b) => b.body);
+    assert.ok(
+      blocks.some((b) => b.split("\n").some((line) => line.trim() === "factory-branch <slug>")),
+      `${rel} has no sh line factory-branch <slug>`,
+    );
+  }
+  const references = readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`);
+  for (const rel of ["SKILL.md", ...references]) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      assert.ok(!/\bswitch -c\b/.test(block.body), `${rel} still makes a branch with switch -c`);
+    }
+  }
 });
 
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
@@ -1377,8 +1399,8 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> log", why: WRITES_OR_RUNS },
-  // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing.
-  { starts: "git -C <integration> -c core.hooksPath=<hooks> switch -c", why: "asks: git's --no-<option> forms widen it" },
+  // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing. A
+  // work branch is made by factory-branch, which a rule covers, never by a raw `switch -c`.
   { starts: "git -C <repo> merge --ff-only", why: "asks: a landing onto the owner's main branch" },
   // A promotion's folder and copy in the integration worktree: no rule covers them, since a `cp` or
   // `mkdir` prefix's destination is open (rulings S4, S6), so they rest on the mode.

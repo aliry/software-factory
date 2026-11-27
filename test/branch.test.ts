@@ -1,0 +1,310 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { USAGE, parseBranchArgs } from "../src/branch/cli.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import { layout } from "../src/lib/paths.ts";
+import { run, runOk } from "../src/lib/proc.ts";
+import { runBin } from "./helpers/cli.ts";
+import { PROJECT, factory } from "./helpers/factory.ts";
+import type { Factory } from "./helpers/factory.ts";
+import { gitEnv, tempDir, tempRepo } from "./helpers/tmp.ts";
+
+/** A test factory whose integration worktree, `<worktreesRoot>/<project>/integration`, is on a detached HEAD. */
+interface BranchFactory extends Factory {
+  integration: string;
+  /** git in the integration worktree, with no pin: what a test reads back. */
+  inI: (...args: string[]) => string;
+}
+
+function branchFactory(t: TestContext): BranchFactory {
+  const f = factory(t);
+  const integration = join(f.worktreesRoot, PROJECT, "integration");
+  f.git("worktree", "add", "-q", "--detach", integration, "main");
+  const inI = (...args: string[]): string =>
+    runOk("git", ["-C", integration, ...args], {
+      env: gitEnv(f.home),
+    }).stdout.trim();
+  return { ...f, integration, inI };
+}
+
+/** A commit on the repo's main, made in the main checkout, so main is ahead of the integration worktree. */
+function advanceMain(f: Factory, file = "later.md"): string {
+  writeFileSync(join(f.repo, file), "# later\n");
+  f.git("add", file);
+  f.git("commit", "-q", "-m", `add ${file}`);
+  return f.git("rev-parse", "main");
+}
+
+/** A folder holding a `git` that touches `marker` and fails: on the PATH first, it shows whether any git ran. */
+function gitTrap(t: TestContext): { path: string; marker: string } {
+  const dir = tempDir(t);
+  const marker = join(dir, "git-ran");
+  writeFileSync(join(dir, "git"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, {
+    mode: 0o755,
+  });
+  return { path: dir, marker };
+}
+
+function branchBin(f: Factory, args: string[], env: NodeJS.ProcessEnv = f.env, cwd = f.workspace) {
+  return runBin("factory-branch", args, { env, cwd });
+}
+
+/** Every ref of the repo and the integration worktree's HEAD: what a refusal must leave as it was. */
+function state(f: BranchFactory): string {
+  const refs = f.git("for-each-ref", "--format=%(refname) %(objectname)");
+  const head = run("git", ["-C", f.integration, "rev-parse", "HEAD"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  const branch = run("git", ["-C", f.integration, "branch", "--show-current"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  return `${refs}\nI ${head} ${branch}`;
+}
+
+test("a slug creates work/<slug> at the main branch's head and switches the integration worktree to it", (t) => {
+  const f = branchFactory(t);
+  const main = advanceMain(f);
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `work/samplework: created from main at ${main.slice(0, 7)}\n`);
+  assert.equal(f.git("rev-parse", "refs/heads/work/samplework"), main);
+  assert.equal(f.inI("branch", "--show-current"), "work/samplework");
+  assert.equal(f.inI("rev-parse", "HEAD"), main);
+  assert.equal(f.inI("status", "--porcelain"), "");
+  // The main checkout stays on main, where it was.
+  assert.equal(f.git("symbolic-ref", "--short", "HEAD"), "main");
+});
+
+test("--workspace names the workspace from another folder, and main-branch names the start", (t) => {
+  const f = branchFactory(t);
+  f.git("branch", "trunk", "main");
+  const md = join(f.workspace, "factory.md");
+  writeFileSync(md, readFileSync(md, "utf8").replace("```factory\n", "```factory\nmain-branch: trunk\n"));
+  advanceMain(f);
+  const trunk = f.git("rev-parse", "trunk");
+  const r = branchBin(f, ["--workspace", f.workspace, "other"], f.env, f.home);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `work/other: created from trunk at ${trunk.slice(0, 7)}\n`);
+  assert.equal(f.git("rev-parse", "refs/heads/work/other"), trunk);
+});
+
+test("parseBranchArgs takes one slug and --workspace, and nothing else", () => {
+  assert.deepEqual(parseBranchArgs(["samplework"], "/samples/cwd"), {
+    slug: "samplework",
+    workspace: "/samples/cwd",
+  });
+  assert.deepEqual(parseBranchArgs(["a1", "--workspace", "w"], "/samples/cwd"), {
+    slug: "a1",
+    workspace: "/samples/cwd/w",
+  });
+  const usage = (e: unknown): boolean => e instanceof FactoryError && e.code === "usage" && e.exitCode === 64;
+  for (const argv of USAGE_ERRORS) assert.throws(() => parseBranchArgs(argv, "/samples/cwd"), usage, argv.join(" "));
+});
+
+/** What factory-branch refuses (64) before anything else: a bad slug, a second one, any option but --workspace. */
+const USAGE_ERRORS: readonly string[][] = [
+  [],
+  ["Bad-1"],
+  ["unrecorded"],
+  [""],
+  ["work/a"],
+  ["a", "b"],
+  ["--force", "a"],
+  ["a", "--force"],
+  ["-f", "a"],
+  ["-C", "/tmp", "a"],
+  ["a", "-C", "/tmp"],
+  ["-c", "core.hooksPath=/tmp", "a"],
+  ["a", "--no-create"],
+  ["a", "--ignore-other-worktrees"],
+  ["a", "--orphan"],
+  ["a", "--track"],
+  ["a", "--detach"],
+  ["a", "main"],
+  ["a", "refs/heads/main"],
+  ["a", "--", "b"],
+  ["--", "--force"],
+  ["--end-of-options", "a"],
+  ["a", "--workspace"],
+  ["a", "--workspace", ""],
+  ["a", "--workspace=/tmp", "--work", "a"],
+  ["--help"],
+];
+
+test("every argument but one slug and --workspace exits 64 with the usage, and runs no git", (t) => {
+  const f = branchFactory(t);
+  const trap = gitTrap(t);
+  const env = { ...f.env, PATH: `${trap.path}:${f.env.PATH ?? ""}` };
+  const before = state(f);
+  for (const argv of USAGE_ERRORS) {
+    const r = branchBin(f, argv, env);
+    assert.equal(r.status, 64, argv.join(" "));
+    assert.equal(r.stdout, "", argv.join(" "));
+    assert.match(r.stderr, /^factory-branch: .+\n/, argv.join(" "));
+    assert.ok(r.stderr.endsWith(`\n${USAGE}\n`), argv.join(" "));
+    assert.equal(existsSync(trap.marker), false, `git ran for: ${argv.join(" ")}`);
+  }
+  assert.equal(state(f), before);
+});
+
+test("an existing work branch is refused (branch-exists), with nothing changed", (t) => {
+  const f = branchFactory(t);
+  f.git("branch", "work/samplework", "main");
+  advanceMain(f);
+  const before = state(f);
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.status, 65);
+  assert.equal(r.stdout, "");
+  assert.match(r.stderr, /^factory-branch: branch-exists: work\/samplework /);
+  assert.equal(state(f), before);
+});
+
+test("an integration worktree with changes is refused (integration-dirty), with nothing changed", (t) => {
+  for (const change of ["tracked", "untracked"] as const) {
+    const f = branchFactory(t);
+    if (change === "tracked") writeFileSync(join(f.integration, "README.md"), "# changed\n");
+    else writeFileSync(join(f.integration, "notes.txt"), "synthetic\n");
+    const before = state(f);
+    const r = branchBin(f, ["samplework"]);
+    assert.equal(r.status, 65, change);
+    assert.match(r.stderr, /^factory-branch: integration-dirty: /, change);
+    assert.equal(state(f), before, change);
+  }
+});
+
+test("an integration folder that isn't a linked worktree of the recorded repo is refused (no-integration)", (t) => {
+  const cases: [string, (f: BranchFactory) => void][] = [
+    ["absent", (f) => f.git("worktree", "remove", "--force", f.integration)],
+    [
+      "a repo of its own",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        mkdirSync(f.integration, { recursive: true });
+        runOk("git", ["init", "-q", "-b", "main", f.integration], {
+          env: gitEnv(f.home),
+        });
+      },
+    ],
+    [
+      "another repo's worktree",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        const other = tempRepo(t, f.home);
+        runOk("git", ["-C", other, "worktree", "add", "-q", "--detach", f.integration, "main"], {
+          env: gitEnv(f.home),
+        });
+      },
+    ],
+    [
+      "a .git file naming the main checkout's own git folder",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        mkdirSync(f.integration, { recursive: true });
+        writeFileSync(join(f.integration, ".git"), `gitdir: ${join(f.repo, ".git")}\n`);
+      },
+    ],
+    [
+      "a plain folder inside another worktree of the repo",
+      (f) => {
+        f.git("worktree", "remove", "--force", f.integration);
+        f.git("worktree", "add", "-q", "--detach", join(f.worktreesRoot, PROJECT), "main");
+        mkdirSync(f.integration);
+      },
+    ],
+  ];
+  for (const [name, setup] of cases) {
+    const f = branchFactory(t);
+    setup(f);
+    const before = f.git("for-each-ref", "--format=%(refname) %(objectname)");
+    const head = f.git("symbolic-ref", "HEAD");
+    const r = branchBin(f, ["samplework"]);
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-branch: no-integration: /, name);
+    assert.equal(f.git("for-each-ref", "--format=%(refname) %(objectname)"), before, name);
+    assert.equal(f.git("symbolic-ref", "HEAD"), head, name);
+  }
+});
+
+test("an unregistered workspace is refused before any git runs, with nothing changed", (t) => {
+  const f = branchFactory(t);
+  writeFileSync(layout({ HOME: f.home }).workspacesFile, "", { mode: 0o600 });
+  const trap = gitTrap(t);
+  const before = state(f);
+  const r = branchBin(f, ["samplework"], {
+    ...f.env,
+    PATH: `${trap.path}:${f.env.PATH ?? ""}`,
+  });
+  assert.equal(r.status, 65);
+  assert.match(r.stderr, /^factory-branch: workspace-unregistered: /);
+  assert.equal(existsSync(trap.marker), false, "git ran");
+  assert.equal(state(f), before);
+});
+
+test("a repo other than the recorded one, a bad project or a main-branch the repo lacks is refused", (t) => {
+  const cases: [string, string, string][] = [
+    ["repo", "repo-mismatch", "other"],
+    ["project", "bad-config", "../escape"],
+    ["main-branch", "bad-config", "nosuchbranch"],
+  ];
+  for (const [key, code, value] of cases) {
+    const f = branchFactory(t);
+    const md = join(f.workspace, "factory.md");
+    const v = value === "other" ? tempRepo(t, f.home) : value;
+    const text = readFileSync(md, "utf8");
+    const changed = text.includes(`\n${key}: `)
+      ? text.replace(new RegExp(`\\n${key}: [^\\n]*`), `\n${key}: ${v}`)
+      : text.replace("```factory\n", `\`\`\`factory\n${key}: ${v}\n`);
+    writeFileSync(md, changed);
+    const before = state(f);
+    const r = branchBin(f, ["samplework"]);
+    assert.equal(r.status, 65, `${key}: ${r.stderr}`);
+    assert.match(r.stderr, new RegExp(`^factory-branch: ${code}: `), key);
+    assert.equal(state(f), before, key);
+  }
+});
+
+test("a hooks folder the repo's files hold, and a core.fsmonitor, never run; the repo's own hooks do", (t) => {
+  const f = branchFactory(t);
+  const planted = join(tempDir(t), "planted-ran");
+  const owners = join(tempDir(t), "owners-ran");
+  mkdirSync(join(f.repo, ".githooks"));
+  writeFileSync(join(f.repo, ".githooks/post-checkout"), `#!/bin/sh\ntouch '${planted}'\n`, { mode: 0o755 });
+  f.git("add", ".githooks/post-checkout");
+  f.git("commit", "-q", "-m", "a tracked hooks folder");
+  f.inI("switch", "-q", "--detach", "main");
+  rmSync(planted, { force: true });
+  writeFileSync(join(f.repo, ".git/hooks/post-checkout"), `#!/bin/sh\ntouch '${owners}'\n`, { mode: 0o755 });
+  const monitor = join(tempDir(t), "monitor.sh");
+  writeFileSync(monitor, `#!/bin/sh\ntouch '${planted}'\nexit 1\n`, {
+    mode: 0o755,
+  });
+  f.git("config", "core.hooksPath", ".githooks");
+  f.git("config", "core.fsmonitor", monitor);
+
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(f.inI("branch", "--show-current"), "work/samplework");
+  assert.equal(existsSync(planted), false, "the tracked hook or the fsmonitor ran");
+  assert.equal(existsSync(owners), true, "the repo's own post-checkout hook didn't run");
+
+  // The check is real: the same switch without the pins runs the tracked hook.
+  f.inI("switch", "-q", "-c", "work/unpinned", "main");
+  assert.equal(existsSync(planted), true, "git without the pins ran no planted program");
+});
+
+test("a git failure exits 70 (git-failed)", (t) => {
+  const f = branchFactory(t);
+  // A branch named work makes work/<slug> one git can't create beside it.
+  f.git("branch", "work", "main");
+  const before = state(f);
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.status, 70, r.stderr);
+  assert.match(r.stderr, /^factory-branch: git-failed: /);
+  assert.equal(state(f), before);
+});

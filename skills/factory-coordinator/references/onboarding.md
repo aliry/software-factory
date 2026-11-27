@@ -223,7 +223,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
 A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids.
 
-- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`, and `--work <slug>` on each run in place of `--work onboarding`. It waits for the integration worktree like any work, and its branch is made there with `git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
+- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`, and `--work <slug>` on each run in place of `--work onboarding`. It waits for the integration worktree like any work, and its branch is made there with `factory-branch <slug>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
 - **`current-system.md` is rewritten whole,** and the owner sees the diff against the promoted file.
 - **`CLAUDE.md` is only added to:** no existing line is removed.
 - **The baseline is run again,** and the new one replaces the old.

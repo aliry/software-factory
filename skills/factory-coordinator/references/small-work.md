@@ -16,7 +16,7 @@ A small change to a product the factory already shipped doesn't need a design, a
 
 **What it costs:** four runs, the change note, the builder, the task review and the suite run, plus two for each fix round, a builder and a re-review. Every run passes `--work <slug>`, and none passes `--milestone`. There are no scenarios, milestone checks, final review or verifier.
 
-**In an unattended run,** the lane stops for the owner at the work branch's creation (`git switch -c`) and at the landing (`git merge --ff-only`), which no allow rule covers; branch deletes ask too, and can wait until the owner is back.
+**In an unattended run,** the lane stops for the owner at the landing (`git merge --ff-only`), which no allow rule covers; branch deletes ask too, and can wait until the owner is back. The work branch is made by `factory-branch`, which an allow rule covers.
 
 ## 1. A short intake
 
@@ -64,10 +64,10 @@ The note stays in `proposals/<slug>/` and never goes into the repo. It goes to t
 
 ## 4. The task
 
-Make the work branch from the main branch in the integration worktree. No allow rule covers it, so it asks the owner:
+Make the work branch from the main branch, and switch the integration worktree to it, with `factory-branch`:
 
 ```sh
-git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>
+factory-branch <slug>
 ```
 
 Then the task runs as [milestones.md](milestones.md)'s "Each task" says, with `--work <slug>` in place of `--milestone <milestone>`:
