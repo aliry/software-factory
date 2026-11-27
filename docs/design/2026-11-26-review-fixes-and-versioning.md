@@ -1,11 +1,11 @@
 # Review fixes and versioning: design
 
 - **Date:** 2026-11-26
-- **Status:** draft, for the owner's approval
+- **Status:** sections 1–12 and 14–16 approved by the owner (2026-11-27, "everything look good"); section 13, added at the owner's request the same day, for the owner's approval, with question 17.1.
 - **Builds on:** the approved design, [design.md](design.md), as section 15 amends it; [2026-11-24-onboarding-and-auto-resume.md](2026-11-24-onboarding-and-auto-resume.md); [2026-11-25-trial-fixes.md](2026-11-25-trial-fixes.md); and the plugin at `main` f4ac558 (0.1.0, plus the changelog's Unreleased work).
 - **Answers:** the independent architect and manager review of 2026-11-26 (`.superpowers/reviews/2026-11-26-architect-manager-review.md`): findings A1–A5, B1–B12, C1–C5, and its gold-plating section.
 
-How to read this: **Decided** is the owner's decision of 2026-11-26, "fix all the issues", with the review's open questions answered as recommended, plus versioning with upgrades. It binds. **My call** is mine, made while designing; the owner can change it. **Planner** is left to whoever plans this. Each fix names the review's finding id.
+How to read this: **Decided** is the owner's decision of 2026-11-26, "fix all the issues", with the review's open questions answered as recommended, plus versioning with upgrades, and their decision of 2026-11-27 on levels of independence (section 13). It binds. **My call** is mine, made while designing; the owner can change it. **Planner** is left to whoever plans this. Each fix names the review's finding id.
 
 ## 1. Why
 
@@ -27,6 +27,7 @@ The owner also asked for real versioning. The version is 0.1.0 in every file, an
 4. The owner keeps working in their own checkout while the factory runs.
 5. A stranger can install, run and stop a project from the README alone, with or without Fable.
 6. A Swift or Xcode project either builds and tests under the factory, or gets a clear report of what has to run outside it.
+7. The owner sets how independent the factory is, for the project or for a scope or a time; full autonomy decides major questions by a board, never alone; and every decision is on record for the owner to review.
 
 **Non-goals**
 
@@ -41,6 +42,7 @@ The owner also asked for real versioning. The version is 0.1.0 in every file, an
 - An upgrade that runs while a run is live, or stops halfway with no record of how far it got.
 - New guard patterns. The guard is deep enough, and every new pattern is another false stop for the owner (A4).
 - A toolchain promise that `sandbox-exec` can't keep.
+- A board that decides the project's direction, or anything else on the floor.
 
 ## 3. Versioning and upgrades
 
@@ -153,9 +155,10 @@ Into 0.2.0. It:
 3. **Adds `.cache/` (4.1) and `coordinator.lease` (5.3)** to the workspace's `.gitignore`.
 4. **Reads the repo, and reports** a repo note when the repo's `CLAUDE.md` is missing or still setup's placeholder, which the next plan's first task will write (6.3), and when no toolchain probe is on record, which the next intake will run (10).
 5. **Brings the template copies up to date** (my call, from the builder check). A workspace holds copies of `templates/workspace/` files, and this change alters some of them: `metrics.md`'s header gains `worker time`, and its rows may be keyed by a piece of work's slug (9.1); the workspace `CLAUDE.md` and `factory.md`'s comments change where the plan touches their templates. A copy still identical to 0.1.0's template is replaced with 0.2.0's. A copy the owner or the coordinator has changed keeps its content: in `metrics.md` only the header line is rewritten, the existing rows are kept, and their new column reads `—`; any other changed copy is left as it is, with a note in the dry run naming the file. **The rule for later releases:** a change to a template whose format a tool or the skill reads ships with a migration step for the workspace copies, and a test compares each template with the last release's to catch a missing one.
-6. **Its notes** list what changes in behaviour: owner edits in the main checkout no longer fail a run (7.1); small work after the first merge takes the light lane, and the `maintaining` stage proposes it (6.1); `fix-rounds.cap` at `size: small` falls from 5 to 3, which checks less (6.2); the base words are reported at the start and at each merge only (12.1).
+6. **Renames the autonomy level** in the project's `factory.md`: `autonomy: guided` becomes `all-decisions`, and `balanced` becomes `major-decisions` (13.1), with a `factory-changes.md` entry. The owner's profile is theirs and isn't edited: when it holds an old name, the dry run says so, and the old name keeps working until 1.0.
+7. **Its notes** list what changes in behaviour: owner edits in the main checkout no longer fail a run (7.1); small work after the first merge takes the light lane, and the `maintaining` stage proposes it (6.1); `fix-rounds.cap` at `size: small` falls from 5 to 3, which checks less (6.2); the base words are reported at the start and at each merge only (12.1); at `autonomous`, a major decision, turning down a reviewer's Blocker or Major among them, now goes to a board of three or five seats, three to ten runs, which spends more usage (13.2, 13.4).
 
-Nothing else in a 0.1.0 workspace changes meaning. The `factory.md` keys, the ledger, the rulings, the proposals, the reviews and the scenarios stay as they are.
+Nothing else in a 0.1.0 workspace changes meaning. Apart from the renamed levels, the `factory.md` keys, the ledger, the rulings, the proposals, the reviews and the scenarios stay as they are. Older rulings stay in their old form (13.5).
 
 A test applies the migration twice to a fixture workspace made from 0.1.0's templates, and checks that the second time changes nothing, and that the dry run changes nothing either.
 
@@ -273,7 +276,7 @@ superpowers stays, for the coordinator's own brainstorming at the intake. `brief
 
 ### 6.5 The last round at a `coordinator` gate (C2)
 
-At the last review round, under a `coordinator` gate, the coordinator rules on a Major that is still open, and the ruling is listed in the next summary. Only an open Blocker goes to the owner. At an `owner` gate, the document goes to the owner with every open finding, as today (`design-phase.md:79-82`). `roles/architect.md:16` says the budget is the most a document should have, "at most", so it reads as a ceiling and not a target.
+At the last review round, under a `coordinator` gate, an open Blocker goes to the owner, as today. A Major still open is no longer sent to the owner as a matter of course: overriding a reviewer is a major decision (13.2), so it takes a major decision's route at the factory's level. At `autonomous` the board decides it (13.4), never the coordinator alone; at the other levels it goes to the owner. The decision is listed in the next summary. At an `owner` gate, the document goes to the owner with every open finding, as today (`design-phase.md:79-82`). `roles/architect.md:16` says the budget is the most a document should have, "at most", so it reads as a ceiling and not a target.
 
 ### 6.6 The scenario writer's base (C3)
 
@@ -357,7 +360,7 @@ Not listed, so they still ask: any push, `reset`, `clean`, `stash`, `branch -D`,
 - **`factory-run --work <slug>`**, recorded in `run.json` as `work`, goes on every run of a piece of work, onboarding's included; `--milestone` stays as today on a milestone's runs.
 - **`factory-metrics --work <slug> | --milestone <m> | --all`.** Today it requires `--milestone` (`src/metrics/cli.ts:37`). `--work` prints the work's runs by role, their duration, their reported cost and its limit stops, then a line per milestone and one for the runs with none (the design, the plan, the final review, the merge check). `--all` prints a line per piece of work. Runs with no `work` are counted as `unrecorded`.
 - **Duration joins the metrics row** (`ledger.md:122`) as `worker time`, and the end-of-work message gives the work's total runs and worker time.
-- **The factory's design states a rough cost** (learning.md:71-86): the number of runs a first piece of work takes for the proposed shape and size, and the light lane's four for later small work. learning.md gets a small table. The planner fills it from the first trial's records, and the re-trial's metrics correct it.
+- **The factory's design states a rough cost** (learning.md:71-86): the number of runs a first piece of work takes for the proposed shape and size, and the light lane's four for later small work. At `autonomous` it adds the boards: three runs for a board whose first round agrees, six when it doesn't, five or ten at five seats, and one board per review's contested findings (13.4). learning.md gets a small table. The planner fills it from the first trial's records, and the re-trial's metrics correct it.
 
 ### 9.2 Changing course (B9)
 
@@ -442,11 +445,135 @@ The briefing's text cleaner (`bin/factory-briefing:92-168`) and the guard's dept
 
 Settled by 3.1 to 3.3 and 3.9: 0.2.0 now, and every install a release. The README's Install section drops "the repo stays private until its first full trial passes" when the owner makes the repo public. Its Updating section becomes 3.3's.
 
-## 13. Where this changes the approved designs
+## 13. Levels of independence
+
+**Decided** (the owner, 2026-11-27): "we need to make sure the software factory can work in different levels of independence. user can adjust it. for ex user can say I want to be in the loop for all decisions, or I only want to be in the loop for major decisions, or I want you to work fully autonomous for this milestone or for next x hours. in case of full autonomous it means the factory needs to have extra caution on decision making. all important decisions need to have an independent review board of at least 3 reviewers to debate different angles and vote on best option. and all decisions should be recorded for the user to review if needed later." The shape below was put to the owner and accepted, with three binding answers: the project's direction stays theirs at every level (13.6); the board mixes Fable and Opus, or is all Opus at extra-high effort without Fable (13.4); and at `all-decisions`, minor decisions are made and shown at once, while major ones wait (13.1).
+
+Today `autonomy` is a preset of seven gates (`defaults/factory.md:40-71,159-180`; design §8). The gates are the fixed checkpoints of the lifecycle. The new part is everything else the coordinator decides: settling a finding, a breaker ruling at a cap, an answer to a builder's question, a resolution of an ambiguity. Those are rulings today (`SKILL.md:114-126`), made alone at every level.
+
+### 13.1 Three levels, named by decisions
+
+Approaches:
+
+- **(Chosen) Keep the presets' gates, and add how each level routes a decision.** Every gate keeps its values and its per-gate overrides, so existing `factory.md` files keep their meaning.
+- **Replace the gates with classes of decision.** The skill's steps hang on the gates, and a gate is a decision whose class is known in advance, so this would rewrite every reference for nothing.
+- **A fourth level.** The owner named three.
+
+| Level | Was | Its gates | A minor decision | A major decision | The floor |
+|---|---|---|---|---|---|
+| `all-decisions` | `guided` | `guided`'s | made, and shown to the owner at once, with what was chosen and over what; they can reverse it | waits for the owner | the owner's |
+| `major-decisions` | `balanced` | `balanced`'s | made, recorded, listed in the summaries, as today | waits for the owner | the owner's |
+| `autonomous` | `autonomous` | `autonomous`'s | made and recorded | the decision board (13.4) | the owner's; direction pauses (13.6) |
+
+- **The old names stay valid until 1.0,** as aliases: `factory-config show` prints the new name, and `check` notes the rename without refusing. The 0.2.0 migration renames them in the project's `factory.md` (3.8, step 6). Dropping the aliases is a breaking change, for a major release.
+- **The default stays `autonomous`** (my call): it was the owner's lean (design §8), and the board is exactly the caution they asked for at that level. It costs more runs than today, and the factory's design says so (13.4). Whether a new project should start at `major-decisions` instead is a question for the owner (section 17).
+- **A reversed minor decision** is a new decision of the owner's that replaces it (13.5). When work already builds on it, it is a change of course (9.2).
+- At `autonomous`, `gates.intent: decide` means: answer what the design, the intake and `preferences.md` answer; a major question goes to the board; a question about direction waits for the owner.
+
+### 13.2 What makes a decision major
+
+One definition, kept in one place in the skill (a "Decisions" section in place of `SKILL.md`'s "Rulings"), used both by `major-decisions` and by the board's trigger. A decision is **major** when it:
+
+- is hard to undo
+- changes the approved design, the scope, an interface or a data format
+- trades off security or privacy
+- adds a dependency or an outside service
+- drops a requirement or a scenario
+- overrides a reviewer, a Major left open at the last round included (6.5)
+
+Everything else is **minor**. When unsure, it is major. The coordinator writes the decision's cost if wrong before it classifies it: a cost beyond redoing about one task, or one it can't bound, makes it major. A decision on a floor item is of the class **floor**, and is always the owner's.
+
+**Overriding a reviewer** (my call, from the builder check) is turning down or parking a Blocker or Major finding, or what a role's own scale puts above Minor, from any reviewer role, the task reviewer and the design checker included. Parking one at a cap or at the final review is an override too. Turning down or parking a Minor, and settling a "Declined to Judge" line, are minor, as triage rulings are today.
+
+A gate's approval of a document that passed its own reviews with no open Blocker or Major is minor. So are `gates.scenarios` and `gates.merge` at `autonomous` (my call, from the builder check): the coordinator's alone, as today. A merge reaches main only after a clean final review and a passing suite run, and the owner said of merges "its git and eventually can be reverted" (design §8). An override inside any of these steps, as a scenario file accepted despite an open Blocker or Major, or a merge with a parked Major, is a decision of its own, classified on its own.
+
+### 13.3 A level for a scope or a time
+
+- **The owner opens a window** in their own words: "autonomous for M3", "for this piece of work", "for the next 4 hours", or the other way, "ask me everything for this design". Any level, for one scope or until one time. Opening one toward less involvement is the owner's alone (learning.md:44): the coordinator never opens one. One window at a time: a new one replaces it.
+- **The coordinator records it** in `<workspace>/autonomy-window` (my call on the form): its level, its scope (`milestone M3`, `work <slug>`) or its end time, when it started, and the id of the owner's decision that opened it. It isn't a control file: no run reads the level.
+- **`factory-config` reads the window** while it is in force: `autonomy`, and the gates its preset fills, show with the layer `window`. A gate line that the project sets itself still wins, as a gate line wins over any preset today. When the owner opens a window, the coordinator names such gates in one line ("`gates.design` stays `owner`, as you set it"), so the owner can say otherwise.
+- **The end.** A time window ends at its time. A scope window ends at its scope's last step: the milestone's summary, or the work's end-of-work message, where the coordinator removes the file. There is no new scheduled job. The coordinator reads the level before every decision and every gate, so it sees a time window's end at its next step, and the briefing shows it at a session's start or a check-in. Check-ins stay as bounded as they are.
+- **At the end:** a ledger entry, the factory back at its own level, and the digest (13.5).
+- **A decision in progress at the end.** A board already started finishes, and its result stands; the digest lists it first, as decided as the window closed. A decision not yet put to the board follows the new level. A question already with the owner stays theirs. Runs aren't decisions, and go on.
+- **The briefing** shows a window in force, as `Autonomy: autonomous for M3 (since 14:00), then the factory's own level`, or `until 18:00`. It shows a time window that ended while no session was open as `Autonomy window ended at 18:00: digest due`. It reads the file's lines in bash; the factory's own level comes from `factory-config show`, as each session's first step already runs it.
+
+### 13.4 The decision board
+
+**When.** At `autonomous`, whether it is the factory's level or a window's, for each major decision the coordinator would otherwise make alone. It replaces the coordinator deciding alone, and adds nothing to what the owner approves at the other levels. It never takes a floor item (13.6), a minor decision, or a step that already passed its own review: a design that passed its design review, a plan that passed its plan review, a task that passed its task review.
+
+**The seats** are three plugin roles, each `kind: reviewer`, `clearance: hidden`, `commits: false`, one for each of the owner's angles:
+
+| Role | Its angle | Model and effort (my call) |
+|---|---|---|
+| `board-product` | what the owner wants for the product: the intake, the design and `preferences.md` | Opus, `xhigh` |
+| `board-architecture` | the architecture, and how easy the decision is to undo | Fable, `xhigh` |
+| `board-risk` | risk: security, data and cost | Fable, `xhigh` |
+
+Fable is the owner's model for security and for reviewing complex work, which are the risk and architecture seats' jobs. The product seat weighs the owner's own words, and Opus there gives the mix the owner asked for. With `models.fable: none`, all three are Opus at `xhigh` (8.1). These roles judge and never implement, so Fable's rule holds.
+
+**The size.** `board.size` is 3 or 5, default 3 (my call, from the builder check: more would be gold plating); the `critical` shape sets 5 (my call: that shape is for money, health and personal data). The fourth and fifth seats are a second risk seat and a second architecture seat, run on Opus at `xhigh`, so each of those angles hears both models. Taking a seat's model by `--model` here adds a seat; it lowers no one's. A change of `board.size` is the owner's: a smaller board checks less, and a larger one spends more.
+
+**One board per review** (my call, from the builder check). The contested Blocker and Major findings of one review may go to one board as one decision, with one id. The seats vote on each finding, and the tally records each.
+
+**The framing.** The coordinator writes the brief (briefs.md gains it): the decision's id, the question, two to four options with the cost if wrong of each, the major criteria it meets, the context as paths in the repo, and its own leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned, and `preferences.md`. Every seat gets the same brief and inputs, at the work branch's head; its angle comes from its role prompt. A seat may add an option.
+
+**The debate.**
+
+1. **Round 1:** every seat at once, within `parallel.checks`. Each report gives any added option, a position from its angle, a vote for one option, every option ranked by how easy it is to undo, and what would change its mind.
+2. **A unanimous first round decides** (my call): there is nothing to debate, so there is no second round.
+3. **Round 2,** otherwise: each seat gets every round-1 report as an input, its own included, revises its position, and casts a final vote among all the options, the added ones included.
+4. **The tally,** for each finding when the board takes several. The option with a majority of the final votes wins, and the dissent is recorded. With no majority (my call, from the builder check), only the options tied for the most final votes are candidates, and the one the architecture seats rank easiest to undo wins: the lowest sum of their ranks, that being their angle. If they still tie, that decision pauses for the owner, as 13.6 pauses direction.
+
+A seat that fails, or is stopped by a usage limit, is restarted as any run is (runs.md). The board never decides with fewer seats than its size: one that can't finish leaves the decision paused for the owner, as 13.6 pauses direction.
+
+**Isolation.** The seats are hidden roles, so they may be given what the decision needs, hidden reports included. Open roles never learn of the board: its outcome reaches a builder only as a decision in the coordinator's words, like any ruling. Each seat's report is filed as soon as its run ends, as `reviews/decisions/<id>/<run-id>-<role>.md`, so the guard reads its wording as report text and 4.1's rules apply. `decisions` joins `design` and `final` as names the runner refuses as milestone ids (`src/run/args.ts:52-56`). The board's role prompts join the role-text check by themselves. No new hidden phrase is added (12.3).
+
+**The board's files and the guard** (my call, from the builder check). The guard reads every `reviews/**/*.md` as hidden text (`src/guard/patterns.ts:281`), so the chosen option's wording would refuse the next builder brief, as in A1. So:
+
+- **A seat report's 10-word runs that its own run's brief holds are dropped** from its patterns, as its input copy's are (4.1, R47). The runner already keeps every run's brief, as `runs/<id>/brief.md` (`src/run/main.ts:108`). It is safe: anything the brief quoted from a hidden report or a scenario is still caught through that source, which the guard reads on its own.
+- **`tally.md` holds no prose:** the options' labels (A, B, C…), each seat's vote in each round, the result, and the dissenting seats' names. The options' text lives in the board's brief, in `briefs/`, and the decision in the coordinator's words in its `rulings.md` line. Neither is under `reviews/`.
+
+**The cost.** Three runs when the first round agrees, six when it doesn't; five and ten at five seats. Every seat's run carries `--work`, and `--milestone` within a milestone, so `factory-metrics` counts it by role (9.1). The digest gives the board's runs and worker time, and the factory's design, when it proposes `autonomous`, adds the boards to its rough cost.
+
+### 13.5 The decision log
+
+**It extends `ledger/rulings.md`** (my call), keeping its path and its one line per decision, so the summaries and the end-of-work message keep listing decisions as they do (final-and-merge.md, "The end-of-work message"). Each new line has an id, a class and who decided:
+
+```text
+- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>
+```
+
+- **`<class>`** is `minor`, `major` or `floor`, and **`<who>`** is `owner`, `coordinator` or `board`. A board's line ends with its tally and its dissent, as `— votes 2–1, dissent: board-risk`.
+- **The owner's decisions are logged too:** their answers to questions (6.7), the windows they open, and their yes on a floor item.
+- **The options and reasons:** a minor decision's why names the main option not taken. An owner's decision points to its question's ledger entry, which holds the options. A board's decision has its brief in `briefs/`, which holds the options' text, and its folder, `reviews/decisions/<id>/`: each seat's reports, and `tally.md`, with labels and votes only (13.4).
+- **The ledger entry** of the step names its decisions' ids in its result line, which ties the two records together.
+- **Older `Ruling:` lines** stay as history, read as unclassified. The `[base words]` rulings take the new form, as minor coordinator decisions.
+
+**The digest.** At a window's end, and in the end-of-work message: each major decision in one line, a board's with its tally and dissent; the count of minor decisions, by who made them; and the board's runs and worker time. It ends with how to see the rest.
+
+**Reopening.** The owner reopens any decision by its id. When nothing builds on it yet, their new decision replaces it, and says `replaces D<NNNN>`. Otherwise it is a change of course (9.2).
+
+**No new command** (my call). The line form is built to be filtered with `grep`, as `grep -E ' D[0-9]{4} major ' ledger/rulings.md`, and the README gives that line and one for the board's decisions. The coordinator answers "show me M2's decisions" the same way.
+
+### 13.6 Direction, and the rest of the floor
+
+**Decided:** at every level, full autonomy included, a change of the platform, the main technology or the scope, or overriding a design decision the owner made, is the owner's. At `autonomous`, the factory pauses that item: it asks the owner in the form of 6.7, goes on with the work that doesn't depend on the item, and leaves the rest waiting until the owner answers. What depends on it is the coordinator's judgment, recorded as a decision; when unsure, the work waits.
+
+The rest of the floor is unchanged at every level: a push, a publish, a release, sudo, system settings, accounts, credentials, spending money, and deleting data or history. So are learning.md's "always the owner" changes to the factory (lines 40–51), every `guard.allow` entry among them. A board never decides any of them.
+
+### 13.7 Where it lands
+
+- **`defaults/factory.md` and `src/config/resolve.ts`:** the renamed presets and their aliases, the window as a layer, `board.size` with `shapes.critical.board.size: 5`, and the three board roles with their models and efforts.
+- **`roles/board-product.md`, `roles/board-architecture.md`, `roles/board-risk.md`:** the angle, the report's form (13.4), and one shared instruction on how to rank options by how easy they are to undo.
+- **A new `references/decisions.md`:** the levels, the definition of major, windows, the board's steps and the digest. `SKILL.md`'s "Rulings" section becomes "Decisions", and points to it. `ledger.md` gets the line form and `tally.md`. `briefs.md` gets the board's brief. learning.md uses the new level names.
+- **`bin/factory-briefing`:** the window's line.
+- **`test/trial/check-trial.ts`:** its rulings check (line 406) reads the new line form as well as the old.
+
+## 14. Where this changes the approved designs
 
 - **design.md §6 (the lifecycle):** the light lane for small work after the first merge (6.1); the toolchain probe before the first design (10); the scenario writer's base (6.6).
 - **§7.3 (metrics):** durations, and metrics per piece of work (9.1).
-- **§8a (stages and sizes):** `maintaining` proposes the light lane, and sizes fill `fix-rounds.cap` (6.1, 6.2). At a `coordinator` gate, a Major left open at the last round is ruled on, not sent to the owner (6.5).
+- **§8a (stages and sizes):** `maintaining` proposes the light lane, and sizes fill `fix-rounds.cap` (6.1, 6.2). At a `coordinator` gate, a Major left open at the last round takes a major decision's route at the factory's level (6.5).
 - **§9 (the plugin):** versions, releases and `factory-upgrade` (3); `factory-plan`, so superpowers is used only for brainstorming (6.4).
 - **§10 and §15.4 (the runner and the integrity check):** the time cap and `--stop` (5.1, 5.2); a changed HEAD or status of the main checkout is recorded, not failed (7.1); `plugin` and `work` in the run record; the profile by file (5.5); Fable refused on builder roles (5.4).
 - **§11 (continuity):** the lease (5.3); the briefing's version, ages and upgrade lines; the check-in's prompt (5.1).
@@ -454,10 +581,15 @@ Settled by 3.1 to 3.3 and 3.9: 0.2.0 now, and every install a release. The READM
 - **The onboarding design:** 4.3's "leave this checkout as it is while runs go" goes (7.1); 4.5's survey review is skipped at a small onboarding (7.2); 4.6's baseline is the toolchain probe too (10); 4.9's step 3 runs only at the start and at merges (12.1).
 - **The trial fixes:** §1's rule also drops a report's runs found at its own run's base (4.1); §2's size belongs to each piece of work as well as to the project (6.1); the trial runbook runs the whole lifecycle (11).
 - **The plan's ruling R45** (the version stays 0.1.0) is superseded by 3.9.
+- **design.md §8 (autonomy):** the levels are named by how they route a decision; `guided` and `balanced` are renamed; a level can be set for a scope or a time; at `autonomous`, a major decision goes to a board, not to the coordinator alone; the floor is unchanged (13.1, 13.3, 13.4, 13.6). **§8's rulings** become a decision log with ids, classes and who decided (13.5).
+- **§5.2 (roles):** three hidden board roles (13.4). **§8a's "who approves"** gains windows and `board.size` as the owner's (13.3, 13.4).
+- **This design's 6.5:** a Major left open at the last round is decided by the level's route for a major decision.
 
-## 14. Left to the planner
+## 15. Left to the planner
 
-- The final names of new files, settings and codes, where these are placeholders: `factory-version`, `coordinator.lease`, `timeout.minutes`, `intake.default-size`, `models.fable`, `scenarios-dropped/`.
+- The final names of new files, settings and codes, where these are placeholders: `factory-version`, `coordinator.lease`, `timeout.minutes`, `intake.default-size`, `models.fable`, `scenarios-dropped/`, `all-decisions`, `major-decisions`, `autonomy-window`, `board.size`, the board's role names, and the `D<NNNN>` ids.
+- The levels' and the board's wording in the skill and the role prompts. The board's prompts are hidden, so no open role's prompt may share a 10-word run with them.
+- The digest's exact lines, and the line form's exact separators, which a `grep` and `check-trial` must read.
 - The probes, in `docs/verified-cli.md`'s manner:
   - that `claude plugin update` replaces the installed copy on a version change, and what happens to the old folder
   - whether `/reload-plugins` reloads `bin/` and the hook
@@ -476,9 +608,15 @@ Settled by 3.1 to 3.3 and 3.9: 0.2.0 now, and every install a release. The READM
   - `factory-plan` on a two-milestone plan, on a number used twice, and on a fence that never closes
   - the allow rules cover every command in the skill and its references
   - `fable-implements`, in `check` and for `--model`
+  - the old level names resolve as the new ones, and the migration renames them in `factory.md` and leaves the profile alone
+  - a window in force shows its level and gates `@window`, a gate line the project set still wins, and a time window past its end is no longer in force
+  - `board.size` takes only 3 or 5, and `critical` sets 5; with `models.fable: none`, every seat resolves to Opus at `xhigh`
+  - `decisions` is refused as a milestone id
+  - a builder brief that states a board's chosen option in that board brief's own words passes the brief check, and a seat report's new prose still refuses it
+  - a tie on votes goes to the lowest sum of the architecture seats' ranks, and a tie there too pauses the decision
 - The CHANGELOG's 0.2.0 entry, with its Upgrade line.
 
-## 15. My calls the owner should check
+## 16. My calls the owner should check
 
 1. **The factory reads its own plans** (`factory-plan`), in place of superpowers' `task-brief` (6.4).
 2. **Upgrades go by recorded migrations, with no way down** but a revert of the upgrade commit and the older version reinstalled (3.6). This change is 0.2.0, and the plugin stays at 0.x until you say 1.0 (3.1, 3.9).
@@ -489,10 +627,18 @@ Settled by 3.1 to 3.3 and 3.9: 0.2.0 now, and every install a release. The READM
 7. **In a `critical` factory the light lane stays**, and a change near the security section is proposed as `medium` (6.1).
 8. **Only the sandbox profile leaves the command line**; the runner's own arguments stay (5.5).
 9. **An upgrade refreshes the workspace's template copies,** replacing the ones still as shipped and keeping the ones that were changed (3.8). **A workspace with no size keeps a fix-round cap of 5** (6.2).
+10. **The levels keep today's gates.** `guided` and `balanced` are renamed `all-decisions` and `major-decisions`, and the old names keep working until 1.0 (13.1).
+11. **The board's seats:** risk and architecture on Fable, the product seat on Opus, all at `xhigh`; five seats in a `critical` factory, the extra two on Opus (13.4).
+12. **A unanimous first round decides,** with no second round. With no majority, only the options tied for the most votes are candidates, the lowest sum of the architecture seats' undo ranks wins, and a tie there too comes to you (13.4).
+13. **The decision log extends `rulings.md`,** with ids, classes and who decided, and no new command: `grep` filters it (13.5).
+14. **A gate line you set yourself still holds inside a window,** and the coordinator says so when the window opens (13.3).
+15. **From the builder check:** turning down or parking a reviewer's Blocker or Major is major, a Minor or a "Declined to Judge" line minor, and one board may take a review's contested findings together (13.2, 13.4); `board.size` is 3 or 5 (13.4); `gates.scenarios` and `gates.merge` stay the coordinator's at `autonomous` (13.2); a seat report's runs that its own brief holds don't count for the guard, and `tally.md` holds no prose (13.4).
 
-## 16. Questions for the owner
+## 17. Questions for the owner
 
-None that change what gets built. The calls above are yours to overturn.
+1. **Which level should a new project start at?** The default stays `autonomous`, your stated lean, which from 0.2.0 means a board of three to six runs for each major decision (13.1, 13.4). The other choice is to start at `major-decisions`, and grant `autonomous` by window ("for this milestone"). It changes what every new project costs and how often you are asked, so it is yours. My recommendation is to keep `autonomous`.
+
+The calls above are yours to overturn.
 
 ## Coverage
 
@@ -532,3 +678,9 @@ None that change what gets built. The calls above are yours to overturn.
 | Gold plating: a full intake for every piece of work | 6.1 |
 | Open questions 1–7 (trials, light lane, checkout, permissions, Fable, iPhone app, "scenario") | 11, 6.1, 7.1, 8.2, 8.1, 10, 4.2 |
 | Versioning and upgrades (the owner's new requirement) | 3 |
+| Levels named by decisions, adjustable by the owner | 13.1 |
+| One definition of a major decision | 13.2 |
+| A level for a milestone, a piece of work or some hours | 13.3 |
+| A board of at least three for major decisions at full autonomy | 13.4 |
+| Every decision recorded for the owner to review | 13.5 |
+| Direction and the floor stay the owner's at every level | 13.6 |
