@@ -121,4 +121,4 @@ Then final-and-merge.md's steps: the main checkout ready, the main branch brough
 
 - **The ledger:** each step's entry, with the slug as its `<where>`, as `notesexport: builder done` ([ledger.md](ledger.md)).
 - **`STATUS.md`:** `size: small` first, then the note's lines, as `change-v1: superseded by v2` and `change-v2: approved`.
-- **Metrics:** one row in `metrics.md`, keyed by the slug in place of a milestone id, with no satisfaction score: the findings, the fix rounds, what was parked at the cap, and the runs by role, from the ledger.
+- **Metrics:** one row in `metrics.md`, with the slug in its first column in place of a milestone id, and no satisfaction score: the findings, the fix rounds and what was parked at the cap, from the ledger; the runs by role, the limit stops and the worker time, from `factory-metrics --work <slug>` ([ledger.md](ledger.md)).

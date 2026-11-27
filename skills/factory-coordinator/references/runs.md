@@ -6,50 +6,52 @@ Every worker is one `factory-run`, started from the workspace. The runner makes 
 
 Draft the brief in `briefs/` first. The runner copies it into the run's folder. Leave `--run` out, and the runner picks the next id; pass it only after a `clone-exists` refusal (below). Inputs are staged in the clone's `.factory-input/` by their file names.
 
+Every run names its piece of work with `--work <slug>`, so `factory-metrics --work <slug>` counts it: onboarding's runs pass `--work onboarding`, and a re-survey's its own slug. A milestone's runs pass `--milestone <milestone>` as well.
+
 ```sh
 # Onboarding, at the onboarding base: the survey, then its review and the test baseline at once, then the revision
-factory-run architect --brief briefs/onboarding-survey.md --base <base>
-factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
-factory-run builder --brief briefs/onboarding-baseline.md --base <base>
-factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
+factory-run architect --brief briefs/onboarding-survey.md --base <base> --work onboarding
+factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --work onboarding --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
+factory-run builder --brief briefs/onboarding-baseline.md --base <base> --work onboarding
+factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --work onboarding --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
 
 # Design: the draft, its checks, a revision (the draft goes back as an input)
-factory-run architect --brief <brief> --base <base>
-factory-run design-checker --brief <brief> --base <base> --input proposals/<slug>/design-v1.md
-factory-run design-reviewer --brief <brief> --base <base> --input proposals/<slug>/design-v1.md
-factory-run architect --brief <brief> --base <base> --input proposals/<slug>/design-v1.md
+factory-run architect --brief <brief> --base <base> --work <slug>
+factory-run design-checker --brief <brief> --base <base> --work <slug> --input proposals/<slug>/design-v1.md
+factory-run design-reviewer --brief <brief> --base <base> --work <slug> --input proposals/<slug>/design-v1.md
+factory-run architect --brief <brief> --base <base> --work <slug> --input proposals/<slug>/design-v1.md
 
 # Scenarios for one milestone: earlier milestones' scenarios as inputs, when there are any
-factory-run scenario-writer --brief <brief> --base <base> --milestone <milestone> --input scenarios/M1.md
+factory-run scenario-writer --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/M1.md
 
 # A task: the builder (or the stand-in builder), its review, a fix round on the builder's branch
-factory-run builder --brief <brief> --base <base> --milestone <milestone>
-factory-run stand-in-builder --brief <brief> --base <base> --milestone <milestone>
-factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
-factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base <base> --milestone <milestone> --work <slug>
+factory-run stand-in-builder --brief <brief> --base <base> --milestone <milestone> --work <slug>
+factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
 
 # Fix rounds 4 and 5: one effort step up, never another model
-factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --effort xhigh --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --effort xhigh --input runs/<run-id>/report.md
 
 # Milestone checks, at the milestone's head: earlier findings of the reviewer's own kind as input
-factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-ARCH.md
-factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-SEC.md
-factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
+factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --work <slug> --input reviews/<milestone>/earlier-ARCH.md
+factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --work <slug> --input reviews/<milestone>/earlier-SEC.md
+factory-run verifier --brief <brief> --base <head> --milestone <milestone> --work <slug> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
 
 # The verifier's re-run at the milestone's base, for failed existing-behaviour scenarios: the earlier verifier reports as inputs
-factory-run verifier --brief <brief> --base <base> --milestone <milestone> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
+factory-run verifier --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
 
 # The final review, at the work branch's head
-factory-run final-reviewer --brief <brief> --base work/<slug> --input <path>
+factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input <path>
 
-# Small work: the change note at the main branch, then the task, its review and the suite run, each with --work in place of --milestone
+# Small work: the change note at the main branch, then the task, its review and the suite run, with no --milestone
 factory-run architect --brief briefs/<slug>-change.md --base <main-branch> --work <slug>
 factory-run builder --brief <brief> --base work/<slug> --work <slug>
 factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
 factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <slug>
 
 # A spike
-factory-run builder --brief <brief> --base <base> --spike
+factory-run builder --brief <brief> --base <base> --work <slug> --spike
 ```
 
 - **Inputs, by role:**
@@ -133,7 +135,8 @@ factory-run --close <run-id> --abandoned
 - **`runs/<id>/report.md`:** the worker's report. Its first line is `STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`.
 - **`runs/<id>/output/`:** anything else the worker wrote (`design.md`, `plan.md`, `scenarios.md`).
 - **`runs/<id>/input/`:** the run's inputs as they were staged for the worker, each by its file name (a folder with its files), but only those an open role could have been handed: from the repo, `proposals/`, or an open role's run folder. An input from `scenarios/`, `reviews/`, `ledger/` or another hidden place isn't kept, so a report's quotes of it still count. The brief and the role prompt aren't in it. The guard reads it: a report filed as `<run-id>-<role>.md` doesn't count the words it quotes from what its run was handed, so the next version of a document that report quoted isn't refused for them. A report filed under any other name hits on its quotes as before. Leave the folder as it is.
-- **`runs/<id>/stderr.log`, `failure.log` and `log.jsonl`:** the worker's stderr, the runner's failure messages, and the worker's transcript. Read them only to find out why a run failed.
+- **`runs/<id>/stderr.log`, `failure.log` and `log.jsonl`:** the worker's stderr, the runner's failure messages, and the worker's transcript. Read them only to find out why a run failed or timed out.
+- **`runs/<id>/profile.sb` and `steps.sb`:** the sandbox profiles the runner wrote for the run, `profile.sb` the worker's and `steps.sb` the steps' that bring its branch back. They are there for a later look: leave them as they are.
 
 The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
 
@@ -143,7 +146,7 @@ The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
 | 1 | failed | Read `reason` and `failure` in `run.json` (below). |
 | 2 | finished, but something outside the run changed | Integrity (below). The run's own state is in `run.json`. |
 | 3 | stopped-limit | A usage limit (below). |
-| 4 | stopped by a signal | Start it again (below). |
+| 4 | stopped: by a signal, by `factory-run --stop`, or by the time cap (reason `timeout`) | "stopped, and process gone" (below). |
 | 64 | usage error | Your command line is wrong: fix it. |
 | 65 | refused before start | Refusals (below). Nothing was made, or the run's folder records it as `failed` with the code. |
 | 75 | parallel cap reached, or the runs' lock held too long | The caps (below). Nothing was made. |
@@ -178,6 +181,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
   ```
 
 - **`nested-sandbox`:** the runner was itself inside a sandbox, so it couldn't start the worker's. Tell the owner: it is how this session's Bash tool runs, which is their setting.
+- **A model that isn't available** to the workers' account, as `stderr.log` or `failure.log` says: never retry it on another model yourself. Tell the owner, and name the line that settles it for an account without Fable, which only they can add to their profile: `models.fable: none` turns every role on Fable to Opus, at the same effort.
 - **`spawn-failed`, `no-result`, `killed`, `exit-<n>`, `is-error`, or a named code from Claude Code:** read `stderr.log` and `failure.log`. A one-off: start it again once ("Starting a run again", below). The same failure twice: tell the owner.
 - **A `failure` after the worker ended:** the work may be lost to the repo.
   - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`: the branch wasn't brought back. Start it again with the same brief, base and inputs.
@@ -208,7 +212,7 @@ Nothing spends the owner's usage pool without them: no check-in and no one-shot.
 
 ## Starting a run again
 
-A run that stopped before it finished (a usage limit, a signal, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`, and close the old run ("Closing a run", above).
+A run that stopped before it finished (a usage limit, a signal, a timeout, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`, and close the old run ("Closing a run", above).
 
 A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists it. It is answered the same way, with a fresh run built as below and the answers added to its brief. Ledger the new run's start as usual; it needs no `replaced by` entry.
 
@@ -220,13 +224,16 @@ A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists i
 - **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief, base and inputs, unchanged.
 - **After NEEDS_CONTEXT,** the brief also carries the answers.
 
-The run's `--milestone`, if it had one, goes on the new run too, so the milestone's metrics count it.
+The run's `--work`, and its `--milestone` if it had one, go on the new run too, so the metrics count it.
 
 ## stopped, and "process gone"
 
 A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
 
-- **`stopped`** (a signal, exit 4): start it again ("Starting a run again", above).
+- **`stopped`** (exit 4): read `reason` in `run.json`.
+  - **A signal:** a stop you sent ("Stopping a live run", below) is handled as its ledger entry says: a run you stopped for running past its time limit, as after a timeout; one whose work is no longer wanted, closed as `abandoned`. Any other signal: start it again ("Starting a run again", above).
+  - **`timeout`:** the run reached its time cap, `timeout.minutes` (120 by default, or its role's `roles.<role>.timeout-minutes`), and the runner stopped it, its branch brought back. See "After a timeout" (below).
+- **"running past its time limit"** in the briefing: the run is still `running` more than 15 minutes past its cap, so its runner is stuck. Stop it with `factory-run --stop` ("Stopping a live run", below); a refusal sends you to "process gone".
 - **"running, process gone"** in the briefing: the runner died and left the record `running`. Its worker may still run.
   1. List the worker's processes by its run marker, `FACTORY_RUN=<project>.<run-id>`, which is in the environment of every process of the run. Never kill by a name pattern. This prints the pids that carry the marker, or `ps failed`:
 
@@ -243,6 +250,27 @@ A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer
   - Processes carry the marker: the run is alive. Wait.
   - `ps failed`: decide nothing. Wait for the next check-in at `auto-resume: on`; at `off`, ask the owner.
   - None: run `/bin/ps -o command= -p <pid>`. If the pid is still the runner (`src/run/cli.ts`), it is finishing: wait. If it is another program, the run is "process gone". On an error or an empty answer, decide nothing.
+
+## After a timeout
+
+A run whose reason is `timeout` most likely waited on a command that never ended: a watch mode, a server in the foreground, a prompt for input.
+
+1. **Find the command.** Read the end of the run's `log.jsonl`, its last tool calls, for the command it was waiting on.
+2. **Start it again once,** as a continue run ("Starting a run again", above). Its brief adds, in your words, what the run waited on, and that a command that never ends isn't to be run that way: start a server in the background, with a time limit, and stop it afterwards.
+3. **Then the owner:** a second timeout of the same task goes to them, with what each run waited on. Never raise `timeout.minutes` to get past it: a raise of the time cap is the owner's ([learning.md](learning.md)).
+
+## Stopping a live run
+
+`factory-run --stop <run-id>` is the one way to stop a live run, when its work is no longer wanted, a change makes it moot ([changing-course.md](changing-course.md)), or the briefing says it is running past its time limit. Never stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.
+
+```sh
+factory-run --stop <run-id>
+```
+
+- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run.
+- **Send it once, then wait** for the completion notice. A second stop hurries the run: its worker's processes are killed at once, with no grace to finish what they were writing.
+- **`run-not-live`** (65): the run isn't `running`, or its runner is gone, or can't be shown to be the run's. Look at the briefing: a runner gone is "process gone" (above), and a pid that can't be shown to be the runner's goes to the owner.
+- **Ledger it** as `<run-id> stopped: <why>`, in your words. Once the run has ended, give it one of the two fixed entries, `<run-id> abandoned` when nothing takes over its work or `<run-id> replaced by <run-id>` when a run does, and close it ("Runs the briefing lists" and "Closing a run", above).
 
 ## Integrity: exit 2
 

@@ -16,6 +16,7 @@ import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts"
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
+import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -608,6 +609,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // A new project's toolchain probe, before the first design (spec 10, R93).
       "factory-run builder --brief briefs/<slug>-toolchain.md --base <main-branch> --work <slug>",
       "briefs/<slug>-toolchain.md",
+      // The probe's run id, ledgered, so a later session's design and plan briefs find its report (Task 22's review).
+      "toolchain: <run-id>",
     ],
   ],
   [
@@ -639,6 +642,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // Host-only checks at each summary (spec 10), and a flaky test at the task's level (Task 21's review).
       "Host-only checks",
       "in a worker's report for the task",
+      // Worker time in the metrics row (spec 9.1), and every run names its piece of work.
+      "worker time",
+      "--work <slug>",
     ],
   ],
   [
@@ -667,6 +673,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "a new suite run",
       "at `owner`, the owner decides",
       "at onboarding (or a re-survey)",
+      // The end-of-work message: the work's runs and worker time, and what waits on the owner (spec 9.1, 9.4).
+      "factory-metrics --work <slug>",
+      "factory-run --leftovers",
+      // A host-only check never runs in the sandbox, so the gate and the floor exempt it (Task 22's review).
+      "the ones the repo's `CLAUDE.md` lists at the head being merged",
+      "apart from the baseline's tests and the host-only checks",
     ],
   ],
   [
@@ -723,6 +735,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "sandbox.writable",
       "A per-run cache is preferred",
       "command-line harness",
+      // A raise of the time cap is the owner's (R94), and the factory's design states a rough cost (spec 9.1, R75).
+      "timeout.minutes",
+      "4 runs, plus 2 per fix round",
     ],
   ],
   [
@@ -772,6 +787,19 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "change-v<n>: rejected (not small)",
       "A push",
       "factory-run builder --brief briefs/<slug>-suite.md",
+      // The light lane's row counts its runs with factory-metrics (Task 20's review, Task 23).
+      "factory-metrics --work <slug>",
+    ],
+  ],
+  [
+    // Changing course: a live run, an amended design, a dropped milestone, a stopped or paused piece of work (spec 9.2).
+    "changing-course.md",
+    [
+      "factory-run --stop <run-id>",
+      "docs: <slug> design, amended",
+      "scenarios-dropped/",
+      "factory-plan check",
+      "stopped",
     ],
   ],
 ];
@@ -1046,6 +1074,62 @@ test("runs.md covers the run states, the exit codes and the refusals, each as th
   }
 });
 
+test("runs.md says what follows a timeout, how a live run is stopped, and a model that isn't available", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    // After a timeout (spec 5.1): the log's end, one continue run, then the owner.
+    "log.jsonl",
+    "a second timeout",
+    "reason `timeout`",
+    // Stopping a live run (spec 5.2): once, then wait (Task 7's review).
+    "factory-run --stop <run-id>",
+    "<run-id> stopped: <why>",
+    "`run-not-live`",
+    "Send it once",
+    // The briefing's stuck runner (spec 5.1), and an account without Fable (spec 8.1).
+    "running past its time limit",
+    "models.fable: none",
+    // The run folder's sandbox profiles (Task 5).
+    "`profile.sb`",
+    "`steps.sb`",
+  ]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+  assert.equal(text.includes("**`stopped`** (a signal, exit 4)"), false, "runs.md still says stopped is only a signal");
+  const milestones = coordinatorFile("references/milestones.md");
+  assert.equal(milestones.includes("total duration"), false, "milestones.md says total duration");
+  for (const rel of ["references/final-and-merge.md", "references/onboarding.md"]) {
+    const says = coordinatorFile(rel).includes("which every run checks");
+    assert.equal(says, false, `${rel} says every run checks the main checkout`);
+  }
+});
+
+test("every factory-run of a role in the coordinator's references names its piece of work", () => {
+  const files = ["SKILL.md", ...readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`)];
+  const failures: string[] = [];
+  let checked = 0;
+  for (const rel of files) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      const lines = block.body.split("\n");
+      for (let k = 0; k < lines.length; k++) {
+        const n = block.first + k;
+        let line = lines[k] ?? "";
+        while (line.endsWith("\\") && k + 1 < lines.length) line = `${line.slice(0, -1)} ${lines[++k] ?? ""}`;
+        for (const { words } of shellCommands(line)) {
+          if (toolOf(words[0] ?? "") !== "factory-run" || (words[1] ?? "-").startsWith("-")) continue;
+          checked++;
+          const work = words[words.indexOf("--work") + 1];
+          if (!words.includes("--work") || (work !== "<slug>" && work !== "onboarding")) {
+            failures.push(`${COORDINATOR}/${rel}:${n}: ${words.join(" ")}`);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(failures, [], "factory-run lines without --work <slug> or --work onboarding");
+  assert.ok(checked > 30, `only ${checked} factory-run lines checked`);
+});
+
 test("runs.md's brief-leak row no longer counts a scenario among the hidden checks' plainer names", () => {
   const row = coordinatorFile("references/runs.md")
     .split("\n")
@@ -1061,7 +1145,10 @@ test("ledger.md gives every format the coordinator writes", () => {
     "## 2026-11-22 15:04 — M1 T3: builder done\n- run: r0012 builder → factory/r0012 @ 1a2b3c4\n- result: DONE, 14/14 tests\n- next: task review of M1 T3 on factory/r0012\n",
     RULING_FORMAT,
     "| id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |",
-    "| milestone | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | date |",
+    // The 0.2.0 header (R86, PF8), as migration 0001 writes it.
+    METRICS_HEADER,
+    "light-lane row puts its slug in the first column",
+    "`<run-id> stopped: <why>`",
     "design-v2: promoted 1a2b3c4",
     "design-v1: superseded by v2",
     "preferences.md",

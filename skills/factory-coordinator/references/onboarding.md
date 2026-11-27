@@ -1,6 +1,6 @@
 # Onboarding: an existing codebase, before the first intake
 
-A repo that already holds work is surveyed before anything is designed for it. The architect describes the system as it stands, the design reviewer checks the description against the code, a builder records which tests pass, fail or can't run today, and the owner approves the result. It lands on the main branch as two documents: `current-system.md` in the promotion folder, and the repo's `CLAUDE.md`. Onboarding is a piece of work whose slug is `onboarding`, on the branch `work/onboarding`.
+A repo that already holds work is surveyed before anything is designed for it. The architect describes the system as it stands, the design reviewer checks the description against the code, a builder records which tests pass, fail or can't run today, and the owner approves the result. It lands on the main branch as two documents: `current-system.md` in the promotion folder, and the repo's `CLAUDE.md`. Onboarding is a piece of work whose slug is `onboarding`, on the branch `work/onboarding`: each of its runs passes `--work onboarding`.
 
 Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
@@ -78,7 +78,7 @@ An architect run in its survey mode, at the onboarding base. At small, start the
 - where the conventions go: the root `CLAUDE.md`, and with a scope, a section of it headed by the scope's folder
 
 ```sh
-factory-run architect --brief briefs/onboarding-survey.md --base <base>
+factory-run architect --brief briefs/onboarding-survey.md --base <base> --work onboarding
 ```
 
 It writes two files. Copy them, and add their lines to `proposals/onboarding/STATUS.md`, `current-system-v1: under review` and `conventions-v1: under review`:
@@ -96,8 +96,8 @@ cp runs/<run-id>/output/conventions.md proposals/onboarding/conventions-v1.md
 At medium and large, start both at once, once the survey's drafts are copied. At small, there is no survey review, and the baseline started with the survey.
 
 ```sh
-factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
-factory-run builder --brief briefs/onboarding-baseline.md --base <base>
+factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --work onboarding --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
+factory-run builder --brief briefs/onboarding-baseline.md --base <base> --work onboarding
 ```
 
 - **The survey review.** Its brief says "this is a survey review", gives `<doc>` `survey1`, the project's name and the scope. The design reviewer reviews both drafts in one report. File it as soon as its run ends, as `reviews/design/<run-id>-design-reviewer.md` ([ledger.md](ledger.md)). No design checker runs: a survey has nothing to plan from yet.
@@ -115,7 +115,7 @@ Settle the review's findings and questions as in steps 3 and 4 of [design-phase.
 **The revision always comes,** since it folds in the baseline. Its brief asks the architect to "revise" the survey, lists the decisions in your words, with no finding's id, reviewer or wording, and names the drafts. Its inputs are both drafts and the builder's `runs/<run-id>/report.md`. It writes the baseline into the current-system draft, and the toolchain check's findings into the conventions draft: under building and testing, each command that worked, with the exact flags or environment it needed; and under `## Host-only checks`, the exact command of each check that can't run in the sandbox. A cache the check found must persist between runs is not the draft's: it is a `sandbox.writable` proposal to the owner ([learning.md](learning.md)).
 
 ```sh
-factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
+factory-run architect --brief briefs/onboarding-survey-v2.md --base <base> --work onboarding --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md --input runs/<run-id>/report.md
 ```
 
 Copy its outputs to `current-system-v2.md` and `conventions-v2.md`, and in `STATUS.md` mark each v1 `superseded by v2` and each v2 `under review`. Then the design reviewer re-reviews in its scoped mode, with both versions of both drafts as its inputs, as design-phase.md says. A revision with no finding under verification, one that only folds in the baseline, needs no re-review: the owner reads the baseline themselves. Revise until no Blocker or Major is open; a finding still open after two revisions goes to the owner, with both sides in your words. A survey, and a re-survey, has no length budget, no length check and no cut, and keeps this cap of two revisions, whatever `size` says: design-phase.md's length check and its rounds are for designs and plans.
@@ -181,7 +181,7 @@ In the integration worktree, as design-phase.md's Promotion, with the approved v
 
 ## The landing
 
-By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run going: the landing changes the main checkout, which every run checks.
+By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run going: the landing changes the main checkout, which a run going would record as `mainCheckout: changed` ([runs.md](runs.md)).
 
 1. **The main checkout is ready,** as at the start. Otherwise, tell the owner and wait.
 2. **Has the main branch moved?** `git -C <repo> merge-base --is-ancestor <main-branch> work/onboarding`. Exit 0: go to step 4. Exit 1: step 3. Anything else: read the error, and decide nothing.
@@ -197,7 +197,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh
-     factory-run builder --brief briefs/onboarding-baseline.md --base work/onboarding
+     factory-run builder --brief briefs/onboarding-baseline.md --base work/onboarding --work onboarding
      ```
 
      An unchanged baseline lands on the owner's earlier yes. A changed one replaces the recorded one: an architect revision writes it in, the revision's current-system draft is promoted as in steps 1, 3 and 4 of the promotion, and the owner sees the differences (new failures, tests now passing, tests that now can't run) and says yes before the landing.
@@ -223,7 +223,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
 A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids.
 
-- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`. It waits for the integration worktree like any work, and its branch is made there with `git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
+- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`, and `--work <slug>` on each run in place of `--work onboarding`. It waits for the integration worktree like any work, and its branch is made there with `git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
 - **`current-system.md` is rewritten whole,** and the owner sees the diff against the promoted file.
 - **`CLAUDE.md` is only added to:** no existing line is removed.
 - **The baseline is run again,** and the new one replaces the old.

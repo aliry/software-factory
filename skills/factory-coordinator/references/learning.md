@@ -46,6 +46,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **A raise of `timeout.minutes`,** or of a role's `roles.<role>.timeout-minutes`: a longer cap lets a run that hangs spend more of the owner's usage before it is stopped.
 - **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
 - **A change of `size`,** or of a `budget.*` line, as `budget.review-rounds: 3`: they set the factory's proportion, how long a design or a plan may run and how many full reviews each gets.
 - **Any `guard.allow` entry,** whatever it lets through: a false positive, a quoted passage, or a scenario's id the base holds. It is an exception to the guard that keeps hidden text from workers. Propose the entry and its ruling; at their yes, add it with no run going, and give it its entry in `factory-changes.md`.
@@ -87,6 +88,16 @@ After the project's first intake, and before its first design ([design-phase.md]
    | `small` | a tool, or a change of a few files | 300 | 400 | 1 |
    | `medium` | an app or a service of several parts | 800 | 1200 | 2 |
    | `large` | many parts, or much at stake | 2000 | 2500 | 3 |
+
+   **State a rough cost** with the proposal, in runs, so the owner knows what they agree to. A first piece of work, from the intake to the merge, takes about this many runs for the shape and size you propose:
+
+   | Size | `prototype` | `tool` | `product` | `critical` |
+   |---|---|---|---|---|
+   | `small` | 15 | 25 | 30 | 35 |
+   | `medium` | 35 | 55 | 70 | 80 |
+   | `large` | 70 | 110 | 140 | 160 |
+
+   Later small work in the light lane takes 4 runs, plus 2 per fix round ([small-work.md](small-work.md)). At `autonomous`, add the decision boards: one board for each review whose findings are contested, of three runs when its first round agrees and six when it doesn't, or five and ten at five seats. Say it as a rough number: the table comes from the lifecycle's run counts and the first trial's records, and `factory-metrics` corrects it as the work goes.
 
 3. **Adjust each line** from there, and say each change in a few words:
    - **roles:** one the shape turns off that this project needs, or a custom role (below)
@@ -194,7 +205,7 @@ A project can add a role the library lacks: an accessibility reviewer, a data-mi
 3. **Say where it runs in the lifecycle:** in the prose of `factory.md`, above the block, one line per custom role (as "`privacy-reviewer`: a hidden milestone check, beside the security reviewer, filed under `reviews/<m>/` and triaged"). `factory-config show` lists every role's `roles.<name>.*` lines, so a session that meets one it doesn't know reads its place there. Its brief follows the nearest built-in role's in [briefs.md](briefs.md), and its run is a `factory-run` like any other. A role of `kind: builder` counts under `parallel.builders`, whatever its name, and every other role under `parallel.checks`.
 
    ```sh
-   factory-run accessibility-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone>
+   factory-run accessibility-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug>
    ```
 
 4. **The owner approves it,** with the role file, its settings and its place in front of them. Then record and commit, as in "Making a change".

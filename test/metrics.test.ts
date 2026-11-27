@@ -84,6 +84,9 @@ test("counts only the milestone's runs", (t) => {
   writeFileSync(join(ws, "runs/r0012/run.json"), '{"id":"r0012","milestone":"M1"}\n');
   addRun(ws, "r0013", { role: "Builder\nsecret", state: "done", milestone: "M1" });
   mkdirSync(join(ws, "runs/r0014"));
+  // A milestone not of the id's form is unreadable; an older record's reserved name is of it, so it counts.
+  addRun(ws, "r0015", { role: "builder", state: "done", milestone: "M 1" });
+  addRun(ws, "r0016", { role: "builder", state: "done", milestone: "decisions" });
 
   const r = metrics(t, ["--milestone", "M1", "--workspace", ws]);
   assert.equal(r.stderr, "");
@@ -97,7 +100,7 @@ test("counts only the milestone's runs", (t) => {
       "stopped: 1",
       "worker time: 0h00m",
       "reported cost: $0.00",
-      "unreadable records (all milestones): 4",
+      "unreadable records (all milestones): 5",
       "",
     ].join("\n"),
   );
@@ -311,6 +314,8 @@ test("--all gives a line per piece of work, and counts older records as unrecord
   addRun(ws, "r0006", { role: "verifier", state: "stopped-limit", durationMs: 1 * min });
   // A work that isn't a slug is an unreadable record, and never printed.
   addRun(ws, "r0007", { role: "builder", state: "done", work: "Bad\nsecret", durationMs: 5 * min });
+  // Nor is `unrecorded`, the label of the runs with no work: such a record never joins that line.
+  addRun(ws, "r0008", { role: "builder", state: "done", work: "unrecorded", durationMs: 7 * min });
 
   const r = metrics(t, ["--all", "--workspace", ws]);
   assert.equal(r.stderr, "");
@@ -322,7 +327,7 @@ test("--all gives a line per piece of work, and counts older records as unrecord
       "work2: 2 runs, 1h00m, $0.40",
       "work10: 1 runs, 0h00m, $0.01",
       "unrecorded: 2 runs, 0h31m, $1.25",
-      "unreadable records (all milestones): 1",
+      "unreadable records (all milestones): 2",
       "",
     ].join("\n"),
   );
@@ -356,6 +361,9 @@ test("exactly one of --work, --milestone and --all", (t) => {
   for (const bad of ["Bad-1", "", "Alpha", "a-b", "a_b", "a.b", "..", "-x", "a".repeat(41)]) usage(["--work", bad]);
   usage(["--work"]);
   usage(["--milestone", "decisions"]);
+  // `unrecorded` is --all's label for runs that name no piece of work, never a slug.
+  usage(["--work", "unrecorded"]);
+  assert.deepEqual(parseMetricsArgs(["--work", "unrecorded2"]), { work: "unrecorded2", workspace: undefined });
 
   assert.deepEqual(parseMetricsArgs(["--work", "alpha2"]), { work: "alpha2", workspace: undefined });
   assert.deepEqual(parseMetricsArgs(["--work", "a".repeat(40), "--workspace", "w"]), {

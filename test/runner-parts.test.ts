@@ -136,6 +136,9 @@ test("args: --work takes a slug of 1 to 40 lowercase letters and digits", () => 
   for (const slug of ["Sample-1", "sample-work", "Sample", "a_b", "a.b", "-x", "a".repeat(41), "", " a"]) {
     throwsCode(() => parseRunArgs([...BASE_ARGS, `--work=${slug}`], "/ws"), "usage", 64);
   }
+  // `unrecorded` is `factory-metrics --all`'s label for runs that name no piece of work.
+  throwsCode(() => parseRunArgs([...BASE_ARGS, "--work", "unrecorded"], "/ws"), "usage", 64);
+  assert.equal(parseRunArgs([...BASE_ARGS, "--work", "unrecordedx"], "/ws").work, "unrecordedx");
 });
 
 // ---------------------------------------------------------------------------------------------

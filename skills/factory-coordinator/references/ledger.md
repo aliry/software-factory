@@ -58,6 +58,15 @@ Some entries hold more, before `- next:`:
 - `<run-id> replaced by <run-id>`: a new run takes over its work.
 - `<run-id> abandoned`: nothing does.
 
+A live run you stop with `factory-run --stop` gets an entry `<run-id> stopped: <why>` when you send the stop, before one of the two above ([runs.md](runs.md)):
+
+```text
+## 2026-11-24 11:02 — M3 T2: r0031 stopped: the owner dropped M3
+- run: none
+- result: stop sent; r0031 builder was 40 of 120 min in
+- next: wait for r0031 to end, then ledger it abandoned and close it
+```
+
 ```sh
 factory-run --close <run-id> --replaced-by <new-run-id>
 factory-run --close <run-id> --abandoned
@@ -139,20 +148,23 @@ The folders:
 
 ## `metrics.md`
 
-One row per milestone, with this header:
+One row per milestone, and one per piece of work of the light lane, with this header:
 
 ```text
-| milestone | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | date |
-|---|---|---|---|---|---|---|---|---|
-| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 2026-11-24 |
+| milestone or work | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | worker time | date |
+|---|---|---|---|---|---|---|---|---|---|
+| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 6h40m | 2026-11-24 |
+| notesexport | — | task review 0C 1I 2m | 1/1 | 0 | 0 | architect 1, builder 3, task-reviewer 2 | 0 | 1h05m | 2026-12-02 |
 ```
 
-- `factory-metrics --milestone <milestone>` counts the runs, by role and state, from the run records. The rest comes from the ledger and the triage.
+- `factory-metrics --milestone <milestone>` counts a milestone's runs, by role and state, and their worker time, from the run records; `factory-metrics --work <slug>` counts a piece of work's ([small-work.md](small-work.md)). The rest comes from the ledger and the triage.
+- A light-lane row puts its slug in the first column, where a milestone's id goes, and `—` for its satisfaction: it has no scenarios.
+- `worker time` is the `worker time:` line of `factory-metrics`, the sum of the runs' durations.
 - An escaped bug, a problem found after the merge, is added to the row of the milestone that shipped it.
 
 ## `proposals/<slug>/STATUS.md`
 
-One line per version of the proposal, kept as history. For a piece of work from an intake, the first line is its size, as the owner confirmed it there ([design-phase.md](design-phase.md)):
+One line per version of the proposal, kept as history. For a piece of work from an intake, the first line is its size, as the owner confirmed it there ([design-phase.md](design-phase.md)). At a project's first piece of work, a toolchain probe's line, `toolchain: <run-id>`, may come before it, since the factory's design sets the size after the probe:
 
 ```text
 size: medium
@@ -185,6 +197,7 @@ conventions-v2: promoted 1a2b3c4
 ```
 
 - A promoted version names the repo commit that holds its copy. An approved change note says `approved`, as `change-v2: approved`.
+- A design or plan amended mid-build is a new version, promoted with its own commit, as `design-v3: promoted 5d6e7f8` after `design-v2: promoted 1a2b3c4`: the last promoted line is the text in force. A piece of work the owner stops ends with a `stopped` line, as `stopped: by the owner, 2026-12-04`, and each version still under review gets one too, as `plan-v2: stopped` ([changing-course.md](changing-course.md)).
 - A superseded or rejected version stays in the folder, and is never given to a worker. The one exception is the design reviewer's re-review, which compares the version it reviewed with the revision ([design-phase.md](design-phase.md)).
 
 ## `preferences.md`

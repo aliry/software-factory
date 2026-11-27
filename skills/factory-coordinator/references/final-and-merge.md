@@ -10,10 +10,10 @@ Once the last milestone's summary and retrospective are done, the whole work bra
    - every finding parked at a cap, with its ruling
 
    With none, pass no file, and the brief says there are none. Like `earlier-*.md`, its lines are for the reviewer only: never reuse them in a brief.
-2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> -c core.hooksPath=<hooks> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes no `--milestone`.
+2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> -c core.hooksPath=<hooks> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes `--work <slug>` and no `--milestone`.
 
    ```sh
-   factory-run final-reviewer --brief <brief> --base work/<slug> --input reviews/final/deferred.md
+   factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input reviews/final/deferred.md
    ```
 
 3. **File its report** as soon as it ends, as `reviews/final/<run-id>-<role>.md`.
@@ -37,14 +37,14 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
 1. **One builder run with the whole list,** never a fixer per finding. Its brief is an ordinary task: one line of context, then every fix in your own words (what's wrong, where, the expected behaviour, the design section), then the global constraints. Never a finding's id, its reviewer, its report's words, or a line of `deferred.md` or the triage files: the guard reads every file under `reviews/`.
 
    ```sh
-   factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug>
+   factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug> --work <slug>
    ```
 
 2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
-   factory-run final-reviewer --brief <brief> --base work/<slug>
+   factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug>
    ```
 
 4. **There is no second wave.** For each finding left open, and each new problem in the fixes, use superpowers' breaker rules:
@@ -67,15 +67,15 @@ A baseline test that still fails the same way, or still can't run for the same r
 
 **A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is decided on its own: merge with it, as a known flaky test, or a fix task first. At `coordinator`, you decide, as a ruling; at `owner`, the owner decides, with the rest, and you record their answer as theirs. A fix task is an ordinary task on the work branch, with its task review, then the guard and its merge ([milestones.md](milestones.md)), then a new suite run at the work branch's new head, as in step 3 of the steps below, whose report is the merge's evidence from then on. The decision names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
 
-**Host-only checks,** the checks the repo's `CLAUDE.md` lists under `## Host-only checks`, can't run in any worker's sandbox, so the merge's evidence reports them as `Host-only`. Before a merge, give the owner each command and the head being merged, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Their answer, ledgered with the commit, is that check's evidence at the gate: an answer at an earlier head, a milestone summary's included, counts only for that head, so ask again when the head has moved since. Never run product code yourself, these checks included.
+**Host-only checks,** the ones the repo's `CLAUDE.md` lists at the head being merged, under `## Host-only checks`, can't run in any worker's sandbox, so the merge's evidence reports them as `Host-only`. Before a merge, give the owner each command and the head being merged, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Their answer, ledgered with the commit, is that check's evidence at the gate: an answer at an earlier head, a milestone summary's included, counts only for that head, so ask again when the head has moved since. Never run product code yourself, these checks included.
 
 - **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
-- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there, and the owner said each host-only check passed at that head. The merge is a ruling.
-- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run), a host-only check that failed or has no answer at the head being merged, a main checkout that isn't ready (below), and anything but a fast-forward.
+- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, its test run at the head being merged passed in full, apart from the baseline's tests and the host-only checks, each baseline test failing or not running as it did there, and the owner said each host-only check passed at that head. The merge is a ruling.
+- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run, other than a host-only check the owner said passed at that head), a host-only check that failed or has no answer at the head being merged, a main checkout that isn't ready (below), and anything but a fast-forward.
 
 ### The steps (R27)
 
-Merge with no run going: the merge changes the main checkout, which every run checks (exit 2).
+Merge with no run going: the merge changes the main checkout, which a run going would record as `mainCheckout: changed` ([runs.md](runs.md)).
 
 1. **The main checkout is ready:** on the main branch (`factory-config get main-branch`), with nothing uncommitted. The first command prints that branch's name, and the second prints nothing:
 
@@ -97,7 +97,7 @@ Merge with no run going: the merge changes the main checkout, which every run ch
    - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
 
      ```sh
-     factory-run builder --brief briefs/<slug>-merge-check.md --base work/<slug>
+     factory-run builder --brief briefs/<slug>-merge-check.md --base work/<slug> --work <slug>
      ```
 
    - Then step 1 again.
@@ -139,10 +139,18 @@ Merge with no run going: the merge changes the main checkout, which every run ch
 
 ## The end-of-work message
 
-When the work is merged, or the owner stops it, tell the owner:
+When the work is merged, or the owner stops it ([changing-course.md](changing-course.md)), gather the work's numbers and what runs left behind:
+
+```sh
+factory-metrics --work <slug>
+factory-run --leftovers
+```
+
+Then tell the owner:
 
 - what was built, and where it landed: the main branch's new head, and whether it was pushed
-- what is parked, and what waits on them, the leftover branches included
+- **What it took:** the work's total runs, the sum of the `runs by role` line of `factory-metrics --work <slug>`, and its worker time, its `worker time:` line
+- what is parked, and what waits on them: the kept clones, and the `factory/*` and `spike/*` branches, each marked merged or unmerged, that `factory-run --leftovers` lists; each is theirs to keep or remove
 - **New base words:** this merge's `[base words]` ruling, when there is one, in one line: the words, and that the net no longer catches them
 - **Flaky tests:** one line each for a test the merge's evidence reported under `Flaky`, with its ruling
 - **Rulings I made:** every ruling of this piece of work, in the order made, each with its cost if wrong. They are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The list is complete: if the ledger holds a ruling of this work, the message lists it.

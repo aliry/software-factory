@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ROLES } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { MILESTONE_ID, ROLE_NAME, WORK_SLUG } from "../run/args.ts";
+import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, WORK_SLUG } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
 
@@ -108,7 +108,8 @@ function absentOr(v: unknown, pattern: RegExp): boolean {
 /**
  * Reads every run folder of `workspace/runs/` (names of the run-id form only). A folder whose
  * `run.json` can't be read, isn't a run record, or names a role, a milestone or a piece of work
- * that isn't a role name, a milestone id or a slug counts as unreadable. Reads only.
+ * that isn't a role name, of a milestone id's form (`MILESTONE_FORM`: an older record's reserved
+ * name still counts) or a slug counts as unreadable. Reads only.
  */
 export function readRecords(workspace: string): Records {
   const runsDir = join(workspace, "runs");
@@ -130,7 +131,7 @@ export function readRecords(workspace: string): Records {
       records.unreadable++;
       continue;
     }
-    if (!ROLE_NAME.test(r.role) || !absentOr(r.milestone, MILESTONE_ID) || !absentOr(r.work, WORK_SLUG)) {
+    if (!ROLE_NAME.test(r.role) || !absentOr(r.milestone, MILESTONE_FORM) || !absentOr(r.work, WORK_SLUG)) {
       records.unreadable++;
       continue;
     }

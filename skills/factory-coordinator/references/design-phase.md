@@ -1,6 +1,6 @@
 # Design phase: from intake to an approved plan
 
-Each piece of work starts here: the intake, the design and its promotion, the plan and its promotion, then each milestone's scenarios. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md). The milestones themselves are in [milestones.md](milestones.md).
+Each piece of work starts here: the intake, the design and its promotion, the plan and its promotion, then each milestone's scenarios. Every run of the work, from the toolchain probe on, passes `--work <slug>`. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md). The milestones themselves are in [milestones.md](milestones.md).
 
 A repo that already held work when the factory adopted it goes through [onboarding.md](onboarding.md) first, before the first intake: the ledger's first next step says so. Onboarding lands the document of the current system, `<promote.design-dir>/current-system.md`, and may set a `scope` line in the project's `factory.md`: the one folder the work focuses on, absent or empty for the whole repo. Every design, plan and set of scenarios after it is made against that document.
 
@@ -45,7 +45,9 @@ A new project's first check of its toolchain, once the intake has settled the pl
 factory-run builder --brief briefs/<slug>-toolchain.md --base <main-branch> --work <slug>
 ```
 
-It commits nothing, so no branch comes back: the run ends `done`, with `fetched: false` in its `run.json`, as a merge check's does. Its report's `## Toolchain` section gives each build and test command as the builder ran it, with one of four results. What follows from it:
+It commits nothing, so no branch comes back: the run ends `done`, with `fetched: false` in its `run.json`, as a merge check's does. Its report's `## Toolchain` section gives each build and test command as the builder ran it, with one of four results.
+
+Ledger its run id, in the result line of the probe's entry, and add `toolchain: <run-id>` to `proposals/<slug>/STATUS.md` ([ledger.md](ledger.md)), so a later session's design and plan briefs find its report, `runs/<run-id>/report.md`. What follows from it:
 
 - **Its report is an input** to the architect's design and plan, `--input runs/<run-id>/report.md` on each draft and revision, and the brief says it is the toolchain's report. The design's way of testing, and the plan's first task, which writes a new repo's `CLAUDE.md`, then start from what works.
 - **A command that worked only with flags or an environment** goes into `CLAUDE.md` through that first task, never from you: what reaches workers comes from workers.
@@ -70,7 +72,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. When a toolchain probe ran for this work, its report is an input, as above. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
    ```sh
-   factory-run architect --brief briefs/<slug>-design.md --base <main-branch>
+   factory-run architect --brief briefs/<slug>-design.md --base <main-branch> --work <slug>
    mkdir -p proposals/<slug> && cp runs/<run-id>/output/design.md proposals/<slug>/design-v1.md
    ```
 
@@ -89,9 +91,9 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - **The security reviewer too,** where `security.review-designs` is `true`: its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
 
    ```sh
-   factory-run design-checker --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
-   factory-run design-reviewer --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
-   factory-run security-reviewer --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   factory-run design-checker --brief <brief> --base <main-branch> --work <slug> --input proposals/<slug>/design-v1.md
+   factory-run design-reviewer --brief <brief> --base <main-branch> --work <slug> --input proposals/<slug>/design-v1.md
+   factory-run security-reviewer --brief <brief> --base <main-branch> --work <slug> --input proposals/<slug>/design-v1.md
    ```
 
    File each hidden report as soon as its run ends, as `reviews/design/<run-id>-<role>.md` ([ledger.md](ledger.md)), before you draft anything that follows from it.
@@ -105,7 +107,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    The revision goes back to the architect as decisions, never as review text. Its brief asks it to "revise", lists the decisions in your words, with no finding's id, reviewer or wording, and names the draft's file; the draft is its input. The design reviewer's report is filed under `reviews/design/` by then, so a brief that repeats its words is refused (`brief-leak`): rephrase. Copy the output to the next version, as `design-v2.md` after `design-v1.md`, and in `STATUS.md` add `design-v1: superseded by v2` and `design-v2: under review`.
 
    ```sh
-   factory-run architect --brief <brief> --base <main-branch> --input proposals/<slug>/design-v1.md
+   factory-run architect --brief <brief> --base <main-branch> --work <slug> --input proposals/<slug>/design-v1.md
    ```
 
    After each revision, its length first, as in step 1:
@@ -161,7 +163,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
 1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo, the decisions since, and the plan's budget, from `factory-config get budget.plan-lines`, which every revision's brief gives too. A toolchain probe's report is its input, as for the design. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`, then count its length as for the design (step 1), with `plan-v<n>.md`: one cut at most, before the review reads it:
 
    ```sh
-   factory-run architect --brief <brief> --base work/<slug>
+   factory-run architect --brief <brief> --base work/<slug> --work <slug>
    cp runs/<run-id>/output/plan.md proposals/<slug>/plan-v1.md
    ```
 
@@ -176,7 +178,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
 2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions, the constraints and the budget when there is one; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4), in rounds up to `budget.review-rounds`: the plan's rounds are counted on their own, apart from the design's. The design checker doesn't read plans.
 
    ```sh
-   factory-run design-reviewer --brief <brief> --base work/<slug> --input proposals/<slug>/plan-v1.md
+   factory-run design-reviewer --brief <brief> --base work/<slug> --work <slug> --input proposals/<slug>/plan-v1.md
    ```
 
 3. **The `gates.plan` gate:** `owner` or `coordinator`, as for the design.

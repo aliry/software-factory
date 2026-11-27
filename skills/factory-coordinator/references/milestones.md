@@ -6,7 +6,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 
 - **`M1`, `M2`, …** in the plan's order. An id is never used twice in the workspace: `reviews/<m>/`, `scenarios/<m>.md` and the metrics are keyed by it. So a later piece of work goes on counting: after `M3`, its plan's first milestone is `M4`.
 - **Never `design` or `final`:** those folders of `reviews/` hold the reviews that have no milestone, and the runner refuses both as milestone ids.
-- **Every run of the milestone passes `--milestone <m>`**, the scenario writer's, the checks' and the fixes' included: `factory-metrics` counts the runs by it.
+- **Every run of the milestone passes `--milestone <m>`**, the scenario writer's, the checks' and the fixes' included, and `--work <slug>`, as every run of the work does: `factory-metrics` counts the runs by both.
 
 ## Starting a milestone
 
@@ -32,13 +32,13 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    ```sh
    factory-plan check <integration>/docs/plans/<slug>.md
    factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
-   factory-run builder --brief briefs/<milestone>-T<n>-builder.md --base work/<slug> --milestone <milestone>
+   factory-run builder --brief briefs/<milestone>-T<n>-builder.md --base work/<slug> --milestone <milestone> --work <slug>
    ```
 
 2. **A task-reviewer run** on the builder's branch, with the builder's report as its input. BASE is `base` in the task's first `run.json`, and HEAD is `head` in its latest, both in full.
 
    ```sh
-   factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
+   factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
    ```
 
 3. **Fix rounds,** when the review has a ❌ under Spec Compliance, a Critical or Important finding, or a ⚠️ item you confirm as a real gap. Adapted from superpowers' subagent-driven-development (`references/fix-loop.md`):
@@ -49,8 +49,8 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **Up to `fix-rounds.cap` rounds** (3 at `size: small`, 5 otherwise: `factory-config get fix-rounds.cap`). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12). A role already at `max` stays at `max`.
 
      ```sh
-     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
-     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --effort xhigh --input runs/<run-id>/report.md
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --effort xhigh --input runs/<run-id>/report.md
      ```
 
    - **After each round,** ledger it (`M1 T3: fix round 2/5`, with how many findings are addressed and how many open). New Critical or Important breakage in the fix diff joins the open findings. Out-of-scope observations become deferred minors: they never extend the loop.
@@ -97,9 +97,9 @@ The owner's own commit on the work branch is a step without a run: ledger it wit
 Once every task is merged, at the milestone's head (the work branch's head, in full), the architecture reviewer, the security reviewer and the verifier run in parallel, each only if this factory has it, and the verifier only with scenarios. `parallel.checks` caps how many run at once.
 
 ```sh
-factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-ARCH.md
-factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --input reviews/<milestone>/earlier-SEC.md
-factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
+factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --work <slug> --input reviews/<milestone>/earlier-ARCH.md
+factory-run security-reviewer --brief <brief> --base <head> --milestone <milestone> --work <slug> --input reviews/<milestone>/earlier-SEC.md
+factory-run verifier --brief <brief> --base <head> --milestone <milestone> --work <slug> --input scenarios/M1.md --input scenarios/M2.md --input scenarios/M2-existing.md
 ```
 
 - **Briefs** per [briefs.md](briefs.md). `earlier-ARCH.md` and `earlier-SEC.md` are passed only when there are earlier findings of that kind; without any, pass none, and the brief says so. The verifier gets every scenario file so far, each `scenarios/<m>-existing.md` included.
@@ -115,7 +115,7 @@ Into `reviews/<m>/triage.md`, one row per finding ([ledger.md](ledger.md)):
 - **An existing-behaviour scenario not satisfied,** one from `scenarios/<m>-existing.md`: first find out whether the product already failed it before this milestone's work. One verifier re-run, at the milestone's base from the ledger, takes all of them. Its brief says "this is a re-run", gives their ids, and says it runs at the milestone's base. Its inputs are the existing-behaviour files that hold them and every verifier report of the milestone filed so far, so its `VER-<m>-<n>` ids continue the milestone's. File its report as `reviews/<m>/<run-id>-verifier.md`, like any.
 
   ```sh
-  factory-run verifier --brief <brief> --base <base> --milestone <milestone> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
+  factory-run verifier --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/<milestone>-existing.md --input reviews/<milestone>/<run-id>-verifier.md
   ```
 
   - **It passes there:** the milestone broke it. That is a regression, to fix now.
@@ -137,7 +137,7 @@ The verifier's `Satisfaction:` line is the milestone's score.
 - **The verifier re-runs only the scenarios that failed:** its brief says "this is a re-run" and lists their ids; its inputs are the scenario files that hold them and every verifier report of the milestone filed so far.
 
   ```sh
-  factory-run verifier --brief <brief> --base <head> --milestone <milestone> --input scenarios/M2.md --input reviews/<milestone>/<run-id>-verifier.md
+  factory-run verifier --brief <brief> --base <head> --milestone <milestone> --work <slug> --input scenarios/M2.md --input reviews/<milestone>/<run-id>-verifier.md
   ```
 
 - **Every later verifier run of a milestone,** a re-run or not, takes the milestone's earlier verifier reports as inputs, one `--input` each. The verifier numbers its new `VER-<m>-<n>` ids after the highest it is given, so an id names one finding across the milestone, and its triage row stays unique.
@@ -150,13 +150,13 @@ The verifier's `Satisfaction:` line is the milestone's score.
 factory-metrics --milestone <milestone>
 ```
 
-It prints the milestone's runs by role, its limit stops, its failed and stopped runs, their total duration and their reported cost. With the ledger's counts, it makes the milestone's row in `metrics.md` ([ledger.md](ledger.md)):
+It prints the milestone's runs by role, its limit stops, its failed and stopped runs, their worker time (`worker time:`, the sum of the runs' durations) and their reported cost. With the ledger's counts, it makes the milestone's row in `metrics.md` ([ledger.md](ledger.md)):
 
 - satisfaction: the verifier's first score, then the score after its re-runs when they changed it, as `6/8 (75%) → 8/8 (100%)`
 - findings by reviewer and severity, from the triage
 - fix rounds per task, average and most, and the tasks parked at the cap, from the ledger
 - escaped bugs: 0 for now ([final-and-merge.md](final-and-merge.md))
-- runs by role and limit stops, from `factory-metrics`
+- runs by role, limit stops and worker time, from `factory-metrics`
 
 ## The summary
 

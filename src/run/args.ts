@@ -75,10 +75,16 @@ export const ROLE_NAME = /^[a-z][a-z0-9-]*$/;
  */
 export const MILESTONE_ID = /^(?!(?:design|final|decisions)$)[A-Za-z0-9]{1,40}$/i;
 /**
- * A piece of work's slug (R72), the intake's own rule: lowercase letters and digits only, 1 to 40
- * of them, since it names finding ids. Shared by `factory-run --work` and `factory-metrics --work`.
+ * A milestone id's form alone, with no reserved name refused: what `factory-metrics` holds an older
+ * run record's milestone to, since a record from before a name was reserved still counts.
  */
-export const WORK_SLUG = /^[a-z0-9]{1,40}$/;
+export const MILESTONE_FORM = /^[A-Za-z0-9]{1,40}$/;
+/**
+ * A piece of work's slug (R72), the intake's own rule: lowercase letters and digits only, 1 to 40
+ * of them, since it names finding ids. Never `unrecorded`, the label `factory-metrics --all` gives
+ * the runs that name no piece of work. Shared by `factory-run --work` and `factory-metrics --work`.
+ */
+export const WORK_SLUG = /^(?!unrecorded$)[a-z0-9]{1,40}$/;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);
