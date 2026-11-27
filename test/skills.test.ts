@@ -1048,6 +1048,9 @@ function fencedBlocks(text: string, lang: string): { body: string; first: number
   });
 }
 
+const WRITES_OR_RUNS = "asks: its arguments can write files or run programs";
+const IN_INTEGRATION = "covered by acceptEdits in additionalDirectories (a trial check)";
+
 /**
  * The commands of the coordinator skill's `sh` blocks that no allow rule covers, so Claude Code
  * asks before each (spec 8.2, R62, PF4). Each is a command the owner runs or approves, with why. A
@@ -1055,7 +1058,8 @@ function fencedBlocks(text: string, lang: string): { body: string; first: number
  * that command alone, placeholders filled from `SAMPLES` on both sides; a `line` entry is a whole `sh`
  * line as the skill writes it, every command in it included. A file command that stays in the
  * workspace isn't listed: `acceptEdits` lets it through with no rule (Q18), so it doesn't ask
- * (`passesInWorkspace`).
+ * (`passesInWorkspace`). A promotion's copy into the integration worktree is listed, with
+ * `IN_INTEGRATION`: no rule covers it, and whether the mode lets it through there is a trial check.
  */
 const OWNER_ASKS: readonly (
   | { starts: string; why: string }
@@ -1065,21 +1069,23 @@ const OWNER_ASKS: readonly (
   { starts: "git push", why: "a push leaves the owner's machine: the floor" },
   { starts: "git -C <repo> push", why: "a push from the owner's main checkout: the floor" },
   { starts: "kill", why: "it ends a process: runs.md's process-gone step, each pid the owner sees" },
-  // A promotion's copy into the integration worktree, outside the workspace. `Bash(cp proposals/:*)`
-  // is Claude Code's `Bash(cp proposals/ *)`, which needs a space after `proposals/`, so it covers
-  // none of them, and no other rule does (task 16's report): each asks.
-  {
-    command: "cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md",
-    why: "the design's promotion into the product repo's worktree",
-  },
+  // Forms with no rule (rulings S1, S3): their arguments can write files or run programs.
+  { starts: "git diff", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> diff", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> show", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> grep", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
+  { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
+  // A promotion's copy into the integration worktree: no rule covers it, since a `cp` prefix's
+  // destination is open (ruling S4), so it rests on the mode.
+  { command: "cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md", why: IN_INTEGRATION },
   {
     command: "cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md",
-    why: "onboarding's promotion, at the owner's yes",
+    why: IN_INTEGRATION,
   },
-  {
-    command: "cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md",
-    why: "onboarding's promotion, at the owner's yes",
-  },
+  { command: "cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md", why: IN_INTEGRATION },
   {
     line:
       "if out=$(/bin/ps -E -ww -ax -o pid=,command=); then printf '%s\\n' \"$out\" | /usr/bin/awk -v k=FACTORY_RUN " +

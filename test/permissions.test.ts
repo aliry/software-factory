@@ -18,9 +18,9 @@ function throwsUnreadable(fn: () => unknown): void {
   });
 }
 
-test("coordinatorRules gives spec 8.2's prefixes in order, with the paths absolute, and the window's one exact rm", () => {
-  const rules = coordinatorRules(PATHS);
-  assert.deepEqual(rules.slice(0, 7), [
+test("coordinatorRules gives the kept prefixes in order, then the exact rules, with the paths absolute", () => {
+  const { workspace: W, repo: R, integration: I } = PATHS;
+  assert.deepEqual(coordinatorRules(PATHS), [
     "Bash(factory-run:*)",
     "Bash(factory-config:*)",
     "Bash(factory-guard:*)",
@@ -28,13 +28,79 @@ test("coordinatorRules gives spec 8.2's prefixes in order, with the paths absolu
     "Bash(factory-briefing:*)",
     "Bash(factory-plan:*)",
     "Bash(factory-upgrade --dry-run:*)",
+    "Bash(git add:*)",
+    "Bash(git commit:*)",
+    "Bash(git status:*)",
+    "Bash(git rev-parse:*)",
+    `Bash(git -C ${I} switch -c:*)`,
+    `Bash(git -C ${I} merge:*)`,
+    `Bash(git -C ${I} add:*)`,
+    `Bash(git -C ${I} commit:*)`,
+    `Bash(git -C ${I} rev-parse:*)`,
+    `Bash(git -C ${I} merge-base:*)`,
+    `Bash(git -C ${R} status --porcelain:*)`,
+    `Bash(git -C ${R} merge-base:*)`,
+    `Bash(git -C ${R} merge --ff-only:*)`,
+    `Bash(git -C ${R} branch --list:*)`,
+    `Bash(git -C ${R} ls-files:*)`,
+    "Bash(wc:*)",
+    "Bash(grep:*)",
+    "Bash(tail:*)",
+    "Bash(cat:*)",
+    "Bash(diff:*)",
+    "Bash(ls:*)",
+    "Bash(mkdir -p:*)",
+    `Bash(git -C ${I} switch --detach)`,
+    `Bash(git -C ${R} symbolic-ref --short HEAD)`,
+    `Bash(rm ${W}/autonomy-window)`,
   ]);
-  assert.ok(rules.includes(`Bash(git -C ${PATHS.integration} branch -d:*)`));
-  assert.ok(rules.includes(`Bash(git -C ${PATHS.repo} merge --ff-only:*)`));
-  assert.ok(rules.includes(`Bash(git -C ${PATHS.repo} ls-files:*)`));
-  assert.equal(rules.at(-1), `Bash(rm ${PATHS.workspace}/autonomy-window)`);
-  assert.equal(new Set(rules).size, rules.length, "no rule twice");
-  for (const rule of rules.slice(0, -1)) assert.match(rule, /^Bash\([^()]+:\*\)$/, rule);
+});
+
+/**
+ * The prefixes the rules no longer hold (rulings S1, S3, S4), each with a command that stretches it
+ * and why: a prefix whose trailing arguments can write a file outside the workspace, run a program,
+ * force-delete or reset a branch, or move the owner's HEAD isn't an allow rule.
+ */
+const REMOVED: [prefix: string, stretched: string, why: string][] = [
+  ["git log", "git log --output=/x", "--output (or --out) writes any file"],
+  ["git diff", "git diff --out=/x", "--output writes any file"],
+  ["git show", "git show --output=/x", "--output writes any file"],
+  ["git grep", "git grep -Osh x", "-O runs the program it names"],
+  [`git -C ${PATHS.integration} log`, `git -C ${PATHS.integration} log --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.integration} diff`, `git -C ${PATHS.integration} diff --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.integration} show`, `git -C ${PATHS.integration} show --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.integration} grep`, `git -C ${PATHS.integration} grep -Osh x`, "-O runs the program it names"],
+  [`git -C ${PATHS.repo} log`, `git -C ${PATHS.repo} log --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.repo} diff`, `git -C ${PATHS.repo} diff --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.repo} show`, `git -C ${PATHS.repo} show --output=/x`, "--output writes any file"],
+  [`git -C ${PATHS.repo} grep`, `git -C ${PATHS.repo} grep -Osh x`, "-O runs the program it names"],
+  [`git -C ${PATHS.integration} branch -d`, `git -C ${PATHS.integration} branch -d -f x`, "-f makes it a force delete"],
+  [`git -C ${PATHS.repo} branch -d`, `git -C ${PATHS.repo} branch -d --force x`, "--force makes it a force delete"],
+  [
+    `git -C ${PATHS.repo} worktree add`,
+    `git -C ${PATHS.repo} worktree add -f -B main /x HEAD~9`,
+    "-B resets a branch, and its path is anywhere",
+  ],
+  [
+    `git -C ${PATHS.repo} symbolic-ref`,
+    `git -C ${PATHS.repo} symbolic-ref HEAD refs/heads/x`,
+    "it writes HEAD: the owner's checkout moves",
+  ],
+  [
+    `git -C ${PATHS.integration} switch`,
+    `git -C ${PATHS.integration} switch --ignore-other-worktrees -C main HEAD~9`,
+    "-C resets a branch, and --ignore-other-worktrees takes the owner's",
+  ],
+  ["cp proposals/", "cp proposals/ ~/.zshrc", "its destination is any file"],
+  ["cp runs/", "cp runs/ ~/.zshrc", "its destination is any file"],
+];
+
+test("no removed prefix is a rule, and no rule covers the command that stretches it", () => {
+  const rules = coordinatorRules(PATHS);
+  for (const [prefix, stretched, why] of REMOVED) {
+    assert.equal(rules.includes(`Bash(${prefix}:*)`), false, `${prefix}: ${why}`);
+    assert.deepEqual(rules.filter((r) => ruleCovers(r, stretched)), [], `${stretched}: ${why}`);
+  }
 });
 
 test("ruleCovers: a prefix rule covers its command and its longer forms, an exact rule only itself", () => {
@@ -74,6 +140,7 @@ test("mergeSettings keeps every entry, adds the missing rules once, and sets def
   const second = mergeSettings(first.settings, rules);
   assert.equal(second.changed, false);
   assert.deepEqual(second.settings, first.settings);
+  assert.equal("additionalDirectories" in permissions, false, "none given, none added");
 
   // No permissions at all: the rules and acceptEdits.
   const bare = mergeSettings({}, rules);
@@ -83,6 +150,27 @@ test("mergeSettings keeps every entry, adds the missing rules once, and sets def
   const noMode = mergeSettings({ permissions: { allow: rules } }, rules);
   assert.equal(noMode.changed, true);
   assert.equal((noMode.settings.permissions as Record<string, unknown>).defaultMode, "acceptEdits");
+});
+
+test("mergeSettings merges additionalDirectories as it merges allow", () => {
+  const rules = coordinatorRules(PATHS);
+  const dirs = [PATHS.integration];
+  const owner = { permissions: { additionalDirectories: ["/tmp/x/notes"], defaultMode: "acceptEdits" } };
+  const first = mergeSettings(owner, rules, dirs);
+  assert.equal(first.changed, true);
+  const permissions = first.settings.permissions as Record<string, unknown>;
+  assert.deepEqual(permissions.additionalDirectories, ["/tmp/x/notes", PATHS.integration]);
+  assert.deepEqual(owner.permissions.additionalDirectories, ["/tmp/x/notes"], "the input is untouched");
+  const second = mergeSettings(first.settings, rules, dirs);
+  assert.equal(second.changed, false);
+  assert.deepEqual(second.settings, first.settings);
+  // Only the directory missing: still a change.
+  const onlyDir = mergeSettings({ permissions: { allow: rules, defaultMode: "default" } }, rules, dirs);
+  assert.equal(onlyDir.changed, true);
+  assert.deepEqual((onlyDir.settings.permissions as Record<string, unknown>).additionalDirectories, dirs);
+  for (const bad of ['"/x"', "null", "[1]", "{}"]) {
+    throwsUnreadable(() => mergeSettings(`{ "permissions": { "additionalDirectories": ${bad} } }`, rules, dirs));
+  }
 });
 
 test("invalid JSON, or allow that isn't an array, is settings-unreadable", () => {
@@ -114,7 +202,8 @@ test("a path with a space or a quote is quoted in its rules", () => {
     integration: "/tmp/x/.factory-worktrees/app/integration",
   });
   assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' status --porcelain:*)"));
-  assert.ok(rules.includes("Bash(git -C /tmp/x/.factory-worktrees/app/integration log:*)"));
+  assert.ok(rules.includes("Bash(git -C /tmp/x/.factory-worktrees/app/integration rev-parse:*)"));
+  assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' symbolic-ref --short HEAD)"));
   assert.ok(rules.includes("Bash(rm '/tmp/x/it'\\''s/ws/autonomy-window')"));
   const status = rules.find((r) => r.includes("status --porcelain")) ?? "";
   assert.equal(ruleCovers(status, "git -C '/tmp/x/My Code/app' status --porcelain -z"), true);

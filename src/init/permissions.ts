@@ -12,43 +12,31 @@ const TOOLS = [
   "factory-upgrade --dry-run",
 ];
 /** git in the workspace, the coordinator's own folder. */
-const GIT_HERE = ["add", "commit", "status", "log", "diff", "show", "rev-parse", "grep"];
-/** git in the integration worktree. */
-const GIT_INTEGRATION = [
-  "switch",
-  "merge",
-  "add",
-  "commit",
-  "rev-parse",
-  "grep",
-  "show",
-  "diff",
-  "log",
-  "merge-base",
-  "branch -d",
-];
-/** git in the owner's main checkout: reads, the worktree, and the landing's fast-forward and branch delete. */
-const GIT_REPO = [
-  "worktree add",
-  "symbolic-ref",
-  "status --porcelain",
-  "merge-base",
-  "merge --ff-only",
-  "branch -d",
-  "branch --list",
-  "log",
-  "diff",
-  "ls-files",
-];
-/** Reads, and the copies a promotion makes. */
-const FILES = ["wc", "grep", "tail", "cat", "diff", "ls", "mkdir -p", "cp proposals/", "cp runs/"];
+const GIT_HERE = ["add", "commit", "status", "rev-parse"];
+/**
+ * git in the integration worktree. `switch -c` only: `-c`, `-C` and `--orphan` exclude each other,
+ * so it can't reset a branch, where a bare `switch` could (`-C`), or take the owner's branch
+ * (`--ignore-other-worktrees`).
+ */
+const GIT_INTEGRATION = ["switch -c", "merge", "add", "commit", "rev-parse", "merge-base"];
+/** git in the owner's main checkout: reads, and the landing's fast-forward. */
+const GIT_REPO = ["status --porcelain", "merge-base", "merge --ff-only", "branch --list", "ls-files"];
+/** Reads, and the folders a promotion makes (ruling S2). */
+const FILES = ["wc", "grep", "tail", "cat", "diff", "ls", "mkdir -p"];
 
 /**
- * The allow rules of the coordinator's commands (spec 8.2, R62), in order, each `Bash(<prefix>:*)`,
- * then one exact rule, the `rm` that ends a scope window (spec 13.3, PF5). The paths are absolute,
- * written by `shellWord`, as the coordinator types them: a rule matches the start of a command's
- * text, so `git -C <repo>` matches only that path written that way. What no rule covers asks: a push
- * above all (verified Q18).
+ * The allow rules of the coordinator's commands (spec 8.2, R62, rulings S1, S3, S4), in order: each
+ * prefix as `Bash(<prefix>:*)`, then the exact rules, each matching only its own command (verified
+ * Q18): leaving the integration worktree's branch, the main checkout's branch name, and the `rm`
+ * that ends a scope window (spec 13.3, PF5). The paths are absolute, written by `shellWord`, as the
+ * coordinator types them: a rule matches the start of a command's text, so `git -C <repo>` matches
+ * only that path written that way.
+ *
+ * No prefix takes trailing arguments that write a file outside the workspace, run a program other
+ * than the repo's own hooks, force-delete or reset a branch, or move the owner's HEAD: so `git log`,
+ * `diff`, `show` (`--output`), `grep` (`-O`), `branch -d` (`-f`), `worktree add` (`-B`, any path),
+ * `symbolic-ref` (writes HEAD) and `cp` (any destination) have no prefix rule, and ask. So does a
+ * push, and anything else no rule covers.
  */
 export function coordinatorRules(p: { workspace: string; repo: string; integration: string }): string[] {
   const i = shellWord(p.integration);
@@ -60,7 +48,12 @@ export function coordinatorRules(p: { workspace: string; repo: string; integrati
     ...GIT_REPO.map((c) => `git -C ${r} ${c}`),
     ...FILES,
   ];
-  return [...prefixes.map((x) => `Bash(${x}:*)`), `Bash(rm ${shellWord(`${p.workspace}/autonomy-window`)})`];
+  const exact = [
+    `git -C ${i} switch --detach`,
+    `git -C ${r} symbolic-ref --short HEAD`,
+    `rm ${shellWord(`${p.workspace}/autonomy-window`)}`,
+  ];
+  return [...prefixes.map((x) => `Bash(${x}:*)`), ...exact.map((x) => `Bash(${x})`)];
 }
 
 /**
@@ -88,18 +81,34 @@ function unreadable(why: string): FactoryError {
   );
 }
 
+/** `list` as a list of strings, or a refusal naming `key`; an absent list is empty. */
+function stringList(list: unknown, key: string): string[] {
+  const value = list === undefined ? [] : list;
+  if (!Array.isArray(value) || !value.every((a): a is string => typeof a === "string")) {
+    throw unreadable(`has a permissions.${key} that isn't a list of strings`);
+  }
+  return value;
+}
+
+/** `have` followed by each of `add` it doesn't hold yet, once, in `add`'s order. */
+function appendMissing(have: readonly string[], add: readonly string[]): string[] {
+  return [...have, ...add.filter((x, k) => !have.includes(x) && add.indexOf(x) === k)];
+}
+
 /**
  * `existing` settings (a JSON text, or the value parsed from one) with `rules` merged in (R63): every
  * entry already there stays, the owner's own approvals and choices among them, and each rule missing
- * from `permissions.allow` is appended once, in `rules`' order. `permissions.defaultMode` becomes
- * `acceptEdits` only when the key is absent. `changed` is whether anything was added; `existing` is
- * never changed. Refuses `settings-unreadable` (65) for text that isn't JSON, a value that isn't an
- * object, a `permissions` that isn't an object, an `allow` that isn't a list of strings, or a
- * `defaultMode` that isn't a string.
+ * from `permissions.allow` is appended once, in `rules`' order; `directories` are merged into
+ * `permissions.additionalDirectories` the same way. `permissions.defaultMode` becomes `acceptEdits`
+ * only when the key is absent. `changed` is whether anything was added; `existing` is never changed.
+ * Refuses `settings-unreadable` (65) for text that isn't JSON, a value that isn't an object, a
+ * `permissions` that isn't an object, an `allow` or `additionalDirectories` that isn't a list of
+ * strings, or a `defaultMode` that isn't a string.
  */
 export function mergeSettings(
   existing: unknown,
   rules: readonly string[],
+  directories: readonly string[] = [],
 ): { settings: Record<string, unknown>; changed: boolean } {
   let value = existing;
   if (typeof existing === "string") {
@@ -112,16 +121,19 @@ export function mergeSettings(
   if (!isRecord(value)) throw unreadable("isn't a JSON object");
   const permissions = value.permissions === undefined ? {} : value.permissions;
   if (!isRecord(permissions)) throw unreadable("has a permissions that isn't an object");
-  const allow = permissions.allow === undefined ? [] : permissions.allow;
-  if (!Array.isArray(allow) || !allow.every((a) => typeof a === "string")) {
-    throw unreadable("has a permissions.allow that isn't a list of rules");
-  }
+  const allow = stringList(permissions.allow, "allow");
+  const dirs = stringList(permissions.additionalDirectories, "additionalDirectories");
   if (permissions.defaultMode !== undefined && typeof permissions.defaultMode !== "string") {
     throw unreadable("has a permissions.defaultMode that isn't a mode's name");
   }
-  const missing = rules.filter((rule, k) => !allow.includes(rule) && rules.indexOf(rule) === k);
+  const mergedAllow = appendMissing(allow, rules);
+  const mergedDirs = appendMissing(dirs, directories);
+  const merged: Record<string, unknown> = { ...permissions, allow: mergedAllow };
+  if (permissions.additionalDirectories !== undefined || mergedDirs.length > 0) {
+    merged.additionalDirectories = mergedDirs;
+  }
   const needsMode = permissions.defaultMode === undefined;
-  const merged: Record<string, unknown> = { ...permissions, allow: [...allow, ...missing] };
   if (needsMode) merged.defaultMode = "acceptEdits";
-  return { settings: { ...value, permissions: merged }, changed: missing.length > 0 || needsMode };
+  const added = mergedAllow.length > allow.length || mergedDirs.length > dirs.length;
+  return { settings: { ...value, permissions: merged }, changed: added || needsMode };
 }

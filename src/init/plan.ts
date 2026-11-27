@@ -182,12 +182,13 @@ function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string
 const SETTINGS = ".claude/settings.json";
 
 /**
- * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules and
- * `acceptEdits` merged in (spec 8.2). The integration worktree is `<worktreesRoot>/<project>/integration`.
+ * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules,
+ * `acceptEdits` and the integration worktree, `<worktreesRoot>/<project>/integration`, as an
+ * additional directory merged in (spec 8.2, ruling S4).
  */
 function settingsJson(template: string, workspace: string, repo: string, project: string, l: Layout): string {
   const integration = join(l.worktreesRoot, project, "integration");
-  const { settings } = mergeSettings(template, coordinatorRules({ workspace, repo, integration }));
+  const { settings } = mergeSettings(template, coordinatorRules({ workspace, repo, integration }), [integration]);
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
@@ -371,12 +372,13 @@ export function inspectRepo(
  * folder of code made a repo on `main` in place, with one commit of what `git add -A` adds (spec
  * 4.2), so a missing git identity or a refusing hook fails before anything else is made, then
  * adopted as below; the owner's profile from `templates/profile.md` when there is none; the
- * workspace from `templates/workspace/`, its `.claude/settings.json` with the coordinator's allow rules
- * and `acceptEdits` merged in (`settingsJson`), with a current `factory-version` (`currentFactoryVersion`),
- * and its first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
- * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`); last, the
- * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
- * the folders `factory-briefing` briefs. Nothing is changed here. Refuses (65):
+ * workspace from `templates/workspace/`, its `.claude/settings.json` with the coordinator's allow
+ * rules, `acceptEdits` and the integration worktree merged in (`settingsJson`), with a current
+ * `factory-version` (`currentFactoryVersion`), and its first commit; the product repo, created on
+ * `main` with `templates/repo/CLAUDE.md`, or adopted untouched (its branch goes in `factory.md` as
+ * `main-branch` when it isn't `main`); last, the workspace's real path, as the file system spells
+ * it, added to `~/.config/software-factory/workspaces`, the folders `factory-briefing` briefs.
+ * Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
  * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't
  *   read (`repo-placement`), then a repo too wide (`repo-too-wide`: the home folder or above it, or

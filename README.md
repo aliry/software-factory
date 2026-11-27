@@ -82,6 +82,8 @@ The new version loads in your next session, or after `/reload-plugins` in a runn
    cd <workspace> && claude
    ```
 
+   The first time, accept Claude Code's trust prompt for the workspace: until the folder is trusted, its allow rules are ignored. The coordinator runs in `acceptEdits`, with allow rules for the commands it runs and its integration worktree as an additional folder, so edits and file commands there go through; a push, and any command no rule covers, still asks. In an unattended autonomous run, `git log`, `diff` and `show`, and branch deletes, still ask, because their arguments can write files or run programs.
+
    The start-up briefing goes into the coordinator's context, not onto your screen, and the coordinator picks up from it. For a repo that holds work, it starts with onboarding, and brings you what only you can answer, then the result to approve. Otherwise, tell it what you want to build.
 
 ### The workers' login
