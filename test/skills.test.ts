@@ -17,6 +17,7 @@ import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
 import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
+import { USAGE as LAND_USAGE, parseLandArgs } from "../src/land/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
@@ -95,6 +96,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-plan": parsePlanArgs,
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
+  "factory-land": (argv) => parseLandArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
@@ -311,7 +313,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
@@ -595,6 +597,29 @@ test("SKILL.md's tools line names factory-branch, and the skill makes work branc
   }
 });
 
+test("SKILL.md's tools line names factory-land, and the skill lands work with it, never a raw merge --ff-only", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-land`"), "the tools line doesn't name factory-land");
+  for (const [rel, line] of [
+    ["references/final-and-merge.md", "factory-land <slug>"],
+    ["references/onboarding.md", "factory-land onboarding"],
+  ] as const) {
+    const blocks = fencedBlocks(coordinatorFile(rel), "sh").map((b) => b.body);
+    assert.ok(
+      blocks.some((b) => b.split("\n").some((l) => l.trim() === line)),
+      `${rel} has no sh line ${line}`,
+    );
+  }
+  const references = readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`);
+  for (const rel of ["SKILL.md", ...references]) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      assert.ok(!/\bmerge --ff-only\b/.test(block.body), `${rel} still lands with merge --ff-only`);
+    }
+  }
+});
+
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
   const body = coordinatorFile("SKILL.md");
   for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
@@ -688,7 +713,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
   [
     "final-and-merge.md",
     [
-      "--ff-only",
+      "factory-land <slug>",
       "gates.merge",
       "push.remote",
       "reviews/final/<run-id>-<role>.md",
@@ -791,7 +816,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "docs: current system",
       "docs: conventions",
       "factory-guard <base>..work/onboarding",
-      "git -C <repo> merge --ff-only work/onboarding",
+      "factory-land onboarding",
       "branch -d work/onboarding",
       "resurvey<yyyymmdd>",
       "git -C <repo> ls-files",
@@ -1400,8 +1425,8 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> log", why: WRITES_OR_RUNS },
   // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing. A
-  // work branch is made by factory-branch, which a rule covers, never by a raw `switch -c`.
-  { starts: "git -C <repo> merge --ff-only", why: "asks: a landing onto the owner's main branch" },
+  // work branch is made by factory-branch, and a landing by factory-land, which rules cover, never by
+  // a raw `switch -c` or `merge --ff-only`.
   // A promotion's folder and copy in the integration worktree: no rule covers them, since a `cp` or
   // `mkdir` prefix's destination is open (rulings S4, S6), so they rest on the mode.
   { command: "cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md", why: IN_INTEGRATION },

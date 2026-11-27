@@ -16,7 +16,7 @@ A small change to a product the factory already shipped doesn't need a design, a
 
 **What it costs:** four runs, the change note, the builder, the task review and the suite run, plus two for each fix round, a builder and a re-review. Every run passes `--work <slug>`, and none passes `--milestone`. There are no scenarios, milestone checks, final review or verifier.
 
-**In an unattended run,** the lane stops for the owner at the landing (`git merge --ff-only`), which no allow rule covers; branch deletes ask too, and can wait until the owner is back. The work branch is made by `factory-branch`, which an allow rule covers.
+**In an unattended run,** only the branch deletes ask, and they can wait until the owner is back. The work branch is made by `factory-branch` and landed by `factory-land`, which allow rules cover.
 
 ## 1. A short intake
 
@@ -115,7 +115,7 @@ By the `gates.merge` gate and the steps of [final-and-merge.md](final-and-merge.
 - `coordinator`: merge only when the task review's last verdict approves the task, nothing is open but findings parked with rulings, and the suite run at the head being merged passed in full, apart from the baseline's tests. The merge is a ruling.
 - Anything the gate doesn't cover goes to the owner, as there.
 
-Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again), the fast-forward, which asks the owner, the base words, and the entry `merge: work/<slug> fast-forwarded`. Then its section "A push", the work branch's removal, and the end-of-work message, with this work's rulings and its parked findings.
+Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again), the fast-forward with `factory-land`, the base words, and the entry `merge: work/<slug> fast-forwarded`. Then its section "A push", the work branch's removal, and the end-of-work message, with this work's rulings and its parked findings.
 
 ## The records
 

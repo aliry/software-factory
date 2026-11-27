@@ -203,13 +203,13 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
      An unchanged baseline lands on the owner's earlier yes. A changed one replaces the recorded one: an architect revision writes it in, the revision's current-system draft is promoted as in steps 1, 3 and 4 of the promotion, and the owner sees the differences (new failures, tests now passing, tests that now can't run) and says yes before the landing.
    - There is no final review, and no suite run beyond that baseline re-run: the change is two documents.
    - Then step 1 again.
-4. **Fast-forward the main branch,** in the main checkout:
+4. **Fast-forward the main branch,** in the main checkout, with `factory-land`, as in [final-and-merge.md](final-and-merge.md)'s step 4:
 
    ```sh
-   git -C <repo> merge --ff-only work/onboarding
+   factory-land onboarding
    ```
 
-   If git refuses, the main branch moved again: back to step 1. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
+   If it refuses `not-fast-forward`, the main branch moved again: back to step 1. Its other refusals are read as there. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
 5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, and delete it with `-d`:
 
    ```sh

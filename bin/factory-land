@@ -1,0 +1,2 @@
+#!/bin/sh
+here=$(cd "$(dirname "$0")" && pwd -P); tool=factory-land; . "$here/../src/lib/need-node.sh"; exec node "$here/../src/land/cli.ts" "$@"

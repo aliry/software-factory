@@ -75,7 +75,7 @@ A baseline test that still fails the same way, or still can't run for the same r
 
 ### The steps (R27)
 
-Merge with no run going: the merge changes the main checkout, which a run going would record as `mainCheckout: changed` ([runs.md](runs.md)).
+Merge with no run going: the merge changes the main checkout, which a run going would record as `mainCheckout: changed` ([runs.md](runs.md)). `factory-land` refuses while a run may be live (`run-live`).
 
 1. **The main checkout is ready:** on the main branch (`factory-config get main-branch`), with nothing uncommitted. The first command prints that branch's name, and the second prints nothing:
 
@@ -101,13 +101,20 @@ Merge with no run going: the merge changes the main checkout, which a run going 
      ```
 
    - Then step 1 again.
-4. **Fast-forward the main branch,** in the main checkout:
+4. **Fast-forward the main branch,** in the main checkout, with `factory-land`. It checks again what steps 1 and 2 checked, runs the guard on everything that would land, then fast-forwards the main branch to `work/<slug>` and does nothing else: it never stashes, and never overwrites a file of the owner's:
 
    ```sh
-   git -C <repo> merge --ff-only work/<slug>
+   factory-land <slug>
    ```
 
-   The commit that lands is exactly the commit that was tested. If git refuses, the main branch moved again: back to step 1. Never another kind of merge here.
+   The commit that lands is exactly the commit that was tested. It prints `work/<slug>: landed on <main-branch>, <old>..<new>`. When it refuses:
+   - `not-fast-forward`: the main branch moved again. Back to step 1.
+   - `not-on-main` or `checkout-dirty`: tell the owner and wait, as in step 1.
+   - `run-live`: a run may still be going. Wait for it, or stop it ([runs.md](runs.md)), then step 1.
+   - `guard-hit`: it names how many hits and their kinds. `factory-guard <main-branch>..work/<slug>` lists them, to handle as [guard-hits.md](guard-hits.md) says.
+   - Anything else, a git failure included: read the error, and decide nothing.
+
+   Never another kind of merge here, and never a `git merge` of your own onto the main branch.
 
    Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought. The base words are listed only at onboarding (or a re-survey), at the first design when there was no onboarding, and here, after each fast-forward: no promotion or summary makes a list.
 
