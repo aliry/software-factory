@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { builderRoles } from "../run/roles.ts";
-import { SIZES, knownRoles, loadConfig, validate } from "./resolve.ts";
+import { SIZES, knownRoles, loadConfig, shownValue, validate } from "./resolve.ts";
 import { readWindow } from "./window.ts";
 
 export const USAGE = "usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]";
@@ -73,7 +73,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       const keys = [...c.values.keys()].sort(byKey);
       const lines = keys.map((key) => {
         const entry = c.values.get(key);
-        return `${key} = ${entry?.value ?? ""}  (${entry?.source ?? ""})`;
+        return `${key} = ${shownValue(key, entry?.value ?? "")}  (${entry?.source ?? ""})`;
       });
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
       return 0;
@@ -84,7 +84,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
         process.stderr.write(`factory-config: not-set: ${args.key ?? ""}\n`);
         return 1;
       }
-      process.stdout.write(`${entry.value}\n`);
+      process.stdout.write(`${shownValue(args.key ?? "", entry.value)}\n`);
       return 0;
     }
     const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));

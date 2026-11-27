@@ -9,10 +9,8 @@ import { layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { ownerGitEnv } from "../run/clone.ts";
-import { whyRunMayLive } from "../run/control.ts";
+import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
-import { readRun, runFolders } from "../run/status.ts";
-import type { RunRecord } from "../run/status.ts";
 import { loadMigrations } from "./migration.ts";
 import type { Change, Migration, UpgradeContext } from "./migration.ts";
 import { checkUpgradeState, readFactoryVersion, upgradeState, writeFactoryVersion } from "./state.ts";
@@ -135,26 +133,11 @@ function dryRun(u: UpgradeContext, all: Migration[], out: Writable, err: Writabl
   return first.exitCode;
 }
 
-/**
- * Refuses `run-live` while any run may still live (R59): a `running` record whose runner isn't
- * shown gone, or a process carrying a run's marker (`runMayLive`, `--close`'s rule). A folder
- * whose record can't be read is passed over, as the briefing's count passes it: under the lock,
- * every run that starts has its record.
- */
-function refuseLiveRuns(u: UpgradeContext): void {
+/** Refuses `run-live` while any run may still live (R59, `refuseLiveRuns`, `--close`'s rule). */
+function refuseUpgradeWhileLive(u: UpgradeContext): void {
   const project = u.c.values.get("project")?.value ?? "";
   if (project === "") throw refuse("bad-config", "project is not set");
-  const runsDir = join(u.workspace, "runs");
-  for (const name of runFolders(runsDir)) {
-    let r: RunRecord;
-    try {
-      r = readRun(join(runsDir, name));
-    } catch {
-      continue;
-    }
-    const why = whyRunMayLive(r, project);
-    if (why !== undefined) throw refuse("run-live", `${why}: upgrade once no run is live (factory-run --stop stops one)`);
-  }
+  refuseLiveRuns(u.workspace, project, "upgrade");
 }
 
 const LEDGER = "ledger/progress.md";
@@ -243,7 +226,7 @@ function upgrade(u: UpgradeContext, all: Migration[], out: Writable, err: Writab
     if (uncommitted(u)) out.write("note: the workspace has uncommitted changes; commit them before the next step\n");
     return 0;
   }
-  refuseLiveRuns(u);
+  refuseUpgradeWhileLive(u);
   const refusals: FactoryError[] = [];
   for (const m of pending) {
     try {

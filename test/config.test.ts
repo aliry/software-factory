@@ -1010,6 +1010,26 @@ test("sandbox.writable counts only from the owner's profile: from factory.md or 
   assert.match(r.stdout + r.stderr, /writable-outside-profile: sandbox\.writable = \/tmp\/cache {2}\(project\)/);
 });
 
+test("a push.private-remotes URL that carries a credential is bad-value, and its value is never shown", (t) => {
+  const listed = "git@github.com:sample-owner/sample-app.git";
+  for (const url of ["https://sample-user:sample-token@example.invalid/o/n.git", "https://sample-token@github.com/o/n.git"]) {
+    const value = `${listed}, ${url}`;
+    const found = problems(load(t, VALID, [`push.private-remotes: ${value}`]));
+    assert.deepEqual(codes(found), ["bad-value"], url);
+    assert.ok(!found.join("\n").includes("sample-token"), url);
+    const s = setup(t, VALID, [`push.private-remotes: ${value}`]);
+    for (const args of [["check"], ["show"], ["get", "push.private-remotes"]]) {
+      const r = run(args, s.home, s.workspace);
+      assert.ok(!(r.stdout + r.stderr).includes("sample-token"), `${args.join(" ")}: ${url}`);
+    }
+    assert.match(run(["get", "push.private-remotes"], s.home, s.workspace).stdout, /^\(withheld: /);
+  }
+  // The ssh forms carry a user, no credential.
+  for (const ok of [listed, "ssh://git@github.com/sample-owner/sample-app.git"]) {
+    assert.deepEqual(codes(problems(load(t, VALID, [`push.private-remotes: ${ok}`]))), [], ok);
+  }
+});
+
 test("push.private-remotes counts only from the owner's profile, and holds URLs separated by `,` (Task 35)", (t) => {
   const url = "git@github.com:sample-owner/sample-app.git";
   const outside = (lines: string[], profile?: string[]): string[] =>

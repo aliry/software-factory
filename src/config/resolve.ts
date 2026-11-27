@@ -114,12 +114,35 @@ const pathList = (v: string): string[] =>
     .filter((p) => p !== "");
 
 /**
- * `push.private-remotes`' URLs, separated by `,`, each trimmed. Empty means none; an empty entry
- * or one with a space in it is `bad-value`.
+ * True for a URL that carries a credential in its user info: a `user:password@` in any URL with a
+ * scheme, or any user name at all in an `http(s)://` one, where a token is written as the user
+ * (`https://<token>@host/…`). The `git@host:owner/name` and `ssh://git@host/…` forms carry none.
+ */
+export function carriesCredentials(url: string): boolean {
+  const info = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)@/.exec(url.trim());
+  if (!info) return false;
+  return (info[2] ?? "").includes(":") || /^https?$/i.test(info[1] ?? "");
+}
+
+/**
+ * `push.private-remotes`' URLs, separated by `,`, each trimmed. Empty means none; an empty entry,
+ * one with a space in it, or one that carries a credential (`carriesCredentials`) is `bad-value`.
  */
 export const remoteList = (v: string): string[] => pathList(v);
 const isRemoteList = (v: string): boolean =>
-  v.trim() === "" || v.split(",").every((u) => u.trim() !== "" && !/\s/.test(u.trim()));
+  v.trim() === "" ||
+  v.split(",").every((u) => u.trim() !== "" && !/\s/.test(u.trim()) && !carriesCredentials(u));
+
+/**
+ * A setting's value as the factory's output shows it: `push.private-remotes` with a URL that
+ * carries a credential is withheld, so the credential never reaches the coordinator's context.
+ */
+export function shownValue(key: string, value: string): string {
+  if (key.endsWith("push.private-remotes") && remoteList(value).some(carriesCredentials)) {
+    return "(withheld: a URL in it carries a credential)";
+  }
+  return value;
+}
 
 /** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
 const PLAIN = new Map<string, (v: string) => boolean>([
@@ -430,7 +453,7 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
   const problems: string[] = [];
   for (const [key, { value, source }] of c.values) {
     const code = problemOf(key, value, knownRoles, builders);
-    if (code) problems.push(`${code}: ${key} = ${value}  (${source})`);
+    if (code) problems.push(`${code}: ${key} = ${shownValue(key, value)}  (${source})`);
   }
   const codeRoot = c.values.get("sandbox.code-root");
   if (codeRoot && isAbsolute(codeRoot.value) && isWithin(c.home, codeRoot.value)) {
@@ -473,7 +496,7 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
     return undefined;
   }
   return (
-    `${code}: ${key} = ${entry.value}  (${entry.source}) — it is honoured only from the owner's profile, ` +
+    `${code}: ${key} = ${shownValue(key, entry.value)}  (${entry.source}) — it is honoured only from the owner's profile, ` +
     "~/.config/software-factory/profile.md, never a stage line: the owner adds it there"
   );
 }

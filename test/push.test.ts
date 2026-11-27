@@ -13,8 +13,10 @@ import { factory } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 import { gitEnv, listing, tempDir } from "./helpers/tmp.ts";
 
-/** A GitHub URL for the remote, which `url.<bare>.insteadOf` in the repo's config sends to the bare repo. */
-const GITHUB_URL = "https://github.com/sample-owner/sample-app.git";
+/** A GitHub URL for the remote, which a stand-in ssh serves from the bare repo (`githubRemote`). */
+const GITHUB_URL = "git@github.com:sample-owner/sample-app.git";
+/** What a stand-in gh is asked for the GitHub remote. */
+const GH_ARGS = "repo view github.com/sample-owner/sample-app --json visibility\n";
 
 /** A test factory whose main branch is one commit ahead of `origin`, a bare repo in a temp folder. */
 interface PushFactory extends Factory {
@@ -74,10 +76,19 @@ function assertNoUrl(r: { stdout: string; stderr: string }, ...urls: string[]): 
   }
 }
 
-/** Sends the remote's GitHub URL to the bare repo, so a push to `GITHUB_URL` lands there. */
-function githubRemote(f: PushFactory): void {
+/**
+ * Makes the remote's URL `GITHUB_URL`, listed on the profile, and its transport a stand-in ssh
+ * (`core.sshCommand`, `ssh.variant: simple`) that serves the bare repo whatever host it is given: a
+ * push to `GITHUB_URL` lands there, with no network, and git still sees a GitHub URL. `hang` makes
+ * the stand-in wait instead.
+ */
+function githubRemote(f: PushFactory, o: { hang?: boolean } = {}): void {
+  const ssh = join(dirname(f.remote), "ssh-standin");
+  const body = o.hang === true ? "exec sleep 60" : `exec git receive-pack '${f.remote}'`;
+  writeFileSync(ssh, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   f.git("config", "remote.origin.url", GITHUB_URL);
-  f.git("config", `url.${f.remote}.insteadOf`, GITHUB_URL);
+  f.git("config", "core.sshCommand", ssh);
+  f.git("config", "ssh.variant", "simple");
   f.profile([`push.private-remotes: ${GITHUB_URL}`]);
 }
 
@@ -263,7 +274,7 @@ test("with gh on the PATH, a GitHub remote is pushed to only while gh says PRIVA
   assert.equal(r.stderr, "");
   assert.equal(r.status, 0);
   assert.equal(f.inRemote("rev-parse", "main"), f.git("rev-parse", "main"));
-  assert.equal(readFileSync(gh.args, "utf8"), "repo view sample-owner/sample-app --json visibility\n");
+  assert.equal(readFileSync(gh.args, "utf8"), GH_ARGS);
   assertNoUrl(r, GITHUB_URL, f.remote);
 });
 
@@ -299,20 +310,24 @@ test("a gh that fails, or says something else, is refused (visibility-unknown), 
 });
 
 test("each GitHub URL form is read as its owner and name, and a remote off GitHub never runs gh", (t) => {
+  // gh says PUBLIC, so each is refused before any push, and what gh was asked shows how it was read.
   for (const url of [
     "git@github.com:sample-owner/sample-app.git",
     "ssh://git@github.com/sample-owner/sample-app",
     "https://GitHub.com/sample-owner/sample-app/",
+    "ssh://git@ssh.github.com:443/sample-owner/sample-app.git",
   ]) {
     const f = pushFactory(t);
     f.git("config", "remote.origin.url", url);
-    f.git("config", `url.${f.remote}.insteadOf`, url);
     f.profile([`push.private-remotes: ${url}`]);
-    const gh = trap(t, "gh", `echo '{"visibility":"PRIVATE"}'`);
+    const gh = trap(t, "gh", `echo '{"visibility":"PUBLIC"}'`);
+    const before = listing(f.remote);
     const r = pushBin(f, [], onPath(f, gh.path));
-    assert.equal(r.status, 0, `${url}: ${r.stderr}`);
-    assert.equal(readFileSync(gh.args, "utf8"), "repo view sample-owner/sample-app --json visibility\n", url);
+    assert.equal(r.status, 65, `${url}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-push: public-remote: /, url);
+    assert.equal(readFileSync(gh.args, "utf8"), GH_ARGS, url);
     assertNoUrl(r, url);
+    assert.deepEqual(listing(f.remote), before, url);
   }
   // A GitHub URL whose owner and name can't be read can't be checked.
   const odd = pushFactory(t);
@@ -461,10 +476,18 @@ test("no tag, no other branch and no mirror goes, whatever the repo's config say
   f.git("branch", "owner-topic", "main");
   f.git("config", "push.followTags", "true");
   f.git("config", "remote.origin.push", "refs/heads/*:refs/heads/*");
+  // Redirects to a second remote send nothing there: the push names push.remote's remote itself.
+  const second = join(tempDir(t), "second.git");
+  runOk("git", ["init", "-q", "--bare", "-b", "main", second], { env: gitEnv(f.home) });
+  f.git("remote", "add", "second", second);
+  f.git("config", "branch.main.pushRemote", "second");
+  f.git("config", "remote.pushDefault", "second");
   const r = pushBin(f);
   assert.equal(r.stderr, "");
   assert.equal(r.status, 0);
   assert.equal(f.inRemote("for-each-ref", "--format=%(refname)"), "refs/heads/main");
+  const inSecond = runOk("git", ["-C", second, "for-each-ref"], { env: gitEnv(f.home) }).stdout;
+  assert.equal(inSecond, "", "a ref went to the second remote");
 
   // A mirror remote would force every ref: git refuses it with the one refspec, and nothing goes.
   const m = pushFactory(t);
@@ -498,4 +521,95 @@ test("a hooks folder the repo's files hold never runs at the push; the repo's ow
   f.git("commit", "-q", "--allow-empty", "-m", "another");
   f.git("push", "-q", "origin", "main");
   assert.equal(existsSync(planted), true, "git without the pin ran no planted hook");
+});
+
+test("a rewrite rule that sends the remote's listed URL elsewhere is refused (public-remote), and nothing goes", (t) => {
+  for (const key of ["insteadOf", "pushInsteadOf"]) {
+    const f = pushFactory(t);
+    const elsewhere = join(tempDir(t), "elsewhere.git");
+    runOk("git", ["init", "-q", "--bare", "-b", "main", elsewhere], { env: gitEnv(f.home) });
+    // The configured url is the listed one; git would push to `elsewhere`.
+    f.git("config", `url.${elsewhere}.${key}`, f.remote);
+    const before = listing(f.remote);
+    const r = pushBin(f);
+    assert.equal(r.status, 65, `${key}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-push: public-remote: .*origin/, key);
+    assertNoUrl(r, f.remote, elsewhere);
+    assert.deepEqual(listing(f.remote), before, key);
+    assert.equal(runOk("git", ["-C", elsewhere, "for-each-ref"], { env: gitEnv(f.home) }).stdout, "", key);
+  }
+});
+
+test("a remote URL that carries a credential is refused (remote-credentials), never shown", (t) => {
+  for (const url of ["https://sample-user:sample-token@example.invalid/o/n.git", "https://sample-token@github.com/o/n.git"]) {
+    const f = pushFactory(t);
+    f.git("config", "remote.origin.url", url);
+    const before = listing(f.remote);
+    const r = pushBin(f);
+    assert.equal(r.status, 65, `${url}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-push: remote-credentials: .*origin/, url);
+    assert.ok(!(r.stdout + r.stderr).includes("sample-token"), url);
+    assert.deepEqual(listing(f.remote), before, url);
+  }
+});
+
+test("a push goes only while gates.merge is the coordinator's: below autonomous, gate-owner", (t) => {
+  const cases: [string, string[]][] = [
+    ["all-decisions", ["autonomy: all-decisions"]],
+    ["major-decisions", ["autonomy: major-decisions"]],
+    ["gates.merge: owner at autonomous", ["autonomy: autonomous", "gates.merge: owner"]],
+  ];
+  for (const [name, lines] of cases) {
+    const f = pushFactory(t, ["push.remote: origin", ...lines]);
+    const trapped = trap(t, "git");
+    const before = listing(f.remote);
+    const r = pushBin(f, [], onPath(f, trapped.path));
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-push: gate-owner: gates\.merge is owner /, name);
+    assert.equal(existsSync(trapped.marker), false, `${name}: git ran`);
+    assert.deepEqual(listing(f.remote), before, name);
+  }
+  const f = pushFactory(t, ["push.remote: origin", "autonomy: autonomous"]);
+  const r = pushBin(f);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(f.inRemote("rev-parse", "main"), f.git("rev-parse", "main"));
+});
+
+test("a legacy remotes file is no remote of the repo's config (no-such-remote)", (t) => {
+  const f = pushFactory(t, ["push.remote: legacy"]);
+  mkdirSync(join(f.repo, ".git/remotes"), { recursive: true });
+  writeFileSync(join(f.repo, ".git/remotes/legacy"), `URL: ${f.remote}\nPush: refs/heads/main:refs/heads/main\n`);
+  f.profile([`push.private-remotes: ${f.remote}`]);
+  const before = listing(f.remote);
+  const r = pushBin(f);
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /^factory-push: no-such-remote: .*legacy/);
+  assertNoUrl(r, f.remote);
+  assert.deepEqual(listing(f.remote), before);
+});
+
+test("a gh that hangs is refused (visibility-unknown) at its time limit, with the remote unchanged", (t) => {
+  const f = pushFactory(t);
+  githubRemote(f);
+  const gh = trap(t, "gh", "exec sleep 60");
+  const before = listing(f.remote);
+  const started = Date.now();
+  const unknown = (e: unknown): boolean =>
+    e instanceof FactoryError && e.code === "visibility-unknown" && e.exitCode === 65 && !e.message.includes(GITHUB_URL);
+  assert.throws(() => push({ workspace: f.workspace }, onPath(f, gh.path), { ghTimeoutMs: 500 }), unknown);
+  assert.ok(Date.now() - started < 10_000, "the refusal waited past the time limit");
+  assert.deepEqual(listing(f.remote), before);
+});
+
+test("a push that hangs is stopped (push-timeout, 70) at its time limit, with the remote unchanged", (t) => {
+  const f = pushFactory(t);
+  githubRemote(f, { hang: true });
+  const gh = trap(t, "gh", `echo '{"visibility":"PRIVATE"}'`);
+  const before = listing(f.remote);
+  const started = Date.now();
+  const timeout = (e: unknown): boolean =>
+    e instanceof FactoryError && e.code === "push-timeout" && e.exitCode === 70 && !e.message.includes(GITHUB_URL);
+  assert.throws(() => push({ workspace: f.workspace }, onPath(f, gh.path), { pushTimeoutMs: 500 }), timeout);
+  assert.ok(Date.now() - started < 10_000, "the push ran past its time limit");
+  assert.deepEqual(listing(f.remote), before);
 });

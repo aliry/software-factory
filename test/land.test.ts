@@ -392,3 +392,32 @@ test("a git failure at the merge exits 70 (git-failed)", (t) => {
   assert.match(r.stderr, /^factory-land: git-failed: /);
   assert.equal(f.git("rev-parse", "main"), old);
 });
+
+test("the commit the guard scanned is the one that lands, though work/<slug> moves before the merge", (t) => {
+  const f = landFactory(t);
+  mkdirSync(join(f.workspace, "scenarios"));
+  copyFileSync(SCENARIOS, join(f.workspace, "scenarios/M1.md"));
+  const scanned = f.git("rev-parse", "work/samplework");
+  // A commit the guard would refuse, made on top, then the branch put back to the scanned one.
+  const sneaky = f.commitOnWork({ "notes.md": "Quenby oat milk\n" });
+  runOk("git", ["-C", f.integration, "reset", "-q", "--hard", scanned], { env: gitEnv(f.home) });
+  // A stand-in git that moves work/samplework to it as the merge starts, as the coordinator's own
+  // allowed git in the integration worktree could, then runs git.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const move = `'${real}' -C '${f.repo}' update-ref refs/heads/work/samplework ${sneaky}`;
+  writeFileSync(
+    join(dir, "git"),
+    `#!/bin/sh\nfor a; do if [ "$a" = merge ]; then ${move}; break; fi; done\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const old = f.git("rev-parse", "main");
+  const r = landBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `work/samplework: landed on main, ${old.slice(0, 7)}..${scanned.slice(0, 7)}\n`);
+  assert.equal(f.git("rev-parse", "main"), scanned);
+  // The branch did move: the unscanned commit is on it, and not on main.
+  assert.equal(f.git("rev-parse", "work/samplework"), sneaky);
+  assert.equal(existsSync(join(f.repo, "notes.md")), false);
+});

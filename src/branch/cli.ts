@@ -4,13 +4,11 @@ import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
-import { repoHooks } from "../init/permissions.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
-import { run } from "../lib/proc.ts";
-import type { RunResult } from "../lib/proc.ts";
+import { gitFailed, pinnedGit } from "../lib/pinned-git.ts";
+import type { PinnedGit } from "../lib/pinned-git.ts";
 import { WORK_SLUG } from "../run/args.ts";
-import { ownerGitEnv } from "../run/clone.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
 
 /*
@@ -69,17 +67,6 @@ function setting(c: Effective, key: string): string {
   return value;
 }
 
-/** git in `dir`, its `-C`, with the product repo's hooks folder pinned and no fsmonitor, whatever a config says. */
-function git(dir: string, hooks: string, args: string[], env: NodeJS.ProcessEnv): RunResult {
-  const pins = ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false"];
-  return run("git", ["-C", dir, ...pins, ...args], { env });
-}
-
-function gitFailed(what: string, r: RunResult): FactoryError {
-  const last = r.stderr.trim().split("\n").at(-1) ?? "";
-  return new FactoryError("git-failed", `${what}${last === "" ? "" : `: ${last}`}`, 70);
-}
-
 /** `path` realpathed, in its on-disk case, or undefined when it can't be. */
 function real(path: string): string | undefined {
   try {
@@ -96,9 +83,11 @@ function real(path: string): string | undefined {
  * that folder's `worktrees/`, whose `gitdir` names this folder's `.git` back. So git runs in it only
  * once `.git` is there, and never then in a repo of its own, another repo's worktree, a folder of
  * another worktree, another linked worktree's git folder, or the main checkout's own (a `.git` file
- * naming either would move that checkout's HEAD).
+ * naming either would move that checkout's HEAD). Returns that git folder, which every later git
+ * call names itself (`--git-dir`), so the `.git` file, which the coordinator can write, is read
+ * only here.
  */
-function checkIntegration(integration: string, expected: string, repo: string, hooks: string, env: NodeJS.ProcessEnv) {
+function checkIntegration(integration: string, expected: string, repo: string, g: PinnedGit): string {
   const not = (why: string): FactoryError =>
     refuse(
       "no-integration",
@@ -110,35 +99,41 @@ function checkIntegration(integration: string, expected: string, repo: string, h
   if (lstatSync(join(integration, ".git"), { throwIfNoEntry: false })?.isFile() !== true) {
     throw not("isn't a linked worktree (it has no .git file)");
   }
-  const read = ["--no-optional-locks", "rev-parse", "--path-format=absolute"];
-  const common = git(repo, hooks, [...read, "--git-common-dir"], env);
+  const read = ["rev-parse", "--path-format=absolute"];
+  const common = g.read(repo, [...read, "--git-common-dir"]);
   if (common.status !== 0) throw gitFailed(`git can't name ${repo}'s common git folder`, common);
   const repoCommon = real(common.stdout.trim());
-  const here = git(integration, hooks, [...read, "--show-toplevel", "--git-common-dir", "--git-dir"], env);
+  const here = g.read(integration, [...read, "--show-toplevel", "--git-common-dir", "--git-dir"]);
   const [top = "", itsCommon = "", itsGitDir = ""] = here.stdout.split("\n").map((s) => real(s.trim()) ?? "");
   if (here.status !== 0 || top !== expected) throw not("isn't a git worktree of its own");
   if (repoCommon === undefined || itsCommon !== repoCommon) throw not("isn't a worktree of the recorded repo");
   if (dirname(itsGitDir) !== join(repoCommon, "worktrees")) throw not("isn't a linked worktree of the recorded repo");
   // Which of the repo's linked worktrees: git's back-pointer, `<its git folder>/gitdir`, in the repo's
   // own `.git`, which neither the coordinator nor a worker can write, must name this folder's `.git`.
-  // A `.git` file here naming another worktree's admin folder would move that worktree's HEAD.
+  // A `.git` file here naming another worktree's admin folder would move that worktree's HEAD. The
+  // back-pointer is resolved by its text alone, against that git folder when it is relative (a
+  // `--relative-paths` worktree), never through a link: a link at another worktree's `.git`, or at
+  // its folder, to this one's would otherwise pass.
   let back = "";
   try {
     back = readFileSync(join(itsGitDir, "gitdir"), "utf8").trim();
   } catch {
     // No back-pointer: not a worktree git made.
   }
-  if (back === "" || real(back) !== join(expected, ".git")) {
+  if (back === "" || resolve(itsGitDir, back) !== join(expected, ".git")) {
     throw not("isn't the recorded repo's worktree there (its git folder names another)");
   }
+  return itsGitDir;
 }
 
 /**
  * Makes `work/<slug>` from the main branch and switches the integration worktree to it, with
- * exactly `git -C <integration> -c core.hooksPath=<hooks> -c core.fsmonitor=false switch --no-track
- * -c work/<slug> --end-of-options refs/heads/<main-branch>`, where `<hooks>` is the product repo's
- * own hooks folder (`repoHooks`), and `--no-track` keeps it to the branch: no branch config is
- * written, whatever `branch.autoSetupMerge` says. Returns the line to print. Before any git runs,
+ * exactly `git -C <integration> -c core.hooksPath=<hooks> -c core.fsmonitor=false --git-dir=<its git
+ * folder> --work-tree=<integration> switch --no-track -c work/<slug> --end-of-options
+ * refs/heads/<main-branch>`, where `<hooks>` is the product repo's own hooks folder (`repoHooks`),
+ * the git folder is the one `checkIntegration` checked, so a `.git` file rewritten since moves
+ * nothing else, and `--no-track` keeps it to the branch: no branch config is written, whatever
+ * `branch.autoSetupMerge` says. Returns the line to print. Before any git runs,
  * the workspace must be one `factory-init` made, as `loadConfig` resolved it (`checkRegistered`,
  * rulings S13, S15), and at this plugin's migrations (`checkUpgradeState`, R57), and the repo the
  * one it recorded, whose recorded path is the one git is run in (`useRecordedRepo`, S11, S12). The
@@ -162,11 +157,10 @@ export function createWorkBranch(args: BranchArgs, env: NodeJS.ProcessEnv = proc
   const mainBranch = setting(loaded, "main-branch");
   // From here on, the recorded repo's path, never factory.md's string (rulings S11, S12).
   const { repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
-  const gitEnv = ownerGitEnv(env);
-  const hooks = repoHooks(repo, env);
+  const g = pinnedGit(repo, env);
   const mainRef = `refs/heads/${mainBranch}`;
   const hasRef = (ref: string, what: string): boolean => {
-    const r = git(repo, hooks, ["--no-optional-locks", "show-ref", "--verify", "--quiet", ref], gitEnv);
+    const r = g.read(repo, ["show-ref", "--verify", "--quiet", ref]);
     if (r.status === 0 || r.status === 1) return r.status === 0;
     throw gitFailed(`git can't read ${what}`, r);
   };
@@ -177,9 +171,10 @@ export function createWorkBranch(args: BranchArgs, env: NodeJS.ProcessEnv = proc
   const integration = join(l.worktreesRoot, project, "integration");
   // Its real path, as git prints a top folder: the folder itself, through no link below the root.
   const expected = join(real(l.worktreesRoot) ?? l.worktreesRoot, project, "integration");
-  checkIntegration(integration, expected, repo, hooks, gitEnv);
-  const dirty = ["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=normal"];
-  const status = git(integration, hooks, dirty, gitEnv);
+  const gitDir = checkIntegration(integration, expected, repo, g);
+  // From here on, the git folder and the work tree just checked, never what the `.git` file says by then.
+  const checked = [`--git-dir=${gitDir}`, `--work-tree=${expected}`];
+  const status = g.read(integration, [...checked, "status", "--porcelain", "-z", "--untracked-files=normal"]);
   if (status.status !== 0) throw gitFailed("git status failed in the integration worktree", status);
   if (status.stdout !== "") {
     throw refuse("integration-dirty", `${integration} has changes: commit or remove them, then run this again`);
@@ -189,9 +184,9 @@ export function createWorkBranch(args: BranchArgs, env: NodeJS.ProcessEnv = proc
     throw refuse("branch-exists", `${branch} already exists in the repo`);
   }
 
-  const made = git(integration, hooks, ["switch", "--no-track", "-c", branch, "--end-of-options", mainRef], gitEnv);
+  const made = g.run(integration, [...checked, "switch", "--no-track", "-c", branch, "--end-of-options", mainRef]);
   if (made.status !== 0) throw gitFailed(`git switch could not create ${branch}`, made);
-  const head = git(repo, hooks, ["--no-optional-locks", "rev-parse", "--verify", `refs/heads/${branch}`], gitEnv);
+  const head = g.read(repo, ["rev-parse", "--verify", `refs/heads/${branch}`]);
   if (head.status !== 0) throw gitFailed(`git can't read ${branch}`, head);
   return `${branch}: created from ${mainBranch} at ${head.stdout.trim().slice(0, 7)}`;
 }

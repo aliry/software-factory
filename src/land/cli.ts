@@ -5,17 +5,13 @@ import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "../guard/patterns.ts";
 import { scanRange } from "../guard/scan.ts";
-import { repoHooks } from "../init/permissions.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
-import { run } from "../lib/proc.ts";
+import { gitFailed, pinnedGit } from "../lib/pinned-git.ts";
 import type { RunResult } from "../lib/proc.ts";
 import { WORK_SLUG } from "../run/args.ts";
-import { ownerGitEnv } from "../run/clone.ts";
-import { whyRunMayLive } from "../run/control.ts";
+import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
-import { readRun, runFolders } from "../run/status.ts";
-import type { RunRecord } from "../run/status.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
 
 /*
@@ -76,40 +72,6 @@ function setting(c: Effective, key: string): string {
   return value;
 }
 
-/** git in `dir`, its `-C`, with the product repo's hooks folder pinned and no fsmonitor, whatever a config says. */
-function git(dir: string, hooks: string, args: string[], env: NodeJS.ProcessEnv): RunResult {
-  const pins = ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false"];
-  return run("git", ["-C", dir, ...pins, ...args], { env });
-}
-
-/** `git-failed` (70), with git's first `error:` or `fatal:` line, else its last line. */
-function gitFailed(what: string, r: RunResult): FactoryError {
-  const lines = r.stderr.trim().split("\n");
-  const said = lines.find((l) => /^(?:error|fatal): /.test(l)) ?? lines.at(-1) ?? "";
-  return new FactoryError("git-failed", `${what}${said === "" ? "" : `: ${said}`}`, 70);
-}
-
-/**
- * Refuses `run-live` while any run may still live: a `running` record whose runner isn't shown
- * gone, or a process carrying a run's marker (`whyRunMayLive`, as `factory-upgrade` checks it). A
- * landing changes the main checkout, which a run going would record as `mainCheckout: changed`. A
- * folder whose record can't be read is passed over: under the runs' lock, which the landing holds,
- * every run that starts has its record.
- */
-function refuseLiveRuns(workspace: string, project: string): void {
-  const runsDir = join(workspace, "runs");
-  for (const name of runFolders(runsDir)) {
-    let r: RunRecord;
-    try {
-      r = readRun(join(runsDir, name));
-    } catch {
-      continue;
-    }
-    const why = whyRunMayLive(r, project);
-    if (why !== undefined) throw refuse("run-live", `${why}: land once no run is live (factory-run --stop stops one)`);
-  }
-}
-
 export interface LandOptions {
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
   lockWaitMs?: number;
@@ -118,11 +80,13 @@ export interface LandOptions {
 /**
  * Fast-forwards the main branch to `work/<slug>` in the main checkout, with exactly `git -C <repo>
  * -c core.hooksPath=<hooks> -c core.fsmonitor=false merge --ff-only --no-edit --no-autostash
- * --no-overwrite-ignore --end-of-options refs/heads/work/<slug>`, where `<hooks>` is the product
- * repo's own hooks folder (`repoHooks`). Returns the line to print. Before any git runs, the
- * workspace must be one `factory-init` made, as `loadConfig` resolved it (`checkRegistered`, rulings
- * S13, S15), at the plugin's migrations (`checkUpgradeState`, R57), and the repo the one it
- * recorded, whose recorded path is the one git is run in (`useRecordedRepo`, S11, S12).
+ * --no-overwrite-ignore --end-of-options <sha>`, where `<sha>` is the commit of `work/<slug>` that
+ * the guard scanned, never the branch by name, which the coordinator's own git could move between
+ * the scan and the merge, and `<hooks>` is the product repo's own hooks folder (`repoHooks`), with
+ * the pins of `pinnedGit`. Returns the line to print. Before any git runs, the workspace must be one
+ * `factory-init` made, as `loadConfig` resolved it (`checkRegistered`, rulings S13, S15), at the
+ * plugin's migrations (`checkUpgradeState`, R57), and the repo the one it recorded, whose recorded
+ * path is the one git is run in (`useRecordedRepo`, S11, S12).
  *
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded`
  * and `repo-mismatch` as those do; `bad-config` for a project that isn't a project's name or a
@@ -149,9 +113,8 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
   const main = setting(loaded, "main-branch");
   // From here on, the recorded repo's path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
-  const gitEnv = ownerGitEnv(env);
-  const hooks = repoHooks(repo, env);
-  const read = (gitArgs: string[]): RunResult => git(repo, hooks, ["--no-optional-locks", ...gitArgs], gitEnv);
+  const g = pinnedGit(repo, env);
+  const read = (gitArgs: string[]): RunResult => g.read(repo, gitArgs);
   const hasRef = (ref: string, what: string): boolean => {
     const r = read(["show-ref", "--verify", "--quiet", ref]);
     if (r.status === 0 || r.status === 1) return r.status === 0;
@@ -172,7 +135,8 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
   return withLock(
     join(c.workspace, "runs"),
     () => {
-      refuseLiveRuns(c.workspace, project);
+      // A landing changes the main checkout, which a run going would record as `mainCheckout: changed`.
+      refuseLiveRuns(c.workspace, project, "land");
       const head = read(["symbolic-ref", "--quiet", "HEAD"]);
       if (head.status !== 0 && head.status !== 1) throw gitFailed("git can't read the main checkout's HEAD", head);
       if (head.status === 1 || head.stdout.trim() !== mainRef) {
@@ -204,9 +168,11 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
         );
       }
 
+      // The commit scanned, by its sha, never the branch by name, which may have moved since.
       const ff = ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore"];
-      const merged = git(repo, hooks, [...ff, "--end-of-options", branchRef], gitEnv);
+      const merged = g.run(repo, [...ff, "--end-of-options", tip]);
       if (merged.status !== 0) throw gitFailed(`git merge --ff-only could not land ${branch}`, merged);
+      // A defence: the main branch must now be that commit, whatever ran meanwhile.
       const now = commitOf(mainRef);
       if (now !== tip) {
         const why = `${main} is at ${now.slice(0, 7)}, not ${branch}'s scanned ${tip.slice(0, 7)}`;

@@ -139,10 +139,12 @@ Merge with no run going: the merge changes the main checkout, which a run going 
 
   It prints `<main-branch> pushed to <remote>: <sha7>`. Ledger it, `push: <main-branch> to <remote>`, with that sha in the result line, and commit this folder. When it refuses:
   - `public-remote` or `visibility-unknown`: the remote isn't one the owner confirmed private, or GitHub calls it public or can't say. Tell the owner: they push, or approve the push, themselves.
+  - `gate-owner`: the merge gate is the owner's, so the push is too: ask for it with the landing.
+  - `remote-credentials`: a URL of the remote holds a credential. Tell the owner, who takes it out of the URL; never read or print the URL yourself.
   - `push-rejected`: the remote's main branch holds commits the main checkout doesn't. That is the owner's: resolving it would take a force-push or a merge they didn't see.
   - `no-such-remote`: the repo has no remote of that name. Tell the owner.
   - `not-on-main`, `checkout-dirty` or `run-live`: as at the landing above, then run it again.
-  - Anything else, a git failure included: read the error, and decide nothing.
+  - Anything else, a git failure or a push stopped at its time limit (`push-timeout`) included: read the error, and decide nothing.
 - A force-push, another branch, a tag, a release or a publish goes to the owner, at every level.
 
 ## After the merge

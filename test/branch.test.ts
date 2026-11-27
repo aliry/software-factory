@@ -378,3 +378,78 @@ test("a git failure exits 70 (git-failed)", (t) => {
   assert.match(r.stderr, /^factory-branch: git-failed: /);
   assert.equal(state(f), before);
 });
+
+/** Another linked worktree of the repo, outside the worktrees root, on a branch of its own, and its git folder. */
+function otherWorktree(t: TestContext, f: BranchFactory): { path: string; admin: string; head: string } {
+  const path = join(tempDir(t), "owners-wt");
+  f.git("worktree", "add", "-q", "-b", "owners-feature", path, "main");
+  const admin = runOk("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-dir"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  return { path, admin, head: readFileSync(join(admin, "HEAD"), "utf8") };
+}
+
+test("another worktree reached through a link back to the integration worktree is refused, and untouched", (t) => {
+  const cases: [string, (o: { path: string }, f: BranchFactory) => void][] = [
+    // Its back-pointer names its own `.git`, which is a link to the integration worktree's.
+    ["its .git file is a link to the integration worktree's", (o, f) => {
+      rmSync(join(o.path, ".git"));
+      symlinkSync(join(f.integration, ".git"), join(o.path, ".git"));
+    }],
+    // Its back-pointer names a folder that is now a link to the integration folder.
+    ["its folder is a link to the integration folder", (o, f) => {
+      rmSync(o.path, { recursive: true, force: true });
+      symlinkSync(f.integration, o.path);
+    }],
+  ];
+  for (const [name, link] of cases) {
+    const f = branchFactory(t);
+    const o = otherWorktree(t, f);
+    link(o, f);
+    writeFileSync(join(f.integration, ".git"), `gitdir: ${o.admin}\n`);
+    const refs = f.git("for-each-ref", "--format=%(refname) %(objectname)");
+    const r = branchBin(f, ["attack"]);
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-branch: no-integration: /, name);
+    assert.equal(readFileSync(join(o.admin, "HEAD"), "utf8"), o.head, name);
+    assert.equal(f.git("for-each-ref", "--format=%(refname) %(objectname)"), refs, name);
+  }
+});
+
+test("an integration worktree made with --relative-paths is taken", (t) => {
+  const f = branchFactory(t);
+  f.git("worktree", "remove", "--force", f.integration);
+  f.git("worktree", "add", "-q", "--relative-paths", "--detach", f.integration, "main");
+  const admin = runOk("git", ["-C", f.integration, "rev-parse", "--path-format=absolute", "--git-dir"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  assert.ok(!readFileSync(join(admin, "gitdir"), "utf8").startsWith("/"), "git wrote an absolute back-pointer");
+  const r = branchBin(f, ["samplework"]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(f.inI("branch", "--show-current"), "work/samplework");
+});
+
+test("a .git file rewritten after the checks moves no other worktree: the switch acts on the one checked", (t) => {
+  const f = branchFactory(t);
+  const o = otherWorktree(t, f);
+  const admin = runOk("git", ["-C", f.integration, "rev-parse", "--path-format=absolute", "--git-dir"], {
+    env: gitEnv(f.home),
+  }).stdout.trim();
+  // A stand-in git that points the integration worktree's .git at the other worktree's git folder
+  // as the switch starts, then runs git.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const rewrite = `printf 'gitdir: %s\\n' '${o.admin}' > '${join(f.integration, ".git")}'`;
+  writeFileSync(
+    join(dir, "git"),
+    `#!/bin/sh\nfor a; do if [ "$a" = switch ]; then ${rewrite}; break; fi; done\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const r = branchBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(readFileSync(join(f.integration, ".git"), "utf8"), `gitdir: ${o.admin}\n`, "the stand-in didn't run");
+  assert.equal(readFileSync(join(admin, "HEAD"), "utf8"), "ref: refs/heads/work/samplework\n");
+  assert.equal(readFileSync(join(o.admin, "HEAD"), "utf8"), o.head);
+});

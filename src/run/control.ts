@@ -10,7 +10,7 @@ import type { LeftoversArgs, StopArgs } from "./args.ts";
 import { ownerGitEnv, runProcesses } from "./clone.ts";
 import { runMarker } from "./profile.ts";
 import type { RunIo } from "./setup.ts";
-import { readRun, runnerLiveness } from "./status.ts";
+import { readRun, runFolders, runnerLiveness } from "./status.ts";
 import type { RunRecord } from "./status.ts";
 
 /*
@@ -44,6 +44,26 @@ export function whyRunMayLive(r: RunRecord, project: string): string | undefined
   }
   if (left.length > 0) return `${left.length} process(es) carry the run's marker`;
   return undefined;
+}
+
+/**
+ * Refuses `run-live` (65) while any run of `workspace` may still live (`whyRunMayLive`): what
+ * `factory-upgrade`, `factory-land` and `factory-push` check, under the runs' lock, before they
+ * change the workspace or the main checkout. A folder whose record can't be read is passed over:
+ * under that lock, every run that starts has its record. `verb` says what waits, as `land`.
+ */
+export function refuseLiveRuns(workspace: string, project: string, verb: string): void {
+  const runsDir = join(workspace, "runs");
+  for (const name of runFolders(runsDir)) {
+    let r: RunRecord;
+    try {
+      r = readRun(join(runsDir, name));
+    } catch {
+      continue;
+    }
+    const why = whyRunMayLive(r, project);
+    if (why !== undefined) throw refuse("run-live", `${why}: ${verb} once no run is live (factory-run --stop stops one)`);
+  }
 }
 
 /** True unless run `r` is shown gone (`whyRunMayLive`). */

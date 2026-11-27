@@ -2,18 +2,15 @@ import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { loadConfig, PROJECT_NAME, profileOnlyProblem, remoteList } from "../config/resolve.ts";
+import { carriesCredentials, loadConfig, PROJECT_NAME, profileOnlyProblem, remoteList } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
-import { repoHooks } from "../init/permissions.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
-import { run } from "../lib/proc.ts";
+import { gitFailed, pinnedGit } from "../lib/pinned-git.ts";
+import { runCapped } from "../lib/proc.ts";
 import type { RunResult } from "../lib/proc.ts";
-import { ownerGitEnv } from "../run/clone.ts";
-import { whyRunMayLive } from "../run/control.ts";
+import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
-import { readRun, runFolders } from "../run/status.ts";
-import type { RunRecord } from "../run/status.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
 
 /*
@@ -72,52 +69,22 @@ function setting(c: Effective, key: string): string {
   return value;
 }
 
-/** git in `dir`, its `-C`, with the product repo's hooks folder pinned and no fsmonitor, whatever a config says. */
-function git(dir: string, hooks: string, args: string[], env: NodeJS.ProcessEnv): RunResult {
-  const pins = ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false"];
-  return run("git", ["-C", dir, ...pins, ...args], { env });
-}
-
-/** `git-failed` (70), with git's first `error:` or `fatal:` line, else its last line. Never for a read that may hold a URL. */
-function gitFailed(what: string, r: RunResult): FactoryError {
-  const lines = r.stderr.trim().split("\n");
-  const said = lines.find((l) => /^(?:error|fatal): /.test(l)) ?? lines.at(-1) ?? "";
-  return new FactoryError("git-failed", `${what}${said === "" ? "" : `: ${said}`}`, 70);
-}
-
-/**
- * Refuses `run-live` while any run may still live, as `factory-land` does: a `running` record whose
- * runner isn't shown gone, or a process carrying a run's marker (`whyRunMayLive`). A folder whose
- * record can't be read is passed over: under the runs' lock, which the push holds, every run that
- * starts has its record.
- */
-function refuseLiveRuns(workspace: string, project: string): void {
-  const runsDir = join(workspace, "runs");
-  for (const name of runFolders(runsDir)) {
-    let r: RunRecord;
-    try {
-      r = readRun(join(runsDir, name));
-    } catch {
-      continue;
-    }
-    const why = whyRunMayLive(r, project);
-    if (why !== undefined) throw refuse("run-live", `${why}: push once no run is live (factory-run --stop stops one)`);
-  }
-}
-
+/** GitHub's hosts: its own, and its ssh over port 443. An ssh host alias of the owner's is none of them. */
+const GITHUB_HOSTS: readonly string[] = ["github.com", "ssh.github.com"];
 /** A GitHub repo's owner and name, as `gh repo view` takes them. */
 const GITHUB_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 const GITHUB_NAME = /^[A-Za-z0-9._-]+$/;
 
 /**
- * For a URL whose host is `github.com` (as `https://`, `ssh://` or `git@github.com:`), its
+ * For a URL whose host is GitHub's, `github.com` or `ssh.github.com` (as `https://`, `ssh://` or
+ * `git@github.com:`), its
  * `<owner>/<name>`, or `null` when its path doesn't read as one; `undefined` for a URL off GitHub.
  */
 export function githubRepo(url: string): string | null | undefined {
   const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)(?::\d*)?(\/.*)?$/.exec(url);
   const scp = scheme ? null : /^(?:[^@/:]+@)?([^/:]+):(.*)$/.exec(url);
   const parts = scheme ?? scp;
-  if (!parts || (parts[1] ?? "").toLowerCase() !== "github.com") return undefined;
+  if (!parts || !GITHUB_HOSTS.includes((parts[1] ?? "").toLowerCase())) return undefined;
   const path = (parts[2] ?? "").replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "");
   const [owner = "", name = "", ...more] = path.split("/");
   if (more.length > 0 || !GITHUB_OWNER.test(owner) || !GITHUB_NAME.test(name) || name === "." || name === "..") {
@@ -142,14 +109,25 @@ function findGh(env: NodeJS.ProcessEnv): string | undefined {
   return undefined;
 }
 
+/** How long `gh repo view` may take before the push is refused (`visibility-unknown`). */
+const GH_TIMEOUT_MS = 30_000;
+/** How long the push may take before it is stopped (`push-timeout`). */
+const PUSH_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * Refuses unless every URL a push to `remote` goes to is on `push.private-remotes`, by exact text
  * (`public-remote`), and, when `gh` is on the PATH, unless `gh repo view <owner/name> --json
  * visibility` says `PRIVATE` for each GitHub one (`public-remote` for any other visibility,
- * `visibility-unknown` when gh fails, says nothing it can read, or the URL names no owner and name).
- * The messages name the remote, never a URL.
+ * `visibility-unknown` when gh fails, takes longer than `ghTimeoutMs`, says nothing it can read, or
+ * the URL names no owner and name). The messages name the remote, never a URL.
  */
-function refuseUnlessPrivate(remote: string, urls: string[], listed: string[], env: NodeJS.ProcessEnv): void {
+function refuseUnlessPrivate(
+  remote: string,
+  urls: string[],
+  listed: string[],
+  env: NodeJS.ProcessEnv,
+  ghTimeoutMs: number,
+): void {
   if (!urls.every((u) => listed.includes(u))) {
     const what = `a URL of remote ${remote} isn't on push.private-remotes in the owner's profile`;
     throw refuse("public-remote", `${what}: the owner pushes, or confirms it private and adds it there`);
@@ -163,7 +141,13 @@ function refuseUnlessPrivate(remote: string, urls: string[], listed: string[], e
     if (gh === undefined) return;
     const unknown = `GitHub can't say whether remote ${remote} is private`;
     if (repo === null) throw refuse("visibility-unknown", `${unknown}: its URL names no owner and repo`);
-    const r = run(gh, ["repo", "view", repo, "--json", "visibility"], { env: { ...env, GH_PROMPT_DISABLED: "1" } });
+    // In a group of its own, with no terminal and a time limit: an unattended push never waits on gh.
+    // github.com named, so a gh logged in to another host never answers for it.
+    const r = runCapped(gh, ["repo", "view", `github.com/${repo}`, "--json", "visibility"], {
+      env: { ...env, GH_PROMPT_DISABLED: "1" },
+      timeoutMs: ghTimeoutMs,
+    });
+    if (r.timedOut) throw refuse("visibility-unknown", `${unknown}: gh repo view took over ${ghTimeoutMs / 1000} s`);
     if (r.status !== 0) throw refuse("visibility-unknown", `${unknown}: gh repo view failed: the owner pushes`);
     let visibility: unknown;
     try {
@@ -188,30 +172,40 @@ const REJECTED = /^\s*!\s+\[rejected\]\s.*\((?:non-fast-forward|fetch first)\)\s
 export interface PushOptions {
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
   lockWaitMs?: number;
+  /** How long `gh repo view` may take (30 s when not given). */
+  ghTimeoutMs?: number;
+  /** How long the push may take (10 minutes when not given). */
+  pushTimeoutMs?: number;
 }
 
 /**
  * Pushes the main branch to the remote `push.remote` names, with exactly `git -C <repo> -c
  * core.hooksPath=<hooks> -c core.fsmonitor=false push --no-force-with-lease --no-follow-tags
- * --no-recurse-submodules --end-of-options <remote> refs/heads/<main>:refs/heads/<main>`, where
- * `<hooks>` is the product repo's own hooks folder (`repoHooks`). Returns the line to print. Before
- * any git runs, the workspace must be one `factory-init` made, as `loadConfig` resolved it
- * (`checkRegistered`), at the plugin's migrations (`checkUpgradeState`), and `push.remote` must name
- * a remote; then the repo must be the one it recorded, whose recorded path is the one git is run in
- * (`useRecordedRepo`).
+ * --no-recurse-submodules --end-of-options <remote> <sha>:refs/heads/<main>`, where `<sha>` is the
+ * main branch's commit, read once and reported, and `<hooks>` is the product repo's own hooks
+ * folder (`repoHooks`), with the pins of `pinnedGit`. The push runs with no terminal, no credential
+ * prompt (`GIT_TERMINAL_PROMPT=0`) and a time limit. Returns the line to print. Before any git runs,
+ * the workspace must be one `factory-init` made, as `loadConfig` resolved it (`checkRegistered`), at
+ * the plugin's migrations (`checkUpgradeState`), `push.remote` must name a remote, and the merge gate
+ * must be the coordinator's; then the repo must be the one it recorded, whose recorded path is the
+ * one git is run in (`useRecordedRepo`).
  *
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded` and
- * `repo-mismatch` as those do; `no-push-remote` when `push.remote` is empty or absent; `bad-config`
- * for a project that isn't a project's name, a `main-branch` that isn't a branch of the repo, or a
- * `push.private-remotes` set anywhere but the owner's profile; `no-such-remote` when the repo has no
- * `remote.<name>.url`; `public-remote` and `visibility-unknown` (`refuseUnlessPrivate`), checking
- * every URL the push goes to: each `remote.<name>.pushurl`, else each `remote.<name>.url`. Then,
- * holding the runs' lock (`lock-busy`, 75, when it stays held), in this order: `run-live`;
+ * `repo-mismatch` as those do; `no-push-remote` when `push.remote` is empty or absent; `gate-owner`
+ * unless `gates.merge` is `coordinator` (below it, a push goes to the owner with the landing);
+ * `bad-config` for a project that isn't a project's name, a `main-branch` that isn't a branch of the
+ * repo, or a `push.private-remotes` set anywhere but the owner's profile; `no-such-remote` when the
+ * repo's config has no `remote.<name>.url` (a legacy remotes file is none); `remote-credentials`
+ * when a URL the push goes to carries a credential; `public-remote` and `visibility-unknown`
+ * (`refuseUnlessPrivate`), checking every URL the push goes to, as git works them out (`remote
+ * get-url --push --all`: each pushurl, else each url, with `insteadOf` and `pushInsteadOf` applied).
+ * Then, holding the runs' lock (`lock-busy`, 75, when it stays held), in this order: `run-live`;
  * `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty` when it has
  * anything uncommitted, untracked files included. A refusal pushes nothing, and every read in the
  * main checkout runs with `--no-optional-locks`. A push the remote rejects as not a fast-forward is
- * `push-rejected` (65): resolving it would take a force-push or a merge the owner didn't see. Any
- * other git failure is `git-failed` (70); the push's own output, which names the URL, is never shown.
+ * `push-rejected` (65): resolving it would take a force-push or a merge the owner didn't see. A push
+ * past its time limit is stopped, with its whole process group, as `push-timeout` (70). Any other
+ * git failure is `git-failed` (70); the push's own output, which names the URL, is never shown.
  */
 export function push(args: PushArgs, env: NodeJS.ProcessEnv = process.env, o: PushOptions = {}): string {
   const l = layout(env);
@@ -224,41 +218,52 @@ export function push(args: PushArgs, env: NodeJS.ProcessEnv = process.env, o: Pu
   const main = setting(loaded, "main-branch");
   const remote = loaded.values.get("push.remote")?.value ?? "";
   if (remote === "") throw refuse("no-push-remote", "push.remote is not set: every push goes to the owner");
+  // A push follows the merge gate: below the coordinator's, it is the owner's, whatever is typed.
+  const gate = loaded.values.get("gates.merge");
+  if (gate?.value !== "coordinator") {
+    const at = gate === undefined ? "is unset" : `is ${gate.value} (${gate.source})`;
+    throw refuse("gate-owner", `gates.merge ${at}: the push goes to the owner with the landing`);
+  }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(remote)) throw refuse("bad-config", `not a remote's name: ${remote}`);
   // The owner's own list, from their profile alone; a line elsewhere is named by its layer, never its URLs.
   const privateRemotes = loaded.values.get("push.private-remotes");
-  if (privateRemotes !== undefined && profileOnlyProblem(loaded, "push.private-remotes") !== undefined) {
+  if (profileOnlyProblem(loaded, "push.private-remotes") !== undefined) {
     const why = "is honoured only from the owner's profile, ~/.config/software-factory/profile.md: the owner adds it there";
-    throw refuse("bad-config", `remotes-outside-profile: push.private-remotes (${privateRemotes.source}) ${why}`);
+    throw refuse("bad-config", `remotes-outside-profile: push.private-remotes (${privateRemotes?.source ?? ""}) ${why}`);
   }
   const listed = remoteList(privateRemotes?.value ?? "");
   // From here on, the recorded repo's path, never factory.md's string.
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
-  const gitEnv = ownerGitEnv(env);
-  const hooks = repoHooks(repo, env);
-  const read = (gitArgs: string[]): RunResult => git(repo, hooks, ["--no-optional-locks", ...gitArgs], gitEnv);
+  const g = pinnedGit(repo, env);
+  const read = (gitArgs: string[]): RunResult => g.read(repo, gitArgs);
   const mainRef = `refs/heads/${main}`;
   const hasMain = read(["show-ref", "--verify", "--quiet", mainRef]);
   if (hasMain.status === 1) throw refuse("bad-config", `main-branch ${main} is not a branch of the repo`);
   if (hasMain.status !== 0) throw gitFailed("git can't read the main branch", hasMain);
-  // The remote's URLs, from the repo's config only: never printed, never factory.md's.
-  const configured = (key: string): string[] => {
-    const r = read(["config", "--get-all", `remote.${remote}.${key}`]);
-    if (r.status === 1) return [];
-    if (r.status !== 0) throw new FactoryError("git-failed", `git can't read remote ${remote}'s config`, 70);
-    return r.stdout.split("\n").filter((u) => u !== "");
-  };
-  const urls = configured("url");
-  if (urls.length === 0) {
-    throw refuse("no-such-remote", `the repo has no remote ${remote}: the owner adds it, or push.remote names another`);
+  // Every URL a push to the remote goes to, as git itself works them out: each pushurl, else each
+  // url, with `insteadOf` and `pushInsteadOf` applied, so no rewrite rule sends a listed URL elsewhere.
+  // From the repo's config only: never printed, never factory.md's; git's own words may hold one.
+  // Only a remote of the repo's config: a legacy `.git/remotes/<name>` or `.git/branches/<name>`
+  // file, which get-url also reads, is none. stdout only: git's warnings may name a URL.
+  const noRemote = `the repo has no remote ${remote}: the owner adds it, or push.remote names another`;
+  const configured = read(["config", "--get-all", `remote.${remote}.url`]);
+  if (configured.status === 1) throw refuse("no-such-remote", noRemote);
+  if (configured.status !== 0) throw new FactoryError("git-failed", `git can't read remote ${remote}'s config`, 70);
+  const got = read(["remote", "get-url", "--push", "--all", remote]);
+  if (got.status === 2) throw refuse("no-such-remote", noRemote);
+  if (got.status !== 0) throw new FactoryError("git-failed", `git can't read remote ${remote}'s URLs`, 70);
+  const urls = got.stdout.split("\n").filter((u) => u !== "");
+  if (urls.length === 0) throw refuse("no-such-remote", noRemote);
+  if (urls.some(carriesCredentials)) {
+    const why = "the owner removes it from the URL (a credential helper keeps it)";
+    throw refuse("remote-credentials", `a URL of remote ${remote} carries a credential: ${why}`);
   }
-  const pushUrls = configured("pushurl");
-  refuseUnlessPrivate(remote, pushUrls.length > 0 ? pushUrls : urls, listed, env);
+  refuseUnlessPrivate(remote, urls, listed, env, o.ghTimeoutMs ?? GH_TIMEOUT_MS);
 
   return withLock(
     join(c.workspace, "runs"),
     () => {
-      refuseLiveRuns(c.workspace, project);
+      refuseLiveRuns(c.workspace, project, "push");
       const head = read(["symbolic-ref", "--quiet", "HEAD"]);
       if (head.status !== 0 && head.status !== 1) throw gitFailed("git can't read the main checkout's HEAD", head);
       if (head.status === 1 || head.stdout.trim() !== mainRef) {
@@ -274,10 +279,20 @@ export function push(args: PushArgs, env: NodeJS.ProcessEnv = process.env, o: Pu
       if (tip.status !== 0) throw gitFailed(`git can't read ${main}`, tip);
 
       const flags = ["--no-force-with-lease", "--no-follow-tags", "--no-recurse-submodules"];
-      const refspec = `${mainRef}:${mainRef}`;
-      // No prompt for credentials: a push that needs one fails, and the owner pushes.
-      const pushEnv = { ...gitEnv, GIT_TERMINAL_PROMPT: "0" };
-      const pushed = git(repo, hooks, ["push", ...flags, "--end-of-options", remote, refspec], pushEnv);
+      // The commit read once, by its sha: what was checked is what goes, and what is reported.
+      const sha = tip.stdout.trim();
+      const refspec = `${sha}:${mainRef}`;
+      // No prompt for credentials, no terminal and a time limit: a push that would wait fails, and
+      // the owner pushes.
+      const timeoutMs = o.pushTimeoutMs ?? PUSH_TIMEOUT_MS;
+      const pushed = g.run(repo, ["push", ...flags, "--end-of-options", remote, refspec], {
+        env: { GIT_TERMINAL_PROMPT: "0" },
+        timeoutMs,
+      });
+      if (pushed.timedOut === true) {
+        const why = `git push to remote ${remote} took over ${timeoutMs / 1000} s and was stopped: the owner pushes`;
+        throw new FactoryError("push-timeout", why, 70);
+      }
       if (pushed.status !== 0 && REJECTED.test(pushed.stderr)) {
         throw refuse(
           "push-rejected",
@@ -288,7 +303,7 @@ export function push(args: PushArgs, env: NodeJS.ProcessEnv = process.env, o: Pu
         const how = pushed.status === null ? "did not start or was killed" : `exited ${pushed.status}`;
         throw new FactoryError("git-failed", `git push to remote ${remote} ${how}: the owner pushes, to see why`, 70);
       }
-      return `${main} pushed to ${remote}: ${tip.stdout.trim().slice(0, 7)}`;
+      return `${main} pushed to ${remote}: ${sha.slice(0, 7)}`;
     },
     o.lockWaitMs,
   );

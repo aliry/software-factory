@@ -16,7 +16,7 @@ A small change to a product the factory already shipped doesn't need a design, a
 
 **What it costs:** four runs, the change note, the builder, the task review and the suite run, plus two for each fix round, a builder and a re-review. Every run passes `--work <slug>`, and none passes `--milestone`. There are no scenarios, milestone checks, final review or verifier.
 
-**In an unattended run,** only the branch deletes ask, and they can wait until the owner is back. The work branch is made by `factory-branch` and landed by `factory-land`, which allow rules cover.
+**In an unattended run,** only the branch deletes ask, and they can wait until the owner is back, and so does a push to a remote the owner hasn't confirmed private, which `factory-push` refuses. The work branch is made by `factory-branch` and landed by `factory-land`, which allow rules cover.
 
 ## 1. A short intake
 

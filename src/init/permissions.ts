@@ -92,13 +92,16 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * work/<slug>` from the main branch in the integration worktree, with the repo's hooks pinned.
  * `factory-land` takes one slug too, and, once no run is live, the main checkout is on the main
  * branch with nothing uncommitted and the guard finds nothing in what would land, runs one git
- * command it builds itself, `merge --ff-only --no-autostash` of `work/<slug>` in the main checkout,
- * with the repo's hooks pinned. `factory-push` takes no argument but `--workspace`, and, once no run
- * is live and the main checkout is on the main branch with nothing uncommitted, runs one git command
- * it builds itself, `push --no-force-with-lease --no-follow-tags` of the main branch alone to the one
- * remote `push.remote` names, with the repo's hooks pinned, and only while every URL of that remote is
- * on the owner's profile's `push.private-remotes` and, with `gh` on the PATH, GitHub says a GitHub
- * one is private. `factory-run`, `factory-guard`, `factory-branch`, `factory-land` and `factory-push`
+ * command it builds itself, `merge --ff-only --no-autostash` of the commit of `work/<slug>` the
+ * guard scanned, by its sha, in the main checkout, with the repo's hooks pinned. `factory-push`
+ * takes no argument but `--workspace`, and, once `gates.merge` is `coordinator`, no run is live and
+ * the main checkout is on the main branch with nothing uncommitted, runs one git command it builds
+ * itself, `push --no-force-with-lease --no-follow-tags` of the main branch's commit alone to the one
+ * remote `push.remote` names, with the repo's hooks pinned, no terminal and a time limit, and only
+ * while every URL git would push to (`remote get-url --push --all`, rewrite rules applied) is on the
+ * owner's profile's `push.private-remotes`, holds no credential, and, with `gh` on the PATH, GitHub
+ * says a GitHub one is private. The pins are written once, in `src/lib/pinned-git.ts`.
+ * `factory-run`, `factory-guard`, `factory-branch`, `factory-land` and `factory-push`
  * act only in a workspace `factory-init` made, and run git only in the repo it recorded in its
  * `.git/config`, at that recorded path, never one `factory.md`, the coordinator's to edit, names
  * instead (`src/config/repo-record.ts`, rulings S11 to S13); `sandbox.writable` and

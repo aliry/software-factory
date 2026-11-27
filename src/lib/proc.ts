@@ -27,6 +27,38 @@ export function run(cmd: string, args: string[], o: RunOptions = {}): RunResult 
   return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr };
 }
 
+/** `run`'s result, and whether the command was stopped at its time limit. */
+export interface CappedResult extends RunResult {
+  timedOut: boolean;
+}
+
+/**
+ * Runs `cmd` with `args` (no shell) in a session and process group of its own, as `runBytes` does,
+ * with no stdin and no controlling terminal, so nothing it starts can prompt; waits for it at most
+ * `timeoutMs`, then kills its whole group, whatever path it ends by. A command that can't start, or
+ * is killed, has status null; one stopped at the limit is `timedOut`.
+ */
+export function runCapped(cmd: string, args: string[], o: { env: NodeJS.ProcessEnv; timeoutMs: number }): CappedResult {
+  const r = spawnSync("/usr/bin/perl", ["-e", NEW_GROUP, cmd, ...args], {
+    env: o.env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: o.timeoutMs,
+    killSignal: "SIGKILL",
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.pid !== undefined && r.pid > 1) {
+    try {
+      process.kill(-r.pid, "SIGKILL");
+    } catch {
+      // The group is gone already.
+    }
+  }
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  const stderr = r.error ? `${r.stderr ?? ""}${r.error.message}\n` : (r.stderr ?? "");
+  return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr, timedOut };
+}
+
 /**
  * A command line for a message, with a long or multi-line argument (a sandbox profile, say) cut to
  * its first line, at most 40 characters of it.
