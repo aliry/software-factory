@@ -116,7 +116,7 @@ test("0001 applied twice changes nothing the second time, and its dry run change
       "  add-lines .gitignore",
       "  write metrics.md",
       ...NOTES,
-      `note: the workspace records ${w.repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
+      `note: the workspace will record ${w.repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
         ".git/config): the tools then run git only there; check it is this factory's repo",
       ...REPO_NOTES,
       "",
@@ -127,7 +127,7 @@ test("0001 applied twice changes nothing the second time, and its dry run change
   const r = await w.upgrade([]);
   assert.equal(r.stderr, "");
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, `migration ${ID}: applied\nfactory.repo: ${w.repo}\n`, "the recorded repo is printed");
   const v = pluginVersion(root);
   assert.equal(readFileSync(join(w.ws, "factory-version"), "utf8"), `made-by: unknown\nupgraded-by: ${v}\nmigration: ${ID}\n`);
   assert.deepEqual(upgradeState(w.ws, root), { kind: "same" });
@@ -295,6 +295,61 @@ test("a repo factory.md names inside the workspace is refused, and never recorde
   assert.match(r.stderr, /^factory-upgrade: repo-placement: /);
   assert.equal(recordedRepo(w.ws, w.env), undefined);
   assert.deepEqual(listing(w.ws), before);
+});
+
+test("factory.md's repo is checked before it is recorded: relative, too wide, not a git work tree, or in the workers' Claude folder (ruling S16)", async (t) => {
+  const cases: [string, (w: { home: string; repo: string }) => string, RegExp][] = [
+    ["bad-config", () => "repos/app", /isn't an absolute path/],
+    ["repo-too-wide", (w) => w.home, /the home folder or a folder above it/],
+    ["repo-too-wide", (w) => join(w.home, "repos"), /holds the code root/],
+    ["repo-not-git", (w) => join(w.home, "missing"), /isn't a git work tree/],
+    ["repo-not-git", (w) => join(w.repo, "src"), /isn't a git work tree/],
+    ["repo-placement", (w) => join(w.home, ".config/software-factory/claude/plant"), /is in the workers' Claude folder/],
+  ];
+  for (const [code, repoOf, why] of cases) {
+    const w = workspace010(t, () => {});
+    // The code root, which the profile names, holds the repos: a repo can't be it, or hold it.
+    const profileFile = layout({ HOME: w.home }).profileFile;
+    mkdirSync(dirname(profileFile), { recursive: true });
+    writeFileSync(profileFile, "```factory\nsandbox.code-root: ~/repos\n```\n");
+    mkdirSync(join(w.repo, "src"), { recursive: true });
+    const named = repoOf(w);
+    const md = join(w.ws, "factory.md");
+    writeFileSync(md, readFileSync(md, "utf8").replace(/^repo: .*$/m, `repo: ${named}`));
+    w.git("commit", "-q", "-am", "another repo");
+    const before = listing(w.ws);
+    const dry = await w.upgrade(["--dry-run"]);
+    assert.equal(dry.code, 65, `${named}: ${dry.stdout}`);
+    assert.match(dry.stdout, new RegExp(`^refused: ${code}: `, "m"), named);
+    assert.match(dry.stdout, why, named);
+    const r = await w.upgrade([]);
+    assert.equal(r.code, 65, named);
+    assert.match(r.stderr, new RegExp(`^factory-upgrade: ${code}: `), named);
+    assert.equal(recordedRepo(w.ws, w.env), undefined, `${named} was recorded`);
+    assert.deepEqual(listing(w.ws), before, named);
+  }
+});
+
+test("a linked worktree, whose .git is a file naming its git folder, is a work tree 0001 records", async (t) => {
+  const w = workspace010(t, () => {});
+  const linked = join(dirname(w.repo), `${w.repo.split("/").at(-1) ?? "repo"}-linked`);
+  t.after(() => rmSync(linked, { recursive: true, force: true }));
+  runOk("git", ["-C", w.repo, "worktree", "add", "-q", "-b", "side", linked], { env: w.env });
+  const md = join(w.ws, "factory.md");
+  writeFileSync(md, readFileSync(md, "utf8").replace(/^repo: .*$/m, `repo: ${linked}`));
+  w.git("commit", "-q", "-am", "the linked worktree");
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(recordedRepo(w.ws, w.env), linked);
+});
+
+test("a workspace with no .claude/ folder gets one, with the merged settings", async (t) => {
+  const w = workspace010(t, (ws) => rmSync(join(ws, ".claude"), { recursive: true }));
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  const s = settingsOf(w);
+  assert.deepEqual(s.permissions.allow, coordinatorRules(paths(w)));
+  assert.equal(w.git("status", "--porcelain"), "");
 });
 
 test("a workspace with no factory-version is pending 0001: factory-run and factory-guard refuse upgrade-pending, and --close, --stop and --leftovers still work", async (t) => {

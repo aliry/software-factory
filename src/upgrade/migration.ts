@@ -38,8 +38,11 @@ export interface Migration {
   /** Owner notes: config the upgrade leaves alone (the profile). */
   ownerNotes(u: UpgradeContext): string[];
   repoNotes(u: UpgradeContext): string[];
-  /** Idempotent: acts on what the files hold. */
-  apply(u: UpgradeContext): void;
+  /**
+   * Idempotent: acts on what the files hold. Returns the lines the upgrade prints after its
+   * `applied` line (what it recorded, say), or nothing.
+   */
+  apply(u: UpgradeContext): string[] | void;
 }
 
 function bad(file: string, why: string): FactoryError {

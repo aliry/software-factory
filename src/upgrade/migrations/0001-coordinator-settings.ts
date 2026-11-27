@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseFactoryBlock } from "../../config/parse.ts";
 import { checkRecordedRepo, checkRegistered, recordedRepo, recordRepo } from "../../config/repo-record.ts";
 import { LEVEL_ALIASES } from "../../config/resolve.ts";
 import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks } from "../../init/permissions.ts";
-import { render } from "../../init/plan.ts";
+import { render, tooWide, widthOf } from "../../init/plan.ts";
 import { FactoryError } from "../../lib/errors.ts";
-import { canonicalLoose, isWithin } from "../../lib/paths.ts";
+import { canonicalLoose, repoPlacement } from "../../lib/paths.ts";
 import { ownerGitEnv } from "../../run/clone.ts";
 import { runFolders } from "../../run/status.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
@@ -85,28 +85,45 @@ function setting(u: UpgradeContext, key: string): string {
 /**
  * The product repo 0001 works with, and whether the workspace records it yet. A recorded repo
  * must be the one `factory.md` names (`checkRecordedRepo`). One not recorded yet is `factory.md`'s,
- * in its real path's on-disk case, which the dry run names before it is recorded (ruling S11); one
- * inside the workspace, the factories folder or the workers' clones, where the coordinator or a
- * worker could have planted it, is refused (`repo-placement`) before git runs in it, as setup
- * refuses it.
+ * in its real path's on-disk case, which the dry run names before it is recorded (ruling S11), and
+ * the real run prints once it is. Before any git runs in it, and before it is recorded, it must be
+ * an absolute path (`bad-config`), in none of the folders the factory keeps for itself
+ * (`repo-placement`: the coordinator or a worker could have planted it there), not too wide for
+ * workers to be given (`repo-too-wide`, as setup checks it: ruling S16), and a git work tree, judged
+ * from its `.git` alone, with no program run in it (`repo-not-git`).
  */
 function productRepo(u: UpgradeContext): { repo: string; recorded: boolean } {
   const named = setting(u, "repo");
   if (recordedRepo(u.workspace, u.env) !== undefined) {
     return { repo: checkRecordedRepo(u.workspace, named, u.env), recorded: true };
   }
+  if (!isAbsolute(named)) throw refuse("bad-config", `factory.md's repo, ${named}, isn't an absolute path`);
   const repo = canonicalLoose(named);
-  for (const [root, what] of [
-    [u.workspace, "the workspace"],
-    [u.l.factoriesRoot, "the factories folder"],
-    [u.l.worktreesRoot, "the workers' clones folder"],
-  ] as const) {
-    if (isWithin(repo, root)) {
-      const why = `factory.md's repo, ${repo}, is in ${what}: it can't be this factory's product repo`;
-      throw refuse("repo-placement", why);
-    }
+  const placed = repoPlacement(repo, { ...u.l, workspace: u.workspace });
+  if (placed !== undefined) {
+    const why = `factory.md's repo, ${repo}, is in ${placed}: it can't be this factory's product repo`;
+    throw refuse("repo-placement", why);
+  }
+  const wide = widthOf(repo, u.l, u.c, u.workspace);
+  if (wide !== undefined) throw tooWide(repo, wide);
+  if (!isWorkTree(repo)) {
+    const why = `factory.md's repo, ${repo}, isn't a git work tree: it can't be recorded as this factory's repo`;
+    throw refuse("repo-not-git", why);
   }
   return { repo, recorded: false };
+}
+
+/**
+ * True when `repo` holds a `.git` folder, or a `.git` file whose `gitdir:` line names an existing
+ * folder (a linked worktree's or a submodule's). It reads the files only: no git runs in `repo`.
+ */
+function isWorkTree(repo: string): boolean {
+  const dotGit = join(repo, ".git");
+  const st = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (st?.isDirectory()) return true;
+  if (st?.isFile() !== true || st.size > 4096) return false;
+  const gitdir = /^gitdir: (.+?)\r?\n?$/.exec(readFileSync(dotGit, "utf8"))?.[1];
+  return gitdir !== undefined && statSync(resolve(repo, gitdir), { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
 /** The workspace's settings with the coordinator's rules merged in (R63), as `factory-init` merges them. */
@@ -324,7 +341,7 @@ const migration: Migration = {
     const { repo, recorded } = productRepo(u);
     if (!recorded) {
       notes.push(
-        `the workspace records ${repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
+        `the workspace will record ${repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
           ".git/config): the tools then run git only there; check it is this factory's repo",
       );
     }
@@ -358,9 +375,16 @@ const migration: Migration = {
     if (readFactoryVersion(u.workspace) === undefined) {
       writeFactoryVersion(u.workspace, { madeBy: "unknown", migrations: [] });
     }
-    if (!recorded) recordRepo(u.workspace, repo, u.env);
+    const said: string[] = [];
+    if (!recorded) {
+      recordRepo(u.workspace, repo, u.env);
+      said.push(`factory.repo: ${repo}`);
+    }
     const settings = mergedSettings(u, repo);
-    if (settings.changed) writeFileSync(join(u.workspace, SETTINGS), settings.text);
+    if (settings.changed) {
+      mkdirSync(dirname(join(u.workspace, SETTINGS)), { recursive: true });
+      writeFileSync(join(u.workspace, SETTINGS), settings.text);
+    }
     const ignore = ignoredAdded(textOf(join(u.workspace, GITIGNORE)) ?? "");
     if (ignore !== undefined) writeFileSync(join(u.workspace, GITIGNORE), ignore);
     const metrics = metricsPlan(u).text;
@@ -371,6 +395,7 @@ const migration: Migration = {
       appendFileSync(join(u.workspace, CHANGES), changeEntries(factoryMd.renames));
       writeFileSync(join(u.workspace, FACTORY_MD), factoryMd.text);
     }
+    return said;
   },
 };
 

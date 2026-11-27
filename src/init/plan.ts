@@ -6,7 +6,7 @@ import type { Layer } from "../config/parse.ts";
 import { isRepoRelative, knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { canonicalLoose, isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
+import { canonicalLoose, realpathLoose, repoPlacement, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
 import { shellWord } from "../lib/shell.ts";
@@ -247,7 +247,7 @@ function settingsOf(o: InitOptions, l: Layout, repo: RepoInfo): Effective {
  * a folder above it, or one that is or holds the code root `c` resolves to, `workspace` (when
  * given), the factories folder or the workers' clones.
  */
-function widthOf(repo: string, l: Layout, c: Effective, workspace?: string): string | undefined {
+export function widthOf(repo: string, l: Layout, c: Effective, workspace?: string): string | undefined {
   const codeRoot = c.values.get("sandbox.code-root")?.value;
   return repoTooWide(repo, {
     home: l.home,
@@ -258,7 +258,7 @@ function widthOf(repo: string, l: Layout, c: Effective, workspace?: string): str
   });
 }
 
-function tooWide(repo: string, why: string): FactoryError {
+export function tooWide(repo: string, why: string): FactoryError {
   return refuse(
     "repo-too-wide",
     `the product repo can't be ${repo}: ${why}, which workers must never read; name the product's own repo folder`,
@@ -424,8 +424,8 @@ export function inspectRepo(
  * it, added to `~/.config/software-factory/workspaces`, the folders `factory-briefing` briefs.
  * Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
- * - a repo inside the workspace, the factories folder or the workers' clones, which workers can't
- *   read (`repo-placement`), then a repo too wide (`repo-too-wide`: the home folder or above it, or
+ * - a repo inside the workspace, the factories folder, the workers' clones or the workers' Claude
+ *   folder (`repo-placement`, `repoPlacement`), then a repo too wide (`repo-too-wide`: the home folder or above it, or
  *   one holding the code root, the workspace or the factory's roots), both before the repo is read
  * - a repo `inspectRepo` refuses
  * - with `o.gitInit`, a first commit that would hold a flagged path (`repo-flagged`), unless
@@ -441,14 +441,9 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   if (existsSync(workspace) && !isEmptyFolder(workspace, "workspace")) {
     throw refuse("workspace-not-empty", `${workspace} is not empty; give a new or empty folder with --workspace`);
   }
-  for (const [root, what] of [
-    [workspace, "the workspace"],
-    [l.factoriesRoot, "the factories folder"],
-    [l.worktreesRoot, "the workers' clones folder"],
-  ] as const) {
-    if (isWithin(repo, root)) {
-      throw refuse("repo-placement", `the product repo can't be in ${what}, which workers can't read`);
-    }
+  const placed = repoPlacement(repo, { ...l, workspace });
+  if (placed !== undefined) {
+    throw refuse("repo-placement", `the product repo can't be in ${placed}, a folder the factory keeps for itself`);
   }
   // Before the repo is read: a folder too wide is never previewed, flagged or offered a `.gitignore`.
   const wide = widthOf(repo, l, settingsOf(o, l, { mode: "create", work: false }), workspace);

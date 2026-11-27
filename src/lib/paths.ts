@@ -60,6 +60,25 @@ export function repoTooWide(
   return undefined;
 }
 
+/**
+ * The folder the factory keeps for itself that `repo` lies in, or undefined when it lies in none:
+ * the workspace (when given), the factories folder, the workers' clones and the workers' Claude
+ * folder. Workers can't read the first three, and they write the last, so a repo in any of them is
+ * never a product repo (`repo-placement`): `factory-init` and migration 0001 refuse it alike.
+ */
+export function repoPlacement(
+  repo: string,
+  r: { workspace?: string; factoriesRoot: string; worktreesRoot: string; workerClaudeDir: string },
+): string | undefined {
+  const roots: [string | undefined, string][] = [
+    [r.workspace, "the workspace"],
+    [r.factoriesRoot, "the factories folder"],
+    [r.worktreesRoot, "the workers' clones folder"],
+    [r.workerClaudeDir, "the workers' Claude folder"],
+  ];
+  return roots.find(([root]) => root !== undefined && isWithin(repo, root))?.[1];
+}
+
 /** `~` and `~/…` against `home`; anything else unchanged. */
 export function expandHome(p: string, home: string): string {
   if (p === "~") return home;

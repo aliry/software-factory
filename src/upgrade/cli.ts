@@ -262,10 +262,10 @@ function upgrade(u: UpgradeContext, all: Migration[], out: Writable, err: Writab
   try {
     if (git.dirty()) git.commit(`upgrade: pending work before ${from} → ${to}`);
     for (const m of pending) {
-      m.apply(u);
+      const said = m.apply(u) ?? [];
       recordApplied(u.workspace, m.id, to);
       applied.push(m.id);
-      out.write(`migration ${m.id}: applied\n`);
+      out.write(`migration ${m.id}: applied\n${said.map((line) => `${line}\n`).join("")}`);
     }
     const ledger = join(u.workspace, LEDGER);
     const before = readFileSync(ledger, "utf8");

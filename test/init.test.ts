@@ -709,7 +709,7 @@ test('refusals: a non-empty workspace path → 65; a non-empty non-git repo path
   assert.equal(existsSync(l.profileFile), false);
 });
 
-test("refusals: a repo that would hold the workspace, or sit in the factories folder → 65", (t) => {
+test("refusals: a repo that would hold the workspace, or sit in the factories folder or the workers' Claude folder → 65", (t) => {
   const e = setup(t);
   const wide = init(e, ["wide", "--repo", join(e.home, "repos/wide"), "--workspace", join(e.home, "repos/wide/ws")]);
   assert.equal(wide.status, 65, wide.stderr);
@@ -717,6 +717,10 @@ test("refusals: a repo that would hold the workspace, or sit in the factories fo
   const inside = init(e, ["inside", "--repo", join(e.home, "factories/inside/repo")]);
   assert.equal(inside.status, 65, inside.stderr);
   assert.match(inside.stderr, /repo-placement/);
+  // The workers' Claude folder, which workers write (ruling S16).
+  const planted = init(e, ["planted", "--repo", join(e.home, ".config/software-factory/claude/repo")]);
+  assert.equal(planted.status, 65, planted.stderr);
+  assert.match(planted.stderr, /repo-placement: the product repo can't be in the workers' Claude folder/);
   assert.equal(existsSync(join(e.home, "factories")), false);
 });
 
