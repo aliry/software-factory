@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -20,6 +20,7 @@ import {
   validate,
 } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
+import { WINDOW_FILE, readWindow } from "../src/config/window.ts";
 import { parseConfigArgs } from "../src/config/cli.ts";
 import { builderRoles } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -399,6 +400,130 @@ test("models.fable: none turns every Fable role to Opus at the same effort", (t)
 
   const maybe = problems(load(t, [...VALID, "models.fable: maybe"]));
   assert.deepEqual(maybe, ["bad-value: models.fable = maybe  (project)"]);
+});
+
+/** `d` as an autonomy window writes a time: `YYYY-MM-DD HH:MM`, local. */
+function localTime(d: Date): string {
+  const two = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** An autonomy window's file, as R77 has the coordinator write it. */
+function windowFile(level: string, scopeOrUntil: string): string {
+  return `level: ${level}\n${scopeOrUntil}\nstarted: 2026-11-27 14:00\ndecision: D0007\n`;
+}
+
+test("a window in force shows its level and gates @window; a gate line the project set still wins; a time window past its end is no longer in force", (t) => {
+  const s = setup(t, [...VALID, "autonomy: major-decisions", "gates.design: owner"]);
+  const now = new Date();
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("autonomous", "scope: milestone M3"));
+  const c = loadConfig(s.workspace, s.l, { now });
+  assert.deepEqual(entry(c, "autonomy"), { value: "autonomous", source: "window" });
+  assert.deepEqual(entry(c, "gates.merge"), { value: "coordinator", source: "autonomy:autonomous@window" });
+  assert.deepEqual(entry(c, "gates.design"), { value: "owner", source: "project" });
+  // The window moves the level and the gates its preset fills, and nothing else of the owner's.
+  rmSync(join(s.workspace, WINDOW_FILE));
+  const own = loadConfig(s.workspace, s.l, { now });
+  assert.deepEqual(entry(own, "autonomy"), { value: "major-decisions", source: "project" });
+  assert.deepEqual([...c.values.keys()].sort(), [...own.values.keys()].sort());
+  for (const [key, value] of own.values) {
+    if (key !== "autonomy" && !key.startsWith("gates.")) assert.deepEqual(c.values.get(key), value, key);
+  }
+
+  // A time window holds until its end, and not from then on.
+  const later = new Date(now.getTime() + 2 * 3600_000);
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("all-decisions", `until: ${localTime(later)}`));
+  assert.deepEqual(entry(loadConfig(s.workspace, s.l, { now }), "autonomy"), {
+    value: "all-decisions",
+    source: "window",
+  });
+  const earlier = new Date(now.getTime() - 3600_000);
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("autonomous", `until: ${localTime(earlier)}`));
+  const ended = loadConfig(s.workspace, s.l, { now });
+  assert.deepEqual(entry(ended, "autonomy"), { value: "major-decisions", source: "project" });
+  assert.deepEqual(entry(ended, "gates.merge"), { value: "owner", source: "autonomy:major-decisions@project" });
+
+  // An old level name in a window is its new one.
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("guided", "scope: work billing2"));
+  assert.deepEqual(entry(loadConfig(s.workspace, s.l, { now }), "autonomy"), {
+    value: "all-decisions",
+    source: "window",
+  });
+
+  // A malformed window is ignored, and check reports it.
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("autonomous", "scope: sprint 3"));
+  assert.deepEqual(entry(loadConfig(s.workspace, s.l, { now }), "autonomy"), {
+    value: "major-decisions",
+    source: "project",
+  });
+  const get = run(["get", "autonomy"], s.home, s.workspace);
+  assert.deepEqual([get.status, get.stdout], [0, "major-decisions\n"], get.stderr);
+  const check = run(["check"], s.home, s.workspace);
+  assert.deepEqual([check.status, check.stdout], [1, "bad-window: autonomy-window:2\n"], check.stderr);
+
+  writeFileSync(join(s.workspace, WINDOW_FILE), windowFile("autonomous", "scope: milestone M3"));
+  assert.deepEqual(run(["get", "autonomy"], s.home, s.workspace).stdout, "autonomous\n");
+  const clean = run(["check"], s.home, s.workspace);
+  assert.deepEqual([clean.status, clean.stdout], [0, ""], clean.stderr);
+});
+
+test("readWindow reads R77's four lines, and names the first line that is wrong", (t) => {
+  const ws = tempDir(t);
+  const now = new Date(2026, 10, 27, 15, 0);
+  assert.deepEqual(readWindow(ws, now), { inForce: false });
+
+  const write = (text: string): ReturnType<typeof readWindow> => {
+    writeFileSync(join(ws, WINDOW_FILE), text);
+    return readWindow(ws, now);
+  };
+  assert.deepEqual(write(windowFile("autonomous", "scope: milestone M3")), {
+    window: { level: "autonomous", scope: "milestone M3", started: "2026-11-27 14:00", decision: "D0007" },
+    inForce: true,
+  });
+  assert.deepEqual(write(windowFile("balanced", "scope: work billing2").trimEnd()), {
+    window: { level: "major-decisions", scope: "work billing2", started: "2026-11-27 14:00", decision: "D0007" },
+    inForce: true,
+  });
+  assert.deepEqual(write(windowFile("autonomous", "until: 2026-11-27 18:00")), {
+    window: {
+      level: "autonomous",
+      until: new Date(2026, 10, 27, 18, 0),
+      started: "2026-11-27 14:00",
+      decision: "D0007",
+    },
+    inForce: true,
+  });
+  const ended = write(windowFile("autonomous", "until: 2026-11-27 15:00"));
+  assert.deepEqual([ended.inForce, ended.problem, ended.window?.until], [false, undefined, now]);
+
+  const wrong: [string, string][] = [
+    ["", "autonomy-window:1"],
+    ["\n", "autonomy-window:1"],
+    [windowFile("careful", "scope: milestone M3"), "autonomy-window:1"],
+    [windowFile("autonomous", "scope: sprint 3"), "autonomy-window:2"],
+    [windowFile("autonomous", "scope: milestone M-3"), "autonomy-window:2"],
+    [windowFile("autonomous", "scope: work unrecorded"), "autonomy-window:2"],
+    [windowFile("autonomous", "scope: work Billing"), "autonomy-window:2"],
+    [windowFile("autonomous", "until: 2026-02-30 18:00"), "autonomy-window:2"],
+    [windowFile("autonomous", "until: 2026-11-27 24:00"), "autonomy-window:2"],
+    [windowFile("autonomous", "until: 18:00"), "autonomy-window:2"],
+    [windowFile("autonomous", "until: 1999-12-31 18:00"), "autonomy-window:2"],
+    [windowFile("autonomous", "until: 2100-01-01 18:00"), "autonomy-window:2"],
+    [windowFile("autonomous", "scope: milestone M3").replace("14:00", "14:0"), "autonomy-window:3"],
+    [windowFile("autonomous", "scope: milestone M3").replace("D0007", "7"), "autonomy-window:4"],
+    [windowFile("autonomous", "scope: milestone M3").replace("\n", "\r\n"), "autonomy-window:1"],
+    [`${windowFile("autonomous", "scope: milestone M3")}models.fable: none\n`, "autonomy-window:5"],
+    [`${windowFile("autonomous", "scope: milestone M3")}\n`, "autonomy-window:5"],
+    ["level: autonomous\nscope: milestone M3\n", "autonomy-window:3"],
+    [`${windowFile("autonomous", "scope: milestone M3")}${"x".repeat(2000)}`, "autonomy-window:5"],
+  ];
+  for (const [text, problem] of wrong) {
+    assert.deepEqual(write(text), { inForce: false, problem }, JSON.stringify(text));
+  }
+
+  rmSync(join(ws, WINDOW_FILE));
+  mkdirSync(join(ws, WINDOW_FILE));
+  assert.deepEqual(readWindow(ws, now), { inForce: false, problem: "autonomy-window:1" });
 });
 
 test("fable-implements, in check", (t) => {

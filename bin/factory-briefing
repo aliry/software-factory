@@ -64,6 +64,16 @@
 # over, prints `lease taken` and nothing else, and exits 0. A session whose process can't be found
 # takes no lease and is never told it is read-only, and a lease that can't be written is not taken,
 # without a word.
+#
+# The window line (spec 13.3, R77), the twin of readWindow in src/config/window.ts, right after the
+# workspace line. `autonomy-window`, a plain file of at most 1 KB, holds exactly `level: <level>`;
+# `scope: milestone <id>`, `scope: work <slug>` or `until: <YYYY-MM-DD HH:MM>`; `started:
+# <YYYY-MM-DD HH:MM>`; and `decision: D<NNNN>`, the times local and in the years 2000 to 2099, with
+# one newline at the end or none. A window in force is `Autonomy: <level> for <id> (since <HH:MM>),
+# then the factory's own level`, with `for work <slug>` or `until <HH:MM>` in place of `for <id>`,
+# and an old level name given by its new one; a time window at or past its end is `Autonomy window
+# ended at <HH:MM>: digest due`. A malformed window, which factory-config ignores, gives no line
+# (PF24), and so does a time date can't read.
 
 usage='usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]'
 hook=0
@@ -148,6 +158,10 @@ re_migration_id='^[0-9]{4}-[a-z0-9-]+$'
 re_fv_line='^(made-by|upgraded-by|migration): (.*)$'
 re_recorded='^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|unknown)$'
 re_blank=$'^[ \t]*$'
+# autonomy-window's lines (src/config/window.ts), and the most of it read.
+WINDOW_LIMIT=1024
+re_time='20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}'
+re_window="^level: (all-decisions|major-decisions|autonomous|guided|balanced)${nl}(scope: milestone ([A-Za-z0-9]{1,40})|scope: work ([a-z0-9]{1,40})|until: (${re_time}))${nl}started: (${re_time})${nl}decision: D[0-9]{4}(${nl})?\$"
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
 byte() {
@@ -575,6 +589,55 @@ upgrade_line() {
   return 0
 }
 
+# Sets `epoch` to $1, a local `YYYY-MM-DD HH:MM`, in epoch seconds. Returns 1 when date can't read
+# it, or it names no such minute (date would roll 2026-02-30 over to March): as readWindow's localTime.
+local_epoch() {
+  local out
+  out=$(/bin/date -j -f '%Y-%m-%d %H:%M:%S' "$1:00" '+%s %Y-%m-%d %H:%M') || return 1
+  [ "${out#* }" = "$1" ] || return 1
+  epoch=${out%% *}
+  [[ $epoch =~ $re_epoch ]]
+}
+
+# Sets `window` to the briefing's window line, or empty when the workspace (the current folder) has
+# no window, a malformed one, or one date can't judge.
+window_line() {
+  local content='' level reach until started epoch now
+  window=''
+  [ -f autonomy-window ] && [ ! -L autonomy-window ] && [ -r autonomy-window ] || return 0
+  {
+    # As read_record's read: status 0 means a NUL or more than WINDOW_LIMIT bytes.
+    if IFS= read -r -d '' -n $((WINDOW_LIMIT + 1)) content; then return 0; fi
+  } <autonomy-window
+  [[ $content =~ $re_window ]] || return 0
+  level=${BASH_REMATCH[1]}
+  until=${BASH_REMATCH[5]}
+  started=${BASH_REMATCH[6]}
+  if [ -n "${BASH_REMATCH[3]}" ]; then
+    reach="for ${BASH_REMATCH[3]}"
+  elif [ -n "${BASH_REMATCH[4]}" ]; then
+    [ "${BASH_REMATCH[4]}" != unrecorded ] || return 0
+    reach="for work ${BASH_REMATCH[4]}"
+  fi
+  case $level in
+    guided) level=all-decisions ;;
+    balanced) level=major-decisions ;;
+  esac
+  local_epoch "$started" || return 0
+  if [ -n "$until" ]; then
+    local_epoch "$until" || return 0
+    now=$(/bin/date +%s) || return 0
+    [[ $now =~ $re_epoch ]] || return 0
+    if [ "$now" -ge "$epoch" ]; then
+      window="Autonomy window ended at ${until#* }: digest due"
+      return 0
+    fi
+    reach="until ${until#* }"
+  fi
+  window="Autonomy: $level $reach (since ${started#* }), then the factory's own level"
+  return 0
+}
+
 # True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init
 # made, exactly. A list that isn't the user's, or that its group or others can write, counts for nothing.
 registered() {
@@ -593,7 +656,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state
-  local attention='' running='' run_secs age version upgrade
+  local attention='' running='' run_secs age version upgrade window
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
@@ -621,6 +684,7 @@ briefing() {
   fi
   plugin_version
   upgrade_line
+  window_line
 
   [ -r ledger/progress.md ] || return 1
   ledger=$(/usr/bin/tail -c $((LIMIT + 1)) ledger/progress.md && printf .) || return 1
@@ -701,6 +765,7 @@ briefing() {
   text=''
   [ -z "$held" ] || emit "Another coordinator session is live here (since $held): this session is read-only."
   emit "Factory workspace: $workspace (plugin $version)"
+  [ -z "$window" ] || emit "$window"
   if [ $ledger_n -gt 0 ]; then
     emit 'Last steps, quoted from the workspace ledger:'
     [ $ledger_n -lt 3 ] || quote "$h1"

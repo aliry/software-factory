@@ -4,6 +4,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { builderRoles } from "../run/roles.ts";
 import { SIZES, knownRoles, loadConfig, validate } from "./resolve.ts";
+import { readWindow } from "./window.ts";
 
 export const USAGE = "usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]";
 
@@ -52,7 +53,9 @@ function byKey(a: string, b: string): number {
 /**
  * Runs one command and returns its exit code. `check` reports a settings file it can't load (bad
  * syntax, a duplicate, a key outside its layer) as one problem, and says on stderr that it stopped there.
- * It notes each old level name after the problems (`note renamed-level: …`); a note alone exits 0.
+ * It reports a malformed autonomy window, which the other commands ignore, as `bad-window:
+ * autonomy-window:<line>` (R77). It notes each old level name after the problems (`note renamed-level:
+ * …`); a note alone exits 0.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
@@ -85,6 +88,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       return 0;
     }
     const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
+    const { problem } = readWindow(c.workspace, new Date());
+    if (problem !== undefined) problems.push(`bad-window: ${problem}`);
     const notes = c.renamed.map((r) => `note renamed-level: ${r.key} = ${r.from} → ${r.to}  (${r.source})`);
     process.stdout.write([...problems, ...notes].map((p) => `${p}\n`).join(""));
     return problems.length === 0 ? 0 : 1;

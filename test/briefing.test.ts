@@ -11,6 +11,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import type { RunRecord } from "../src/run/status.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { pluginVersion } from "../src/lib/version.ts";
 import { MIGRATIONS_DIR, currentFactoryVersion, upgradeState, writeFactoryVersion } from "../src/upgrade/state.ts";
+import { WINDOW_FILE, readWindow } from "../src/config/window.ts";
 import { writeCurrentVersion } from "./helpers/factory.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -1080,4 +1082,108 @@ test("the briefing's upgrade line agrees with upgradeState, and a factory-versio
     assert.throws(() => upgradeState(ws, p.root), refused);
     assert.equal(upgradeOf(), undefined, JSON.stringify(text));
   }
+});
+
+/** `d` as an autonomy window writes a time: `YYYY-MM-DD HH:MM`, local. */
+function localTime(d: Date): string {
+  const two = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** An autonomy window's file (R77), started at `started`. */
+function windowFile(level: string, scopeOrUntil: string, started = "2026-11-27 14:00"): string {
+  return `level: ${level}\n${scopeOrUntil}\nstarted: ${started}\ndecision: D0007\n`;
+}
+
+test("a window in force shows its level, scope or end, and start, after the workspace line; one past its end says the digest is due", (t) => {
+  const ws = workspace(t);
+  const show = (text: string): string => {
+    writeFileSync(join(ws, WINDOW_FILE), text);
+    const r = briefing([], { cwd: ws });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const around = (line: string): string =>
+    lines(first(ws), line, STEPS, "  | 2026-11-22 09:00 — setup: factory created", NEXT, "  | intake", LAST_LINE);
+
+  assert.equal(
+    show(windowFile("autonomous", "scope: milestone M3")),
+    around("Autonomy: autonomous for M3 (since 14:00), then the factory's own level"),
+  );
+  assert.equal(
+    show(windowFile("balanced", "scope: work billing2", "2026-11-27 09:05")),
+    around("Autonomy: major-decisions for work billing2 (since 09:05), then the factory's own level"),
+  );
+  const later = localTime(new Date(Date.now() + 2 * 3600_000));
+  assert.equal(
+    show(windowFile("all-decisions", `until: ${later}`)),
+    around(`Autonomy: all-decisions until ${later.slice(11)} (since 14:00), then the factory's own level`),
+  );
+  const earlier = localTime(new Date(Date.now() - 3600_000));
+  assert.equal(
+    show(windowFile("autonomous", `until: ${earlier}`)),
+    around(`Autonomy window ended at ${earlier.slice(11)}: digest due`),
+  );
+});
+
+test("the briefing's window line agrees with readWindow, and a malformed window gives none (PF24)", (t) => {
+  const ws = workspace(t);
+  const windowOf = (): string | undefined => {
+    const out = briefing([], { cwd: ws }).stdout;
+    return out.split("\n").find((l) => l.startsWith("Autonomy"));
+  };
+  const later = localTime(new Date(Date.now() + 2 * 3600_000));
+  const earlier = localTime(new Date(Date.now() - 3600_000));
+  const good = [
+    windowFile("autonomous", "scope: milestone M3"),
+    windowFile("guided", "scope: milestone final").trimEnd(),
+    windowFile("major-decisions", "scope: work x"),
+    windowFile("autonomous", `until: ${later}`),
+    windowFile("autonomous", `until: ${earlier}`),
+  ];
+  const malformed = [
+    "",
+    "\n",
+    windowFile("careful", "scope: milestone M3"),
+    windowFile("autonomous", "scope: sprint 3"),
+    windowFile("autonomous", "scope: milestone M-3"),
+    windowFile("autonomous", `scope: milestone ${"M".repeat(41)}`),
+    windowFile("autonomous", "scope: work unrecorded"),
+    windowFile("autonomous", "scope: work Billing"),
+    windowFile("autonomous", "until: 2026-02-30 18:00"),
+    windowFile("autonomous", "until: 2026-11-27 24:00"),
+    windowFile("autonomous", "until: 18:00"),
+    windowFile("autonomous", "until: 1969-06-01 18:00"),
+    windowFile("autonomous", "until: 2100-01-01 18:00"),
+    windowFile("autonomous", "scope: milestone M3", "2026-13-01 14:00"),
+    windowFile("autonomous", "scope: milestone M3").replace("D0007", "7"),
+    windowFile("autonomous", "scope: milestone M3").replace("\n", "\r\n"),
+    `${windowFile("autonomous", "scope: milestone M3")}models.fable: none\n`,
+    `${windowFile("autonomous", "scope: milestone M3")}\n`,
+    "level: autonomous\nscope: milestone M3\n",
+    `${windowFile("autonomous", "scope: milestone M3")}${"x".repeat(2000)}`,
+    `level: autonomous\0\nscope: milestone M3\nstarted: 2026-11-27 14:00\ndecision: D0007\n`,
+  ];
+  for (const text of [...good, ...malformed]) {
+    writeFileSync(join(ws, WINDOW_FILE), text);
+    const { window, inForce } = readWindow(ws, new Date());
+    let expected: string | undefined;
+    if (window) {
+      const end = window.until ? localTime(window.until).slice(11) : "";
+      const what = window.scope?.startsWith("milestone ") ? `for ${window.scope.slice("milestone ".length)}` : "";
+      const reach = window.scope?.startsWith("work ") ? `for ${window.scope}` : what || `until ${end}`;
+      expected = inForce
+        ? `Autonomy: ${window.level} ${reach} (since ${window.started.slice(11)}), then the factory's own level`
+        : `Autonomy window ended at ${end}: digest due`;
+    }
+    assert.equal(windowOf(), expected, JSON.stringify(text));
+    assert.equal(window === undefined, malformed.includes(text), JSON.stringify(text));
+  }
+  // Not a plain file: no line.
+  rmSync(join(ws, WINDOW_FILE));
+  symlinkSync(join(ws, "factory.md"), join(ws, WINDOW_FILE));
+  assert.equal(windowOf(), undefined);
+  rmSync(join(ws, WINDOW_FILE));
+  mkdirSync(join(ws, WINDOW_FILE));
+  assert.equal(windowOf(), undefined);
 });

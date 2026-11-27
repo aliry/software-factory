@@ -5,6 +5,7 @@ import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { parseFactoryBlock } from "./parse.ts";
 import type { Layer } from "./parse.ts";
+import { readWindow } from "./window.ts";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 export type Gate = "design" | "plan" | "scenarios" | "intent" | "milestone-summary" | "merge" | "new-feature";
@@ -265,10 +266,12 @@ function readLayer(file: string, source: string): Layer {
  * an old level name becomes its new one (`renameLevels`), the effective `autonomy`'s preset fills only
  * the gates no line has set (`fillGates`), the size (`o.size`, else the project's `size`) the budgets no
  * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), and
- * `models.fable: none` turns Fable roles to Opus (`withoutFable`). The definition lines (`presets.*`,
+ * `models.fable: none` turns Fable roles to Opus (`withoutFable`). An autonomy window in force at
+ * `o.now` (now, by default) sets `autonomy` before the gates are filled (`readWindow`, spec 13.3); a
+ * malformed one is ignored here, and `factory-config check` reports it. The definition lines (`presets.*`,
  * `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo`
  * and the sandbox paths come back with `~/` expanded. `o.size` is a size the caller has checked, as
- * `factory-config --size` does. `o.now` is the time an autonomy window is read at; nothing reads it yet.
+ * `factory-config --size` does.
  */
 export function loadConfig(workspace: string, l: Layout, o: { size?: string; now?: Date } = {}): Effective {
   // Resolved once, as registration resolves it (`realpath(3)`, so in its on-disk case), and only
@@ -285,19 +288,23 @@ export function loadConfig(workspace: string, l: Layout, o: { size?: string; now
   const defaults = readLayer(join(l.pluginRoot, "defaults/factory.md"), "defaults");
   const profile = existsSync(l.profileFile) ? readLayer(l.profileFile, "profile") : undefined;
   const project = readLayer(file, "project");
-  return resolveLayers({ defaults, profile, project }, real, l, o.size);
+  const { window, inForce } = readWindow(real, o.now ?? new Date());
+  return resolveLayers({ defaults, profile, project }, real, l, o.size, inForce ? window?.level : undefined);
 }
 
 /**
  * `loadConfig`'s resolution, of layers already read, for a workspace (realpathed by the caller)
  * that need not exist yet: `factory-init` checks the settings it is about to write this way. `size`, when
- * given, fills in place of the project's (`--size`).
+ * given, fills in place of the project's (`--size`). `windowLevel`, a window's level in force, sets
+ * `autonomy` with the source `window`, over every layer's line, before the gates are filled: a gate
+ * line still wins over its preset.
  */
 export function resolveLayers(
   layers: { defaults: Layer; profile: Layer | undefined; project: Layer },
   workspace: string,
   l: Layout,
   size?: string,
+  windowLevel?: string,
 ): Effective {
   const { defaults, profile, project } = layers;
   for (const layer of [defaults, profile, project]) if (layer) checkPlacement(layer);
@@ -323,6 +330,7 @@ export function resolveLayers(
   if (shapeLines.size > 0) apply(values, shapeLines, `shape:${shape ?? ""}`);
   withStage(project);
   const renamed = renameLevels(values);
+  if (windowLevel !== undefined) values.set("autonomy", { value: windowLevel, source: "window" });
   fillGates(values, presets);
   fillSizes(values, sizes, size === undefined ? undefined : { value: size, source: "--size" });
   withoutFable(values);
