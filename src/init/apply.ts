@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { REPO_KEY } from "../config/repo-record.ts";
+import { PROJECT_KEY, REPO_KEY } from "../config/repo-record.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 import type { Action } from "./plan.ts";
@@ -224,6 +224,8 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
         if (a.repo !== undefined) {
           const config = join(stageOf(a.path), ".git", "config");
           await git(a.path, "config", ["config", "--file", config, REPO_KEY, a.repo]);
+          // And its project's name, which migration 0001's re-run checks factory.md against (ruling S19).
+          if (a.project !== undefined) await git(a.path, "config", ["config", "--file", config, PROJECT_KEY, a.project]);
         }
       } else {
         if (root === undefined || a.detail === undefined) {

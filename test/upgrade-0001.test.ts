@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
-import { recordedRepo } from "../src/config/repo-record.ts";
+import { recordedProject, recordedRepo } from "../src/config/repo-record.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import { coordinatorDeny, coordinatorRules, repoHooks } from "../src/init/permissions.ts";
 import { render } from "../src/init/plan.ts";
@@ -198,6 +198,47 @@ test("0001 names the integration worktree's git folder in its rules, and refuses
   assert.match(dry.stderr, /integration-taken/);
   assert.equal((await taken.upgrade([])).code, 65);
   assert.equal(recordedRepo(taken.ws, taken.env), undefined, "nothing was recorded");
+});
+
+/** What a steered coordinator does to make `factory-upgrade` run 0001 again: forget it was applied. */
+function forgetApplied(w: Ws): void {
+  const file = join(w.ws, "factory-version");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^migration: .*\n/m, ""));
+}
+
+test("a replay of 0001 takes the repo and the project from what the workspace recorded, and refuses a factory.md that names another (ruling S19)", async (t) => {
+  const w = workspace010(t);
+  assert.equal((await w.upgrade([])).code, 0);
+  const settingsBefore = readFileSync(join(w.ws, ".claude/settings.json"), "utf8");
+  const factoryMd = readFileSync(join(w.ws, "factory.md"), "utf8");
+  const refused = async (edit: (text: string) => string, code: RegExp): Promise<void> => {
+    writeFileSync(join(w.ws, "factory.md"), edit(factoryMd));
+    forgetApplied(w);
+    for (const args of [["--dry-run"], []]) {
+      const r = await w.upgrade(args);
+      assert.equal(r.code, 65, `${args.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, code);
+    }
+    assert.equal(readFileSync(join(w.ws, ".claude/settings.json"), "utf8"), settingsBefore, "no rule was written");
+  };
+  // Another project's name (a valid one), and a path as a name: neither builds a folder of rules.
+  await refused((text) => text.replace("project: sample-app", "project: other-project"), /project-mismatch/);
+  await refused((text) => text.replace("project: sample-app", "project: ../factories/prod/x"), /bad-config|project-mismatch/);
+  // Another repo: the recorded one is the repo, never what factory.md says by then.
+  const other = tempRepo(t, w.home);
+  await refused((text) => text.replace(`repo: ${w.repo}`, `repo: ${other}`), /repo-mismatch/);
+  assert.equal(recordedRepo(w.ws, w.env), w.repo);
+  assert.equal(recordedProject(w.ws, w.env), "sample-app", "the record is the project's own");
+});
+
+test("0001 refuses a project that isn't a project's name before it builds any path, on a workspace that recorded none", async (t) => {
+  const w = workspace010(t, (ws) => {
+    const file = join(ws, "factory.md");
+    writeFileSync(file, readFileSync(file, "utf8").replace("project: sample-app", "project: ../x"));
+  });
+  const r = await w.upgrade(["--dry-run"]);
+  assert.equal(r.code, 65, r.stderr);
+  assert.match(r.stderr, /bad-config/);
 });
 
 test("metrics.md: an unchanged copy becomes the new template; a used one keeps its rows, with — under worker time", async (t) => {

@@ -39,6 +39,8 @@ export interface Action {
    * `factory.repo` (ruling S11, `checkRecordedRepo`), in its real path's on-disk case.
    */
   repo?: string;
+  /** The workspace's git-init only: the project's name, recorded beside it as `factory.project` (ruling S19). */
+  project?: string;
 }
 
 export interface InitOptions {
@@ -504,7 +506,13 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   // The templates are current, so every migration the plugin has counts as applied (spec 3.4).
   const version = formatFactoryVersion(currentFactoryVersion(l.pluginRoot));
   actions.push({ kind: "write", path: join(workspace, FACTORY_VERSION), detail: version });
-  actions.push({ kind: "git-init", path: workspace, detail: MAIN_BRANCH, repo: canonicalLoose(repo) });
+  actions.push({
+    kind: "git-init",
+    path: workspace,
+    detail: MAIN_BRANCH,
+    repo: canonicalLoose(repo),
+    project: o.project,
+  });
   actions.push({ kind: "git-commit", path: workspace, detail: WORKSPACE_COMMIT });
 
   if (info.mode === "create") {

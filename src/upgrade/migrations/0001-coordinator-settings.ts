@@ -2,8 +2,15 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseFactoryBlock } from "../../config/parse.ts";
-import { checkRecordedRepo, checkRegistered, recordedRepo, recordRepo } from "../../config/repo-record.ts";
-import { LEVEL_ALIASES } from "../../config/resolve.ts";
+import {
+  checkRecordedProject,
+  checkRecordedRepo,
+  checkRegistered,
+  recordedRepo,
+  recordProject,
+  recordRepo,
+} from "../../config/repo-record.ts";
+import { LEVEL_ALIASES, PROJECT_NAME } from "../../config/resolve.ts";
 import {
   checkIntegrationSlot,
   coordinatorDeny,
@@ -124,6 +131,18 @@ function productRepo(u: UpgradeContext): { repo: string; recorded: boolean } {
 }
 
 /**
+ * The project's name 0001 builds the integration worktree's path and rules from, and whether the
+ * workspace records it yet. `factory.md`, which the coordinator edits, must name a project's name
+ * (`bad-config`), and the one the workspace recorded when it recorded one (`project-mismatch`,
+ * ruling S19): a re-run of 0001 never writes rules for a folder `factory.md` names by then.
+ */
+function projectName(u: UpgradeContext): { project: string; recorded: boolean } {
+  const project = setting(u, "project");
+  if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `factory.md's project, ${project}, isn't a project name`);
+  return { project, recorded: checkRecordedProject(u.workspace, project, u.env) !== undefined };
+}
+
+/**
  * True when `repo` holds a `.git` folder, or a `.git` file whose `gitdir:` line names an existing
  * folder (a linked worktree's or a submodule's). It reads the files only: no git runs in `repo`.
  */
@@ -137,8 +156,8 @@ function isWorkTree(repo: string): boolean {
 }
 
 /** The workspace's settings with the coordinator's rules merged in (R63), as `factory-init` merges them. */
-function mergedSettings(u: UpgradeContext, repo: string): { text: string; changed: boolean } {
-  const integration = join(u.l.worktreesRoot, setting(u, "project"), "integration");
+function mergedSettings(u: UpgradeContext, repo: string, project: string): { text: string; changed: boolean } {
+  const integration = join(u.l.worktreesRoot, project, "integration");
   const common = repoCommonDir(repo, u.env);
   const p = { workspace: u.workspace, repo, integration, common, hooks: join(common, "hooks") };
   checkIntegrationSlot(p);
@@ -335,9 +354,10 @@ const migration: Migration = {
     // factory-upgrade checks it first; a migration that records a repo checks it for itself too.
     checkRegistered(u.workspace, u.l);
     const { repo } = productRepo(u);
+    const { project } = projectName(u);
     const changes: Change[] = [];
     if (readFactoryVersion(u.workspace) === undefined) changes.push({ how: "write", path: VERSION });
-    if (mergedSettings(u, repo).changed) changes.push({ how: "merge", path: SETTINGS });
+    if (mergedSettings(u, repo, project).changed) changes.push({ how: "merge", path: SETTINGS });
     if (ignoredAdded(textOf(join(u.workspace, GITIGNORE)) ?? "") !== undefined) {
       changes.push({ how: "add-lines", path: GITIGNORE });
     }
@@ -384,6 +404,7 @@ const migration: Migration = {
   apply(u) {
     checkRegistered(u.workspace, u.l);
     const { repo, recorded } = productRepo(u);
+    const named = projectName(u);
     if (readFactoryVersion(u.workspace) === undefined) {
       writeFactoryVersion(u.workspace, { madeBy: "unknown", migrations: [] });
     }
@@ -392,7 +413,8 @@ const migration: Migration = {
       recordRepo(u.workspace, repo, u.env);
       said.push(`factory.repo: ${repo}`);
     }
-    const settings = mergedSettings(u, repo);
+    if (!named.recorded) recordProject(u.workspace, named.project, u.env);
+    const settings = mergedSettings(u, repo, named.project);
     if (settings.changed) {
       mkdirSync(dirname(join(u.workspace, SETTINGS)), { recursive: true });
       writeFileSync(join(u.workspace, SETTINGS), settings.text);

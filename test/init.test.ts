@@ -27,7 +27,7 @@ import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/p
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
 import { VERIFIED_CLAUDE, superpowersInstalled, toolChecks, workerLoggedIn } from "../src/init/checks.ts";
-import { recordedRepo } from "../src/config/repo-record.ts";
+import { recordedProject, recordedRepo } from "../src/config/repo-record.ts";
 import { coordinatorDeny, coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
@@ -169,6 +169,8 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   assert.equal(text, `${JSON.stringify(settings, null, 2)}\n`);
   // Ruling S11: the workspace records the repo it was made for, where its coordinator can't edit it.
   assert.equal(recordedRepo(ws, gitEnv(e.home)), canonicalLoose(repo));
+  // And its project's name beside it (ruling S19), which a replay of migration 0001 checks factory.md against.
+  assert.equal(recordedProject(ws, gitEnv(e.home)), "demo");
 });
 
 test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {
