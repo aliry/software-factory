@@ -67,7 +67,7 @@ In this order:
    ```
 
    - The plan's path follows `promote.plan-dir`.
-   - `check` prints the plan's outline: each milestone, with its tasks. `task` writes Task `<n>`'s text, up to the next task or milestone heading.
+   - `check` prints the plan's outline: each milestone, with its tasks. `task` writes Task `<n>`'s text, up to the next heading of level 3 or less, outside a fence.
    - A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule.
    - Append the extracted file to the brief with `cat`, rather than retyping it.
 3. **The interfaces from earlier tasks** that this task touches, and that the plan can't know: names, signatures, the files they live in.

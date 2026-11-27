@@ -32,7 +32,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    ```sh
    factory-plan check <integration>/docs/plans/<slug>.md
    factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
-   factory-run builder --brief briefs/<milestone>-T3-builder.md --base work/<slug> --milestone <milestone>
+   factory-run builder --brief briefs/<milestone>-T<n>-builder.md --base work/<slug> --milestone <milestone>
    ```
 
 2. **A task-reviewer run** on the builder's branch, with the builder's report as its input. BASE is `base` in the task's first `run.json`, and HEAD is `head` in its latest, both in full.
@@ -44,9 +44,9 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 3. **Fix rounds,** when the review has a ❌ under Spec Compliance, a Critical or Important finding, or a ⚠️ item you confirm as a real gap. Adapted from superpowers' subagent-driven-development (`references/fix-loop.md`):
    - **Minor findings never enter the loop.** Note each in the review's ledger entry as `- deferred minor: <file:line> <one line in your words>`, for the final review.
    - **A finding labelled plan-mandated** is yours to rule on, with the design as the authority, before anything is sent.
-   - **Each round is a fresh run (R11):** a builder run on the latest branch of the task, whose brief "lists findings from a review of your earlier work" and gives the open findings, with the builder's latest report as its input. The task reviewer is an open role, so its findings may go as written.
+   - **Each round is a fresh run (R11):** a builder run on the latest branch of the task, whose brief "lists findings from a review of your earlier work" and gives the open findings, with the builder's latest report as its input. The task reviewer is an open role: its findings go as written, except the words the brief check refuses, the hidden checks' plainer names (a security, architecture, final or design review, and the verifier), which you rephrase.
    - **Then a scoped re-review** by the task reviewer: its brief says "this is a re-review" and gives the findings under verification, FIX_BASE (the head the last review saw) and HEAD; its input is the builder's new report, with the fix reports at its end. First check that the fix report holds the covering tests, the command and the output.
-   - **Up to `fix-rounds.cap` rounds** (5 by default). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12). A role already at `max` stays at `max`.
+   - **Up to `fix-rounds.cap` rounds** (3 at `size: small`, 5 otherwise: `factory-config get fix-rounds.cap`). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12). A role already at `max` stays at `max`.
 
      ```sh
      factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --input runs/<run-id>/report.md
@@ -54,6 +54,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
      ```
 
    - **After each round,** ledger it (`M1 T3: fix round 2/5`, with how many findings are addressed and how many open). New Critical or Important breakage in the fix diff joins the open findings. Out-of-scope observations become deferred minors: they never extend the loop.
+   - **A test under `Flaky`** in a builder's report, one that failed and then passed when run again on its own, is never counted as passed silently. It is a deferred finding: a `- deferred minor:` line in the review's ledger entry, naming the test, for the final review. It doesn't hold the task's merge.
 4. **At the cap,** stop sending rounds and settle each open finding with superpowers' breaker rules, each as a ruling (context `M1 T3`):
    - the reviewer is wrong, or the point is contestable: park it, with why the code stands
    - real, but nothing downstream builds on it: park it, as real and deferred
@@ -66,26 +67,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    factory-guard work/<slug>..factory/<run-id>
    ```
 
-   On exit 0, merge. A hit blocks the merge. Read each hit's kind and the place it names:
-   - **A false positive** (the product's own word that only looks hidden): every `guard.allow` entry is the owner's ([learning.md](learning.md)), so propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going, since `factory.md` is a control file. Then run the guard again. Until their yes, the hit blocks the merge.
-   - **`guard-value` or `scenario-id`:** a leak, not a wording problem. Those values are made up, and reach a worker's commits only through something it was given. Stop: find how it got there (the run's brief, its inputs, its `log.jsonl`), write a ruling on what you found and what changes, and tell the owner. Then rebuild the branch (step 7).
-   - **`scenario-text`:** a run of a story's words. When you judge it a coincidence, wording the product would have anyway, the scenario writer revises that story in other words. Copy the revised file to `scenarios/<m>.md` again, and take it through the scenario check and its gate again ([design-phase.md](design-phase.md)). Once it passes both, run the guard again on the task's branch. Otherwise it is a leak, as above.
-   - **`scenario-in-base`,** at `scenarios/<m>.md <SC-id>`: the work branch, the range's base, already holds that scenario's id or one of its guard values, so the scenario protects nothing. It isn't the task's doing, so the task's branch isn't rebuilt, but the hit blocks the merge, as on every guard run until it is dealt with. Deal with it as at the scenario check ([design-phase.md](design-phase.md), Scenarios), with `work/<slug>` as its `<base>`, and as for an earlier milestone's file there, whichever milestone's file it names: every file is past its gate by now.
-     - **The id:** propose letting it through, as every other id the base holds already passes: a `guard.allow` entry and a `[base words]` ruling that names it. The edit of `factory.md` waits for the owner's yes before the edit, and is made with no run going. New guard values couldn't clear it.
-     - **A guard value:** the scenario file goes back to the writer for new guard values, and stays in place meanwhile. Copy that revision run's output over the file the hit names, and only that file: its `scenarios.md` over `scenarios/<m>.md`, or its `scenarios-existing.md` over `scenarios/<m>-existing.md`.
-
-     Then run the guard again on the task's branch, with the same range, and merge on exit 0.
-   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). The guard lets through every 10-word run that the whole tracked tree at the range's base holds, so these hits are words not at the range's base, as far as the check reads it: almost always words the task's commits brought in, or, rarely, words in a file the check doesn't read (one holding a NUL, a blob over its size cap, or files past its cap on bytes read). The quote-or-leak test is for that case. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> -c core.hooksPath=<hooks> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product held those words earlier, before any worker could have seen them, in a file since changed or removed: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
-
-     ```sh
-     git -C <integration> -c core.hooksPath=<hooks> show <base>:<path>
-     ```
-
-     - **The product's own words, already there** (a review quoted the product, or a role prompt happens to share its wording): a quote, not a leak, and it is never rebuilt away unless the owner asks. Bring the owner the hit's kind and place and where the product held the words: propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going, then run the guard again. Until their yes, the hit blocks the merge.
-     - **Otherwise** it is a leak: rebuild the branch without it (step 7), and find how it got there, as for a `guard-value`.
-   - **Any other hit:** rebuild the branch without it (step 7).
-
-   A fix run on top of the branch can't clear a hit: the guard scans every commit of the range, the one that holds it included. Exit 65 (`scenario-format`), 64 and 70 are as in [design-phase.md](design-phase.md).
+   On exit 0, merge. A hit blocks the merge: deal with it as [guard-hits.md](guard-hits.md) says, at a task's merge. A fix run on top of the branch can't clear a hit; where a hit calls for a rebuild, that is step 7.
 6. **The merge,** in the integration worktree, then the task's branches, the latest one and its earlier rounds', each deleted with `-d`:
 
    ```sh
@@ -177,21 +159,13 @@ It prints the milestone's runs by role, its limit stops, its failed and stopped 
 
 ## The summary
 
-First list the hidden words the work branch now holds. A task's merge can bring in a phrase that the repo guard doesn't check, such as a brief-only one, and from then on every brief whose base holds it lets it through:
-
-```sh
-factory-guard --base-words work/<slug>
-```
-
-Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. A word that none of them lists is new: record a `[base words]` ruling of its own, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently through the milestone's merges.
-
-Then tell the owner, in a few lines:
+Tell the owner, in a few lines:
 
 - the findings by severity, per reviewer
 - what was fixed, deferred or ruled
 - the satisfaction score, and the metrics row
 - the baseline's gaps, when there is a baseline: each of the baseline's tests (the entries that the main branch's list also holds) still listed, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
-- the new rulings: every ruling since the last summary, a new `[base words]` ruling among them, with what it means: the net no longer catches those words
+- the new rulings: every ruling since the last summary
 - the factory changes since the last summary (`factory-changes.md`)
 - any tentative preference to confirm ([learning.md](learning.md))
 

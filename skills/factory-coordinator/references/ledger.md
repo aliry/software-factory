@@ -20,7 +20,7 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 
 A run that is started gets an entry too (`M1 T3: builder started`, with its run id).
 
-Two more lines may come before `- next:`:
+Some entries hold more, before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
 - **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
 - **In the intake's entry that settles the size,** the result line holds `size: <size>`, the size the owner confirmed, with its reason ([design-phase.md](design-phase.md)):
@@ -93,14 +93,14 @@ One line per decision made for the owner:
 
 `<context>` is where it was made, as `M1 T3`, `design`, or `triage M2`. The three parts after `Ruling:` are separated by ` — ` (an em dash with a space on each side).
 
-**The hidden words the repo already holds** are one ruling whose context is `[base words]`, made at onboarding from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. A later run that prints a word this ruling, or a later one, doesn't list gets a `[base words]` ruling of its own, with only the new words:
+**The hidden words the repo already holds** are one ruling whose context is `[base words]`, made at onboarding, or at the first design when there was no onboarding, from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md), [design-phase.md](design-phase.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. The later run, after each fast-forward of a piece of work onto the main branch ([final-and-merge.md](final-and-merge.md)), records the words that this ruling, or a later one, doesn't list as one `[base words]` ruling of its own, with only the new words:
 
 ```text
 - <date> [base words] Ruling: <commit> holds <phrase>; <phrase>; base-ids <n> — <why> — <cost if wrong>
 - 2026-11-25 [base words] Ruling: 3f9c2a7 holds triage; verifier; base-ids 2 — the repo's own code and changelog use them, so the guard and the runner let them through — a slip of mine with these words isn't caught
 ```
 
-A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([design-phase.md](design-phase.md)), gets a `[base words]` ruling of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`. It is proposed with the `guard.allow` entry, and both wait for the owner's yes before the edit of `factory.md`.
+A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([guard-hits.md](guard-hits.md)), gets a `[base words]` ruling of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`. It is proposed with the `guard.allow` entry, and both wait for the owner's yes before the edit of `factory.md`.
 
 ## `reviews/`
 
@@ -161,7 +161,7 @@ design-v2: promoted 1a2b3c4
 plan-v1: under review
 ```
 
-Small work's change note has lines of its own. It is approved, never promoted ([small-work.md](small-work.md)):
+Small work's change note has lines of its own. It is approved, never promoted ([small-work.md](small-work.md)). A note that says the change isn't small, once the owner picks a larger size, adds a second `size:` line after the note's: the last `size:` line is the size in force.
 
 ```text
 size: small

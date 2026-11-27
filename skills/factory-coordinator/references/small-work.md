@@ -5,10 +5,10 @@ A small change to a product the factory already shipped doesn't need a design, a
 ## When
 
 - **A piece of work sized `small`,** as the owner confirmed it at the intake ([design-phase.md](design-phase.md), Intake).
-- **Once the project has merged a first piece of work:** the ledger holds a `merge: work/<slug> fast-forwarded` entry. This prints it, or nothing. Onboarding's landing is `onboarding: work/onboarding fast-forwarded`, and onboarding's landing doesn't count: it lands two documents, not a design and code.
+- **Once the project has merged a first piece of work:** the ledger holds a `merge: work/<slug> fast-forwarded` entry. This prints it, or nothing. Onboarding's landing is `onboarding: work/onboarding fast-forwarded`, and onboarding's landing doesn't count: it lands two documents, not a design and code. Likewise a re-survey's landing doesn't count, on `work/resurvey<yyyymmdd>` ([onboarding.md](onboarding.md)): it lands documents, not code, so a line that names that branch is no first merge.
 
   ```sh
-  grep -n 'merge: work/' ledger/progress.md
+  grep -nE 'merge: work/[a-z0-9]+ fast-forwarded' ledger/progress.md
   ```
 
 - Medium and large work, and every project's first piece of work, take the full lane ([design-phase.md](design-phase.md)), with that size's budgets.
@@ -39,7 +39,12 @@ cp runs/<run-id>/output/change.md proposals/<slug>/change-v1.md
 grep -n '^Not small:' proposals/<slug>/change-v1.md
 ```
 
-- **A note saying `Not small:`** goes back to the owner, whatever `gates.design` says: propose a larger size, `medium` or `large`, with the note's reason in one line. At their yes, record the new size as at the intake, mark the note `change-v1: rejected (not small)`, and go on in the full lane from the design ([design-phase.md](design-phase.md)), with that size's budgets. If they keep it small, their answer goes back to the architect as a revision.
+- **A note saying `Not small:`** goes back to the owner, whatever `gates.design` says: propose a larger size, `medium` or `large`, with the note's reason in one line. At their yes:
+  - **The size:** record it as at the intake, in a ledger entry and as a new `size: <size>` line of `STATUS.md`, after the note's lines. The first `size:` line stays as it was, so the file keeps the history; the last one is the size in force.
+  - **The note:** mark it `change-v<n>: rejected (not small)`, with the version the owner saw.
+  - **The full lane:** finish the intake with the owner as the full lane holds it, with brainstorming and the approaches ([design-phase.md](design-phase.md), Intake), then the design, with that size's budgets.
+
+  If they keep it small, their answer goes back to the architect as a revision.
 - **No design checker and no design reviewer.** The `gates.design` gate applies to the note:
   - `owner`: show the owner the note, its path in this folder. Their changes go back to the architect as a revision, in their words. Their yes approves it.
   - `coordinator`: approve it against the intake: it does what the owner asked, keeps what they said must keep working, and changes nothing else. The approval is a ruling, whose context is the slug.
@@ -88,7 +93,7 @@ git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<
 
 ## 5. One suite run
 
-First the guard on everything the landing will bring onto the main branch. A false positive is handled as at a task's merge; a real hit goes to the owner, since clearing it means rewriting the work branch's history:
+First the guard on everything the landing will bring onto the main branch. A false positive is handled as [guard-hits.md](guard-hits.md) says; a real hit goes to the owner, since clearing it means rewriting the work branch's history:
 
 ```sh
 factory-guard <main-branch>..work/<slug>
@@ -110,7 +115,7 @@ By the `gates.merge` gate and the steps of [final-and-merge.md](final-and-merge.
 - `coordinator`: merge only when the task review's last verdict approves the task, nothing is open but findings parked with rulings, and the suite run at the head being merged passed in full, apart from the baseline's tests. The merge is a ruling.
 - Anything the gate doesn't cover goes to the owner, as there.
 
-Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again), the fast-forward, which asks the owner, the base words, and the entry `merge: work/<slug> fast-forwarded`. Then the work branch's removal, and the end-of-work message, with this work's rulings and its parked findings.
+Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again), the fast-forward, which asks the owner, the base words, and the entry `merge: work/<slug> fast-forwarded`. Then its section "A push", the work branch's removal, and the end-of-work message, with this work's rulings and its parked findings.
 
 ## The records
 

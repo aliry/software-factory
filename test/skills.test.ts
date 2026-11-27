@@ -576,18 +576,11 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "gates.plan",
       "gates.intent",
       "reviews/design/<run-id>-<role>.md",
-      "`guard-value`",
-      "`scenario-id`",
-      "`scenario-text`",
-      "rewriting that branch's history",
       "[onboarding.md](onboarding.md)",
       "factory-guard --base-words <main-branch>",
-      "factory-guard --base-words work/<slug>",
       "cp runs/<run-id>/output/scenarios-existing.md scenarios/<milestone>-existing.md",
-      "scenario-in-base",
       "outside the scope",
       "[base words]",
-      "the owner's yes before the edit",
       "factory-config get budget.design-lines",
       "factory-config get budget.plan-lines",
       "factory-config get budget.review-rounds",
@@ -598,6 +591,15 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // The size of each piece of work, and a stale current-system document (spec 6.1, 7.4).
       "intake.default-size",
       "git -C <repo> log --no-merges",
+      // Guard hits in one place, the intake's words, the scenario writer's base and the last round
+      // (spec 12.2, 4.2, 6.6, 6.5): the hit-handling anchors moved to guard-hits.md (PF7).
+      "[guard-hits.md](guard-hits.md)",
+      "factory-guard --words briefs/<slug>-design.md",
+      "the design's promotion commit",
+      "factory-run scenario-writer --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/M1.md",
+      "a major decision's route",
+      "with every open finding",
+      "doesn't count toward `budget.review-rounds`",
     ],
   ],
   [
@@ -605,8 +607,6 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
     [
       "factory-guard work/<slug>..factory/<run-id>",
       "git cherry-pick -n",
-      "a leak",
-      "with no run going",
       "stays at `max`",
       "--no-ff",
       "fix-rounds.cap",
@@ -617,15 +617,17 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "earlier-ARCH.md",
       "this is a re-run",
       "not-descendant",
-      "to `scenarios/<m>.md` again",
       "--input scenarios/<milestone>-existing.md",
       "a regression",
       "never get the base re-run",
       "the baseline's gaps",
-      "not at the range's base",
-      "scenario-in-base",
       "the main branch's list also holds",
-      "the owner's yes before the edit",
+      // Guard hits in one place (spec 12.2, PF7), the cap by size (PF23), a flaky test (spec 6.8).
+      "[guard-hits.md](guard-hits.md)",
+      "(3 at `size: small`, 5 otherwise: `factory-config get fix-rounds.cap`)",
+      "briefs/<milestone>-T<n>-builder.md",
+      "`Flaky`",
+      "a deferred finding",
     ],
   ],
   [
@@ -645,6 +647,33 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "the main branch's list also holds",
       "git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
       "An entry the work added or reworded isn't baseline",
+      // Base words at each merge, and a flaky test at the merge gate (spec 12.1, 6.8).
+      "`Flaky`",
+      "one line of the end-of-work message",
+    ],
+  ],
+  [
+    // One reference for guard hits (spec 12.2): the anchors design-phase.md and milestones.md held (PF7).
+    "guard-hits.md",
+    [
+      "at a promotion",
+      "at a scenario check",
+      "at a task's merge",
+      "scenario-in-base",
+      "report-text",
+      "scenario-format",
+      "`guard-value`",
+      "`scenario-id`",
+      "`scenario-text`",
+      "rewriting that branch's history",
+      "the owner's yes before the edit",
+      "a leak",
+      "with no run going",
+      "to `scenarios/<m>.md` again",
+      "not at the range's base",
+      "[base words]",
+      // Task 10's review: a report whose base can't be read keeps every quote of it, silently.
+      "couldn't read the report's base",
     ],
   ],
   [
@@ -668,6 +697,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "A change of `scope`",
       "A change of `size`",
       "budget.review-rounds",
+      // The intake's words, proposed in the factory's design (spec 4.2).
+      "factory-guard --words",
     ],
   ],
   [
@@ -701,8 +732,13 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "write a change note",
       "--work <slug>",
       "four runs",
-      "medium",
+      "propose `medium`",
       "onboarding's landing doesn't count",
+      // Task 20's review: the first merge's grep, a re-survey, the `Not small:` path, the push.
+      "grep -nE 'merge: work/[a-z0-9]+ fast-forwarded' ledger/progress.md",
+      "a re-survey's landing doesn't count",
+      "change-v<n>: rejected (not small)",
+      "A push",
       "factory-run builder --brief briefs/<slug>-suite.md",
     ],
   ],
@@ -868,6 +904,11 @@ test("the coordinator reads a plan with factory-plan: each version before its re
     const text = coordinatorFile(rel);
     assert.equal(/task-brief|<superpowers>/.test(text), false, `${rel} still names superpowers' task-brief`);
   }
+  // Task 12's review: where a task's text ends, the cut against the check, and a check's revision.
+  const briefs = coordinatorFile("references/briefs.md");
+  assert.ok(briefs.includes("the next heading of level 3 or less, outside a fence"), "briefs.md misstates where a task ends");
+  assert.ok(design.includes("the cut's included"), "design-phase.md doesn't check the cut's version");
+  assert.equal(design.includes("before any check reads it"), false, "design-phase.md puts the plan's cut before the check");
 });
 
 /** The refusal codes runs.md explains: each is one the runner really has. */
@@ -993,6 +1034,7 @@ test("ledger.md gives every format the coordinator writes", () => {
   ]) {
     assert.ok(text.includes(anchor), `ledger.md doesn't give ${anchor.split("\n")[0] ?? ""}`);
   }
+  assert.equal(text.includes("Two more lines may come"), false, "ledger.md miscounts what comes before `- next:`");
 });
 
 /** How the coordinator tells a handled run from one that still needs it: the ledger's fixed entries. */
@@ -1317,12 +1359,12 @@ test("the verifier and the final reviewer quote the product in code, never in pr
   assert.match(readRepo("roles/final-reviewer.md"), /product's output and text in fenced blocks or code spans, never in your prose/);
 });
 
-test("milestones.md tells a quoted report or role text from a leak before rebuilding, and never rebuilds a quote away", () => {
-  const text = coordinatorFile("references/milestones.md");
+test("guard-hits.md tells a quoted report or role text from a leak before rebuilding, and never rebuilds a quote away", () => {
+  const text = coordinatorFile("references/guard-hits.md");
   const bullet = text.split("\n").find((l) => l.includes("**`report-text` or `role-text`:**"));
-  assert.ok(bullet !== undefined, "milestones.md has no report-text/role-text bullet in the guard step");
+  assert.ok(bullet !== undefined, "guard-hits.md has no report-text/role-text bullet at a task's merge");
   for (const anchor of ["quote-or-leak test", "runs/<review-run-id>/run.json", "never rebuilt away", "`guard.allow`"]) {
-    assert.ok(text.includes(anchor), `milestones.md doesn't say ${anchor}`);
+    assert.ok(text.includes(anchor), `guard-hits.md doesn't say ${anchor}`);
   }
 });
 
@@ -1331,8 +1373,7 @@ const GUARD_ALLOW_STEP = "propose the entry and its ruling to the owner, and edi
 
 test("every guard.allow entry is the owner's: proposed with its ruling, and made at their yes", () => {
   for (const [rel, times] of [
-    ["references/design-phase.md", 2],
-    ["references/milestones.md", 2],
+    ["references/guard-hits.md", 2],
     ["references/runs.md", 1],
   ] as const) {
     const count = coordinatorFile(rel).split(GUARD_ALLOW_STEP).length - 1;
@@ -1359,12 +1400,24 @@ function sectionOf(text: string, start: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-test("the final review's prose fixes: base words at each summary, scopes, re-reviews, workspaces, runbook and specs", () => {
-  const milestones = coordinatorFile("references/milestones.md");
+test("the final review's prose fixes: base words at the start and at each merge, scopes, re-reviews, workspaces, runbook and specs", () => {
+  // Spec 12.1: `--base-words` runs at onboarding, or at the first design with no onboarding, and
+  // after each fast-forward of a piece of work; never at a promotion, a summary or onboarding's landing.
+  const baseWords = (rel: string): string[] =>
+    coordinatorFile(rel)
+      .split("\n")
+      .flatMap((l) => [...l.matchAll(/factory-guard --base-words [^\s`]+/g)].map((m) => m[0]));
+  assert.deepEqual(baseWords("references/design-phase.md"), ["factory-guard --base-words <main-branch>"]);
+  assert.deepEqual(baseWords("references/milestones.md"), [], "milestones.md still lists base words");
+  assert.deepEqual(baseWords("references/onboarding.md"), ["factory-guard --base-words <base>"]);
   assert.ok(
-    sectionOf(milestones, "## The summary").includes("factory-guard --base-words work/<slug>"),
-    "milestones.md's summary doesn't list the base words the milestone's merges brought",
+    sectionOf(coordinatorFile("references/final-and-merge.md"), "### The steps (R27)").includes(
+      "factory-guard --base-words <main-branch>",
+    ),
+    "final-and-merge.md doesn't list the base words a merge brought",
   );
+  const milestones = coordinatorFile("references/milestones.md");
+  assert.equal(milestones.includes("so its findings may go as written"), false, "milestones.md sends every word as written");
   assert.ok(
     coordinatorFile("references/onboarding.md").includes("(`docs/design/current-system.md` by default"),
     "onboarding.md doesn't say docs/design is promote.design-dir's default",

@@ -40,7 +40,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug>
    ```
 
-2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge: a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
+2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
@@ -64,6 +64,8 @@ git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> 
 ```
 
 A baseline test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
+
+**A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is a ruling of its own, at either value of the gate: merge with it, as a known flaky test, or a fix task first. At `owner`, it goes to them with the rest. The ruling names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
 
 - **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
 - **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there. The merge is a ruling.
@@ -105,13 +107,13 @@ Merge with no run going: the merge changes the main checkout, which every run ch
 
    The commit that lands is exactly the commit that was tested. If git refuses, the main branch moved again: back to step 1. Never another kind of merge here.
 
-   Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought:
+   Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought. This, and the list made at onboarding or at the first design, are the only base words runs: no promotion or summary makes one.
 
    ```sh
    factory-guard --base-words <main-branch>
    ```
 
-   Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. A word that none of them lists is new: record a `[base words]` ruling of its own, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently. The end-of-work message lists it with this work's other rulings.
+   Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. The words that none of them lists are new since the last one: record them as one `[base words]` ruling, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently. It is one line of the end-of-work message. A word a task's merge brought onto the work branch loosened the brief check for the rest of that work, unrecorded until now: that is the accepted cost of listing the words only here.
 5. **Ledger it:** `merge: work/<slug> fast-forwarded`, with the main branch's new head in the result line. Commit this folder.
 
 ### A push
@@ -139,6 +141,8 @@ When the work is merged, or the owner stops it, tell the owner:
 
 - what was built, and where it landed: the main branch's new head, and whether it was pushed
 - what is parked, and what waits on them, the leftover branches included
+- **New base words:** this merge's `[base words]` ruling, when there is one, in one line: the words, and that the net no longer catches them
+- **Flaky tests:** one line each for a test the merge's evidence reported under `Flaky`, with its ruling
 - **Rulings I made:** every ruling of this piece of work, in the order made, each with its cost if wrong. They are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The list is complete: if the ledger holds a ruling of this work, the message lists it.
 
 Ledger the message, and commit this folder.

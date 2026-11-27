@@ -107,7 +107,7 @@ The guard and the runner let through every hidden word and id that the repo alre
 factory-guard --base-words <base>
 ```
 
-It prints `base-word <phrase>` for each phrase the base holds, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives. From now on the net doesn't catch a slip of yours with those words.
+It prints `base-word <phrase>` for each phrase the base holds, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives. From now on the net doesn't catch a slip of yours with those words. After this list, the next ones are made after each fast-forward of a piece of work onto the main branch ([final-and-merge.md](final-and-merge.md)), never at onboarding's landing. At a re-survey, record only the words that no `[base words]` ruling lists yet, as at a merge.
 
 ## The owner approves, always
 
@@ -150,7 +150,7 @@ In the integration worktree, as design-phase.md's Promotion, with the approved v
    git -C <integration> -c core.hooksPath=<hooks> add CLAUDE.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: conventions"
    ```
 
-3. **The guard,** handled as for any promotion (design-phase.md, step 3 of Promotion):
+3. **The guard,** with a hit handled as at a promotion ([guard-hits.md](guard-hits.md)):
 
    ```sh
    factory-guard <base>..work/onboarding
@@ -182,14 +182,13 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
      An unchanged baseline lands on the owner's earlier yes. A changed one replaces the recorded one: an architect revision writes it in, the revision's current-system draft is promoted as in steps 1, 3 and 4 of the promotion, and the owner sees the differences (new failures, tests now passing, tests that now can't run) and says yes before the landing.
    - There is no final review, and no suite run beyond that baseline re-run: the change is two documents.
    - Then step 1 again.
-4. **Fast-forward the main branch,** in the main checkout, then list the words the main branch now holds:
+4. **Fast-forward the main branch,** in the main checkout:
 
    ```sh
    git -C <repo> merge --ff-only work/onboarding
-   factory-guard --base-words <main-branch>
    ```
 
-   If git refuses, the main branch moved again: back to step 1. A word that the `[base words]` ruling doesn't list is new: a ruling of its own, listed in the next summary to the owner.
+   If git refuses, the main branch moved again: back to step 1. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
 5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, and delete it with `-d`:
 
    ```sh

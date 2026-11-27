@@ -185,5 +185,6 @@ The references are in this skill's `references` folder. For every step:
 - Each run, its result, the caps and spikes: [runs.md](references/runs.md).
 - What each brief holds: [briefs.md](references/briefs.md).
 - Each format you write: [ledger.md](references/ledger.md).
+- A guard hit, at a promotion, at a scenario check or at a task's merge: [guard-hits.md](references/guard-hits.md).
 - A change to the factory (a gate, a role, the stage), a preference, and the owner's "be more careful about X": [learning.md](references/learning.md).
 - A gate's value: `factory-config show`, or `factory-config get` with its key. An `owner` gate waits for the owner. What you decide at a `coordinator` or `decide` gate is a ruling.
