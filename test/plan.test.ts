@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { fenceLines } from "../src/guard/patterns.ts";
@@ -210,6 +210,45 @@ test("a usage error exits 64, and a plan that can't be read is bad-file", (t) =>
   const r = plan(t, TWO_MILESTONES, () => ["check", "nowhere.md"]);
   assert.equal(r.status, 65);
   assert.match(r.stderr, /bad-file/);
+});
+
+test("--out stays in the current folder: ../x, an absolute path elsewhere and a symlink are out-outside, and nothing is written", (t) => {
+  // The tool runs in `dir`, inside a folder of the test's own, so `..` stays in it.
+  const top = tempDir(t);
+  const dir = join(top, "ws");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "plan.md"), TWO_MILESTONES);
+  const outside = join(top, "outside");
+  mkdirSync(outside);
+  for (const out of ["../escaped.md", join(outside, "abs.md"), "briefs/../../escaped.md"]) {
+    const r = runBin("factory-plan", ["task", "plan.md", "1", "--out", out], { cwd: dir, env: env(t) });
+    assert.equal(r.status, 65, `${out}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-plan: out-outside: /, out);
+  }
+  assert.deepEqual(readdirSync(top).sort(), ["outside", "ws"]);
+  assert.deepEqual(readdirSync(outside), []);
+
+  // A symlink in the folder, to a file outside it: refused, and its target untouched.
+  writeFileSync(join(outside, "target.md"), "kept\n");
+  symlinkSync(join(outside, "target.md"), join(dir, "link.md"));
+  const linked = runBin("factory-plan", ["task", "plan.md", "1", "--out", "link.md"], { cwd: dir, env: env(t) });
+  assert.equal(linked.status, 65, linked.stderr);
+  assert.match(linked.stderr, /out-outside/);
+  assert.equal(readFileSync(join(outside, "target.md"), "utf8"), "kept\n");
+  // A symlinked folder that leads outside: refused too.
+  symlinkSync(outside, join(dir, "away"));
+  const away = runBin("factory-plan", ["task", "plan.md", "1", "--out", "away/t1.md"], { cwd: dir, env: env(t) });
+  assert.equal(away.status, 65, away.stderr);
+  assert.equal(existsSync(join(outside, "t1.md")), false);
+
+  // briefs/x.md, and an absolute path inside the folder, work.
+  mkdirSync(join(dir, "briefs"));
+  const ok = runBin("factory-plan", ["task", "plan.md", "1", "--out", "briefs/x.md"], { cwd: dir, env: env(t) });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(readFileSync(join(dir, "briefs/x.md"), "utf8"), "### Task 1: One\n\nDo the first thing.\n");
+  const inside = join(dir, "briefs/y.md");
+  const abs = runBin("factory-plan", ["task", "plan.md", "2", "--out", inside], { cwd: dir, env: env(t) });
+  assert.equal(abs.status, 0, abs.stderr);
 });
 
 test("fenceLines marks each fence's lines, opener and closer included, and lists the openers that never close", () => {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FactoryError } from "../src/lib/errors.ts";
-import { coordinatorRules, mergeSettings, ruleCovers } from "../src/init/permissions.ts";
+import { coordinatorDeny, coordinatorRules, mergeSettings, ruleCovers } from "../src/init/permissions.ts";
 
 const PATHS = {
   workspace: "/tmp/x/factories/demo",
@@ -32,7 +32,6 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(git commit:*)",
     "Bash(git status:*)",
     "Bash(git rev-parse:*)",
-    `Bash(git -C ${I} switch -c:*)`,
     `Bash(git -C ${I} merge:*)`,
     `Bash(git -C ${I} add:*)`,
     `Bash(git -C ${I} commit:*)`,
@@ -40,8 +39,6 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     `Bash(git -C ${I} merge-base:*)`,
     `Bash(git -C ${R} status --porcelain:*)`,
     `Bash(git -C ${R} merge-base:*)`,
-    `Bash(git -C ${R} merge --ff-only:*)`,
-    `Bash(git -C ${R} branch --list:*)`,
     `Bash(git -C ${R} ls-files:*)`,
     "Bash(wc:*)",
     "Bash(grep:*)",
@@ -49,9 +46,9 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(cat:*)",
     "Bash(diff:*)",
     "Bash(ls:*)",
-    "Bash(mkdir -p:*)",
-    `Bash(git -C ${I} switch --detach)`,
     `Bash(git -C ${R} symbolic-ref --short HEAD)`,
+    `Bash(git -C ${R} branch --list 'factory/*' 'spike/*')`,
+    `Bash(git -C ${I} switch --detach)`,
     `Bash(rm ${W}/autonomy-window)`,
   ]);
 });
@@ -91,8 +88,40 @@ const REMOVED: [prefix: string, stretched: string, why: string][] = [
     `git -C ${PATHS.integration} switch --ignore-other-worktrees -C main HEAD~9`,
     "-C resets a branch, and --ignore-other-worktrees takes the owner's",
   ],
+  // git negates and reorders options, so a prefix that names one narrows nothing (ruling S6).
+  [
+    `git -C ${PATHS.integration} switch -c`,
+    `git -C ${PATHS.integration} switch -c x --no-create main`,
+    "--no-create undoes -c: the worktree goes onto the owner's main",
+  ],
+  [
+    `git -C ${PATHS.integration} switch -c`,
+    `git -C ${PATHS.integration} switch -c x --no-create --ignore-other-worktrees -C main HEAD~9`,
+    "--no-create, then -C: the owner's main is reset",
+  ],
+  [
+    `git -C ${PATHS.repo} branch --list`,
+    `git -C ${PATHS.repo} branch --list --no-list -D x`,
+    "--no-list undoes --list: -D force-deletes",
+  ],
+  [
+    `git -C ${PATHS.repo} branch --list`,
+    `git -C ${PATHS.repo} branch --list --no-list --edit-description`,
+    "--no-list undoes --list: --edit-description runs an editor",
+  ],
+  [
+    `git -C ${PATHS.repo} merge --ff-only`,
+    `git -C ${PATHS.repo} merge --ff-only --no-ff x`,
+    "--no-ff makes a merge commit on the owner's main",
+  ],
+  [
+    `git -C ${PATHS.repo} merge --ff-only`,
+    `git -C ${PATHS.repo} merge --ff-only --autostash factory/r0001`,
+    "--autostash moves the owner's uncommitted work, and any ref lands",
+  ],
   ["cp proposals/", "cp proposals/ ~/.zshrc", "its destination is any file"],
   ["cp runs/", "cp runs/ ~/.zshrc", "its destination is any file"],
+  ["mkdir -p", "mkdir -p ~/.ssh/authorized_keys", "its folder is anywhere; acceptEdits covers the factory's own"],
 ];
 
 test("no removed prefix is a rule, and no rule covers the command that stretches it", () => {
@@ -101,6 +130,31 @@ test("no removed prefix is a rule, and no rule covers the command that stretches
     assert.equal(rules.includes(`Bash(${prefix}:*)`), false, `${prefix}: ${why}`);
     assert.deepEqual(rules.filter((r) => ruleCovers(r, stretched)), [], `${stretched}: ${why}`);
   }
+});
+
+test("an exact rule covers nothing with an option added (Q21), and factory-plan's own --out is the tool's to confine", () => {
+  const rules = coordinatorRules(PATHS);
+  const { repo: R, integration: I } = PATHS;
+  for (const command of [
+    `git -C ${R} branch --list 'factory/*' 'spike/*' --no-list -D x`,
+    `git -C ${R} symbolic-ref --short HEAD refs/heads/x`,
+    `git -C ${I} switch --detach main`,
+    `git -C ${I} switch --detach --ignore-other-worktrees main`,
+  ]) {
+    assert.deepEqual(rules.filter((r) => ruleCovers(r, command)), [], command);
+  }
+  // `Bash(factory-plan:*)` covers it: test/plan.test.ts shows the tool refuses it (out-outside).
+  assert.ok(rules.some((r) => ruleCovers(r, "factory-plan task p 1 --out /x")));
+});
+
+test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs an allowed git command reads", () => {
+  assert.deepEqual(coordinatorDeny(PATHS), [
+    `Edit(/${PATHS.workspace}/.git/**)`,
+    `Edit(/${PATHS.workspace}/.claude/**)`,
+    `Edit(/${PATHS.integration}/.git)`,
+    `Edit(/${PATHS.repo}/.git/**)`,
+  ]);
+  for (const rule of coordinatorDeny(PATHS)) assert.match(rule, /^Edit\(\/\/[^/]/, `${rule} is absolute, as //<path>`);
 });
 
 test("ruleCovers: a prefix rule covers its command and its longer forms, an exact rule only itself", () => {
@@ -170,6 +224,22 @@ test("mergeSettings merges additionalDirectories as it merges allow", () => {
   assert.deepEqual((onlyDir.settings.permissions as Record<string, unknown>).additionalDirectories, dirs);
   for (const bad of ['"/x"', "null", "[1]", "{}"]) {
     throwsUnreadable(() => mergeSettings(`{ "permissions": { "additionalDirectories": ${bad} } }`, rules, dirs));
+  }
+});
+
+test("mergeSettings merges deny as it merges allow, and keeps the owner's own", () => {
+  const rules = coordinatorRules(PATHS);
+  const deny = coordinatorDeny(PATHS);
+  const owner = { permissions: { allow: rules, deny: ["Bash(curl:*)", deny[0]], defaultMode: "default" } };
+  const first = mergeSettings(owner, rules, [], deny);
+  assert.equal(first.changed, true);
+  assert.deepEqual((first.settings.permissions as Record<string, unknown>).deny, ["Bash(curl:*)", ...deny]);
+  assert.deepEqual(owner.permissions.deny, ["Bash(curl:*)", deny[0]], "the input is untouched");
+  const second = mergeSettings(first.settings, rules, [], deny);
+  assert.equal(second.changed, false);
+  assert.deepEqual(second.settings, first.settings);
+  for (const bad of ['"Edit(x)"', "null", "[1]", "{}"]) {
+    throwsUnreadable(() => mergeSettings(`{ "permissions": { "deny": ${bad} } }`, rules, [], deny));
   }
 });
 

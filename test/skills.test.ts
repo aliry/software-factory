@@ -1061,8 +1061,8 @@ const IN_INTEGRATION = "covered by acceptEdits in additionalDirectories (a trial
  * that command alone, placeholders filled from `SAMPLES` on both sides; a `line` entry is a whole `sh`
  * line as the skill writes it, every command in it included. A file command that stays in the
  * workspace isn't listed: `acceptEdits` lets it through with no rule (Q18), so it doesn't ask
- * (`passesInWorkspace`). A promotion's copy into the integration worktree is listed, with
- * `IN_INTEGRATION`: no rule covers it, and whether the mode lets it through there is a trial check.
+ * (`passesInWorkspace`). A promotion's folder and copy in the integration worktree are listed, with
+ * `IN_INTEGRATION`: no rule covers them, and whether the mode lets them through there is a trial check.
  */
 const OWNER_ASKS: readonly (
   | { starts: string; why: string }
@@ -1081,14 +1081,18 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
-  // A promotion's copy into the integration worktree: no rule covers it, since a `cp` prefix's
-  // destination is open (ruling S4), so it rests on the mode.
+  // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing.
+  { starts: "git -C <integration> switch -c", why: "asks: git's --no-<option> forms widen it" },
+  { starts: "git -C <repo> merge --ff-only", why: "asks: a landing onto the owner's main branch" },
+  // A promotion's folder and copy in the integration worktree: no rule covers them, since a `cp` or
+  // `mkdir` prefix's destination is open (rulings S4, S6), so they rest on the mode.
   { command: "cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md", why: IN_INTEGRATION },
   {
     command: "cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md",
     why: IN_INTEGRATION,
   },
   { command: "cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md", why: IN_INTEGRATION },
+  { command: "mkdir -p <integration>/docs/design", why: IN_INTEGRATION },
   {
     line:
       "if out=$(/bin/ps -E -ww -ax -o pid=,command=); then printf '%s\\n' \"$out\" | /usr/bin/awk -v k=FACTORY_RUN " +

@@ -14,7 +14,7 @@ import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
 import { FACTORY_VERSION, currentFactoryVersion, formatFactoryVersion } from "../upgrade/state.ts";
-import { coordinatorRules, mergeSettings } from "./permissions.ts";
+import { coordinatorDeny, coordinatorRules, mergeSettings } from "./permissions.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -206,12 +206,13 @@ const SETTINGS = ".claude/settings.json";
 
 /**
  * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules,
- * `acceptEdits` and the integration worktree, `<worktreesRoot>/<project>/integration`, as an
- * additional directory merged in (spec 8.2, ruling S4).
+ * `acceptEdits`, the integration worktree, `<worktreesRoot>/<project>/integration`, as an additional
+ * directory, and the coordinator's deny rules merged in (spec 8.2, rulings S4, S5).
  */
 function settingsJson(template: string, workspace: string, repo: string, project: string, l: Layout): string {
   const integration = join(l.worktreesRoot, project, "integration");
-  const { settings } = mergeSettings(template, coordinatorRules({ workspace, repo, integration }), [integration]);
+  const paths = { workspace, repo, integration };
+  const { settings } = mergeSettings(template, coordinatorRules(paths), [integration], coordinatorDeny(paths));
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 

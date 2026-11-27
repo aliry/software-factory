@@ -27,7 +27,7 @@ import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/p
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
 import { VERIFIED_CLAUDE, superpowersInstalled, toolChecks, workerLoggedIn } from "../src/init/checks.ts";
-import { coordinatorRules } from "../src/init/permissions.ts";
+import { coordinatorDeny, coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
@@ -153,7 +153,7 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   const integration = join(layout({ HOME: e.home }).worktreesRoot, "demo/integration");
   const rules = coordinatorRules({ workspace: ws, repo, integration });
   const settings = JSON.parse(text) as typeof template & {
-    permissions: { defaultMode?: string; additionalDirectories?: string[] };
+    permissions: { defaultMode?: string; additionalDirectories?: string[]; deny?: string[] };
   };
   assert.deepEqual(settings.permissions.allow, [
     ...template.permissions.allow,
@@ -161,8 +161,10 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   ]);
   assert.equal(settings.permissions.defaultMode, "acceptEdits");
   assert.deepEqual(settings.permissions.additionalDirectories, [integration]);
+  assert.deepEqual(settings.permissions.deny, coordinatorDeny({ workspace: ws, repo, integration }));
+  assert.ok(settings.permissions.deny.includes(`Edit(/${ws}/.git/**)`));
   assert.deepEqual(settings.enabledPlugins, template.enabledPlugins);
-  assert.ok(settings.permissions.allow.includes(`Bash(git -C '${repo}' merge --ff-only:*)`));
+  assert.ok(settings.permissions.allow.includes(`Bash(git -C '${repo}' ls-files:*)`));
   assert.equal(text, `${JSON.stringify(settings, null, 2)}\n`);
 });
 
