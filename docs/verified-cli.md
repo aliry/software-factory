@@ -1,6 +1,6 @@
 # What this Claude Code version does, verified
 
-Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22. Q15 was probed on 2.1.332, and Q16–Q20 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
+Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q20 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
 
 Paths are written in `~/` form. `<repo>` is this repository, `<tmp>` a fresh temp folder the probe ran from. Shapes and names only: no conversation text, tokens or account details.
 
@@ -287,11 +287,11 @@ For a plugin from a folder marketplace, `plugin list --json` also gives `readFro
 - A repo served over plain HTTP fails, because the marketplace is cloned shallow.
 - A `git` source declared in `extraKnownMarketplaces` in `$T/cfg/settings.json` wasn't picked up by `plugin install` or `marketplace update`.
 
-The probing machine's `~/.claude/plugins/cache` (read only, folder names only) shows what a GitHub marketplace leaves. Its plugins keep several version folders side by side, for example two versions of `security-guidance`, and many commit-named folders for plugins without a version. So an update from GitHub most likely adds a folder and leaves the old one, as the folder marketplace's version bump did (inferred, not run).
+The probing machine's `~/.claude` shows what a GitHub marketplace leaves. Three things were read there, read-only: the folder names under `~/.claude/plugins/cache`, and `~/.claude/plugins/installed_plugins.json` and `~/.claude/plugins/known_marketplaces.json` (plugin ids, versions, install paths and marketplace source types only). Its plugins keep several version folders side by side, for example two versions of `security-guidance`, and many commit-named folders for plugins without a version. So an update from GitHub most likely adds a folder and leaves the old one, as the folder marketplace's version bump did (inferred, not run).
 
 **Consequence (Tasks 30, 31).**
 
-- **Updating (README).** Spec 3.3's two commands are right. Expect `updated from <old> to <new> … Restart to apply changes.` At the same version `plugin update` changes nothing, so every release bumps the version (3.1). The check is `claude plugin list --json`: `version` is the new one. For a GitHub install, `installPath` ends in `/<version>`, and the old version's folder stays in the cache, so a runner started from the old copy keeps its files (from the cache listing, inferred).
+- **Updating (README).** Spec 3.3's two commands are right. Expect `updated from <old> to <new> … Restart to apply changes.` At the same version `plugin update` changed nothing for a folder marketplace (seen), and most likely does the same for a GitHub one (inferred: the update is keyed by version), so every release bumps the version (3.1). The check is `claude plugin list --json`: `version` is the new one. For a GitHub install, `installPath` ends in `/<version>`, and the old version's folder stays in the cache, so a runner started from the old copy keeps its files (from the cache listing, inferred).
 - **The runbook's install.** `claude plugin marketplace add ~/repos/software-factory` makes a folder marketplace. The plugin then runs from that checkout:
   - `plugin list --json` shows `readFromFolder` (the checkout) and `folderVersion`. `installPath` names a cache copy that isn't used. The runbook's install check is `version` and `readFromFolder`.
   - Whatever the checkout has checked out is what the next session, or a `/reload-plugins`, runs, update or not. A live run's tools are the checkout's files, so the checkout stays on the branch under trial for the whole trial.
@@ -331,7 +331,7 @@ What it shows:
 - A reload re-reads the manifest: a folder plugin's new version shows in the next `init`.
 - **Not verified:** whether a reload moves a session from an old `installPath` to the new one after `plugin update` of a cache-installed (GitHub) plugin, the `bin/` on the Bash tool's `PATH` included. Such a plugin couldn't be installed under a temp config (Q16), and `plugin update` itself says `Restart to apply changes.`
 
-**Consequence (Task 31).** The README may name `/reload-plugins` for a changed hook or skill in a running session, and for a folder install, whose files are the checkout's. The Updating steps keep the restart (spec 3.3 step 3): after an update from GitHub the new copy is in a new folder, and a reload's move to it is not verified. The README's current line "The new version loads in your next session, or after `/reload-plugins` in a running one" goes past what's verified, and says restart instead.
+**Consequence (Task 31).** The README may name `/reload-plugins` for a changed `hooks.json` in a running session, and for a folder install's changed manifest. Edits to a `bin/` file or a hook script need no reload: they take effect at their next run. Whether a reload picks up a changed skill wasn't probed: no skill was changed, and the `2 skills` in the `Reloaded: …` line is only a count. The Updating steps keep the restart (spec 3.3 step 3): after an update from GitHub the new copy is in a new folder, and a reload's move to it is not verified. The README's current line "The new version loads in your next session, or after `/reload-plugins` in a running one" goes past what's verified, and says restart instead.
 
 ## Q18. Does the workspace's `defaultMode` hold, and which allow-rule forms match?
 
@@ -364,7 +364,7 @@ claude -p --model opus --effort low --setting-sources project --strict-mcp-confi
   --permission-prompts none --output-format stream-json --verbose "<the calls below, one Bash call each, in order>"
 ```
 
-P10 printed on stderr: `Ignoring 9 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects["<path>"].hasTrustDialogAccepted: true in ~/.claude.json.` The probe doesn't change `~/.claude.json`. So P10 shows what `acceptEdits` does alone, and P11 adds `--settings $T/q18-settings.json`, holding the same nine rules plus `Bash(rm $T/outside/autonomy-window)` and `Bash(sf-tool --exact)`. That source applied them (P11 printed the same line about the project file). The rule text and its matching are the same whichever file holds it.
+P10 printed on stderr: `Ignoring 9 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects["<path>"].hasTrustDialogAccepted: true in ~/.claude.json.` The probe doesn't change `~/.claude.json`. So P10 shows what `acceptEdits` does alone, and P11 adds `--settings $T/q18-settings.json`, holding the same nine rules plus `Bash(rm $T/outside/autonomy-window)` and `Bash(sf-tool --exact)`. That source applied them (P11 printed the same line about the project file). That the rule text matches the same way from a trusted project file is inferred, not seen: no project file was trusted in these probes.
 
 `init.permissionMode` was `"acceptEdits"` in both: `defaultMode` was read from the untrusted project file, though its allow rules weren't.
 
@@ -396,20 +396,21 @@ What it shows:
 
 - **`defaultMode: "acceptEdits"` is read** from the workspace's settings, trusted or not.
 - **The workspace's allow rules apply only in a trusted folder.** Under `-p`, where no trust dialog is shown, all nine were ignored. An interactive `claude` in the folder asks for that trust once. Whether a folder under an already-trusted one counts as trusted wasn't probed.
-- **Every Task 16 form matches** once the rules apply:
+- **No Task 16 form failed** once the rules applied. These were seen to match:
   - absolute `-C` paths, and a single-quoted path with a space
   - `git add`, `git commit`, and prefixes ending in a flag (`branch -d`, `sf-tool --dry-run`)
   - a compound `a && b` whose every part matches a rule
+
+  `Bash(wc:*)` and `Bash(cp runs/:*)` were redundant under `acceptEdits`: their commands ran without them (P10), so their matching wasn't shown.
 - **The prefixes are exact.** `branch -d:*` doesn't match `branch -D`, and `sf-tool --dry-run:*` doesn't match a bare `sf-tool`.
 - **An exact rule (no `:*`) matches only its exact command:** `sf-tool --exact` ran, and `sf-tool --exact more` was denied.
 - **`acceptEdits` alone lets `rm`, `cp` and the edit tools through inside the session's folder**, rule or not: calls 6, 13, 14 and 15 ran in P10. So **`rm other.txt` didn't ask**, though spec 8.2 expects `rm` to. `wc`, plain and with `<`, also ran without a rule (read-only).
 - **An `rm` outside the session's folder was denied even with its exact rule** (call 16). The probe doesn't tell whether the rule didn't match or a check on paths outside the working folder comes first.
-- The `cp runs/:*` rule's own effect isn't shown: the `cp` it covers ran without it.
 
 **Consequence (Tasks 16, 25 and 31; R62; PF5).**
 
-- **Task 16 keeps every form.** None needs dropping.
-- **The window's file (PF5).** The coordinator runs in the workspace, so `rm <workspace>/autonomy-window` goes through under `acceptEdits` with no rule. Exact forms do match, so PF5's exact rule is valid, but it isn't what lets the `rm` through, and it wouldn't help from another folder (call 16). Keep it as the one `rm` the skill runs, or drop it. The empty-file fallback isn't needed.
+- **Task 16 keeps every form.** None failed, so none needs dropping.
+- **The window's file (PF5).** The coordinator runs in the workspace, so `rm <workspace>/autonomy-window` goes through under `acceptEdits` with no rule. Exact matching was shown only for `sf-tool --exact`. The exact `rm` rule's own effect was never seen: inside the workspace the `rm` ran without it, and outside (call 16) the `rm` was denied despite it, for a reason the probe doesn't show. So PF5's rule may be kept as the one `rm` the skill runs, or dropped, but nothing shows that it lets an `rm` through. The empty-file fallback isn't needed while `acceptEdits` allows the `rm`. If a `deny` rule for `rm` is ever added, the window's `rm` needs the empty-file fallback.
 - **Spec 8.2's "`rm` asks" doesn't hold inside the workspace.** Under `acceptEdits`, any `rm` of a workspace file and any `cp` into the workspace goes through. What was seen to still ask: commands no rule covers, such as `git branch -D`, and an `rm` outside the folder. A push, `reset`, `clean` and `stash` weren't run. The README and the skill don't promise that `rm` asks.
 - **Trust (Task 31).** The README tells the owner to start `claude` in the workspace once and accept the trust dialog: until then the plugin's allow rules are ignored. `defaultMode` is read, so the `--permission-mode acceptEdits` fallback isn't needed.
 
@@ -442,7 +443,7 @@ It took 2 turns and 0.067 USD, exit 0.
 - **Don't look for the name `claude`.** `comm` was `claude` here, the name it was started by. Under the sandbox (Q11) the same binary showed as `2.1.330`, its file's name.
 - **Not probed:** an interactive session (this was `-p`), and that a `/clear` or a compaction keeps the process. R64 assumes it, and the hook fires again then (`startup|clear|compact`).
 
-**Consequence (Task 9, R64).** The lease by process stands. The hook's session process is its nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, compared by basename with a leading `-` removed. That is the process the coordinator's Bash commands run under. The hook takes the session id from its stdin's `session_id`. Spec 5.3's fallback isn't needed.
+**Consequence (Task 9, R64).** The lease by process stands (seen under `-p`; an interactive session, `/clear` and compaction are a trial check). The hook's session process is its nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, compared by basename with a leading `-` removed. That is the process the coordinator's Bash commands run under. The hook takes the session id from its stdin's `session_id`. Spec 5.3's fallback isn't needed.
 
 ## Q20. What does `claude plugin tag` need?
 
@@ -495,13 +496,13 @@ The tag is annotated (`git cat-file -t` gives `tag`), at `HEAD`, with the messag
 - **Task 17 (check-ins).** CronCreate is available (Q13).
 - **Task 14 (onboarding, scoped conventions).** A nested `CLAUDE.md` doesn't reliably reach a worker, so a scope's conventions are a section of the root `CLAUDE.md`, headed by the scope's folder (Q15, R43).
 - **R4's fallback.** Not needed: a separate folder has a separate login (Q9).
-- **Task 9 (the lease).** By process (R64): the hook's nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, by basename, is the process the coordinator's Bash commands run under. The session id comes from the hook's stdin, `session_id`. Spec 5.3's fallback isn't needed (Q19).
-- **Task 16 (allow rules).** Every form matches once the workspace is trusted: absolute and single-quoted `-C` paths, flag prefixes, compounds whose every part matches. None is dropped. Exact rules match exactly (Q18).
+- **Task 9 (the lease).** By process (R64): the hook's nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, by basename, is the process the coordinator's Bash commands run under. The session id comes from the hook's stdin, `session_id`. Spec 5.3's fallback isn't needed (Q19; seen under `-p`; an interactive session, `/clear` and compaction are a trial check).
+- **Task 16 (allow rules).** No form failed once the rules applied: absolute and single-quoted `-C` paths, flag prefixes and compounds whose every part matches were seen to match. `wc` and `cp runs/` were redundant under `acceptEdits`, so their matching wasn't shown. None is dropped. Exact matching was shown for `sf-tool --exact` only (Q18).
 - **Task 17 (toolchain checks).** `VERIFIED_CLAUDE` is `2.1.332` (the header).
-- **Task 25 (the window).** `rm <workspace>/autonomy-window` goes through under `acceptEdits` from the workspace, with or without PF5's exact rule. The empty-file fallback isn't needed (Q18).
+- **Task 25 (the window).** `rm <workspace>/autonomy-window` goes through under `acceptEdits` from the workspace, with or without PF5's exact rule, whose own effect wasn't seen. The empty-file fallback isn't needed. If a `deny` rule for `rm` is ever added, the window's `rm` needs the empty-file fallback (Q18).
 - **Task 30 (runbook).** A checkout install is a folder marketplace: check `version` and `readFromFolder`, and the checkout stays on the branch under trial (Q16).
 - **Task 31 (README).**
   - Updating: spec 3.3's commands, checked by `version` in `claude plugin list --json`. The old version's folder stays in the cache (Q16).
-  - Keep the restart after an update. `/reload-plugins` may be named for changed hooks and skills, and the line saying a new version loads after it is replaced (Q17).
+  - Keep the restart after an update. `/reload-plugins` may be named for a changed `hooks.json`. `bin/` and hook-script edits need no reload. A skill change's reload wasn't probed. The line saying a new version loads after a reload is replaced (Q17).
   - Start `claude` in the workspace once and accept the trust dialog, or the allow rules are ignored. `defaultMode` is read. Don't promise that `rm` asks inside the workspace (Q18).
 - **Task 32 (release).** `claude plugin tag .` after the release commit, with a clean tree: the annotated tag `software-factory--v0.2.0`, nothing pushed (Q20).
