@@ -1996,6 +1996,28 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     assert.ok(sectionOf(spec, section).includes("(section 18)"), `the spec's ${section} doesn't point to its amendment`);
   }
 
+  // The review's corrections: claims that said more than the code or the probes do.
+  for (const anchor of [
+    "0.1.0 was never tagged",
+    "`f4ac558`",
+    "most likely ends in that version",
+    "grep -E -- '-factory-worktrees-<project>-r[0-9]{4}$'",
+    "`factory-land` doesn't",
+    "shrink the list of what workers can't read",
+    "settles each open finding with the breaker rules, as decisions by class",
+  ]) {
+    assert.ok(readme.includes(anchor), `the README doesn't hold ${anchor}`);
+  }
+  assert.ok(unreleased.includes("or prefixes whose further arguments can't write outside their repo"), "the changelog overstates the allow rules");
+  assert.ok(amended.includes("`factory-land` reads no gate"), "the spec's known limits don't say factory-land reads no gate");
+  assert.ok(amended.includes("reverable if needed"), "the spec's 18.2 doesn't quote the owner verbatim");
+  assert.ok(amended.includes("unverified, and a trial check"), "the spec's S4 doesn't say it is unverified");
+  assert.ok(sectionOf(spec, "### 13.5").includes("([A-Z]+-[^ ]+ )?major"), "the spec's 13.5 shows the old grep");
+  assert.ok(
+    readRepo("defaults/factory.md").includes("settles each open finding with the breaker rules"),
+    "defaults/factory.md's fix-rounds.cap doesn't say what happens at the cap",
+  );
+
   assert.equal(
     coordinatorFile("references/decisions.md").includes("a ruling at a cap"),
     false,
