@@ -137,6 +137,7 @@ usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--a
 usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
+usage: factory-plan check <plan> | task <plan> <n> --out <file>
 usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 ```
 
@@ -145,6 +146,7 @@ usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 - `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched. Text already in the tracked tree at the range's base is let through. `--base-words` lists, for a commit, the hidden words its tree holds and a count of its id-shaped strings: the ones that check lets through. `--words` lists the hidden words a file holds that `guard.allow` doesn't already let through, so the coordinator can propose your product's own words as entries at the intake.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.
+- `factory-plan` reads a plan. `check` prints its outline, each milestone with its tasks, and refuses a plan whose task numbers repeat, with a task outside every milestone or a code fence that never closes. `task` writes one task's text to a file, for its builder's brief.
 - `factory-briefing` is the start-up briefing; the session-start hook and the coordinator's check-ins run it. The hook also takes the workspace's lease, so a second coordinator session there is told it is read-only; `--take-lease` takes the lease over once the other session is gone.
 
 ## Configuration

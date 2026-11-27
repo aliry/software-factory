@@ -231,16 +231,14 @@ function allMatches(re: RegExp, text: string): string[] {
 }
 
 /**
- * A prompt's or report's prose, as the pieces between its code: fenced blocks, and inline code
- * spans over 40 characters, split it, since quoted code is the repo's own (or a fix a builder may
- * be given), not hidden text. A shorter span's words stay in the sentence around it. Fences are
- * read as CommonMark reads them, and fail closed: a line opens a fence only with three or more of
- * one character (a backtick fence's info string holding no backtick); only a fence of the same
+ * Which of `lines` are a fenced block's (its opener, its lines and its closer: `inFence`), read as
+ * CommonMark reads fences, failing closed: a line opens a fence only with three or more of one
+ * character (a backtick fence's info string holding no backtick); only a fence of the same
  * character, at least as long, with nothing after it, closes it, so a longer fence can hold a
- * shorter one; and a fence still open at the end opens nothing: its lines are prose.
+ * shorter one; and a fence still open at the end opens nothing: its lines are prose. `unclosed`
+ * lists the indexes of those openers with no closer, in order.
  */
-export function prosePieces(text: string): string[] {
-  const lines = text.split(/\r?\n/);
+export function fenceLines(lines: string[]): { inFence: boolean[]; unclosed: number[] } {
   const fences = lines.map((line) => /^\s*(`{3,}|~{3,})(.*)$/.exec(line));
   // Scanning backwards, the longest closer of each character after each line: an opener with no
   // closer of its character at least as long after it never closes, so it opens nothing. One pass,
@@ -254,25 +252,45 @@ export function prosePieces(text: string): string[] {
     closes[i] = (longest[char] ?? 0) >= marker.length;
     if ((fences[i]?.[2] ?? "").trim() === "") longest[char] = Math.max(longest[char] ?? 0, marker.length);
   }
-  const pieces: string[] = [];
+  const inFence = new Array<boolean>(lines.length).fill(false);
+  const unclosed: number[] = [];
   let fence: string | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const marker = fences[i]?.[1];
+    const rest = fences[i]?.[2] ?? "";
+    if (fence !== undefined) {
+      inFence[i] = true;
+      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && rest.trim() === "") {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (marker === undefined || (marker[0] === "`" && rest.includes("`"))) continue;
+    if (closes[i]) {
+      inFence[i] = true;
+      fence = marker;
+    } else unclosed.push(i);
+  }
+  return { inFence, unclosed };
+}
+
+/**
+ * A prompt's or report's prose, as the pieces between its code: fenced blocks (`fenceLines`), and
+ * inline code spans over 40 characters, split it, since quoted code is the repo's own (or a fix a
+ * builder may be given), not hidden text. A shorter span's words stay in the sentence around it.
+ */
+export function prosePieces(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const { inFence } = fenceLines(lines);
+  const pieces: string[] = [];
   let current: string[] = [];
   const flush = (): void => {
     if (current.length > 0) pieces.push(current.join("\n"));
     current = [];
   };
   for (const [i, line] of lines.entries()) {
-    const marker = fences[i]?.[1];
-    const rest = fences[i]?.[2] ?? "";
-    if (fence !== undefined) {
-      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && rest.trim() === "") {
-        fence = undefined;
-      }
-      continue;
-    }
-    if (marker !== undefined && closes[i] && !(marker[0] === "`" && rest.includes("`"))) {
+    if (inFence[i]) {
       flush();
-      fence = marker;
       continue;
     }
     let left = line;

@@ -140,6 +140,14 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    cp runs/<run-id>/output/plan.md proposals/<slug>/plan-v1.md
    ```
 
+   **The plan's form.** Check each version as soon as it is copied to `proposals/<slug>/plan-v<n>.md`, this draft and every revision after it, the cut's included, before the review reads it:
+
+   ```sh
+   factory-plan check proposals/<slug>/plan-v<n>.md
+   ```
+
+   It prints the outline: each milestone, with its tasks. A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, or no task at all. It goes back to the architect as a revision, before any review: a brief that asks it to "revise", with the refusal's code and line as the decision to fold in. The review reads the version that passes.
+
 2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions, the constraints and the budget when there is one; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4), in rounds up to `budget.review-rounds`: the plan's rounds are counted on their own, apart from the design's. The design checker doesn't read plans.
 
    ```sh

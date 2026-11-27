@@ -12,6 +12,7 @@ import { USAGE as GUARD_USAGE, parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
@@ -68,6 +69,8 @@ const SAMPLES: Record<string, string> = {
   key: "autonomy",
   slug: "samplework",
   "main-branch": "main",
+  integration: "/samples/worktrees/sample-app/integration",
+  n: "3",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -80,6 +83,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-guard": parseGuardArgs,
   "factory-config": parseConfigArgs,
   "factory-metrics": parseMetricsArgs,
+  "factory-plan": parsePlanArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
     const { values } = parseArgs({
@@ -295,7 +299,8 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  for (const usage of [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, BRIEFING_USAGE]) {
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, BRIEFING_USAGE];
+  for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
   }
 });
@@ -787,9 +792,10 @@ const MODE_WORDING: [role: string, phrase: string][] = [
   ["architect", "keep every decision, drop the rest"],
 ];
 
-test("briefs.md says how a brief is made: task-brief, the modes' wording, and what never goes in", () => {
+test("briefs.md says how a brief is made: factory-plan, the modes' wording, and what never goes in", () => {
   const text = coordinatorFile("references/briefs.md");
-  const anchors = ["task-brief", "-C", "FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/"];
+  const anchors = ["factory-plan check <integration>/", "factory-plan task <integration>/"];
+  anchors.push("FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/");
   anchors.push("## Onboarding", "first error line", "current-system.md");
   for (const anchor of anchors) {
     assert.ok(text.includes(anchor), `briefs.md doesn't say ${anchor}`);
@@ -798,6 +804,20 @@ test("briefs.md says how a brief is made: task-brief, the modes' wording, and wh
     assert.ok(text.includes(phrase), `briefs.md doesn't give the wording "${phrase}"`);
     const prompt = readFileSync(join(root, "roles", `${role}.md`), "utf8");
     assert.ok(prompt.includes(phrase), `roles/${role}.md no longer answers to "${phrase}"`);
+  }
+});
+
+test("the coordinator reads a plan with factory-plan: each version before its review, and each task's text", () => {
+  const design = coordinatorFile("references/design-phase.md").split("## Plan")[1]?.split("## Scenarios")[0] ?? "";
+  const check = "factory-plan check proposals/<slug>/plan-v<n>.md";
+  assert.ok(design.includes(check), "design-phase.md doesn't check each plan version");
+  const milestones = coordinatorFile("references/milestones.md");
+  for (const anchor of ["factory-plan check <integration>/", "factory-plan task <integration>/"]) {
+    assert.ok(milestones.includes(anchor), `milestones.md doesn't say ${anchor}`);
+  }
+  for (const rel of ["references/briefs.md", "references/milestones.md"]) {
+    const text = coordinatorFile(rel);
+    assert.equal(/task-brief|<superpowers>/.test(text), false, `${rel} still names superpowers' task-brief`);
   }
 });
 

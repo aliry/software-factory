@@ -27,9 +27,11 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 
 ## Each task
 
-1. **A builder run,** at the work branch's head, with the brief [briefs.md](briefs.md) gives: the task's text from the plan, extracted with `task-brief` from the integration worktree. A task that builds a stand-in for an outside service goes to `stand-in-builder` the same way.
+1. **A builder run,** at the work branch's head, with the brief [briefs.md](briefs.md) gives: the task's text from the plan, extracted with `factory-plan` from the integration worktree. A refusal is the plan's defect: it goes back to the architect, or a ruling. A task that builds a stand-in for an outside service goes to `stand-in-builder` the same way.
 
    ```sh
+   factory-plan check <integration>/docs/plans/<slug>.md
+   factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
    factory-run builder --brief briefs/<milestone>-T3-builder.md --base work/<slug> --milestone <milestone>
    ```
 

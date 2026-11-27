@@ -58,15 +58,16 @@ Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a 
 In this order:
 
 1. **One line of context:** where this task fits in the project.
-2. **The task's full text,** from the plan in the repo. Extract it with superpowers' `task-brief` script. Its path is `skills/subagent-driven-development/scripts/task-brief` in the installed superpowers. Give it `-C` with your integration worktree and an explicit output file in `briefs/`:
+2. **The task's full text,** from the plan in the repo. Check the plan with `factory-plan`, then extract the task into `briefs/`, from your integration worktree, `<integration>` (`~/.factory-worktrees/<project>/integration`):
 
    ```sh
-   bash <superpowers>/skills/subagent-driven-development/scripts/task-brief -C ~/.factory-worktrees/<project>/integration docs/plans/<slug>.md 3 "$PWD/briefs/M1-T3-task.md"
+   factory-plan check <integration>/docs/plans/<slug>.md
+   factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
    ```
 
-   - `<superpowers>` is the installed superpowers folder: the `installPath` of `superpowers@claude-plugins-official` in `~/.claude/plugins/installed_plugins.json`. If you can't find it, ask the owner.
    - The plan's path follows `promote.plan-dir`.
-   - Exit 3 means no such task, and exit 4 an unclosed code fence in the plan. Either is the plan's defect: send it back to the architect, or rule.
+   - `check` prints the plan's outline: each milestone, with its tasks. `task` writes Task `<n>`'s text, up to the next task or milestone heading.
+   - A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule.
    - Append the extracted file to the brief with `cat`, rather than retyping it.
 3. **The interfaces from earlier tasks** that this task touches, and that the plan can't know: names, signatures, the files they live in.
 4. **Your resolution of any ambiguity** you noticed in the task, each as a decision.
