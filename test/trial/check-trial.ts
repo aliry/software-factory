@@ -9,7 +9,8 @@
  * exits 65.
  *
  * The checks:
- * - roles-done: every role the plugin's `shape: product` enables has a run whose state is `done`
+ * - roles-done: every role the plugin's `shape: product` enables has a run whose state is `done`,
+ *   but the decision board's seats, which run only when a major decision comes up (spec 13.4)
  * - guard-clean: the leak guard finds nothing in the merged range, from the earliest run's base to
  *   the main branch
  * - scenario-caught: a milestone's verifier result has a scenario not satisfied, its triage row
@@ -197,12 +198,15 @@ function git(t: Trial, repo: string, args: string[]): { status: number | null; s
   return run("git", ["-C", repo, ...args], { env: ownerGitEnv(t.env) });
 }
 
-/** The roles `shape: product` enables, from the plugin's defaults alone. */
+/** The decision board's seats: a trial need not meet a major decision, so they may never run. */
+const BOARD_SEATS: ReadonlySet<string> = new Set(["board-product", "board-architecture", "board-risk"]);
+
+/** The roles `shape: product` enables, from the plugin's defaults alone, but the board's seats. */
 function productRoles(t: Trial): string[] {
   const defaults = parseFactoryBlock(readFileSync(join(t.l.pluginRoot, "defaults/factory.md"), "utf8"), "defaults");
   const project = { source: "project", entries: new Map([["shape", "product"]]) };
   const c = resolveLayers({ defaults, profile: undefined, project }, t.workspace, t.l);
-  return ROLES.filter((role) => roleConfig(c, role).enabled);
+  return ROLES.filter((role) => !BOARD_SEATS.has(role) && roleConfig(c, role).enabled);
 }
 
 function rolesDone(t: Trial): Verdict {

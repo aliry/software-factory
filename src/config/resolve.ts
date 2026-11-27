@@ -51,6 +51,9 @@ export const ROLES: readonly string[] = [
   "verifier",
   "stand-in-builder",
   "final-reviewer",
+  "board-product",
+  "board-architecture",
+  "board-risk",
 ];
 export const PRESETS: readonly string[] = ["all-decisions", "major-decisions", "autonomous"];
 /** The levels' old names, each with its new one (spec 13.1). They stay valid until 1.0. */

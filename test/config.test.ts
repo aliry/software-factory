@@ -178,6 +178,9 @@ test("role defaults match the role table", (t) => {
     ["verifier", "opus", "high"],
     ["stand-in-builder", "opus", "high"],
     ["final-reviewer", "fable", "high"],
+    ["board-product", "opus", "xhigh"],
+    ["board-architecture", "fable", "xhigh"],
+    ["board-risk", "fable", "xhigh"],
   ];
   for (const [name, model, effort] of table) {
     assert.deepEqual(roleConfig(c, name), { name, enabled: true, model, effort });
@@ -555,6 +558,17 @@ test("board.size takes only 3 or 5, and critical sets 5", (t) => {
   assert.deepEqual(problems(critical), []);
   assert.deepEqual(problems(load(t, [...VALID, "board.size: 5"])), []);
   assert.deepEqual(problems(load(t, [...VALID, "board.size: 4"])), ["bad-value: board.size = 4  (project)"]);
+});
+
+test("with models.fable: none, every seat resolves to Opus at xhigh", (t) => {
+  const c = load(t, VALID, ["models.fable: none"]);
+  for (const seat of ["board-product", "board-architecture", "board-risk"]) {
+    assert.deepEqual(roleConfig(c, seat), { name: seat, enabled: true, model: "opus", effort: "xhigh" }, seat);
+  }
+  assert.deepEqual(entry(c, "roles.board-architecture.model"), { value: "opus", source: "models.fable@profile" });
+  assert.deepEqual(entry(c, "roles.board-risk.model"), { value: "opus", source: "models.fable@profile" });
+  assert.deepEqual(entry(c, "roles.board-product.model"), { value: "opus", source: "defaults" });
+  assert.deepEqual(problems(c), []);
 });
 
 test("floor", (t) => {

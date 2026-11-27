@@ -32,6 +32,9 @@ const R22: Record<string, { clearance: Clearance; kind: RoleKind }> = {
   "scenario-writer": { clearance: "hidden", kind: "writer" },
   verifier: { clearance: "hidden", kind: "reviewer" },
   "final-reviewer": { clearance: "hidden", kind: "reviewer" },
+  "board-product": { clearance: "hidden", kind: "reviewer" },
+  "board-architecture": { clearance: "hidden", kind: "reviewer" },
+  "board-risk": { clearance: "hidden", kind: "reviewer" },
 };
 const COMMITTERS = new Set(["builder", "stand-in-builder"]);
 
@@ -73,7 +76,7 @@ function briefSet(t: TestContext): PatternSet {
 test("every role in the defaults has a role file; frontmatter valid; name matches the file; clearance per R22; commits per R22", () => {
   const all = defaultRoles();
   assert.deepEqual(all, Object.keys(R22).sort(), "the defaults' roles and R22's differ");
-  assert.equal(all.length, 11);
+  assert.equal(all.length, 14);
   for (const name of all) {
     const path = join(root, "roles", `${name}.md`);
     assert.ok(existsSync(path), `no role file for ${name}`);
@@ -352,12 +355,41 @@ const spoken = (name: string): RegExp => new RegExp(`\\b${name.replace("-", "[ -
 
 test("no hidden prompt names another hidden role", () => {
   const hidden = rolesOf("hidden");
-  assert.equal(hidden.length, 6);
+  assert.equal(hidden.length, 9);
   for (const name of hidden) {
     const body = role(name).body;
     for (const other of hidden.filter((o) => o !== name)) {
       assert.doesNotMatch(body, spoken(other), `${name}.md names ${other}`);
     }
+  }
+});
+
+/** The decision board's seats (spec 13.4). */
+const SEATS = ["board-product", "board-architecture", "board-risk"];
+const UNDO_HEADING = "## Ranking by how easy it is to undo";
+
+test("the board's seats: hidden reviewers with one report form and one undo paragraph", () => {
+  const undo = (body: string): string | undefined =>
+    new RegExp(`^${UNDO_HEADING}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(body)?.[1]?.trim();
+  const shared = undo(role("board-product").body);
+  assert.ok(shared !== undefined && shared !== "", "board-product.md has no undo paragraph");
+  assert.equal(shared.split(/\n\s*\n/).length, 1, "the undo section is one paragraph");
+  for (const name of SEATS) {
+    const r = role(name);
+    assert.deepEqual([r.kind, r.clearance, r.commits], ["reviewer", "hidden", false], name);
+    for (const s of [
+      "## Options added",
+      "## Position",
+      "## Vote",
+      "## Undo ranking",
+      "## What would change my mind",
+      "## Final vote",
+      "this is round 2",
+    ]) {
+      assert.ok(r.body.includes(s), `${name}.md lacks ${s}`);
+    }
+    assert.ok(r.body.split("\n").includes(UNDO_HEADING), `${name}.md: no line "${UNDO_HEADING}"`);
+    assert.equal(undo(r.body), shared, `${name}.md: the undo paragraph differs from board-product.md's`);
   }
 });
 

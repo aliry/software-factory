@@ -33,6 +33,9 @@ const TABLE: Record<string, { model: string; effort: string }> = {
   verifier: { model: "opus", effort: "high" },
   "stand-in-builder": { model: "opus", effort: "high" },
   "final-reviewer": { model: "fable", effort: "high" },
+  "board-product": { model: "opus", effort: "xhigh" },
+  "board-architecture": { model: "fable", effort: "xhigh" },
+  "board-risk": { model: "fable", effort: "xhigh" },
 };
 
 /** The open roles (R22). */

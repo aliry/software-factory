@@ -37,4 +37,10 @@ auto-resume: off
 # roles.stand-in-builder.effort: high
 # roles.final-reviewer.model: fable
 # roles.final-reviewer.effort: high
+# roles.board-product.model: opus
+# roles.board-product.effort: xhigh
+# roles.board-architecture.model: fable
+# roles.board-architecture.effort: xhigh
+# roles.board-risk.model: fable
+# roles.board-risk.effort: xhigh
 ```

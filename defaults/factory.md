@@ -42,9 +42,9 @@ Any layer may set these:
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
 - `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
 - `models.fable`: `available` or `none`. With `none`, for an account without Fable, every role whose model would be Fable runs on `opus` instead, at the same effort, and `factory-config show` names the layer of that line (`models.fable@profile`). It is the owner's own line: nothing else lowers a model.
-- `board.size`: how many seats the decision board has, `3` or `5`. The `critical` shape sets `5`. A smaller board checks less, and a larger one spends more, so a change is the owner's.
+- `board.size`: how many seats the decision board has, `3` or `5`. Its three seats are the roles `board-product`, `board-architecture` and `board-risk`, which judge a major decision at `autonomous` and never implement; at `5`, a second risk seat and a second architecture seat join them, run from those roles' prompts on `opus` at `xhigh`. The `critical` shape sets `5`. A smaller board checks less, and a larger one spends more, so a change is the owner's.
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
-- `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer), 1 to 9.
+- `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer, the board's seats), 1 to 9.
 - `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9). The size fills it from the sizes table, unless a line above these defaults sets it.
 - `intake.default-size`: the size the coordinator proposes for a new piece of work at its intake, with one line on why: `project`, the project's own `size`, or `small`, `medium` or `large`. The owner confirms or corrects it, and the piece of work's size sets its budgets and its fix-round cap. The `maintaining` stage sets `small`.
 - `timeout.minutes`: how long a run may take, in minutes, before the runner stops it as `stopped`, with reason `timeout` (1 to 999). A raise is the owner's, since it spends their usage.
@@ -148,6 +148,16 @@ roles.stand-in-builder.effort: high
 roles.final-reviewer.enabled: true
 roles.final-reviewer.model: fable
 roles.final-reviewer.effort: high
+# The decision board's seats (spec 13.4): hidden reviewers that judge and never implement.
+roles.board-product.enabled: true
+roles.board-product.model: opus
+roles.board-product.effort: xhigh
+roles.board-architecture.enabled: true
+roles.board-architecture.model: fable
+roles.board-architecture.effort: xhigh
+roles.board-risk.enabled: true
+roles.board-risk.model: fable
+roles.board-risk.effort: xhigh
 
 # Process
 autonomy: autonomous
