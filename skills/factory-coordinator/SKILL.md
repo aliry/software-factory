@@ -19,6 +19,8 @@ This folder is the factory's workspace, and it is yours alone. The product repo'
 
 The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
 
+**Commands run as written.** Setup gave this folder allow rules for the commands this skill and its references show, and the `acceptEdits` mode: edits and file commands in this folder go through, and so does each command that matches a rule. In those commands, type `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character, as the rules hold them: `<repo>` is the `repo` line of `factory.md`, and `<integration>` is `~/.factory-worktrees/<project>/integration` with the home folder written out. A path written another way (relative, with `~`, or with a trailing `/`) matches no rule, and the command asks the owner. So does every command no rule covers: a push above all.
+
 ## At the start of every session
 
 1. **One coordinator session at a time.** When the briefing's first line, from the start-up hook or a briefing you run, says `Another coordinator session is live here (since <time>): this session is read-only.`, then this session is read-only: answer the owner and read, and start nothing, no run, check-in, ledger entry, commit or edit. Tell the owner so in one line. When the owner says the other session is gone, take the lease over, then go on from step 2:

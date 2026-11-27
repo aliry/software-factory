@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { Layout } from "../lib/paths.ts";
+import { shellWord } from "../lib/shell.ts";
 import { PASSED_ENV } from "../run/env.ts";
 
 /** The superpowers plugin, as Claude Code's install record keys it. */
@@ -69,8 +70,6 @@ export function workerLoggedIn(l: Layout, env: NodeJS.ProcessEnv): "ok" | "missi
   if (r.status === 1 && loggedIn === false) return "missing";
   return "unknown";
 }
-
-const shellWord = (s: string): string => (/^[A-Za-z0-9_./:=@%+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
 /** The command that logs the workers in, for the owner to run in their own terminal (verified Q9). */
 export function loginCommand(l: Layout): string {

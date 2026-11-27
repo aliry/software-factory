@@ -13,6 +13,7 @@ import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
 import { FACTORY_VERSION, currentFactoryVersion, formatFactoryVersion } from "../upgrade/state.ts";
+import { coordinatorRules, mergeSettings } from "./permissions.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -175,6 +176,19 @@ function countStatus(out: string): { changed: number; untracked: number } {
 function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string {
   const text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, repo, now));
   return repo.branch === undefined || repo.branch === MAIN_BRANCH ? text : addSetting(text, "main-branch", repo.branch);
+}
+
+/** The workspace's Claude Code settings, relative to the workspace. */
+const SETTINGS = ".claude/settings.json";
+
+/**
+ * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules and
+ * `acceptEdits` merged in (spec 8.2). The integration worktree is `<worktreesRoot>/<project>/integration`.
+ */
+function settingsJson(template: string, workspace: string, repo: string, project: string, l: Layout): string {
+  const integration = join(l.worktreesRoot, project, "integration");
+  const { settings } = mergeSettings(template, coordinatorRules({ workspace, repo, integration }));
+  return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
 /** The plugin's defaults and the owner's profile (the template's, when there is none yet), read. */
@@ -357,7 +371,8 @@ export function inspectRepo(
  * folder of code made a repo on `main` in place, with one commit of what `git add -A` adds (spec
  * 4.2), so a missing git identity or a refusing hook fails before anything else is made, then
  * adopted as below; the owner's profile from `templates/profile.md` when there is none; the
- * workspace from `templates/workspace/`, with a current `factory-version` (`currentFactoryVersion`),
+ * workspace from `templates/workspace/`, its `.claude/settings.json` with the coordinator's allow rules
+ * and `acceptEdits` merged in (`settingsJson`), with a current `factory-version` (`currentFactoryVersion`),
  * and its first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
  * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`); last, the
  * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
@@ -426,7 +441,11 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       made.add(dir);
     }
     const text =
-      rel === "factory.md" ? factoryMd(o, l, info, now) : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
+      rel === "factory.md"
+        ? factoryMd(o, l, info, now)
+        : rel === SETTINGS
+          ? settingsJson(render(readFileSync(join(t, "workspace", rel), "utf8"), v), workspace, repo, o.project, l)
+          : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
     actions.push({ kind: "write", path: join(workspace, rel), detail: text });
   }
   // The templates are current, so every migration the plugin has counts as applied (spec 3.4).

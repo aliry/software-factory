@@ -27,6 +27,7 @@ import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/p
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
 import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
+import { coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
@@ -136,6 +137,33 @@ test("new project: every workspace path exists; the workspace is a git repo with
   assert.equal(readFileSync(l.workspacesFile, "utf8"), `${ws}\n`);
   assert.equal(statSync(l.workspacesFile).mode & 0o777, 0o600);
   assert.match(r.stdout, new RegExp(`^register ${l.workspacesFile}$`, "m"));
+});
+
+test("factory-init writes the coordinator's allow rules and acceptEdits", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/My demo");
+  const r = init(e, ["demo", "--repo", repo]);
+  assert.equal(r.status, 0, r.stderr);
+  const ws = join(e.home, "factories/demo");
+  const text = readFileSync(join(ws, ".claude/settings.json"), "utf8");
+  const template = JSON.parse(readFileSync(join(root, "templates/workspace/.claude/settings.json"), "utf8")) as {
+    enabledPlugins: Record<string, boolean>;
+    permissions: { allow: string[] };
+  };
+  const rules = coordinatorRules({
+    workspace: ws,
+    repo,
+    integration: join(layout({ HOME: e.home }).worktreesRoot, "demo/integration"),
+  });
+  const settings = JSON.parse(text) as typeof template & { permissions: { defaultMode?: string } };
+  assert.deepEqual(settings.permissions.allow, [
+    ...template.permissions.allow,
+    ...rules.filter((rule) => !template.permissions.allow.includes(rule)),
+  ]);
+  assert.equal(settings.permissions.defaultMode, "acceptEdits");
+  assert.deepEqual(settings.enabledPlugins, template.enabledPlugins);
+  assert.ok(settings.permissions.allow.includes(`Bash(git -C '${repo}' merge --ff-only:*)`));
+  assert.equal(text, `${JSON.stringify(settings, null, 2)}\n`);
 });
 
 test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {

@@ -11,6 +11,7 @@ import type { Effective } from "../src/config/resolve.ts";
 import { USAGE as GUARD_USAGE, parseGuardArgs } from "../src/guard/cli.ts";
 import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
+import { coordinatorRules, ruleCovers } from "../src/init/permissions.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
@@ -409,6 +410,8 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "main-checkout-changed",
     "repo: holds work",
     "never commits, stashes, cleans or switches branches",
+    // The workspace's allow rules apply only once the folder is trusted (Q18).
+    "accept Claude Code's trust prompt",
   ]) {
     assert.ok(body.includes(anchor), `the setup skill doesn't say ${anchor}`);
   }
@@ -1029,15 +1032,140 @@ test("every mention of learning.md in the coordinator skill is a link", () => {
  * or not (a block in a list item), with that indent taken off each line.
  */
 function blocksOf(text: string, lang: string): string[] {
+  return fencedBlocks(text, lang).map((b) => b.body);
+}
+
+/** `blocksOf`, each block with the 1-based line number of its first line in `text`. */
+function fencedBlocks(text: string, lang: string): { body: string; first: number }[] {
   const fence = new RegExp(`^( *)\`\`\`${lang}\\n([\\s\\S]*?)^\\1\`\`\`$`, "gm");
   return [...text.matchAll(fence)].map((m) => {
     const indent = m[1] ?? "";
-    return (m[2] ?? "")
+    const body = (m[2] ?? "")
       .split("\n")
       .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
       .join("\n");
+    return { body, first: text.slice(0, m.index).split("\n").length + 1 };
   });
 }
+
+/**
+ * The commands of the coordinator skill's `sh` blocks that no allow rule covers, so Claude Code
+ * asks before each (spec 8.2, R62, PF4). Each is a command the owner runs or approves, with why. A
+ * `starts` entry is a command that is `starts`, or starts with it and a space, and a `command` entry
+ * that command alone, placeholders filled from `SAMPLES` on both sides; a `line` entry is a whole `sh`
+ * line as the skill writes it, every command in it included. A file command that stays in the
+ * workspace isn't listed: `acceptEdits` lets it through with no rule (Q18), so it doesn't ask
+ * (`passesInWorkspace`).
+ */
+const OWNER_ASKS: readonly (
+  | { starts: string; why: string }
+  | { command: string; why: string }
+  | { line: string; why: string }
+)[] = [
+  { starts: "git push", why: "a push leaves the owner's machine: the floor" },
+  { starts: "git -C <repo> push", why: "a push from the owner's main checkout: the floor" },
+  { starts: "kill", why: "it ends a process: runs.md's process-gone step, each pid the owner sees" },
+  // A promotion's copy into the integration worktree, outside the workspace. `Bash(cp proposals/:*)`
+  // is Claude Code's `Bash(cp proposals/ *)`, which needs a space after `proposals/`, so it covers
+  // none of them, and no other rule does (task 16's report): each asks.
+  {
+    command: "cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md",
+    why: "the design's promotion into the product repo's worktree",
+  },
+  {
+    command: "cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md",
+    why: "onboarding's promotion, at the owner's yes",
+  },
+  {
+    command: "cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md",
+    why: "onboarding's promotion, at the owner's yes",
+  },
+  {
+    line:
+      "if out=$(/bin/ps -E -ww -ax -o pid=,command=); then printf '%s\\n' \"$out\" | /usr/bin/awk -v k=FACTORY_RUN " +
+      `-v id="<project>.<run-id>" 'index($0 " ", " " k "=" id " ") { print $1 }'; else echo "ps failed"; fi`,
+    why: "runs.md's listing of a gone runner's processes, which reads every process's environment",
+  },
+  {
+    line: "CLAUDE_CONFIG_DIR=~/.config/software-factory/claude claude auth login --claudeai",
+    why: "the workers' login, which the owner runs in a terminal of their own, never the coordinator",
+  },
+];
+
+/**
+ * Whether `acceptEdits` lets a command through with no rule (Q18): `mv`, `cp`, `rm`, `mkdir` or
+ * `touch` whose every path is relative, with no `..`, `~`, variable or glob, so inside the workspace
+ * the coordinator runs in. Task 24's move into `scenarios-dropped/` is one.
+ */
+function passesInWorkspace(words: readonly string[]): boolean {
+  const [head, ...rest] = words;
+  if (!["mv", "cp", "rm", "mkdir", "touch"].includes(head ?? "")) return false;
+  const paths = rest.filter((w) => !w.startsWith("-"));
+  return paths.length > 0 && paths.every((p) => !/^[/~]/.test(p) && !p.split("/").includes("..") && !/[$*?`]/.test(p));
+}
+
+test("the allow rules cover every command in the coordinator skill's sh blocks", () => {
+  const paths =
+    "type `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character";
+  assert.ok(coordinatorFile("SKILL.md").includes(paths), `SKILL.md doesn't say to ${paths}`);
+  assert.equal(passesInWorkspace(["mv", "scenarios/M3.md", "scenarios-dropped/M3.md"]), true);
+  const stay = [["mv", "/x", "y"], ["rm", "-rf", "~"], ["cp", "../x", "y"], ["rm", "-rf"], ["git", "mv", "a", "b"]];
+  for (const words of stay) {
+    assert.equal(passesInWorkspace(words), false, words.join(" "));
+  }
+  const rules = coordinatorRules({
+    workspace: SAMPLES.workspace ?? "",
+    repo: SAMPLES.repo ?? "",
+    integration: SAMPLES.integration ?? "",
+  });
+  const sample = (s: string): string => s.replace(/<([^<>\s]+)>/g, (m, name: string) => SAMPLES[name] ?? m);
+  for (const ask of OWNER_ASKS) {
+    if ("line" in ask) continue;
+    const typed = sample("starts" in ask ? ask.starts : ask.command);
+    assert.ok(!rules.some((r) => ruleCovers(r, typed)), `a rule covers ${typed}, which OWNER_ASKS lists`);
+  }
+  const asks = (typed: string): boolean =>
+    OWNER_ASKS.some((a) =>
+      "starts" in a
+        ? typed === sample(a.starts) || typed.startsWith(`${sample(a.starts)} `)
+        : "command" in a && typed === sample(a.command),
+    );
+  const references = readdirSync(join(root, COORDINATOR, "references")).sort();
+  const files = ["SKILL.md", ...references.map((f) => `references/${f}`)];
+  const failures: string[] = [];
+  const linesSeen = new Set<string>();
+  let checked = 0;
+  for (const rel of files) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      const lines = block.body.split("\n");
+      for (let k = 0; k < lines.length; k++) {
+        const n = block.first + k;
+        let line = lines[k] ?? "";
+        // A trailing backslash continues the command on the next line.
+        while (line.endsWith("\\") && k + 1 < lines.length) line = `${line.slice(0, -1)} ${lines[++k] ?? ""}`;
+        const asked = OWNER_ASKS.find((a) => "line" in a && a.line === line.trim());
+        if (asked !== undefined && "line" in asked) {
+          linesSeen.add(asked.line);
+          checked++;
+          continue;
+        }
+        for (const { words, text } of shellCommands(line)) {
+          checked++;
+          const typed = sample(text.trim());
+          if (rules.some((r) => ruleCovers(r, typed))) continue;
+          if (asks(typed)) continue;
+          if (passesInWorkspace(words.map(sample))) continue;
+          failures.push(`${COORDINATOR}/${rel}:${n}: ${typed}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(failures, [], "commands no allow rule covers and OWNER_ASKS doesn't list");
+  assert.ok(checked > 100, `only ${checked} commands checked`);
+  for (const ask of OWNER_ASKS) {
+    if ("line" in ask) assert.ok(linesSeen.has(ask.line), `no sh block holds OWNER_ASKS's line ${ask.line}`);
+  }
+});
 
 /** The first parts of the settings keys (defaults/factory.md's key list), as a `key: value` span starts. */
 const SETTING_SPAN =

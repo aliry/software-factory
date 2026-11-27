@@ -184,6 +184,8 @@ Tell the owner how to start it:
 cd <workspace> && claude
 ```
 
+The first time, tell the owner to accept Claude Code's trust prompt for the workspace: until the folder is trusted, Claude Code ignores its allow rules, and the coordinator is asked at every step. The workspace's settings run the coordinator in `acceptEdits`, with allow rules for the commands it runs: edits and file commands in the workspace go through, and a push, or any command no rule covers, still asks.
+
 That session is the factory's coordinator. It holds the intake with the owner, then designs this project's factory with them: a starting shape, the roles, the checks, the gates and the stage. Don't start the intake, onboarding or the factory's design here.
 
 If init printed `repo: holds work`, add that the coordinator's first step is onboarding, before the first intake. It surveys the code as it is, records the test baseline (which tests pass, fail or can't run today), and brings the owner a document of the current system and the repo's `CLAUDE.md`, proposed as additions to any it has, to approve.
