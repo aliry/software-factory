@@ -15,14 +15,14 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 
 - **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`onboarding`, `intake`, `design`, `plan`, `final review`, `merge`). Small work's change note, task and suite run use the slug ([small-work.md](small-work.md)).
 - **`- run:`** `<run-id> <role> → <branch> @ <sha7>`, or `none` for a step without a run.
-- **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit.
+- **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit. It names the ids of the decisions the step made, as `2 fixes, 1 parked (D0012, D0013)`, which ties the entry to their lines in `ledger/rulings.md`.
 - **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
 
 A run that is started gets an entry too (`M1 T3: builder started`, with its run id).
 
 Some entries hold more, before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
-- **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
+- **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's decisions are the lines after it.
 - **In the intake's entry that settles the size,** the result line holds `size: <size>`, the size the owner confirmed, with its reason ([design-phase.md](design-phase.md)):
 
   ```text
@@ -94,27 +94,38 @@ grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
 
 ## `ledger/rulings.md`
 
-One line per decision made for the owner:
+One line per decision, yours, the owner's or the decision board's ([decisions.md](decisions.md)):
 
 ```text
-- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>
+- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>
 ```
 
-`<context>` is where it was made, as `M1 T3`, `design`, or `triage M2`. The three parts after `Ruling:` are separated by ` — ` (an em dash with a space on each side).
+- **`<context>`** is where it was made, as `M1 T3`, `design`, or `triage M2`.
+- **`D<NNNN>`** is the decision's id, `D` and four digits, one more than the highest yet ([decisions.md](decisions.md) says how to find it).
+- **`<class>`** is `minor`, `major` or `floor`, and **`<who>`** is `owner`, `coordinator` or `board`.
+- The three parts after the colon are separated by ` — ` (an em dash with a space on each side). A minor decision's why names the main option not taken.
+- **A board's line** ends with its tally, as `factory-tally` printed it: the votes, most first, and the seats that voted otherwise, or `none`:
 
-**The hidden words the repo already holds** are one ruling whose context is `[base words]`, made at onboarding, or at the first design when there was no onboarding, from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md), [design-phase.md](design-phase.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. The later run, after each fast-forward of a piece of work onto the main branch ([final-and-merge.md](final-and-merge.md)), records the words that this ruling, or a later one, doesn't list as one `[base words]` ruling of its own, with only the new words:
+  ```text
+  - 2026-12-04 [triage M2] D0007 major board: the import keeps its own retry queue — two seats weigh the lost-write case above the extra code — one task to fold it into the shared queue — votes 2–1, dissent: board-risk
+  ```
+
+- **A reopened decision** is a new line, with its own id, whose what says `replaces D<NNNN>`. The old line stays.
+- **Older `Ruling:` lines,** from before decisions had ids, stay as they are, as history, read as unclassified.
+
+**The hidden words the repo already holds** are one minor coordinator decision whose context is `[base words]`, made at onboarding, or at the first design when there was no onboarding, from what `factory-guard --base-words` printed ([onboarding.md](onboarding.md), [design-phase.md](design-phase.md)). Each `base-word` phrase is listed, separated by `;`, then the `base-ids` count. The later run, after each fast-forward of a piece of work onto the main branch ([final-and-merge.md](final-and-merge.md)), records the words that this decision, or a later one, doesn't list as one `[base words]` decision of its own, with only the new words:
 
 ```text
-- <date> [base words] Ruling: <commit> holds <phrase>; <phrase>; base-ids <n> — <why> — <cost if wrong>
-- 2026-11-25 [base words] Ruling: 3f9c2a7 holds triage; verifier; base-ids 2 — the repo's own code and changelog use them, so the guard and the runner let them through — a slip of mine with these words isn't caught
+- <date> [base words] D<NNNN> minor coordinator: <commit> holds <phrase>; <phrase>; base-ids <n> — <why> — <cost if wrong>
+- 2026-11-25 [base words] D0003 minor coordinator: 3f9c2a7 holds triage; verifier; base-ids 2 — the repo's own code and changelog use them, so the guard and the runner let them through — a slip of mine with these words isn't caught
 ```
 
-A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([guard-hits.md](guard-hits.md)), gets a `[base words]` ruling of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`. It is proposed with the `guard.allow` entry, and both wait for the owner's yes before the edit of `factory.md`.
+A scenario's id that the base holds, let through with `guard.allow` at a `scenario-in-base` hit ([guard-hits.md](guard-hits.md)), gets a `[base words]` decision of its own that names the id in place of the phrases, with no `base-ids` count: `<commit> holds <SC-id>`. It is proposed with the `guard.allow` entry, and both wait for the owner's yes before the edit of `factory.md`.
 
 ## `reviews/`
 
 **File each hidden role's report as soon as its run ends,** before you draft any brief that follows from it:
-- the design reviewer's, the architecture and security reviewers', the verifier's, and the final reviewer's
+- the design reviewer's, the architecture and security reviewers', the verifier's, the final reviewer's, and each decision board seat's
 - copied from `runs/<id>/report.md` to `reviews/<folder>/<run-id>-<role>.md`
 
 The runner's check of an open role's brief takes finding ids and wording only from `reviews/**/*.md`. A report still only in `runs/` is unknown to it, so a brief could leak it unchecked.
@@ -123,6 +134,7 @@ The folders:
 - **`reviews/<m>/`:** a milestone's reports, and its `triage.md`
 - **`reviews/design/`:** design and plan reviews, which have no milestone
 - **`reviews/final/`:** the final review, its triage, and `deferred.md`, the deferred findings gathered for it ([final-and-merge.md](final-and-merge.md))
+- **`reviews/decisions/<decision-id>/`:** one decision board's folder: each seat's report, of each round, and `tally.md` ([decisions.md](decisions.md))
 
 ### `reviews/<m>/`
 
@@ -139,8 +151,30 @@ The folders:
 
   - **`decision`** is one of the four, with its reason in brackets: where the design defers it, or why it won't be fixed. A Minor finding the design doesn't defer waits for the final review: `deferred (Minor, for the final review)`.
   - **`task`** is the fix task's id. Fill it in when the task is made.
-  - An `ask the owner` row stays open until the owner answers. Then change the decision, and keep a ruling with their answer.
+  - An `ask the owner` row stays open until the owner answers. Then change the decision, and log their answer as a decision of theirs.
 - **`earlier-ARCH.md` and `earlier-SEC.md`:** the rows of earlier milestones' triage of that kind, each with a one-line summary of the finding in your own words, gathered for the next check when there are any ([briefs.md](briefs.md)). Being under `reviews/`, their summaries count as report wording for the guard: never reuse them in a brief, where the guard would refuse them in an open role's (`brief-leak`), and they would carry a hidden report to anyone else.
+
+### `reviews/decisions/<decision-id>/`
+
+- **What goes there:** each seat's report, filed as `<run-id>-<role>.md` as soon as its run ends, round 2's as well as round 1's, and `tally.md`.
+- **`tally.md`:** labels and votes only, never prose, since the guard reads everything under `reviews/` as hidden text. The options' text is in the board's brief, in `briefs/`, and the decision is in your words in its line in `ledger/rulings.md`. A `# D<NNNN> tally` title, an `options:` line, and a table with one row per seat, named by its round-1 run; a board that took several findings has one table per finding, under its `## <finding id>` heading:
+
+  ```text
+  # D0007 tally
+
+  options: A, B, C
+
+  | seat | round 1 | round 2 | undo ranks |
+  |---|---|---|---|
+  | r0041 board-product | A | A | A2 B1 C3 |
+  | r0042 board-architecture | B | A | A1 B2 C3 |
+  | r0043 board-risk | B | B | A2 B1 C3 |
+
+  result: A — votes 2–1, dissent: board-risk
+  ```
+
+  - The votes are the options' labels, added options relabelled first; round 2 is `—` when there was none. The undo ranks are round 2's whenever there was a round 2, and round 1's otherwise ([decisions.md](decisions.md)).
+  - The `result:` lines are `factory-tally`'s, which it writes at the file's end in place of an earlier count's. Never write them yourself.
 
 ## `scenarios/`
 
@@ -226,8 +260,8 @@ One entry per change to the factory (`factory.md`, `roles/`, a gate, a stage):
 - what: roles.builder.effort: high → xhigh in factory.md
 - why: fix rounds kept going past the third in M1
 - evidence: metrics M1, fix rounds 1.4/3, two tasks at round 4
-- approved by: coordinator, ruling of 2026-11-24
+- approved by: coordinator, D0009
 ```
 
-- **`approved by:`** `the owner`, with the date, or `coordinator` with its ruling.
+- **`approved by:`** `the owner`, with the date, or `coordinator` with its decision's id.
 - A bigger change always says `the owner`: removing a check, adding a role, less owner involvement, or a new stage.

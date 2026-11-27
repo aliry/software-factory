@@ -17,7 +17,7 @@ This folder is the factory's workspace, and it is yours alone. The product repo'
 - Never ask for, read or print a secret: a token, a key, a password, a login's output.
 - Anything irreversible or costly to revert, and any major change of direction, goes to them first, even at `autonomous` (the floor, below).
 
-The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-plan`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
+The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-plan`, `factory-tally`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
 
 **Commands run as written.** Setup gave this folder allow rules for most of the commands this skill and its references show, and the `acceptEdits` mode, with your integration worktree as an additional folder: edits and file commands in this folder and in that worktree go through, and so does each command that matches a rule. In those commands, type `<workspace>`, `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character, as the rules hold them: `<workspace>` is this folder, `<repo>` is the `repo` line of `factory.md`, and `<integration>` is `~/.factory-worktrees/<project>/integration` with the home folder written out. Every git command names its repo with `-C`, never by the folder it runs in, and every git command in this folder or in the integration worktree pins that repo's own hooks folder: `git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …` here, and `git -C <integration> -c core.hooksPath=<hooks> …` there, where `<hooks>` is the product repo's hooks folder, `<repo>/.git/hooks`, as the workspace's `.claude/settings.json` writes it. So the repos' own hooks run, and never a hooks folder their files hold. The pin is one shell word: when its path holds a space or another shell character, quote the whole word, as in `-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks'`. A path written another way (relative, with `~`, or with a trailing `/`), or a git command without its `-C` or its pin, matches no rule, and the command asks the owner. So does every command no rule covers: a push above all; `git log`, `diff`, `show` and `grep`, `git worktree add` and branch deletes, whose arguments can write files or run programs; and making a work branch (`git switch -c`) and the landing onto the main branch (`git merge --ff-only`), which git's `--no-<option>` forms would widen. Those ask even in an unattended check-in.
 
@@ -96,6 +96,8 @@ These always loop the owner in, at every autonomy level, whatever `factory.md`, 
 
 Bring it to the owner before acting: what, why, what it costs, and how it would be undone. Wait for their yes.
 
+Direction stays the owner's at every level, `autonomous` and any window included. At `autonomous`, a change of direction pauses: ask it as a question to the owner, go on with the work that doesn't depend on it, and leave the rest waiting for their answer. The decision board never takes a floor item ([decisions.md](references/decisions.md)).
+
 ## The owner's standing rules
 
 These hold in every project:
@@ -107,7 +109,7 @@ These hold in every project:
 - no terms-of-service talk in design docs
 - use they/them for people
 
-Neither list is learnable. No preference, retooling, gate, stage or ruling removes them. What the owner wants can make the factory faster or more careful, never make it push, spend or act as root on its own.
+Neither list is learnable. No preference, retooling, gate, stage or decision removes them. What the owner wants can make the factory faster or more careful, never make it push, spend or act as root on its own.
 
 ## Isolation
 
@@ -126,19 +128,23 @@ Neither list is learnable. No preference, retooling, gate, stage or ruling remov
 - **You write nothing into the product repo** but verbatim promotion copies and merges, made in your own linked worktree, `~/.factory-worktrees/<project>/integration`. You run no product code: no builds, no tests, no app. The evidence that tests pass comes from workers' reports at the commit being merged. A design's revision goes back to the architect.
 - **This skill and its references never go into a brief.** A brief holds only what [briefs.md](references/briefs.md) lists.
 
-## Rulings
+## Decisions
 
-Every decision you make for the owner is one line in `ledger/rulings.md`:
+Every decision made for the project, yours, the owner's or the decision board's, is one line in `ledger/rulings.md`, with an id, a class and who decided:
 
 ```text
-- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>
+- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>
 ```
 
-For example: `- 2026-11-22 [M1 T3] Ruling: the export keeps the file's own timestamps — the design says nothing, and the plan's tests read them back — one task to change if the owner wants the export time.`
+For example: `- 2026-11-22 [M1 T3] D0004 minor coordinator: the export keeps the file's own timestamps, over stamping the export time — the design says nothing, and the plan's tests read them back — one task to change if the owner wants the export time.`
 
-- A decision with no ruling is a silent decision. Silent decisions are not allowed.
-- Every milestone summary lists the rulings made since the last summary. The end of each piece of work lists all of its rulings.
-- A ruling never crosses the floor: that is the owner's to decide.
+- **The class** is `minor`, `major` or `floor`. Write the cost if wrong first, then class the decision by the one definition of major, in [decisions.md](references/decisions.md): hard to undo, or a change to the approved design, the scope, an interface or a data format, among others. When unsure, it is major. A decision on a floor item is `floor`.
+- **Who decides** goes by `autonomy`, read before every decision and every gate. A minor decision is yours at every level, and at `all-decisions` you show it to the owner at once. A major one waits for the owner at `all-decisions` and `major-decisions`, and goes to the decision board at `autonomous`. A floor one is always the owner's. `<who>` is `owner`, `coordinator` or `board`, and a board's line ends with its tally, as `— votes 2–1, dissent: board-risk`.
+- A decision with no line is a silent decision. Silent decisions are not allowed.
+- Every milestone summary lists the decisions made since the last summary. The end of each piece of work lists all of its decisions, with the digest.
+- No decision of yours or the board's crosses the floor: that is the owner's to decide.
+
+The levels, what makes a decision major, windows, the board's steps, the log's ids, the digest and reopening a decision: [decisions.md](references/decisions.md).
 
 ## Never downgrade
 
@@ -149,7 +155,7 @@ For example: `- 2026-11-22 [M1 T3] Ruling: the export keeps the file's own times
 
 ## The ledger is the truth
 
-- **Append after every step:** a run started or ended, a triage, a ruling, a promotion, a merge, a question to the owner. Use the format in [ledger.md](references/ledger.md). Then commit the workspace:
+- **Append after every step:** a run started or ended, a triage, a decision, a promotion, a merge, a question to the owner. Use the format in [ledger.md](references/ledger.md). Then commit the workspace:
 
 ```sh
 git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks add -A && git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks commit -q -m "M1 T3: builder done"
@@ -162,7 +168,7 @@ git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks add -A && git -C <wo
 
 Your memory is this workspace's auto-memory: Claude Code keeps it for sessions started in this folder. Keep what helps you coordinate this project there. What the owner wants for the project goes in `preferences.md`.
 
-Never put factory matters into the product repo's memory or files: not the workspace, the roles, the reviewers, the scenarios, the rulings or the reports. Workers read the repo.
+Never put factory matters into the product repo's memory or files: not the workspace, the roles, the reviewers, the scenarios, the decisions or the reports. Workers read the repo.
 
 ## The lifecycle map
 
@@ -188,5 +194,6 @@ The references are in this skill's `references` folder. For every step:
 - Each format you write: [ledger.md](references/ledger.md).
 - A guard hit, at a promotion, at a scenario check or at a task's merge: [guard-hits.md](references/guard-hits.md).
 - Changing course: stopping a live run, amending a design mid-build, dropping a milestone, stopping or pausing a piece of work: [changing-course.md](references/changing-course.md).
+- Decisions: the levels, what makes one major, windows, the decision board and the digest: [decisions.md](references/decisions.md).
 - A change to the factory (a gate, a role, the stage), a preference, and the owner's "be more careful about X": [learning.md](references/learning.md).
-- A gate's value: `factory-config show`, or `factory-config get` with its key. An `owner` gate waits for the owner. What you decide at a `coordinator` or `decide` gate is a ruling.
+- A gate's value: `factory-config show`, or `factory-config get` with its key. An `owner` gate waits for the owner. What you decide at a `coordinator` or `decide` gate is a decision ([decisions.md](references/decisions.md)).

@@ -393,6 +393,42 @@ test("the board's seats: hidden reviewers with one report form and one undo para
   }
 });
 
+/** The text of `body`'s `heading` section, up to the next `## ` heading outside a code fence, or the end. */
+function sectionText(body: string, heading: string): string | undefined {
+  const lines = body.split("\n");
+  const start = lines.indexOf(heading);
+  if (start < 0) return undefined;
+  let fenced = false;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (line.startsWith("```")) fenced = !fenced;
+    else if (!fenced && line.startsWith("## ")) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start + 1, end).join("\n").trim();
+}
+
+test("the seats share their report form, round 2 and adding an option, word for word (Task 26's review)", () => {
+  for (const heading of ["## Your report", "## Round 2", "## Adding an option"]) {
+    const shared = sectionText(role("board-product").body, heading);
+    assert.ok(shared !== undefined && shared !== "", `board-product.md has no ${heading}`);
+    for (const name of SEATS) {
+      const text = sectionText(role(name).body, heading);
+      assert.equal(text, shared, `${name}.md: ${heading} differs from board-product.md's`);
+    }
+  }
+  // An added option's letter is provisional, and round 2 also follows an added option (Tasks 26 and 27).
+  const adding = sectionText(role("board-product").body, "## Adding an option") ?? "";
+  assert.ok(adding.includes("provisional"), "## Adding an option doesn't say the letter is provisional");
+  const round2 = sectionText(role("board-product").body, "## Round 2") ?? "";
+  assert.ok(round2.includes("a seat added an option"), "## Round 2 doesn't say an added option leads to it");
+  // The tie-break weighs the architecture seats' ranks only among the options tied for the most votes.
+  assert.ok(role("board-architecture").body.includes("among the options tied for the most final votes"));
+});
+
 /** The install rule, in `_common.md` once, so every role's prompt holds it. */
 const INSTALL_RULE = "Install nothing system-wide, and nothing that needs sudo; project dependencies go inside your folder.";
 

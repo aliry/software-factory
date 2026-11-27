@@ -479,9 +479,10 @@ const CHECK_IN_PROMPT =
   "If no run is live or limit-stopped, or this is the third check-in in a row " +
   "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
-const RULING_FORMAT = "- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>";
+/** The decision log's line form (spec 13.5, R76): an id, a class and who decided. */
+const DECISION_FORMAT = "- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>";
 
-test("the coordinator skill has its trigger, the floor, the standing rules, the rulings format and the check-in", () => {
+test("the coordinator skill has its trigger, the floor, the standing rules, the decision line and the check-in", () => {
   const { fields, body } = frontmatter(coordinatorFile("SKILL.md"));
   assert.equal(fields.get("name"), "factory-coordinator");
   assert.equal(
@@ -496,12 +497,17 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
     "factory-config show",
     "CronCreate",
     CHECK_IN_PROMPT,
-    RULING_FORMAT,
+    DECISION_FORMAT,
     "factory-run",
     "auto-memory",
+    // Decisions replace rulings (spec 13.2, 13.5), and the floor's direction holds at every level (13.6).
+    "## Decisions",
+    "[decisions.md](references/decisions.md)",
+    "at every level, `autonomous` and any window included",
   ]) {
     assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor.trim()}`);
   }
+  assert.equal(body.includes("## Rulings"), false, "SKILL.md still has a Rulings section");
 });
 
 test("the check-in is made only at auto-resume: on, and a limit stop waits for the owner at off", () => {
@@ -560,6 +566,13 @@ test("SKILL.md's tools line names factory-plan, which reads a plan's tasks (PF22
   assert.ok(tools?.includes("`factory-plan`"), "the tools line doesn't name factory-plan");
 });
 
+test("SKILL.md's tools line names factory-tally, which counts a decision board's votes (PF22)", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-tally`"), "the tools line doesn't name factory-tally");
+});
+
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
   const body = coordinatorFile("SKILL.md");
   for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
@@ -606,7 +619,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "factory-guard --words briefs/<slug>-design.md",
       "the design's promotion commit",
       "factory-run scenario-writer --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/M1.md",
-      "a major decision's route",
+      "a major decision's route at the factory's level ([decisions.md](decisions.md))",
       "with every open finding",
       "doesn't count toward `budget.review-rounds`",
       // A new project's toolchain probe, before the first design (spec 10, R93).
@@ -803,6 +816,45 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "scenarios-dropped/",
       "factory-plan check",
       "stopped",
+    ],
+  ],
+  [
+    // Decisions: the levels, what makes one major, windows, the board, the log and the digest (spec 13).
+    "decisions.md",
+    [
+      "all-decisions",
+      "major-decisions",
+      "When unsure, it is major",
+      "autonomy-window",
+      "factory-config get board.size",
+      "briefs/decision-<decision-id>.md",
+      "reviews/decisions/<decision-id>/",
+      "factory-tally reviews/decisions/<decision-id>/tally.md",
+      "replaces D<NNNN>",
+      "grep -E ' D[0-9]{4} major ' ledger/rulings.md",
+      // The cost if wrong first, and the two gates that stay the coordinator's at autonomous (spec 13.2).
+      "Write the cost if wrong first",
+      "`gates.scenarios` and `gates.merge`",
+      // A window toward less involvement is the owner's (R94), and a scope window ends with its file (PF4).
+      "the owner's alone",
+      "rm <workspace>/autonomy-window",
+      // Round 2's brief repeats round 1's words, so the guard drops a report's restatement (PF12).
+      "briefs/decision-<decision-id>-r2.md",
+      "repeats round 1's question and options word for word",
+      // An added option forces round 2 and gets a label of its own (Tasks 26 and 27).
+      "An option added in round 1 forces round 2, even after a unanimous round 1",
+      "a label of its own",
+      "Never count the votes for two added options as one",
+      // Which round's undo ranks go into tally.md (Task 27's review).
+      "round 2's undo ranks whenever there was a round 2",
+      "round 1's only when round 1 was unanimous and added no option",
+      "reviews/decisions/<decision-id>/<run-id>-<role>.md",
+      "never takes a floor item",
+      "question to the owner",
+      // The digest (R76).
+      "minor: <n> by the coordinator, <m> by the owner",
+      "board: <r> runs, <h>h<mm>m worker time",
+      "The rest: grep -E ' D[0-9]{4} ' ledger/rulings.md",
     ],
   ],
 ];
@@ -1146,7 +1198,12 @@ test("ledger.md gives every format the coordinator writes", () => {
   const text = coordinatorFile("references/ledger.md");
   for (const anchor of [
     "## 2026-11-22 15:04 — M1 T3: builder done\n- run: r0012 builder → factory/r0012 @ 1a2b3c4\n- result: DONE, 14/14 tests\n- next: task review of M1 T3 on factory/r0012\n",
-    RULING_FORMAT,
+    DECISION_FORMAT,
+    // A board's line ends with its tally, and its folder holds the seats' reports and tally.md (spec 13.5).
+    "— votes 2–1, dissent: board-risk",
+    "tally.md",
+    "reviews/decisions/<decision-id>/",
+    "read as unclassified",
     "| id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |",
     // The 0.2.0 header (R86, PF8), as migration 0001 writes it.
     METRICS_HEADER,
@@ -1233,7 +1290,16 @@ test("a hidden role's report is filed under reviews/ before a brief follows from
 });
 
 test("every mention of learning.md in the coordinator skill is a link", () => {
-  const refs = ["runs.md", "briefs.md", "ledger.md", "design-phase.md", "milestones.md", "final-and-merge.md", "onboarding.md"];
+  const refs = [
+    "runs.md",
+    "briefs.md",
+    "ledger.md",
+    "design-phase.md",
+    "milestones.md",
+    "final-and-merge.md",
+    "onboarding.md",
+    "decisions.md",
+  ];
   for (const rel of ["SKILL.md", ...refs.map((r) => `references/${r}`)]) {
     const unlinked = coordinatorFile(rel).replace(/\[[^\]\n]*\]\((?:references\/)?learning\.md\)/g, "");
     assert.equal(unlinked.includes("learning.md"), false, `${rel} names learning.md without linking it`);

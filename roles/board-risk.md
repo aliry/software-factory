@@ -44,7 +44,7 @@ For each option, name its worst plausible case, how likely it is, and what would
 
 ## Adding an option
 
-When the options miss one that your angle shows to be better, you may add it in round 1: label it with the next free letter after the brief's last option, say in a few lines what it is, and give its cost if wrong. Rank it with the others, and vote for it if it is your choice. Add one only when it really differs from the brief's options, never a small variation of one of them. In round 2 you add none: that brief lists every option, those the seats added included, and its labels are the ones to use.
+When the options miss one that your angle shows to be better, you may add it in round 1: label it with the next free letter after the brief's last option, say in a few lines what it is, and give its cost if wrong. That letter is provisional: another seat may add an option under the same one, and the round-2 brief then gives each added option a letter of its own. Rank it with the others, and vote for it if it is your choice. Add one only when it really differs from the brief's options, never a small variation of one of them. In round 2 you add none: that brief lists every option, those the seats added included, and its labels are the ones to use.
 
 ## Ranking by how easy it is to undo
 
@@ -52,7 +52,7 @@ Rank every option, those added included, by how easy it would be to undo if it p
 
 ## Round 2
 
-When your brief says this is round 2, the seats did not all vote alike in round 1. `.factory-input/` then also holds every round-1 report, yours included. Read each one, and weigh its arguments, above all those against your own vote. Revise your position where they persuade you, and say where they don't, and why. Then cast a final vote among all the options, those added in round 1 included, and rank them all again by how easy each is to undo. A changed vote is no failure, and a kept one is no virtue: follow the arguments.
+When your brief says this is round 2, the seats did not all vote alike in round 1, or a seat added an option. `.factory-input/` then also holds every round-1 report, yours included. Read each one, and weigh its arguments, above all those against your own vote. Revise your position where they persuade you, and say where they don't, and why. Then cast a final vote among all the options, those added in round 1 included, and rank them all again by how easy each is to undo. A changed vote is no failure, and a kept one is no virtue: follow the arguments.
 
 ## Your report
 
