@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -50,12 +51,13 @@ interface Out {
   stderr: string;
 }
 
-/** Runs the briefing by its `#!` line, in `cwd`, with exactly `env`. */
-function briefing(args: string[], o: { cwd: string; env?: NodeJS.ProcessEnv; bash?: string }): Out {
+/** Runs the briefing by its `#!` line, in `cwd`, with exactly `env`, and `input` on its stdin. */
+function briefing(args: string[], o: { cwd: string; env?: NodeJS.ProcessEnv; bash?: string; input?: string }): Out {
   const env = o.env ?? ENV;
+  const input = o.input ?? "";
   const r = o.bash
-    ? spawnSync(o.bash, [script, ...args], { cwd: o.cwd, env, encoding: "utf8" })
-    : spawnSync(script, args, { cwd: o.cwd, env, encoding: "utf8" });
+    ? spawnSync(o.bash, [script, ...args], { cwd: o.cwd, env, input, encoding: "utf8" })
+    : spawnSync(script, args, { cwd: o.cwd, env, input, encoding: "utf8" });
   return { status: r.status, stdout: r.stdout ?? "", stderr: `${r.stderr ?? ""}${r.error ? r.error.message : ""}` };
 }
 
@@ -504,11 +506,11 @@ test("workspace from CLAUDE_PROJECT_DIR, else cwd; --workspace wins", (t) => {
 
 test("usage errors exit 64 with the usage on stderr", (t) => {
   const ws = workspace(t);
-  for (const args of [["--bogus"], ["--workspace"], ["--workspace="], ["extra"]]) {
+  for (const args of [["--bogus"], ["--workspace"], ["--workspace="], ["extra"], ["--hook", "--take-lease"]]) {
     const r = briefing(args, { cwd: ws });
     assert.equal(r.status, 64, args.join(" "));
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^usage: factory-briefing \[--hook\] \[--workspace <dir>\]\n$/);
+    assert.match(r.stderr, /^usage: factory-briefing \[--hook \| --take-lease\] \[--workspace <dir>\]\n$/);
   }
 });
 
@@ -823,4 +825,151 @@ test("a live run shows its age and cap; past cap + 15 it needs attention", (t) =
       LAST_LINE,
     ),
   );
+});
+
+/** The workspace's lease, parsed, or undefined when there is none. */
+function readLease(ws: string): { session: string; pid: number; start: number; since: string } | undefined {
+  const file = join(ws, "coordinator.lease");
+  if (!existsSync(file)) return undefined;
+  const text = readFileSync(file, "utf8");
+  const m = /^session: (.+)\npid: (\d+)\nstart: (\d+)\nsince: (\d{4}-\d{2}-\d{2} \d{2}:\d{2})\n$/.exec(text);
+  assert.ok(m, `not a lease: ${JSON.stringify(text)}`);
+  return { session: m[1] ?? "", pid: Number(m[2]), start: Number(m[3]), since: m[4] ?? "" };
+}
+
+/** The read-only line for a lease taken at `since`. */
+function readOnly(since: string): string {
+  return `Another coordinator session is live here (since ${since}): this session is read-only.`;
+}
+
+/** This test process's start, in epoch seconds. */
+function thisStart(): number {
+  return Math.round(Date.now() / 1000 - process.uptime());
+}
+
+/**
+ * Runs the briefing from a child `node` process, which is then its session process (another
+ * session than this test's), with `input` on its stdin; `pid` is the child's.
+ */
+function fromChild(args: string[], cwd: string, input = ""): Out & { pid: number } {
+  const code =
+    'const r = require("node:child_process").spawnSync(process.argv[1], process.argv.slice(2), { stdio: "inherit" });' +
+    "process.exit(r.status ?? 1);";
+  const r = spawnSync(process.execPath, ["-e", code, script, ...args], { cwd, env: ENV, input, encoding: "utf8" });
+  assert.ok(r.pid);
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, pid: r.pid };
+}
+
+function context(o: Out): string {
+  return (JSON.parse(o.stdout) as Hook).hookSpecificOutput.additionalContext;
+}
+
+test("the hook takes the lease, and another session's briefing says it is read-only", (t) => {
+  const ws = workspace(t);
+  const hook = briefing(["--hook"], { cwd: ws, input: '{"session_id":"s-one","hook_event_name":"SessionStart"}' });
+  assert.equal(hook.status, 0);
+  assert.equal(hook.stderr, "");
+  assert.equal(context(hook).split("\n")[0], first(ws));
+  const lease = readLease(ws);
+  assert.ok(lease);
+  assert.equal(lease.session, "s-one");
+  assert.equal(lease.pid, process.pid);
+  assert.ok(Math.abs(lease.start - thisStart()) <= 3, `start ${lease.start}, not ${thisStart()}`);
+  const text = readFileSync(join(ws, "coordinator.lease"), "utf8");
+
+  // Another process: its plain briefing and its hook say so, before anything else, and leave the lease.
+  const plain = fromChild([], ws);
+  assert.equal(plain.status, 0);
+  assert.equal(plain.stderr, "");
+  const want = briefing([], { cwd: ws }).stdout;
+  assert.equal(plain.stdout, `${readOnly(lease.since)}\n${want}`);
+  const other = fromChild(["--hook"], ws, '{"session_id":"s-two"}');
+  assert.equal(other.status, 0);
+  assert.equal(context(other), `${readOnly(lease.since)}\n${want}`);
+  assert.equal(readFileSync(join(ws, "coordinator.lease"), "utf8"), text);
+  // This process's own plain briefing says nothing of it.
+  assert.equal(want.split("\n")[0], first(ws));
+});
+
+test("a stale lease, or one's own, is taken without a word", (t) => {
+  const ws = workspace(t);
+  const file = join(ws, "coordinator.lease");
+  const stale = [
+    // A pid that is gone.
+    `session: s-old\npid: ${deadPid()}\nstart: ${thisStart()}\nsince: 2026-11-22 09:00\n`,
+    // A live pid that started after the lease's process did: another process now has its pid.
+    "session: s-old\npid: 1\nstart: 0\nsince: 2026-11-22 09:00\n",
+    // Unreadable: not the four lines.
+    "session: s-old\npid: 1\n",
+    `session: s-old\npid: ${process.pid}\nstart: 01\nsince: 2026-11-22 09:00\n`,
+    "garbage\n",
+  ];
+  for (const text of stale) {
+    writeFileSync(file, text);
+    // The plain briefing only reads it.
+    const plain = fromChild([], ws);
+    assert.equal(plain.stdout.split("\n")[0], first(ws), text);
+    assert.equal(readFileSync(file, "utf8"), text);
+    const hook = briefing(["--hook"], { cwd: ws });
+    assert.equal(context(hook).split("\n")[0], first(ws), text);
+    const lease = readLease(ws);
+    assert.equal(lease?.pid, process.pid, text);
+    // No stdin, no session id.
+    assert.equal(lease.session, "-");
+  }
+  // Two hook runs from the same process: neither says a word, and the second takes its own lease again.
+  rmSync(file);
+  for (const id of ["s-one", "s-one-after-clear"]) {
+    const hook = briefing(["--hook"], { cwd: ws, input: JSON.stringify({ session_id: id }) });
+    assert.equal(context(hook).split("\n")[0], first(ws));
+    assert.equal(readLease(ws)?.session, id);
+  }
+  // A session id out of its shape is "-".
+  briefing(["--hook"], { cwd: ws, input: '{"session_id":"s one"}' });
+  assert.equal(readLease(ws)?.session, "-");
+  assert.deepEqual(
+    readdirSync(ws).filter((f) => f.startsWith("coordinator.lease")),
+    ["coordinator.lease"],
+  );
+});
+
+test("--take-lease takes over a live lease", (t) => {
+  const ws = workspace(t);
+  briefing(["--hook"], { cwd: ws, input: '{"session_id":"s-one"}' });
+  assert.equal(readLease(ws)?.pid, process.pid);
+  const take = fromChild(["--take-lease"], ws);
+  assert.deepEqual({ status: take.status, stdout: take.stdout, stderr: take.stderr }, {
+    status: 0,
+    stdout: "lease taken\n",
+    stderr: "",
+  });
+  const lease = readLease(ws);
+  assert.equal(lease?.pid, take.pid);
+  assert.equal(lease.session, "-");
+  // The child is gone now, so its lease is stale: this process's briefing says nothing of it.
+  assert.equal(briefing([], { cwd: ws }).stdout.split("\n")[0], first(ws));
+  // Outside a workspace, it does nothing.
+  const empty = tempDir(t);
+  assert.deepEqual(briefing(["--take-lease"], { cwd: empty }), NOTHING);
+  assert.deepEqual(readdirSync(empty), []);
+});
+
+test("the hook never fails on the lease", (t) => {
+  const ws = workspace(t);
+  writeRun(ws, "r0001", { state: "failed" });
+  const want = briefing([], { cwd: ws }).stdout;
+  chmodSync(ws, 0o555);
+  try {
+    for (const bash of BASHES) {
+      const hook = briefing(["--hook"], { cwd: ws, bash, input: '{"session_id":"s-one"}' });
+      assert.equal(hook.status, 0, bash);
+      assert.equal(hook.stderr, "", bash);
+      assert.equal(context(hook), want, bash);
+      // A lease it can't write isn't taken, and --take-lease says nothing.
+      assert.deepEqual(briefing(["--take-lease"], { cwd: ws, bash }), NOTHING, bash);
+    }
+    assert.ok(!readdirSync(ws).some((f) => f.startsWith("coordinator.lease")));
+  } finally {
+    chmodSync(ws, 0o755);
+  }
 });

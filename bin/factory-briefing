@@ -1,5 +1,5 @@
 #!/bin/bash
-# factory-briefing [--hook] [--workspace <dir>]
+# factory-briefing [--hook | --take-lease] [--workspace <dir>]
 #
 # The start-up briefing of a factory's coordinator (design section 11, R9, R18): the plugin's
 # version, the ledger's last three entries, the runs that need attention or still run (with each
@@ -36,14 +36,32 @@
 # still running) are not cut. The plugin's version is `"version": "<x.y.z>"` in the first 4 KB of
 # <plugin root>/.claude-plugin/plugin.json, the plugin root found from this script's own path, or
 # "?" when it isn't there.
+#
+# The lease (spec 5.3, R64, Q19) marks the live coordinator session. A session is its process:
+# the briefing's nearest ancestor that isn't sh, bash, zsh or dash, by basename with a login
+# shell's leading "-" removed, which is the process the coordinator's Bash commands run under too
+# (Q19). A /clear or a compaction keeps it. `coordinator.lease` in the workspace holds four lines,
+# `session: <id>|-`, `pid: <n>`, `start: <epoch s>` and `since: <YYYY-MM-DD HH:MM>`, written to
+# coordinator.lease.<pid>.tmp and moved into place: the briefing's one write. With --hook it reads
+# the session's id from the hook's stdin (at most 64 KB, waiting at most 2 s), and takes the lease
+# when it is absent, unreadable, its process is gone (judged as a run's runner is, against
+# `start`: process_alive) or is this session's; otherwise it prints `Another coordinator session
+# is live here (since <since>): this session is read-only.` before anything else. Plain, it only
+# reads the lease, and prints that line when the lease's process is alive and isn't this
+# session's. --take-lease takes the lease
+# over, prints `lease taken` and nothing else, and exits 0. A session whose process can't be found
+# takes no lease and is never told it is read-only, and a lease that can't be written is not taken,
+# without a word.
 
-usage='usage: factory-briefing [--hook] [--workspace <dir>]'
+usage='usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]'
 hook=0
+take=0
 workspace=''
 given=0
 while [ $# -gt 0 ]; do
   case $1 in
     --hook) hook=1 ;;
+    --take-lease) take=1 ;;
     --workspace)
       if [ $# -lt 2 ] || [ -z "$2" ]; then
         printf '%s\n' "$usage" >&2
@@ -64,6 +82,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ $hook = 1 ] && [ $take = 1 ]; then
+  printf '%s\n' "$usage" >&2
+  exit 64
+fi
 if [ $given = 0 ]; then
   workspace=${CLAUDE_PROJECT_DIR:-}
   [ -n "$workspace" ] || workspace=$PWD
@@ -100,6 +122,12 @@ re_handled='^"(replaced-by r[0-9]{4,18}|abandoned)"$'
 re_mode='^[0-7]{3,4}$'
 re_cap='^[1-9][0-9]{0,2}$'
 re_version='"version": "([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"'
+re_epoch='^(0|[1-9][0-9]{0,11})$'
+re_session='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]{1,128})"'
+re_lease="^session: ([A-Za-z0-9-]{1,128}|-)${nl}pid: ([1-9][0-9]{0,9})${nl}start: (0|[1-9][0-9]{0,11})${nl}since: ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})${nl}\$"
+# The most of the hook's stdin it reads, and of a lease (one is under 256 bytes).
+STDIN_LIMIT=65536
+LEASE_LIMIT=1024
 # A live run this many minutes past its cap is stuck.
 GRACE=15
 
@@ -271,25 +299,10 @@ read_record() {
   [ $stage = done ]
 }
 
-# Whether the runner of pid $1 (digits, or empty) is alive: 0 when it is, 1 when it is gone, and
-# 2 when the pid is alive but can't be shown to be the runner's. Alive is as the runner's own
-# pidAlive judges it (a process the owner can't signal counts). The runner's, when the process
-# with that pid did not start after the run did ($2, the record's startedAt); one that started
-# later has the pid of a runner that is gone. When startedAt is malformed, or ps or date fail, it
-# is 2: a live runner is never shown as gone, and no other process is taken for one. When it is
-# 0, it sets `run_secs` (the caller's) to the run's age in seconds, at least 0.
-runner_alive() {
-  local pid=$1 started=$2 msg start now etime days=0 secs v
-  [ -n "$pid" ] || return 1
-  if ! kill -0 "$pid" 2>/dev/null; then
-    msg=$(kill -0 "$pid" 2>&1)
-    case $msg in *'not permitted'*) ;; *) return 1 ;; esac
-  fi
-  [[ $started =~ $re_started ]] || return 2
-  start=$(/bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "${BASH_REMATCH[1]}" +%s) || return 2
-  etime=$(/bin/ps -o etime= -p "$pid") || return 2
-  now=$(/bin/date +%s) || return 2
-  etime=${etime//[[:space:]]/}
+# Sets `secs` (the caller's) to $1, an elapsed time as ps prints it ([[dd-]hh:]mm:ss), in
+# seconds. Returns 1 when it isn't in that shape.
+etime_secs() {
+  local etime=${1//[[:space:]]/} days=0 v
   case $etime in *-*) days=${etime%%-*} etime=${etime#*-} ;; esac
   local IFS=:
   set -f
@@ -298,16 +311,133 @@ runner_alive() {
   case $# in
     2) set -- 0 "$1" "$2" ;;
     3) ;;
-    *) return 2 ;;
+    *) return 1 ;;
   esac
-  for v in "$days" "$1" "$2" "$3" "$start" "$now"; do
-    [[ $v =~ $re_count ]] || return 2
+  for v in "$days" "$1" "$2" "$3"; do
+    [[ $v =~ $re_count ]] || return 1
   done
   secs=$((10#$days * 86400 + 10#$1 * 3600 + 10#$2 * 60 + 10#$3))
-  # ps and date count whole seconds: a margin, so a live runner is never taken for another process.
+}
+
+# Whether the process of pid $1 (digits, or empty) that started at $2 (epoch seconds, or empty when
+# unknown) is alive: 0 when it is, 1 when it is gone, and 2 when the pid is alive but can't be shown
+# to be that process. Alive is as the runner's own pidAlive judges it (a process the owner can't
+# signal counts). That process, when the process with that pid did not start after $2; one that
+# started later has the pid of a process that is gone. When $2 is empty, or ps or date fail, it is
+# 2: a live process is never shown as gone, and no other process is taken for it. When it is 0, it
+# sets `run_secs` (the caller's) to the time since $2, in seconds, at least 0.
+process_alive() {
+  local pid=$1 start=$2 msg now etime secs
+  [ -n "$pid" ] || return 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    msg=$(kill -0 "$pid" 2>&1)
+    case $msg in *'not permitted'*) ;; *) return 1 ;; esac
+  fi
+  [[ $start =~ $re_epoch ]] || return 2
+  etime=$(/bin/ps -o etime= -p "$pid") || return 2
+  now=$(/bin/date +%s) || return 2
+  [[ $now =~ $re_epoch ]] || return 2
+  etime_secs "$etime" || return 2
+  # ps and date count whole seconds: a margin, so a live process is never taken for another.
   [ $((now - secs)) -le $((start + 2)) ] || return 1
   run_secs=$((now - start))
   [ $run_secs -ge 0 ] || run_secs=0
+  return 0
+}
+
+# Whether the runner of pid $1 (digits, or empty) is alive, as process_alive judges it against $2,
+# the record's startedAt; a malformed startedAt is unknown.
+runner_alive() {
+  local start=''
+  [ -n "$1" ] || return 1
+  if [[ $2 =~ $re_started ]]; then
+    start=$(/bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "${BASH_REMATCH[1]}" +%s) || start=''
+  fi
+  process_alive "$1" "$start"
+}
+
+# Sets `s_pid` and `s_start` (epoch seconds: now less its etime) to this briefing's session
+# process, its nearest ancestor that isn't sh, bash, zsh or dash (Q19). A login shell's name
+# starts with "-", and ps may print a path, so names are compared by basename with the "-"
+# removed. Returns 1 when it can't be found: ps or date fail, or the walk reaches pid 1 or goes
+# past 16 shells.
+session_process() {
+  local pid=$PPID n=0 out comm name now secs
+  now=$(/bin/date +%s) || return 1
+  [[ $now =~ $re_epoch ]] || return 1
+  while [ $n -lt 16 ]; do
+    [[ $pid =~ $re_pid ]] && [ "$pid" -gt 1 ] || return 1
+    out=$(/bin/ps -o ppid= -o etime= -o comm= -p "$pid") || return 1
+    set -f
+    set -- $out
+    set +f
+    [ $# -ge 3 ] || return 1
+    comm=${*:3}
+    name=${comm##*/}
+    name=${name#-}
+    case $name in
+      sh | bash | zsh | dash)
+        pid=$1
+        n=$((n + 1))
+        ;;
+      *)
+        etime_secs "$2" || return 1
+        s_pid=$pid
+        s_start=$((now - secs))
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Sets `l_pid`, `l_start` and `l_since` from coordinator.lease (in the current folder). Returns 1
+# when there is none, or it is unreadable: not a plain file, over LEASE_LIMIT, or not its four lines.
+read_lease() {
+  local content=''
+  [ -f coordinator.lease ] && [ ! -L coordinator.lease ] && [ -r coordinator.lease ] || return 1
+  {
+    # As read_record's read: status 0 means a NUL or more than LEASE_LIMIT bytes.
+    if IFS= read -r -d '' -n $((LEASE_LIMIT + 1)) content; then return 1; fi
+  } <coordinator.lease
+  [[ $content =~ $re_lease ]] || return 1
+  l_pid=${BASH_REMATCH[2]}
+  l_start=${BASH_REMATCH[3]}
+  l_since=${BASH_REMATCH[4]}
+}
+
+# True when coordinator.lease names a session other than this one ($s_pid) whose process isn't
+# gone. Absent, unreadable, this session's or gone, the lease is free to take.
+lease_held() {
+  read_lease || return 1
+  [ "$l_pid" != "$s_pid" ] || return 1
+  process_alive "$l_pid" "$l_start"
+  [ $? != 1 ]
+}
+
+# Writes coordinator.lease for this session ($s_pid, $s_start), naming session id $1 ("-" for
+# none): to coordinator.lease.<pid>.tmp, never over an existing file, then moved into place.
+# Returns 1 when it can't, leaving no temporary file behind.
+write_lease() {
+  local tmp=coordinator.lease.$$.tmp since
+  since=$(/bin/date '+%Y-%m-%d %H:%M') || return 1
+  if (
+    set -C
+    printf 'session: %s\npid: %s\nstart: %s\nsince: %s\n' "$1" "$s_pid" "$s_start" "$since" >"$tmp"
+  ) && /bin/mv -f "$tmp" coordinator.lease; then
+    return 0
+  fi
+  /bin/rm -f "$tmp"
+  return 1
+}
+
+# Sets `sid` to the session's id from the hook's stdin, `"session_id":"<id>"`, or "-" when there is
+# none in that shape. Reads at most STDIN_LIMIT bytes, waiting at most 2 seconds.
+hook_session_id() {
+  local input=''
+  sid='-'
+  IFS= read -r -d '' -n $STDIN_LIMIT -t 2 input
+  if [[ $input =~ $re_session ]]; then sid=${BASH_REMATCH[1]}; fi
   return 0
 }
 
@@ -379,6 +509,7 @@ briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state
   local attention='' running='' run_secs age version
+  local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
   # As the file system spells it (getcwd), as factory-init registered it. The sentinel keeps a
@@ -390,6 +521,19 @@ briefing() {
   clean "$workspace" 0
   [ $pure = 1 ] || return 0
   registered "$workspace" || return 0
+
+  if [ $take = 1 ]; then
+    session_process && write_lease - && printf 'lease taken\n.'
+    return 0
+  fi
+  if session_process; then
+    if lease_held; then
+      held=$l_since
+    elif [ $hook = 1 ]; then
+      hook_session_id
+      write_lease "$sid"
+    fi
+  fi
   plugin_version
 
   [ -r ledger/progress.md ] || return 1
@@ -469,6 +613,7 @@ briefing() {
   set +f
 
   text=''
+  [ -z "$held" ] || emit "Another coordinator session is live here (since $held): this session is read-only."
   emit "Factory workspace: $workspace (plugin $version)"
   if [ $ledger_n -gt 0 ]; then
     emit 'Last steps, quoted from the workspace ledger:'

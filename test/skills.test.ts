@@ -71,7 +71,7 @@ const SAMPLES: Record<string, string> = {
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
-const BRIEFING_USAGE = "usage: factory-briefing [--hook] [--workspace <dir>]";
+const BRIEFING_USAGE = "usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]";
 
 /** The factory's tools, each with the parser its CLI uses. A tool not listed here fails the check. */
 const PARSERS: Record<string, (argv: string[]) => unknown> = {
@@ -84,11 +84,12 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-briefing": (argv) => {
     const { values } = parseArgs({
       args: argv,
-      options: { hook: { type: "boolean" }, workspace: { type: "string" } },
+      options: { hook: { type: "boolean" }, "take-lease": { type: "boolean" }, workspace: { type: "string" } },
       strict: true,
       allowPositionals: false,
     });
     if (values.workspace === "") throw new Error("--workspace is empty");
+    if (values.hook === true && values["take-lease"] === true) throw new Error("--hook and --take-lease together");
     return values;
   },
 };
@@ -503,6 +504,15 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
   }
+});
+
+test("a second coordinator session is read-only, and takes the lease when the owner says the other is gone", () => {
+  const body = coordinatorFile("SKILL.md");
+  for (const anchor of ["this session is read-only", "factory-briefing --take-lease"]) {
+    assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor}`);
+  }
+  // The step comes before the start-up's reading of where things stand.
+  assert.ok(body.indexOf("this session is read-only") < body.indexOf("Read where things stand"));
 });
 
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {

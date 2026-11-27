@@ -21,7 +21,12 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
 
 ## At the start of every session
 
-1. Read where things stand:
+1. **One coordinator session at a time.** When the briefing's first line, from the start-up hook or a briefing you run, says `Another coordinator session is live here (since <time>): this session is read-only.`, then this session is read-only: answer the owner and read, and start nothing, no run, check-in, ledger entry, commit or edit. Tell the owner so in one line. When the owner says the other session is gone, take the lease over, then go on from step 2:
+
+   ```sh
+   factory-briefing --take-lease
+   ```
+2. Read where things stand:
 
    ```sh
    factory-briefing
@@ -30,7 +35,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    ```
 
    Read `ledger/rulings.md` too, back to the last milestone summary.
-2. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. Every run you start again or give up gets one of two ledger entries, `<run-id> replaced by <run-id>` or `<run-id> abandoned`, and is then closed, which takes it off the briefing:
+3. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. Every run you start again or give up gets one of two ledger entries, `<run-id> replaced by <run-id>` or `<run-id> abandoned`, and is then closed, which takes it off the briefing:
 
    ```sh
    factory-run --close <run-id> --replaced-by <new-run-id>
@@ -42,7 +47,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    ```sh
    grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
    ```
-3. Read whether the factory may spend the owner's usage pool while they are away:
+4. Read whether the factory may spend the owner's usage pool while they are away:
 
    ```sh
    factory-config get auto-resume
@@ -64,7 +69,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
      - Check-ins end with the session that made them, so every session makes its own. A usage reset gets a one-shot check-in of its own ([runs.md](references/runs.md)).
    - **While runs go:** completion notices are the signal, and a live run is never polled ([runs.md](references/runs.md)). At `on`, starting a run makes the check-in when CronList shows none for this workspace. Once no run is live or limit-stopped (the factory waits on the owner, or the work is done), delete it with CronDelete.
    - **When the owner changes the setting mid-session** ([learning.md](references/learning.md)): turned `off`, delete the check-in as at `off`; turned `on`, make it as at `on`, when a run is live or limit-stopped.
-4. Go on from the ledger's last `next:` line.
+5. Go on from the ledger's last `next:` line.
 
 The briefing prints nothing outside a workspace that `factory-init` made and registered in `~/.config/software-factory/workspaces`. If it prints nothing here, tell the owner, and ask before going on. When the owner retires a project and asks for its briefing to stop, remove its line from that file.
 
