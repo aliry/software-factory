@@ -2,3 +2,6 @@
 runs/*/log.jsonl
 runs/*/stderr.log
 runs/*/failure.log
+
+# The guard's cache: each filed report's runs that its run's base holds.
+.cache/

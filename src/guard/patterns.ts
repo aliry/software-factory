@@ -1,10 +1,13 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import type { Stats } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { RUN_ID_FORM } from "../run/args.ts";
+import { OID, baseText } from "./repo.ts";
 import {
   FINDING_ID,
   HIDDEN_PHRASES,
@@ -62,6 +65,13 @@ const PLUGIN_ROLES = join(dirname(fileURLToPath(import.meta.url)), "../../roles"
  * `r0003-design-reviewer.md`. Built from `RUN_ID_FORM`'s source, so the run-id form is defined once.
  */
 export const REPORT_RUN = new RegExp(`^(${RUN_ID_FORM.source.replace(/^\^/, "").replace(/\$$/, "")})-`);
+
+/**
+ * Where the guard keeps, for each report filed under its run's id, the report's 10-word runs that its
+ * run's base holds (R68): `<workspace>/.cache/guard/<sha256 of the report>-<base>.json`, a JSON list.
+ * Neither key ever changes, so an entry never goes stale. Git ignores `.cache/`.
+ */
+export const CACHE_DIR = ".cache/guard";
 
 /** An inline code span longer than this splits a report's prose; a shorter one is read as words. */
 const LONG_SPAN = 40;
@@ -125,18 +135,85 @@ function regularFiles(path: string): string[] {
 }
 
 /**
- * The members of `runs` (a report's own 10-word runs) found in its run's copy of its open inputs
- * (R47, R48): `runs/<id>/input/`, when the report's file name starts with a run id (`REPORT_RUN`) and
- * that folder exists. Each regular file under it is read on its own, as `tokens` of its text.
+ * What a report's reviewer was handed, of the run named by `id`, as regular files (links are left
+ * out, as `regularFiles` leaves them):
+ * - its run's copy of its open inputs (R47, R48), every file under `runs/<id>/input/`
+ * - for a seat report, one under `reviews/decisions/`, its run's brief, `runs/<id>/brief.md` (R69).
+ *   Elsewhere a brief can carry findings, so it is not read.
  */
-function heldByItsInputs(workspace: string, report: string, runs: ReadonlySet<string>): Set<string> {
-  const held = new Set<string>();
-  const id = REPORT_RUN.exec(basename(report))?.[1];
-  if (id === undefined || runs.size === 0) return held;
+function givenFiles(workspace: string, report: string, id: string): string[] {
   const files = regularFiles(join(workspace, "runs", id, "input"));
-  if (files.length === 0) return held;
+  const seat = relative(join(workspace, "reviews"), report).split(sep)[0] === "decisions";
+  return seat ? [...files, ...regularFiles(join(workspace, "runs", id, "brief.md"))] : files;
+}
+
+/** The members of `runs` found in `files`, each read on its own, as `tokens` of its text. */
+function heldByFiles(files: string[], runs: ReadonlySet<string>): Set<string> {
+  const held = new Set<string>();
+  if (files.length === 0 || runs.size === 0) return held;
   const find = shingleFinder(runs);
   for (const file of files) for (const run of find(tokens(readFileSync(file, "utf8")))) held.add(run);
+  return held;
+}
+
+/**
+ * The base `runs/<id>/run.json` records, when it is a full object id; undefined when the run has no
+ * record, the record can't be read or parsed, or its base is missing or in another form (R68).
+ */
+function recordedBase(workspace: string, id: string): string | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(readFileSync(join(workspace, "runs", id, "run.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  const base = typeof v === "object" && v !== null && "base" in v ? v.base : undefined;
+  return typeof base === "string" && OID.test(base) ? base : undefined;
+}
+
+/** A cache entry's runs; undefined when there is none, or it isn't a JSON list of strings. */
+function readCache(path: string): string[] | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+  return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined;
+}
+
+/** Writes a cache entry through a temp file and a rename. A cache that can't be written is ignored (R68). */
+function writeCache(path: string, runs: string[]): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(tmp, `${JSON.stringify(runs)}\n`);
+    renameSync(tmp, path);
+  } catch {
+    // Ignored: the next guard run reads the base again.
+  }
+}
+
+/**
+ * The members of `runs` the tracked tree at `base` holds (`baseText`, as `withBase` reads a base);
+ * undefined when git can't read it, so nothing is let through.
+ */
+function heldByBase(
+  repo: string,
+  base: string,
+  runs: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+): Set<string> | undefined {
+  let texts: string[];
+  try {
+    texts = baseText(repo, [base], env);
+  } catch (e) {
+    if (e instanceof FactoryError) return undefined;
+    throw e;
+  }
+  const held = new Set<string>();
+  const find = shingleFinder(runs);
+  for (const text of texts) for (const run of find(tokens(text.normalize("NFKC")))) held.add(run);
   return held;
 }
 
@@ -279,17 +356,30 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  * - the ids, guard values and story shingles of `scenarios/*.md`, each of which must parse
  *   (`scenario-format`, exit 65)
  * - the finding ids and prose shingles of `reviews/**\/*.md`. A report filed as `<run-id>-<role>.md`
- *   whose run kept a copy of its inputs (`runs/<id>/input/`) adds only the shingles that copy
- *   doesn't hold, since what its reviewer was handed isn't its own (R48). The copy holds only the
- *   inputs an open role could have been handed (R47, as amended), so a quote of a scenario or an
- *   earlier report still counts. They are dropped per report, before its shingles join the set, so
- *   a report that holds the same words itself still adds them. Finding ids are unchanged: every
- *   report adds all of its own.
+ *   adds only the shingles that what its reviewer was handed doesn't hold, since those aren't its
+ *   own (R48, spec 4.1 and 13.4): its run's copy of its inputs (`runs/<id>/input/`), the tracked
+ *   tree at its run's base (`base` in `runs/<id>/run.json`, R68), and, for a seat report under
+ *   `reviews/decisions/`, its run's brief (`runs/<id>/brief.md`, R69). The copy holds only the
+ *   inputs an open role could have been handed (R47, as amended), no tree of the repo holds a
+ *   scenario or a report, and a brief's quote of either is still caught through its source, so a
+ *   quote of a scenario or an earlier report still counts. They are dropped per report, before its
+ *   shingles join the set, so a report that holds the same words itself still adds them. A run with
+ *   no record, no base or a base git can't read drops nothing for its base. Finding ids are
+ *   unchanged: every report adds all of its own.
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
+ *
+ * A report's runs its base holds are cached under `CACHE_DIR` (R68), keyed by the report's digest
+ * and its base, so a base's tree is read once per report, and each distinct base at most once per
+ * call. `writeCache: false` (a dry run, which makes nothing) still reads the cache, and writes none.
  */
-export function loadPatterns(workspace: string, c: Effective): PatternSet {
+export function loadPatterns(
+  workspace: string,
+  c: Effective,
+  env: NodeJS.ProcessEnv = process.env,
+  o: { writeCache?: boolean } = {},
+): PatternSet {
   const allowed = listSetting(c, "guard.allow");
   const allow = new Set(allowed.map((a) => tokens(a).join(" ")).filter((a) => a !== ""));
   const set: PatternSet = {
@@ -322,14 +412,44 @@ export function loadPatterns(workspace: string, c: Effective): PatternSet {
       for (const x of shingles(tokens(`${s.who}\n${s.does}\n${s.sees}`))) set.scenarioShingles.add(x);
     }
   }
+  const repo = c.values.get("repo")?.value;
+  const reports: { own: Set<string>; given: Set<string> }[] = [];
+  // The reports whose base isn't cached, by base: each base is read once, for all of them.
+  const uncached = new Map<string, { report: { own: Set<string>; given: Set<string> }; cache: string }[]>();
   for (const file of markdownFiles(join(workspace, "reviews"), true)) {
-    const text = readFileSync(file, "utf8");
+    const bytes = readFileSync(file);
+    const text = bytes.toString("utf8");
     for (const id of allMatches(FINDING_ID, text)) addSeq(set.findingIds, tokens(id), allow);
     const own = new Set<string>();
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) own.add(x);
-    const given = heldByItsInputs(workspace, file, own);
-    for (const x of own) if (!given.has(x)) set.reportShingles.add(x);
+    const id = REPORT_RUN.exec(basename(file))?.[1];
+    const given = id === undefined ? new Set<string>() : heldByFiles(givenFiles(workspace, file, id), own);
+    const report = { own, given };
+    reports.push(report);
+    const base = id === undefined || repo === undefined || own.size === 0 ? undefined : recordedBase(workspace, id);
+    if (base === undefined) continue;
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const cache = join(workspace, CACHE_DIR, `${digest}-${base}.json`);
+    const cached = readCache(cache);
+    if (cached !== undefined) {
+      for (const x of cached) report.given.add(x);
+      continue;
+    }
+    const waiting = uncached.get(base) ?? [];
+    waiting.push({ report, cache });
+    uncached.set(base, waiting);
   }
+  for (const [base, waiting] of uncached) {
+    if (repo === undefined) continue;
+    const held = heldByBase(repo, base, new Set(waiting.flatMap(({ report }) => [...report.own])), env);
+    if (held === undefined) continue;
+    for (const { report, cache } of waiting) {
+      const mine = [...report.own].filter((x) => held.has(x)).sort();
+      for (const x of mine) report.given.add(x);
+      if (o.writeCache !== false) writeCache(cache, mine);
+    }
+  }
+  for (const { own, given } of reports) for (const x of own) if (!given.has(x)) set.reportShingles.add(x);
   for (const file of [...markdownFiles(PLUGIN_ROLES, true), ...markdownFiles(join(workspace, "roles"), true)]) {
     const text = readFileSync(file, "utf8");
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.roleShingles.add(x);

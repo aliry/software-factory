@@ -12,7 +12,8 @@ import { ownerGitEnv } from "../run/clone.ts";
 /** A blob bigger than this is not read whole (`binary-too-large` when binary). */
 export const BLOB_CAP = 8 * 1024 * 1024;
 const MAX_OUTPUT = 512 * 1024 * 1024;
-const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** A full object id: SHA-1 or SHA-256. */
+export const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export interface Git {
   /** The command's stdout as bytes; `input` goes to its stdin. Throws `scan-failed` (exit 70). */

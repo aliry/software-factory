@@ -229,10 +229,14 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   checkBaseTree(repo, base.stdout.trim(), io.env);
   // What an open role never gets: patterns, letting through what the whole tracked tree at the
   // base already holds (design 4.9), for the brief, the prompt and the open inputs alike. A
-  // hidden-clearance role is given its material, and needs none (nor well-formed scenarios).
+  // hidden-clearance role is given its material, and needs none (nor well-formed scenarios). A dry
+  // run makes nothing, so it writes no guard cache (it still reads one).
   const set =
     role.clearance === "open"
-      ? withBase(loadPatterns(c.workspace, c), baseText(repo, [base.stdout.trim()], io.env))
+      ? withBase(
+          loadPatterns(c.workspace, c, io.env, { writeCache: !args.dryRun }),
+          baseText(repo, [base.stdout.trim()], io.env),
+        )
       : undefined;
   const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };

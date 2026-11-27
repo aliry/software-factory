@@ -226,7 +226,7 @@ function repoOf(t: Trial): { c: Effective; repo: string; main: string } {
  */
 function patterns(t: Trial): PatternSet {
   const { c, repo, main } = repoOf(t);
-  let set = loadPatterns(t.workspace, c);
+  let set = loadPatterns(t.workspace, c, t.env);
   for (const text of baseText(repo, [main], t.env, { paths: promotionDirs(c) })) set = withoutShingles(set, text);
   return set;
 }

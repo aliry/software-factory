@@ -538,6 +538,53 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(r.stderr, /hidden-input/);
   });
 
+  test("a builder brief that states a board's chosen option in that board brief's own words passes; a seat report's new prose still refuses it", async (t) => {
+    const f = factory(t);
+    const question = "Where should the exported notes be written when the target folder is missing";
+    const option = "create the missing folder with the owner's default permissions, then write the export";
+    const other = "stop with a clear message naming the folder, and write nothing at all";
+    const fresh = "a folder made silently could land on a disk the owner never meant to fill";
+    const options = `Question: ${question}?\n\nA. ${option}.\nB. ${other}.\n`;
+    const put = (path: string, text: string): void => {
+      mkdirSync(dirname(join(f.workspace, path)), { recursive: true });
+      writeFileSync(join(f.workspace, path), text);
+    };
+    // Round 1's brief, and its run's record: its base, which a dry run reads but never caches.
+    put("runs/r0005/brief.md", `# Decision D0001\n\n${options}`);
+    const rec = { id: "r0005", role: "board-risk", base: f.git("rev-parse", "main"), state: "done", pid: 1 };
+    put("runs/r0005/run.json", JSON.stringify(rec));
+    const seat = `# Board risk, D0001\n\nVote: A, ${option}.\n\nMy reason: ${fresh}.\n`;
+    put("reviews/decisions/D0001/r0005-board-risk.md", seat);
+    const builder = async (text: string): Promise<Ran> => {
+      writeFileSync(f.brief, `# Task 2\n\nDecided: ${text}.\n`);
+      return runIn(f, "builder", ["--dry-run"]);
+    };
+    const passed = await builder(option);
+    assert.equal(passed.code, 0, passed.stderr);
+    const refused = await builder(fresh);
+    assert.equal(refused.code, 65, refused.stderr);
+    assert.match(refused.stderr, /brief-leak/);
+    assert.equal(existsSync(join(f.workspace, ".cache")), false, "a dry run wrote the guard's cache");
+
+    // Round 2's brief repeats round 1's question and options word for word (PF12), so a round-2
+    // report's restatement of the chosen option is its own brief's too. Its quote of a round-1
+    // report's own prose is still caught through that report.
+    const round2 = `# Decision D0001, round 2\n\n${options}\nRevise your position in the light of every round-1 report.\n`;
+    put("runs/r0008/brief.md", round2);
+    const revised = `# Board risk, round 2\n\nFinal vote: A, ${option}.\n\nStill: ${fresh}.\n`;
+    put("reviews/decisions/D0001/r0008-board-risk.md", revised);
+    const second = await builder(option);
+    assert.equal(second.code, 0, second.stderr);
+    assert.equal((await builder(fresh)).code, 65);
+
+    // Outside reviews/decisions/, a run's brief lets nothing through (R69).
+    rmSync(join(f.workspace, "reviews/decisions"), { recursive: true });
+    put("reviews/design/r0005-design-reviewer.md", seat);
+    const elsewhere = await builder(option);
+    assert.equal(elsewhere.code, 65, elsewhere.stderr);
+    assert.match(elsewhere.stderr, /brief-leak/);
+  });
+
   test("folders already at the run's places are refused (clone-exists), and left as they were", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const clone = f.clone("r0001");

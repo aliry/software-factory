@@ -111,7 +111,9 @@ test("new project: every workspace path exists; the workspace is a git repo with
   }
 
   const ignore = readFileSync(join(ws, ".gitignore"), "utf8").split("\n");
-  for (const line of ["runs/*/log.jsonl", "runs/*/stderr.log", "runs/*/failure.log"]) assert.ok(ignore.includes(line));
+  for (const line of ["runs/*/log.jsonl", "runs/*/stderr.log", "runs/*/failure.log", ".cache/"]) {
+    assert.ok(ignore.includes(line), line);
+  }
   const progress = readFileSync(join(ws, "ledger/progress.md"), "utf8");
   assert.match(progress, /^## \d{4}-\d\d-\d\d \d\d:\d\d — /m);
   assert.match(progress, /^- next: intake with the owner, then design this factory$/m);

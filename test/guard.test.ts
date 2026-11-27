@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -11,7 +12,7 @@ import { layout } from "../src/lib/paths.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { HIDDEN_PHRASES, heldShingles, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
-import { REPORT_RUN, loadPatterns, prosePieces } from "../src/guard/patterns.ts";
+import { CACHE_DIR, REPORT_RUN, loadPatterns, prosePieces } from "../src/guard/patterns.ts";
 import { promotionDirs, scanRange, scanText, withBase } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
 import { parseGuardArgs } from "../src/guard/cli.ts";
@@ -81,7 +82,7 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; sce
   };
   const config = (): Effective => loadConfig(workspace, layout({ HOME: home }));
   const scan = (range = "main..work"): Hit[] => {
-    return scanRange(repo, range, loadPatterns(workspace, config()), env);
+    return scanRange(repo, range, loadPatterns(workspace, config(), env), env);
   };
   const g: G = { home, repo, workspace, env, git, commit, config, scan };
   o.base?.(g);
@@ -1053,4 +1054,90 @@ test("a run's copy is read at any depth, and a link in it isn't followed", (t) =
   const deep = { id: "r0003", files: { "pack/deep/q.md": `${QUOTED}.\n` } };
   fileReport(g, "r0003-design-reviewer.md", QUOTING_REPORT, deep);
   assert.deepEqual(g.scan(), []);
+});
+
+/**
+ * `setup`'s repo with its `work` branch renamed `work/x`, a design commit on it holding `QUOTED`,
+ * and `runs/<id>/run.json` naming that commit as its run's base (R68). Returns the design commit.
+ */
+function designAtBase(g: G, id = "r0002"): string {
+  g.git("branch", "-q", "-m", "work", "work/x");
+  const design = g.commit({ "docs/design/x.md": `# Design\n\n${QUOTED}.\n` }, "docs: a design");
+  mkdirSync(join(g.workspace, "runs", id), { recursive: true });
+  const rec = { id, role: "design-reviewer", base: design, state: "done", pid: 1 };
+  writeFileSync(join(g.workspace, "runs", id, "run.json"), `${JSON.stringify(rec, null, 2)}\n`);
+  return design;
+}
+
+test("a report that restates a design sentence at its run's base passes main..work/x", (t) => {
+  const g = setup(t);
+  designAtBase(g);
+  fileReport(g, "r0002-design-reviewer.md", QUOTING_REPORT);
+  assert.deepEqual(g.scan("main..work/x"), []);
+  // The reviewer's own words still hit.
+  const sha = g.commit({ "src/a.ts": `// ${OWN}\n` });
+  assert.deepEqual(g.scan("main..work/x"), [{ kind: "report-text", where: `${sha7(sha)} src/a.ts:1` }]);
+});
+
+test("the same sentence in a scenario still hits", (t) => {
+  const scenarios = [
+    "# M1 scenarios",
+    "",
+    "## SC-M1-01: Export",
+    "Who: someone moving their list to another program",
+    "Does: runs the export",
+    `Sees: that ${QUOTED}`,
+    "Guard: Quenby oat milk",
+    "",
+  ].join("\n");
+  const g = setup(t, { scenarios });
+  const design = designAtBase(g);
+  fileReport(g, "r0002-design-reviewer.md", QUOTING_REPORT);
+  assert.deepEqual(g.scan("main..work/x"), [{ kind: "scenario-text", where: `${sha7(design)} docs/design/x.md:3` }]);
+});
+
+test("a report filed by hand, or whose run has no record, hits as before", (t) => {
+  for (const name of ["notes.md", "r0003-design-reviewer.md"]) {
+    const g = setup(t);
+    const design = designAtBase(g);
+    fileReport(g, name, QUOTING_REPORT);
+    const hit = [{ kind: "report-text", where: `${sha7(design)} docs/design/x.md:3` }];
+    assert.deepEqual(g.scan("main..work/x"), hit, name);
+  }
+  // A record whose base isn't an object id, or names nothing git can read, keeps them too.
+  for (const base of ["work/x", "0".repeat(40)]) {
+    const g = setup(t);
+    const design = designAtBase(g);
+    const rec = { id: "r0002", role: "design-reviewer", base, state: "done", pid: 1 };
+    writeFileSync(join(g.workspace, "runs/r0002/run.json"), JSON.stringify(rec));
+    fileReport(g, "r0002-design-reviewer.md", QUOTING_REPORT);
+    const hit = [{ kind: "report-text", where: `${sha7(design)} docs/design/x.md:3` }];
+    assert.deepEqual(g.scan("main..work/x"), hit, base);
+    assert.equal(existsSync(join(g.workspace, CACHE_DIR)), false, base);
+  }
+});
+
+test("the base is read once per report: the next guard run reads the cache", (t) => {
+  const g = setup(t);
+  const design = designAtBase(g);
+  fileReport(g, "r0002-design-reviewer.md", QUOTING_REPORT);
+  const cacheDir = join(g.workspace, CACHE_DIR);
+  assert.deepEqual(g.scan("main..work/x"), []);
+  const files = readdirSync(cacheDir);
+  assert.equal(files.length, 1);
+  assert.match(files[0] ?? "", new RegExp(`^[0-9a-f]{64}-${design}\\.json$`));
+  const hit = [{ kind: "report-text", where: `${sha7(design)} docs/design/x.md:3` }];
+  writeFileSync(join(cacheDir, files[0] ?? ""), "[]\n");
+  assert.deepEqual(g.scan("main..work/x"), hit);
+
+  // A dry run (writeCache: false) makes no cache, but still reads one that is there.
+  rmSync(join(g.workspace, ".cache"), { recursive: true });
+  const dry = (): Hit[] =>
+    scanRange(g.repo, "main..work/x", loadPatterns(g.workspace, g.config(), g.env, { writeCache: false }), g.env);
+  assert.deepEqual(dry(), []);
+  assert.equal(existsSync(join(g.workspace, ".cache")), false);
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(join(cacheDir, files[0] ?? ""), "[]\n");
+  assert.deepEqual(dry(), hit);
+  assert.deepEqual(readdirSync(cacheDir), files);
 });

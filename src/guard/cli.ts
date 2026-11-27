@@ -86,7 +86,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       return 0;
     }
     const { commits } = resolveRange(repo, args.range, env);
-    const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c), env);
+    const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c, env), env);
     if (hits.length === 0) {
       process.stdout.write(`guard: clean (${commits.length} commits)\n`);
       return 0;
