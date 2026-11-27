@@ -25,10 +25,11 @@ import { checkUpgradeState } from "../upgrade/state.ts";
  * `factory-deploy`: runs the local deploy commands the owner approved, and nothing else. The commands
  * are the first fenced `sh` block under `## Local deploy` in the product repo's `CLAUDE.md`, as the
  * main branch's commit holds it, read from git's objects, never the work tree; the owner approves
- * that block by its exact text, as `<project>:<sha256>` on `deploy.local.approved`, which only their
- * profile sets. A block with any other text, a block of another project's, or a block in any other
- * place runs nothing, and the tool takes no argument but `--workspace`, so nothing typed reaches the
- * shell. It runs product code on the owner's Mac by design, at the owner's approval of exactly that
+ * that block by its exact text and its repo, as `<repo path>:<sha256>` on `deploy.local.approved`,
+ * which only their profile sets, the path being the repo the workspace recorded (`factory.repo`,
+ * which the coordinator can't edit), never `factory.md`'s project, which it can (ruling S20). A block
+ * with any other text, a block of another repo's, or a block in any other place runs nothing, and the
+ * tool takes no argument but `--workspace`, so nothing typed reaches the shell. It runs product code on the owner's Mac by design, at the owner's approval of exactly that
  * code; what to deploy and when is final-and-merge.md's.
  */
 
@@ -198,7 +199,7 @@ export interface DeployOptions {
  * when it has anything uncommitted, untracked files included; `no-local-deploy` when the main
  * branch's commit has no `CLAUDE.md` file (a link is none), or it has no block (`localDeployBlock`),
  * or the block has no command; `deploy-unreadable` when a line of the block can't run as it reads
- * (`unreadable`); and `deploy-unapproved` when `<project>:<sha256 of the block's text>`
+ * (`unreadable`); and `deploy-unapproved` when `<recorded repo>:<sha256 of the block's text>`
  * isn't on `deploy.local.approved`, printing the block and the approval it would need; and
  * `deploy-log` when the log can't be opened, a link at its name included.
  *
@@ -233,7 +234,7 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
   }
   const approvals = approvalList(approved?.value ?? "");
   if (!approvals.every((a) => DEPLOY_APPROVAL.test(a))) {
-    throw refuse("bad-config", "deploy.local.approved holds an entry that isn't <project>:<sha256>");
+    throw refuse("bad-config", "deploy.local.approved holds an entry that isn't <repo path>:<sha256>");
   }
   const cap = loaded.values.get("deploy.timeout-minutes")?.value ?? String(DEFAULT_TIMEOUT_MINUTES);
   if (!isMinutes(cap)) throw refuse("bad-config", `deploy.timeout-minutes is ${cap}, not 1 to 999`);
@@ -292,10 +293,11 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
         .map((line, k) => ({ n: k + 1, line }))
         .filter(({ line }) => line.trim() !== "" && !line.trimStart().startsWith("#"));
       if (commands.length === 0) throw none("has no command in its ## Local deploy block");
-      const approval = `${project}:${createHash("sha256").update(block.text).digest("hex")}`;
+      // Keyed on the recorded repo's path, never on factory.md's project, which the coordinator edits.
+      const approval = `${repo}:${createHash("sha256").update(block.text).digest("hex")}`;
       if (!approvals.includes(approval)) {
         const why =
-          `isn't approved for project ${project}. These are the lines that would run, each as a separate ` +
+          `isn't approved for the repo ${repo}. These are the lines that would run, each as a separate ` +
           "/bin/sh -c, in order (a line's number counts from 1 at the block's first line, " +
           "blank and # lines included); " +
           `the owner approves exactly them by adding ${approval} to deploy.local.approved in their profile, ` +

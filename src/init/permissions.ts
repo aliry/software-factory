@@ -170,8 +170,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * `factory-deploy` takes no argument but `--workspace` too, and, on the same conditions as
  * `factory-push`, runs with `/bin/sh -c` each line of the first `sh` block under `## Local deploy`
  * in the `CLAUDE.md` of the main branch's commit, read from git's objects, never the work tree, and
- * only while `<project>:<sha256 of the block's text>` is on the owner's profile's
- * `deploy.local.approved`: the owner approved exactly those lines, and nothing typed reaches them.
+ * only while `<recorded repo>:<sha256 of the block's text>` is on the owner's profile's
+ * `deploy.local.approved`: the owner approved exactly those lines for that repo (ruling S20), and
+ * nothing typed reaches them.
  * `factory-run`, `factory-guard`, `factory-branch`, `factory-land`, `factory-push` and
  * `factory-deploy` act only in a workspace `factory-init` made, and run git only in the repo it
  * recorded in its `.git/config`, at that recorded path, never one `factory.md`, the coordinator's to

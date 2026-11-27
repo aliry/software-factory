@@ -1068,8 +1068,8 @@ test("push.private-remotes counts only from the owner's profile, and holds URLs 
   assert.match(r.stdout + r.stderr, /remotes-outside-profile: push\.private-remotes = \S+ {2}\(project\)/);
 });
 
-test("deploy.local.approved counts only from the owner's profile, and holds <project>:<sha256> entries (Task 36)", (t) => {
-  const approval = `sample-app:${"a1".repeat(32)}`;
+test("deploy.local.approved counts only from the owner's profile, and holds <repo path>:<sha256> entries (Task 36, ruling S20)", (t) => {
+  const approval = `/Users/me/sample-app:${"a1".repeat(32)}`;
   const outside = (lines: string[], profile?: string[]): string[] =>
     problems(load(t, lines, profile)).filter((p) => p.startsWith("approval-outside-profile: "));
   const project = outside([...VALID, `deploy.local.approved: ${approval}`]);
@@ -1082,10 +1082,17 @@ test("deploy.local.approved counts only from the owner's profile, and holds <pro
   assert.deepEqual(outside([...VALID, "deploy.local.approved: "]), []);
 
   const value = (v: string): string[] => codes(problems(load(t, VALID, [`deploy.local.approved: ${v}`])));
-  assert.deepEqual(value(`${approval}, other-app:${"0".repeat(64)}`), []);
+  assert.deepEqual(value(`${approval}, /Users/me/My Code/other-app:${"0".repeat(64)}`), []);
   assert.deepEqual(value(""), []);
   const hex = "a1".repeat(32);
-  for (const bad of [`${approval},`, "sample-app", `sample-app:${hex.toUpperCase()}`, `Sample:${hex}`, `sample-app:${hex.slice(2)}`]) {
+  for (const bad of [
+    `${approval},`,
+    "sample-app",
+    `/Users/me/sample-app:${hex.toUpperCase()}`,
+    `sample-app:${hex}`,
+    `/Users/me/sample-app:${hex.slice(2)}`,
+    `/Users/me/a,b:${hex}`,
+  ]) {
     assert.deepEqual(value(bad), ["bad-value"], bad);
   }
   const cap = (v: string): string[] => codes(problems(load(t, [...VALID, `deploy.timeout-minutes: ${v}`])));

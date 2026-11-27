@@ -150,7 +150,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
 ### A local deploy
 
 - The repo's `CLAUDE.md` may hold a `## Local deploy` section, which a plan task writes and keeps, as it does the build and test commands: one `sh` block, one command per line, that puts the product in place on this Mac (installs it, restarts its LaunchAgent, or brings its containers up with `docker compose up -d`). A command that must keep running starts itself detached: whatever a line leaves running in its own process group is stopped when the line ends. A deploy to production or anything public never goes in it: that leaves the machine, so it stays the owner's at every level.
-- The owner approves the block once, by its exact text ([learning.md](learning.md)): `deploy.local.approved` in their profile lists `<project>:<sha256>`. When `factory-config get deploy.local.approved` names this project, deploy with `factory-deploy`. It runs the block in the main branch's commit, as git holds it, never the checkout's copy or another branch's, and nothing else. Run it from this folder, with no argument:
+- The owner approves the block once, by its exact text ([learning.md](learning.md)): `deploy.local.approved` in their profile lists `<repo>:<sha256>`, the repo's recorded path and the block's hash. When `factory-config get deploy.local.approved` lists this repo, deploy with `factory-deploy`. It runs the block in the main branch's commit, as git holds it, never the checkout's copy or another branch's, and nothing else. Run it from this folder, with no argument:
 
   ```sh
   factory-deploy

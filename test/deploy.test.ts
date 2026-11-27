@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { USAGE, deploy, localDeployBlock, parseDeployArgs } from "../src/deploy/cli.ts";
 import { FactoryError } from "../src/lib/errors.ts";
-import { layout } from "../src/lib/paths.ts";
+import { canonicalLoose, layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { writeFactoryVersion } from "../src/upgrade/state.ts";
 import { runBin } from "./helpers/cli.ts";
@@ -52,13 +52,13 @@ interface DeployFactory extends Factory {
   profile: (lines: string[]) => void;
   /** Commits `text` as the repo's `CLAUDE.md` on the current branch. */
   commitClaudeMd: (text: string) => void;
-  /** The approval line for `lines`' block in this project. */
+  /** The approval line for `lines`' block in this workspace's recorded repo. */
   approval: (lines: string[]) => string;
 }
 
 /**
  * A factory at `autonomous` whose main branch's `CLAUDE.md` holds `block(out)` under `## Local
- * deploy`, approved for this project in the owner's profile (unless `approve` is false).
+ * deploy`, approved for its repo in the owner's profile (unless `approve` is false).
  */
 function deployFactory(
   t: TestContext,
@@ -77,7 +77,7 @@ function deployFactory(
     f.git("add", "CLAUDE.md");
     f.git("commit", "-q", "-m", "docs: the conventions");
   };
-  const approval = (lines: string[]): string => `${PROJECT}:${sha256(blockText(lines))}`;
+  const approval = (lines: string[]): string => `${canonicalLoose(f.repo)}:${sha256(blockText(lines))}`;
   const lines = block(out);
   commitClaudeMd(claudeMd(lines));
   if (o.approve !== false) profile([`deploy.local.approved: ${approval(lines)}`]);
@@ -194,19 +194,38 @@ test("a changed block is deploy-unapproved, runs nothing, and prints the block a
   assert.ok(r.stderr.includes(f.approval(changed)), "the refusal doesn't name the approval it needs");
 });
 
-test("no approval at all, or one for another project's identical block, is deploy-unapproved", (t) => {
+test("no approval at all, or one for another repo's identical block, is deploy-unapproved", (t) => {
   const f = deployFactory(t, twoLines, { approve: false });
   refusedUnrun(f, deployBin(f), "deploy-unapproved", "no profile");
   const lines = twoLines(f.out);
-  f.profile([`deploy.local.approved: other-project:${sha256(blockText(lines))}`]);
-  refusedUnrun(f, deployBin(f), "deploy-unapproved", "another project's");
+  f.profile([`deploy.local.approved: /other/repo:${sha256(blockText(lines))}`]);
+  refusedUnrun(f, deployBin(f), "deploy-unapproved", "another repo's");
   // An approval of the block's hash with something more or less around it is none either.
-  f.profile([`deploy.local.approved: ${PROJECT}:${sha256(blockText(lines).trimEnd())}`]);
+  f.profile([`deploy.local.approved: ${canonicalLoose(f.repo)}:${sha256(blockText(lines).trimEnd())}`]);
   refusedUnrun(f, deployBin(f), "deploy-unapproved", "the text without its last newline");
-  // Among other projects' approvals, this project's still counts.
-  f.profile([`deploy.local.approved: other-project:${"0".repeat(64)}, ${f.approval(lines)}`]);
+  // Among other repos' approvals, this repo's still counts.
+  f.profile([`deploy.local.approved: /other/repo:${"0".repeat(64)}, ${f.approval(lines)}`]);
   const r = deployBin(f);
   assert.equal(r.status, 0, r.stderr);
+});
+
+test("factory.md naming another project doesn't borrow that project's approval: an approval is of the recorded repo (ruling S20)", (t) => {
+  // The owner approved the block for another repo, `/other/repo`, whose project is `other-project`.
+  const f = deployFactory(t, twoLines, { approve: false });
+  const lines = twoLines(f.out);
+  f.profile([`deploy.local.approved: /other/repo:${sha256(blockText(lines))}`]);
+  // A steered coordinator renames its project, a line of factory.md it can edit, to that one's.
+  const md = join(f.workspace, "factory.md");
+  writeFileSync(md, readFileSync(md, "utf8").replace(`project: ${PROJECT}`, "project: other-project"));
+  const r = deployBin(f);
+  refusedUnrun(f, r, "deploy-unapproved", "the renamed project");
+  assert.ok(r.stderr.includes(f.approval(lines)), "the refusal names the approval this repo needs");
+  // The old form, a project's name, is no approval at all: the entry itself is refused.
+  f.profile([`deploy.local.approved: other-project:${sha256(blockText(lines))}`]);
+  refusedUnrun(f, deployBin(f), "bad-config", "a project's name");
+  // The recorded repo's own approval runs whatever project factory.md names.
+  f.profile([`deploy.local.approved: ${f.approval(lines)}`]);
+  assert.equal(deployBin(f).status, 0);
 });
 
 test("only the main branch's committed block runs: never the work tree's, another branch's or a replacement's", (t) => {

@@ -135,8 +135,12 @@ const isRemoteList = (v: string): boolean =>
   v.trim() === "" ||
   v.split(",").every((u) => u.trim() !== "" && !/\s/.test(u.trim()) && !carriesCredentials(u));
 
-/** One approval of a local deploy block: a project's name, `:`, and the block's sha256 in lowercase hex. */
-export const DEPLOY_APPROVAL = /^[a-z0-9][a-z0-9-]{0,40}:[0-9a-f]{64}$/;
+/**
+ * One approval of a local deploy block: the product repo's absolute path, as the workspace recorded
+ * it (`factory.repo`, which the coordinator can't edit), `:`, and the block's sha256 in lowercase hex.
+ * A path with a `,` can't be approved, since the list is split on it.
+ */
+export const DEPLOY_APPROVAL = /^\/[^,\0\n]*:[0-9a-f]{64}$/;
 
 /**
  * `deploy.local.approved`'s approvals, separated by `,`, each trimmed. Empty means none; an empty
