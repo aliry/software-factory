@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { USAGE, deploy, localDeployBlock, parseDeployArgs } from "../src/deploy/cli.ts";
@@ -312,7 +312,7 @@ test("each line gets the owner's environment less the factory's own variables, a
   assert.equal(seen.get("SAMPLE_OWNER_SETTING"), "kept");
   assert.equal(seen.get("HOME"), f.home);
   for (const key of seen.keys()) {
-    assert.ok(!/^(?:GIT_|FACTORY_|CLAUDE_PLUGIN_)/.test(key), `the line got ${key}`);
+    assert.ok(!/^(?:GIT_|FACTORY_|CLAUDE_PLUGIN_|BASH_FUNC_)/.test(key), `the line got ${key}`);
   }
   assert.ok(!(seen.get("PATH") ?? "").split(":").includes(pluginBin), "the plugin's bin is on the line's PATH");
 });
@@ -354,16 +354,60 @@ test("a CLAUDE.md the main branch holds as a link is no-local-deploy", (t) => {
   refusedUnrun(f, deployBin(f), "no-local-deploy");
 });
 
-test("a block holding a control or invisible character is deploy-unreadable, approved or not", (t) => {
+test("a line that can't run as it reads is deploy-unreadable, approved or not", (t) => {
   for (const [name, line] of [
     ["a carriage return", "echo shown\r"],
     ["an escape", "echo \u001b[2Ahidden"],
     ["a right-to-left override", "echo \u202ehidden"],
     ["a zero-width space", "echo\u200bhidden"],
+    // The shell splits on neither, so the "comment" after them runs.
+    ["a no-break space before #", "echo hi\u00a0# a note; echo hidden"],
+    ["an em space before #", "echo hi\u2003# a note; echo hidden"],
+    ["a tag character", "echo hi\u{e0041}"],
+    // Each line runs as its own /bin/sh -c: neither joins the next line.
+    ["a trailing backslash", "echo one \\"],
+    ["a here-document", "cat > notes.txt <<EOF"],
   ] as const) {
     const f = deployFactory(t, (out) => [`touch '${out}/ran'`, line]);
-    refusedUnrun(f, deployBin(f), "deploy-unreadable", name);
+    f.profile([`deploy.local.approved: ${f.approval([`touch '${f.out}/ran'`, line])}`]);
+    const r = deployBin(f);
+    refusedUnrun(f, r, "deploy-unreadable", name);
+    assert.match(r.stderr, /on line 2: it can't run as it reads/, name);
   }
+});
+
+test("an exported shell function never stands in for a command a line names", (t) => {
+  const f = deployFactory(t, (out) => [`echo plain > '${out}/echoed'`]);
+  const marker = join(tempDir(t), "function-ran");
+  const fn = `() { /usr/bin/touch '${marker}'; }`;
+  const env = { ...f.env, "BASH_FUNC_echo%%": fn };
+  // The check is real: /bin/sh, given the variable, runs the function for echo.
+  runOk("/bin/sh", ["-c", "echo x"], { env });
+  assert.equal(existsSync(marker), true, "/bin/sh imported no function: this test checks nothing");
+  rmSync(marker);
+  const r = deployBin(f, [], env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(marker), false, "the exported function ran");
+  assert.equal(readFileSync(join(f.out, "echoed"), "utf8"), "plain\n");
+});
+
+test("a link planted at the log's name is never followed: deploy-log, and nothing runs", (t) => {
+  const f = deployFactory(t, twoLines);
+  const target = join(tempDir(t), "elsewhere.txt");
+  writeFileSync(target, "synthetic\n");
+  mkdirSync(join(f.workspace, "runs"));
+  // This minute's name and the next's, so a minute that turns during the test still meets a link.
+  const two = (n: number): string => String(n).padStart(2, "0");
+  for (const d of [new Date(), new Date(Date.now() + 60_000)]) {
+    const day = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}`;
+    symlinkSync(target, join(f.workspace, "runs", `deploy-${day}-${two(d.getHours())}${two(d.getMinutes())}.log`));
+  }
+  const r = deployBin(f);
+  assert.equal(r.status, 65, r.stderr);
+  const refused = /^factory-deploy: deploy-log: the deploy's log, runs\/deploy-\d{8}-\d{4}\.log, can't be opened \(ELOOP/;
+  assert.match(r.stderr, refused);
+  assert.deepEqual(readdirSync(f.out), [], "a line ran");
+  assert.equal(readFileSync(target, "utf8"), "synthetic\n");
 });
 
 test("a deploy runs only while gates.merge is the coordinator's: below autonomous, gate-owner", (t) => {

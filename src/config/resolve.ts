@@ -104,7 +104,7 @@ function member<T extends string>(list: readonly T[], s: string): s is T {
 const isBool = (v: string): boolean => v === "true" || v === "false";
 const isDigit = (v: string): boolean => /^[1-9]$/.test(v);
 /** A time cap in minutes, 1 to 999 (R65). */
-const isMinutes = (v: string): boolean => /^[1-9]\d{0,2}$/.test(v);
+export const isMinutes = (v: string): boolean => /^[1-9]\d{0,2}$/.test(v);
 const isHomeOrAbsolute = (v: string): boolean => isAbsolute(v) || v.startsWith("~/");
 /** A path relative to the repo's top: not empty, not absolute, not `~`-based, and with no `..` part. */
 export const isRepoRelative = (v: string): boolean =>

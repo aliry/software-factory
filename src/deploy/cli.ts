@@ -3,7 +3,14 @@ import { closeSync, constants, openSync, writeSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { approvalList, DEPLOY_APPROVAL, loadConfig, PROJECT_NAME, profileOnlyProblem } from "../config/resolve.ts";
+import {
+  approvalList,
+  DEPLOY_APPROVAL,
+  isMinutes,
+  loadConfig,
+  PROJECT_NAME,
+  profileOnlyProblem,
+} from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
@@ -111,21 +118,29 @@ export function localDeployBlock(md: string): { text: string; lines: string[] } 
 }
 
 /**
- * A character that shows as something else, or as nothing: a control character other than a tab
- * (a carriage return or an escape sequence can redraw what a terminal shows), a zero-width one, or a
- * bidirectional override. The owner approves the block as they see it, so it must show as it runs.
+ * A line that can't show as it runs, or as what runs: a character outside tab and printable ASCII
+ * (an allow-list, so no control character can redraw what a terminal shows, and no space the shell
+ * doesn't split on, invisible character or look-alike can hide or mimic a word), a trailing `\`, or a
+ * here-document's `<<`. Each line runs as its own `/bin/sh -c`, so a line never continues onto the
+ * next, and the lines after a `<<` or a `\` would run as commands of their own. The owner approves
+ * the block as they see it, so it must run as they read it.
  */
-const UNSHOWN = new RegExp(
-  "[\\u0000-\\u0008\\u000a-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]",
-  "u",
-);
+function unreadable(line: string): string | undefined {
+  if (/[^\t\x20-\x7e]/.test(line)) return "a character other than a tab or printable ASCII";
+  if (line.endsWith("\\")) return "a trailing \\, but each line runs on its own";
+  if (line.includes("<<")) return "a here-document's <<, but each line runs on its own";
+  return undefined;
+}
 
-/** The factory's own variables, which no deploy line gets: git's, the run marker and the plugin's. */
-const FACTORY_VARS = /^(?:GIT_|FACTORY_|CLAUDE_PLUGIN_)/;
+/**
+ * The variables no deploy line gets: the factory's own (git's, the run marker and the plugin's), and
+ * exported shell functions (`BASH_FUNC_<name>%%`), which could stand in for any command a line names.
+ */
+const FACTORY_VARS = /^(?:GIT_|FACTORY_|CLAUDE_PLUGIN_|BASH_FUNC_)/;
 
 /**
  * The environment a deploy line gets: the owner's, as the tool was given it, less the factory's own
- * variables (`FACTORY_VARS`), and with no `PATH` entry in the plugin's folder, so no line runs a
+ * variables and exported functions (`FACTORY_VARS`), and with no `PATH` entry in the plugin's folder, so no line runs a
  * factory tool by its bare name.
  */
 export function deployEnv(env: NodeJS.ProcessEnv, pluginRoot: string): NodeJS.ProcessEnv {
@@ -182,9 +197,10 @@ export interface DeployOptions {
  * order: `run-live`; `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty`
  * when it has anything uncommitted, untracked files included; `no-local-deploy` when the main
  * branch's commit has no `CLAUDE.md` file (a link is none), or it has no block (`localDeployBlock`),
- * or the block has no command; `deploy-unreadable` when the block holds a character that shows as
- * something else (`UNSHOWN`); and `deploy-unapproved` when `<project>:<sha256 of the block's text>`
- * isn't on `deploy.local.approved`, printing the block and the approval it would need.
+ * or the block has no command; `deploy-unreadable` when a line of the block can't run as it reads
+ * (`unreadable`); and `deploy-unapproved` when `<project>:<sha256 of the block's text>`
+ * isn't on `deploy.local.approved`, printing the block and the approval it would need; and
+ * `deploy-log` when the log can't be opened, a link at its name included.
  *
  * Each line that isn't blank or a `#` comment then runs, in order, as `/bin/sh -c <line>`, in the
  * main checkout, with `deployEnv`, no stdin, no terminal, in a process group of its own, which is
@@ -220,7 +236,7 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
     throw refuse("bad-config", "deploy.local.approved holds an entry that isn't <project>:<sha256>");
   }
   const cap = loaded.values.get("deploy.timeout-minutes")?.value ?? String(DEFAULT_TIMEOUT_MINUTES);
-  if (!/^[1-9]\d{0,2}$/.test(cap)) throw refuse("bad-config", `deploy.timeout-minutes is ${cap}, not 1 to 999`);
+  if (!isMinutes(cap)) throw refuse("bad-config", `deploy.timeout-minutes is ${cap}, not 1 to 999`);
   const timeoutMs = o.lineTimeoutMs ?? Number(cap) * 60_000;
   // From here on, the recorded repo's path, never factory.md's string.
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
@@ -266,10 +282,11 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
       if (blob.status !== 0) throw gitFailed(`git can't read CLAUDE.md at ${at}`, blob);
       const block = localDeployBlock(blob.stdout);
       if (block === undefined) throw none("has no ```sh block under ## Local deploy");
-      const unshown = block.lines.findIndex((line) => UNSHOWN.test(line));
-      if (unshown >= 0) {
-        const why = `holds a control or invisible character on line ${unshown + 1}: it can't be shown as it would run`;
-        throw refuse("deploy-unreadable", `the ## Local deploy block in CLAUDE.md at ${at} ${why}; a task removes it`);
+      for (const [k, line] of block.lines.entries()) {
+        const what = unreadable(line);
+        if (what === undefined) continue;
+        const why = `has ${what}, on line ${k + 1}: it can't run as it reads`;
+        throw refuse("deploy-unreadable", `the ## Local deploy block in CLAUDE.md at ${at} ${why}; a task changes it`);
       }
       const commands = block.lines
         .map((line, k) => ({ n: k + 1, line }))
@@ -278,8 +295,9 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
       const approval = `${project}:${createHash("sha256").update(block.text).digest("hex")}`;
       if (!approvals.includes(approval)) {
         const why =
-          `isn't approved for project ${project}. These are the lines that would run (a line's number counts ` +
-          "from 1 at the block's first line, blank and # lines included); " +
+          `isn't approved for project ${project}. These are the lines that would run, each as a separate ` +
+          "/bin/sh -c, in order (a line's number counts from 1 at the block's first line, " +
+          "blank and # lines included); " +
           `the owner approves exactly them by adding ${approval} to deploy.local.approved in their profile, ` +
           "~/.config/software-factory/profile.md";
         const shown = `\`\`\`sh\n${block.text}\`\`\``;
@@ -290,11 +308,18 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
       const logName = `deploy-${stamp(new Date())}.log`;
       const logRel = `runs/${logName}`;
       // Appended to, never followed through a link: two deploys in one minute share the file.
-      const fd = openSync(
-        join(c.workspace, "runs", logName),
-        constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
-        0o600,
-      );
+      let fd: number;
+      try {
+        fd = openSync(
+          join(c.workspace, "runs", logName),
+          constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
+          0o600,
+        );
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? "an error";
+        const why = `can't be opened (${code}; a link there is never followed): nothing ran`;
+        throw refuse("deploy-log", `the deploy's log, ${logRel}, ${why}`);
+      }
       try {
         writeSync(fd, `# factory-deploy ${new Date().toISOString()} ${main} at ${sha.slice(0, 7)}\n`);
         for (const { n, line } of commands) {
