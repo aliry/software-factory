@@ -36,6 +36,11 @@ if (argv[0] === "auth" && argv[1] === "status") {
   process.exit(auth.exit);
 }
 
+if (argv[0] === "--version") {
+  process.stdout.write(`${b.version ?? ""} (Claude Code)\n`);
+  process.exit(0);
+}
+
 if (b.ignoreTerm) process.on("SIGTERM", () => undefined);
 
 const cwd = process.cwd();

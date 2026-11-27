@@ -1,14 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { parseFactoryBlock } from "../config/parse.ts";
 import type { Layer } from "../config/parse.ts";
-import { knownRoles, resolveLayers, validate } from "../config/resolve.ts";
+import { isRepoRelative, knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose, isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
+import { shellWord } from "../lib/shell.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
@@ -39,6 +40,8 @@ export interface InitOptions {
   gitInit?: boolean;
   /** With `gitInit`: commit the paths the preview flags too, on the owner's yes to them (R34). */
   acceptFlagged?: boolean;
+  /** A folder of the repo, repo-relative (`isRepoRelative`), that `factory.md` names as its `scope` (spec 7.3). */
+  scope?: string;
 }
 
 export const MAIN_BRANCH = "main";
@@ -172,10 +175,30 @@ function countStatus(out: string): { changed: number; untracked: number } {
   return { changed, untracked };
 }
 
-/** The new workspace's `factory.md`: the template, plus `main-branch` for an adopted repo on another branch. */
+/**
+ * The new workspace's `factory.md`: the template, plus `main-branch` for an adopted repo on another
+ * branch, and `scope` when the owner named one.
+ */
 function factoryMd(o: InitOptions, l: Layout, repo: RepoInfo, now: Date): string {
-  const text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, repo, now));
-  return repo.branch === undefined || repo.branch === MAIN_BRANCH ? text : addSetting(text, "main-branch", repo.branch);
+  let text = render(readFileSync(join(templatesDir(l), "workspace/factory.md"), "utf8"), values(o, l, repo, now));
+  if (repo.branch !== undefined && repo.branch !== MAIN_BRANCH) text = addSetting(text, "main-branch", repo.branch);
+  if (o.scope !== undefined) text = addSetting(text, "scope", o.scope);
+  return text;
+}
+
+/** The workspace's record of changes to the factory, relative to the workspace. */
+const CHANGES = "factory-changes.md";
+
+/**
+ * The new workspace's `factory-changes.md`: its template's `text`, rendered, plus an entry for the
+ * scope the owner named, when they did.
+ */
+function factoryChanges(text: string, o: InitOptions, now: Date): string {
+  if (o.scope === undefined) return text;
+  return (
+    `${text}\n## ${stamp(now)} — scope named by the owner at setup\n` +
+    `- what: scope: ${o.scope}\n- why: the owner named this folder of the repo at setup\n`
+  );
 }
 
 /** The workspace's Claude Code settings, relative to the workspace. */
@@ -249,7 +272,7 @@ export function initSettings(
   o: InitOptions,
   l: Layout,
   env: NodeJS.ProcessEnv = process.env,
-  info: RepoInfo = inspectRepo(targets(o, l).repo, env, { gitInit: o.gitInit }),
+  info: RepoInfo = inspectRepo(targets(o, l).repo, env, { gitInit: o.gitInit, project: o.project }),
 ): Effective {
   return settingsOf(o, l, info);
 }
@@ -272,7 +295,9 @@ function deepestExisting(path: string): string {
  * existing repo, at its top folder, left as it is, with its current branch); with `o.gitInit`,
  * `init-here` (a folder of code to be made a repo on `main`), and nothing else. Refuses (65):
  * - a path inside another repo, existing or not, or in git's own folders: a bare repo, or a repo's
- *   `.git` or a folder in it (`repo-not-top`)
+ *   `.git` or a folder in it (`repo-not-top`). Inside a repo's work tree, the message gives the
+ *   command for that repo's top folder with this folder as its scope, `factory-init <project>
+ *   --repo <top> --scope <folder>`, with `o.project` as `<project>` when it is given (spec 7.3)
  * - a path git refuses to read, as a repo it won't trust for its owner (`repo-git-refused`): never
  *   taken for a folder outside any repo (`gitPlace`)
  * - a folder that holds files but is no git repo (`repo-not-git`), unless `o.gitInit`
@@ -294,7 +319,7 @@ function deepestExisting(path: string): string {
 export function inspectRepo(
   repo: string,
   env: NodeJS.ProcessEnv = process.env,
-  o: { gitInit?: boolean } = {},
+  o: { gitInit?: boolean; project?: string } = {},
 ): RepoInfo {
   const gitEnv = ownerGitEnv(env);
   const git = (dir: string, args: string[]): { status: number | null; out: string } => {
@@ -345,7 +370,11 @@ export function inspectRepo(
   // As the file system spells them, so a path given in another case on a case-insensitive volume matches.
   const isTop = place.top !== "" && existsSync(repo) && realpathSync.native(place.top) === realpathSync.native(repo);
   if (!isTop) {
-    throw refuse("repo-not-top", `${repo} is inside the git repo ${place.top}; give that repo's top folder, or another`);
+    const inside = `${repo} is inside the git repo ${place.top}`;
+    const rel = place.top === "" ? "" : relative(canonicalLoose(place.top), canonicalLoose(repo));
+    if (!isRepoRelative(rel)) throw refuse("repo-not-top", `${inside}; give that repo's top folder, or another`);
+    const command = `factory-init ${o.project ?? "<project>"} --repo ${shellWord(place.top)} --scope ${shellWord(rel)}`;
+    throw refuse("repo-not-top", `${inside}; give the repo's top folder, with this folder as its scope: ${command}`);
   }
   if (o.gitInit === true) throw notNeeded("a git repo already");
   checkRepo(repo, gitEnv);
@@ -373,8 +402,9 @@ export function inspectRepo(
  * 4.2), so a missing git identity or a refusing hook fails before anything else is made, then
  * adopted as below; the owner's profile from `templates/profile.md` when there is none; the
  * workspace from `templates/workspace/`, its `.claude/settings.json` with the coordinator's allow
- * rules, `acceptEdits` and the integration worktree merged in (`settingsJson`), with a current
- * `factory-version` (`currentFactoryVersion`), and its first commit; the product repo, created on
+ * rules, `acceptEdits` and the integration worktree merged in (`settingsJson`), with `o.scope` as
+ * `scope:` in `factory.md` and an entry in `factory-changes.md` when the owner named one, with a
+ * current `factory-version` (`currentFactoryVersion`), and its first commit; the product repo, created on
  * `main` with `templates/repo/CLAUDE.md`, or adopted untouched (its branch goes in `factory.md` as
  * `main-branch` when it isn't `main`); last, the workspace's real path, as the file system spells
  * it, added to `~/.config/software-factory/workspaces`, the folders `factory-briefing` briefs.
@@ -409,7 +439,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   // Before the repo is read: a folder too wide is never previewed, flagged or offered a `.gitignore`.
   const wide = widthOf(repo, l, settingsOf(o, l, { mode: "create", work: false }), workspace);
   if (wide !== undefined) throw tooWide(repo, wide);
-  const info = inspectRepo(repo, env, { gitInit: o.gitInit });
+  const info = inspectRepo(repo, env, { gitInit: o.gitInit, project: o.project });
   const flagged = info.preview === undefined ? [] : flaggedPaths(info.preview);
   if (flagged.length > 0 && o.acceptFlagged !== true) {
     throw refuse(
@@ -447,7 +477,9 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
         ? factoryMd(o, l, info, now)
         : rel === SETTINGS
           ? settingsJson(render(readFileSync(join(t, "workspace", rel), "utf8"), v), workspace, repo, o.project, l)
-          : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
+          : rel === CHANGES
+            ? factoryChanges(render(readFileSync(join(t, "workspace", rel), "utf8"), v), o, now)
+            : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
     actions.push({ kind: "write", path: join(workspace, rel), detail: text });
   }
   // The templates are current, so every migration the plugin has counts as applied (spec 3.4).

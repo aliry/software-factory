@@ -17,11 +17,13 @@ Version 0.1.0. The plugin is built and reviewed, and its tests pass, but it has 
 
 - macOS. The workers' sandbox is `/usr/bin/sandbox-exec`, so no other system is supported.
 - Node 26.3 or newer.
-- Claude Code. What the plugin relies on was verified on version 2.1.330 ([docs/verified-cli.md](docs/verified-cli.md)).
+- Claude Code. What the plugin relies on was verified on version 2.1.332 ([docs/verified-cli.md](docs/verified-cli.md)).
 - git 2.40 or newer.
 - The superpowers plugin. Setup installs it when it's missing.
 - A Claude subscription login for the workers' own config folder (see [The workers' login](#the-workers-login)).
 - Claude Code's own Bash sandbox off in the coordinator's session: the factory starts each worker in a sandbox of its own, and can't from inside another.
+
+Setup's `factory-init` prints a `check` line each for Node, git, `sandbox-exec` and Claude Code, whose version it compares with the verified one. They inform, and refuse nothing. A factory tool run with no Node on the `PATH`, or an older one, says so and exits 69.
 
 ## Install
 
@@ -133,7 +135,7 @@ usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--in
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-run --stop <run-id> [--workspace <dir>]
 usage: factory-run --leftovers [--workspace <dir>]
-usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--accept-flagged]] [--dry-run]
+usage: factory-init <project> --repo <path> [--workspace <dir>] [--scope <folder>] [--git-init [--accept-flagged]] [--dry-run]
        factory-init --check-login
        factory-init --git-preview <folder>
 usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]
@@ -145,7 +147,7 @@ usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 ```
 
 - `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`. Its exit codes are in [references/runs.md](skills/factory-coordinator/references/runs.md).
-- `factory-init` makes a project's workspace and repo; setup runs it. `--git-preview` lists what a first commit of a folder that isn't a git repo yet would hold, by name and size only, and flags likely secrets, build output, large files and nested repos. `--git-init` then makes that folder a repo in place, on `main`, with one commit of what the preview listed, made with your own git identity, and adopts it. It refuses while a flagged path would be committed, unless `--accept-flagged` is given, and on failure removes the `.git` it made and nothing else.
+- `factory-init` makes a project's workspace and repo; setup runs it. `--scope` names a folder of the repo, relative to its top, as the factory's scope, for one part of a monorepo: `--repo` is then the repo's top folder. `--git-preview` lists what a first commit of a folder that isn't a git repo yet would hold, by name and size only, and flags likely secrets, build output, large files and nested repos. `--git-init` then makes that folder a repo in place, on `main`, with one commit of what the preview listed, made with your own git identity, and adopts it. It refuses while a flagged path would be committed, unless `--accept-flagged` is given, and on failure removes the `.git` it made and nothing else.
 - `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched. Text already in the tracked tree at the range's base is let through. `--base-words` lists, for a commit, the hidden words its tree holds and a count of its id-shaped strings: the ones that check lets through. `--words` lists the hidden words a file holds that `guard.allow` doesn't already let through, so the coordinator can propose your product's own words as entries at the intake.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.

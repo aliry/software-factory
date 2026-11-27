@@ -1,2 +1,2 @@
 #!/bin/sh
-here=$(cd "$(dirname "$0")" && pwd -P); exec node "$here/../src/plan/cli.ts" "$@"
+here=$(cd "$(dirname "$0")" && pwd -P); tool=factory-plan; . "$here/../src/lib/need-node.sh"; exec node "$here/../src/plan/cli.ts" "$@"

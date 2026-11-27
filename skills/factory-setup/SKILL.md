@@ -20,6 +20,7 @@ Take them from the arguments: the first word is the project name, a path is the 
 
 - **The project name** is lowercase letters, digits and hyphens, starting with a letter or digit, at most 41 characters. If the given name isn't, suggest one that is, and ask.
 - **The repo** is the top folder of an existing git repo, which is adopted untouched on its current branch, or a new or empty folder, where a repo is created on `main`. It may also be a folder with code but no git, which setup offers to make a repo, on the owner's OK of what its first commit holds ("A folder with code and no git", in step 2).
+- **A folder of a larger repo** (one app of a monorepo, say) isn't a repo of its own: the repo is that repo's top folder, and the folder is the factory's scope, repo-relative, which onboarding then surveys and designs for. When the owner names such a folder, add `--scope <folder>` to every `factory-init <project>` command in step 2, with the repo's top folder as `--repo`. `repo-not-top`, in step 2, gives the command.
 - **The workspace** goes elsewhere than `~/factories/<project>` only when the owner asks. Add `--workspace <dir>` to every `factory-init <project>` command in step 2 then, the `--git-init` runs included, or the folder is adopted into the default workspace.
 
 ## 2. Run factory-init
@@ -35,7 +36,7 @@ Show a short summary, not the raw list:
 - whether the repo will be created or adopted
 - whether the profile will be created
 - what the `repo:` lines found: whether the repo holds work, and any uncommitted changes
-- what the `check` lines found
+- what the `check` lines found. The toolchain's (`check node:`, `check git:`, `check sandbox-exec:` and `check claude:`) only inform: name any that is older than it should be or missing, and a `claude` other than the verified version as a note
 
 Then run it for real:
 
@@ -48,6 +49,8 @@ factory-init <project> --repo <repo>
 **When it refuses `repo-too-wide`**, the folder is the home folder or a folder above it, or it holds the code root or the factory's own folders: workers must never read it. Ask for the product's own folder. Never preview such a folder or offer it a `.gitignore`: init refuses it before reading anything in it.
 
 **When it refuses `repo-git-refused`**, git won't read the repo the folder is in, often because another account owns it (git's `safe.directory` check), and git's own words follow the code. Whether to trust that repo is the owner's to settle, never yours: say so, and ask for another folder.
+
+**When it refuses `repo-not-top`** with a command (`factory-init <project> --repo <top> --scope <folder>`), the folder is inside a larger repo, whose top folder is `<top>`. The factory takes that repo, with the folder the owner named as its scope: a scope narrows what onboarding surveys, baselines and designs, while workers still clone and read the whole repo. Say so in the owner's terms, and on their OK go on with the printed command, its dry run first, as for any repo. The new `factory.md` then holds `scope: <folder>`, and `factory-changes.md` an entry for it, so onboarding finds the scope set and doesn't ask for one. Without a command, the folder is a bare repo or inside a repo's git folder: ask for the repo's top folder.
 
 **When the dry run refuses `repo-not-git`**, the folder holds files but isn't a git repo. Go on with "A folder with code and no git", below.
 

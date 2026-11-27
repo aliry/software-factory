@@ -1,17 +1,17 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { PROJECT_NAME } from "../config/resolve.ts";
+import { PROJECT_NAME, isRepoRelative } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
-import { loginCommand, superpowersInstalled, workerLoggedIn } from "./checks.ts";
+import { loginCommand, superpowersInstalled, toolChecks, workerLoggedIn } from "./checks.ts";
 import { checkPreviewWidth, initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
 
 export const USAGE = [
-  "usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--accept-flagged]] [--dry-run]",
+  "usage: factory-init <project> --repo <path> [--workspace <dir>] [--scope <folder>] [--git-init [--accept-flagged]] [--dry-run]",
   "       factory-init --check-login",
   "       factory-init --git-preview <folder>",
 ].join("\n");
@@ -27,6 +27,8 @@ export interface InitArgs {
   gitInit: boolean;
   /** With `gitInit`: commit the flagged paths too. */
   acceptFlagged: boolean;
+  /** A folder of the repo, relative to its top, that the new `factory.md` names as its `scope` (spec 7.3). */
+  scope?: string;
 }
 
 /** `--check-login`: only the workers' login check, with no project. */
@@ -50,9 +52,18 @@ function checkPath(flag: string, p: string): string {
   return resolve(p);
 }
 
+/** A `--scope`: repo-relative (`isRepoRelative`), and a value `factory.md` can hold on one line. */
+function checkScope(s: string): string {
+  if (/[\u0000-\u001f\u007f]/.test(s) || s !== s.trim() || !isRepoRelative(s)) {
+    throw usage("--scope is a folder of the repo, relative to its top, with no ..");
+  }
+  return s;
+}
+
 /**
  * One project name (lowercase letters, digits, hyphens) and `--repo`, `--accept-flagged` only with
- * `--git-init`; or `--check-login` alone; or `--git-preview <folder>` alone. Throws `usage` (exit 64).
+ * `--git-init`, `--scope` repo-relative (`checkScope`); or `--check-login` alone; or `--git-preview
+ * <folder>` alone. Throws `usage` (exit 64).
  */
 export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPreviewArgs {
   let parsed;
@@ -62,6 +73,7 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
       options: {
         repo: { type: "string" },
         workspace: { type: "string" },
+        scope: { type: "string" },
         "dry-run": { type: "boolean" },
         "git-init": { type: "boolean" },
         "accept-flagged": { type: "boolean" },
@@ -94,6 +106,7 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
   const acceptFlagged = parsed.values["accept-flagged"] === true;
   if (acceptFlagged && !gitInit) throw usage("--accept-flagged goes with --git-init");
   const ws = parsed.values.workspace;
+  const scope = parsed.values.scope;
   return {
     project,
     repo: checkPath("repo", parsed.values.repo),
@@ -101,6 +114,7 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
     dryRun: parsed.values["dry-run"] === true,
     gitInit,
     acceptFlagged,
+    ...(scope === undefined ? {} : { scope: checkScope(scope) }),
   };
 }
 
@@ -120,10 +134,11 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
 
 /**
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
- * `profile:`, `repo:` and the `check` lines; a check only reports. After the `repo:` line come
- * `repo: holds work` for an adopted repo with work, and `repo: uncommitted: <n> changed, <m>
- * untracked` for one with uncommitted changes: counts only, never a name (spec 4.1, 4.3). With
- * `--git-init`, the folder is made a repo first and then adopted (spec 4.2).
+ * `profile:`, `repo:` and the `check` lines, the toolchain's last (`toolChecks`, spec 8.3); a check
+ * only reports. After the `repo:` line come `repo: holds work` for an adopted repo with work, and
+ * `repo: uncommitted: <n> changed, <m> untracked` for one with uncommitted changes: counts only,
+ * never a name (spec 4.1, 4.3). With `--git-init`, the folder is made a repo first and then
+ * adopted (spec 4.2). With `--scope`, the new `factory.md` names that folder as its scope (spec 7.3).
  * 64 on a usage error, 65 on a refusal (nothing is changed then), 1 when an action fails (what it
  * made is removed then, and a `left behind:` line names whatever couldn't be), 130 or 143 when
  * SIGINT or SIGTERM stopped it (cleaned up the same way). With `--check-login` it runs only the
@@ -146,7 +161,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     const actions = planInit(args, l, env);
     const { repo } = targets(args, l);
     // Before any action, so a repo this run creates reads as the new repo it was.
-    const info = inspectRepo(repo, env, { gitInit: args.gitInit });
+    const info = inspectRepo(repo, env, { gitInit: args.gitInit, project: args.project });
     const codeRoot = initSettings(args, l, env, info).values.get("sandbox.code-root")?.value;
     const profileCreated = actions.some((a) => a.kind === "write" && a.path === l.profileFile);
     const repoCreated = actions.some((a) => a.kind === "git-init" && a.path === repo);
@@ -169,6 +184,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
       out.push(`  set sandbox.code-root in ${l.profileFile} to the folder that holds the owner's repos`);
     }
+    out.push(...toolChecks(env));
     process.stdout.write(out.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {

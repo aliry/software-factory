@@ -90,7 +90,8 @@ const isDigit = (v: string): boolean => /^[1-9]$/.test(v);
 /** A time cap in minutes, 1 to 999 (R65). */
 const isMinutes = (v: string): boolean => /^[1-9]\d{0,2}$/.test(v);
 const isHomeOrAbsolute = (v: string): boolean => isAbsolute(v) || v.startsWith("~/");
-const isRepoRelative = (v: string): boolean =>
+/** A path relative to the repo's top: not empty, not absolute, not `~`-based, and with no `..` part. */
+export const isRepoRelative = (v: string): boolean =>
   v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
 const pathList = (v: string): string[] =>
   v

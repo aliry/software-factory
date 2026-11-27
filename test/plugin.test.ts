@@ -1,8 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -178,5 +191,53 @@ test("every references/*.md a SKILL.md links to exists", () => {
     for (const match of text.matchAll(/(?<![\w./-])references\/[\w.-]+\.md/g)) {
       assert.ok(existsSync(join(skill, match[0])), `${file} links to a missing ${match[0]}`);
     }
+  }
+});
+
+/** A folder holding only a `node` that runs `script` (a `/bin/sh` script). */
+function fakeNode(t: TestContext, script: string): string {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, "node"), `#!/bin/sh\n${script}\n`);
+  chmodSync(join(dir, "node"), 0o755);
+  return dir;
+}
+
+/** Runs `bin/<name> show` with `PATH` set to `path` alone. */
+function runShim(name: string, path: string): { status: number | null; stdout: string; stderr: string } {
+  const r = spawnSync(join(root, "bin", name), ["show"], { env: { PATH: path }, cwd: root, encoding: "utf8" });
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+test("a shim without a new enough node says so, exit 69", (t) => {
+  // macOS has no node in /usr/bin or /bin, so the fake is the only one on these PATHs.
+  for (const dir of ["/usr/bin", "/bin"]) assert.equal(existsSync(join(dir, "node")), false, `${dir}/node exists`);
+  const shims = readdirSync(join(root, "bin")).filter((name) => name !== "factory-briefing");
+  assert.ok(shims.includes("factory-config") && shims.length >= 7, shims.join(" "));
+  const old = fakeNode(t, "echo 20.0.0");
+  for (const name of shims) {
+    const r = runShim(name, `${old}:/usr/bin:/bin`);
+    assert.equal(r.status, 69, `${name}: ${r.stderr}`);
+    assert.equal(r.stderr, `${name}: needs Node 26.3 or newer on the PATH (found 20.0.0)\n`);
+    assert.equal(r.stdout, "");
+    const none = runShim(name, "/usr/bin:/bin");
+    assert.equal(none.status, 69, `${name}: ${none.stderr}`);
+    assert.equal(none.stderr, `${name}: needs Node 26.3 or newer on the PATH (found none)\n`);
+  }
+
+  // A new enough node runs the tool: the fake prints what it was given.
+  const ran = (version: string): { status: number | null; stdout: string; stderr: string } => {
+    const dir = fakeNode(t, `[ "$1" = --version ] && echo ${version} && exit 0\necho "ran $*"`);
+    return runShim("factory-config", `${dir}:/usr/bin:/bin`);
+  };
+  for (const version of ["v26.3.0", "26.3.0", "v27.0.0", "v100.0.1"]) {
+    const r = ran(version);
+    assert.equal(r.status, 0, `${version}: ${r.stderr}`);
+    assert.equal(r.stdout, `ran ${realpathSync(root)}/bin/../src/config/cli.ts show\n`);
+  }
+  for (const version of ["v26.2.9", "v9.9.9", "v26", "garbage"]) {
+    const r = ran(version);
+    assert.equal(r.status, 69, `${version}: ${r.stderr}`);
+    const found = version.replace(/^v/, "");
+    assert.equal(r.stderr, `factory-config: needs Node 26.3 or newer on the PATH (found ${found})\n`);
   }
 });

@@ -401,6 +401,9 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     // Refused before any preview, and never read as "not in a repo" (final review, Important 2 and 3).
     "repo-too-wide",
     "repo-git-refused",
+    // A folder of a monorepo: the repo's top folder, with the folder as its scope (spec 7.3).
+    "repo-not-top",
+    "--scope <folder>",
     "secret?",
     "build?",
     "large:",

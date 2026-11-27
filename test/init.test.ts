@@ -26,7 +26,7 @@ import { parseInitArgs } from "../src/init/cli.ts";
 import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
-import { superpowersInstalled, workerLoggedIn } from "../src/init/checks.ts";
+import { VERIFIED_CLAUDE, superpowersInstalled, toolChecks, workerLoggedIn } from "../src/init/checks.ts";
 import { coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
@@ -955,4 +955,136 @@ test("checks: code-root ok when the repo is under sandbox.code-root, else outsid
   writeFileSync(l.profileFile, "# Mine\n\n```factory\nsandbox.code-root: ~/code\n```\n");
   const moved = init(e, ["three", "--repo", join(e.home, "code/three"), "--dry-run"]);
   assert.match(moved.stdout, /^check code-root: ok$/m);
+});
+
+test("the check lines name node, git, sandbox-exec and claude against the verified version", (t) => {
+  const repo = (e: Env): string => join(e.home, "repos/demo");
+  const newer = setup(t, { version: "9.9.9" });
+  const r = init(newer, ["demo", "--repo", repo(newer), "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  assert.ok(lines.includes(`check claude: 9.9.9 (newer than the verified ${VERIFIED_CLAUDE})`), r.stdout);
+  assert.ok(lines.some((line) => line.startsWith("check node: ")), r.stdout);
+  assert.ok(lines.some((line) => line.startsWith("check git: ")), r.stdout);
+  assert.ok(lines.includes("check sandbox-exec: present"), r.stdout);
+  // After the checks that were there before.
+  const code = lines.findIndex((line) => line.startsWith("check code-root: "));
+  const node = lines.findIndex((line) => line.startsWith("check node: "));
+  assert.ok(code >= 0 && node > code, r.stdout);
+
+  const same = setup(t, { version: VERIFIED_CLAUDE });
+  const s = init(same, ["demo", "--repo", repo(same), "--dry-run"]);
+  assert.ok(s.stdout.split("\n").includes(`check claude: ${VERIFIED_CLAUDE} (the verified version)`), s.stdout);
+  const older = setup(t, { version: "0.1.0" });
+  const o = init(older, ["demo", "--repo", repo(older), "--dry-run"]);
+  assert.ok(o.stdout.split("\n").includes(`check claude: 0.1.0 (older than the verified ${VERIFIED_CLAUDE})`), o.stdout);
+});
+
+test("toolChecks: an old git, a missing git or claude, and an old node are said, and refuse nothing", (t) => {
+  const empty = tempDir(t);
+  assert.deepEqual(toolChecks({ PATH: empty }, "26.3.0"), [
+    "check node: 26.3.0",
+    "check git: missing",
+    `check sandbox-exec: ${existsSync("/usr/bin/sandbox-exec") ? "present" : "missing"}`,
+    "check claude: missing",
+  ]);
+  const bin = tempDir(t);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n");
+  chmodSync(join(bin, "git"), 0o755);
+  const lines = toolChecks({ PATH: bin }, "26.2.9");
+  assert.equal(lines[0], "check node: 26.2.9, older than 26.3");
+  assert.equal(lines[1], "check git: 2.39.5, older than 2.40");
+  assert.equal(toolChecks({ PATH: bin }, "27.0.0")[0], "check node: 27.0.0");
+  writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.40.0'\n");
+  assert.equal(toolChecks({ PATH: bin }, "26.3.0")[1], "check git: 2.40.0");
+});
+
+test("VERIFIED_CLAUDE is the version docs/verified-cli.md's header names as verified", () => {
+  const header = readFileSync(join(root, "docs/verified-cli.md"), "utf8").split("\n").slice(0, 4).join("\n");
+  const named = /\*\*(\d+\.\d+\.\d+) is the verified version\*\* \(`VERIFIED_CLAUDE`\)/.exec(header)?.[1];
+  assert.equal(named, VERIFIED_CLAUDE);
+});
+
+test("--scope writes scope: and its factory-changes entry", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/mono");
+  mkdirSync(join(repo, "services/api"), { recursive: true });
+  e.git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "services/api/server.ts"), "export {};\n");
+  e.git(repo, "add", "-A");
+  e.git(repo, "commit", "-q", "-m", "first");
+  const r = init(e, ["mono", "--repo", repo, "--scope", "services/api"]);
+  assert.equal(r.status, 0, r.stderr);
+  const ws = join(e.home, "factories/mono");
+  const factoryMd = readFileSync(join(ws, "factory.md"), "utf8");
+  assert.match(factoryMd, /^scope: services\/api\n```$/m);
+  const get = runBin("factory-config", ["get", "scope", "--workspace", ws], { env: e.env, cwd: ws });
+  assert.equal(get.status, 0, get.stderr);
+  assert.equal(get.stdout, "services/api\n");
+  const changes = readFileSync(join(ws, "factory-changes.md"), "utf8");
+  assert.match(
+    changes,
+    new RegExp(
+      "\n## \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d — scope named by the owner at setup\n" +
+        "- what: scope: services/api\n- why: the owner named this folder of the repo at setup\n$",
+    ),
+  );
+  assert.equal(e.git(ws, "status", "--porcelain"), "");
+
+  // Without --scope, neither file names one.
+  const plain = init(e, ["plain", "--repo", join(e.home, "repos/plain")]);
+  assert.equal(plain.status, 0, plain.stderr);
+  const pws = join(e.home, "factories/plain");
+  assert.equal(factoryLines(readFileSync(join(pws, "factory.md"), "utf8")).has("scope"), false);
+  assert.doesNotMatch(readFileSync(join(pws, "factory-changes.md"), "utf8"), /scope/);
+
+  for (const bad of ["../x", "/abs", "~/x", "a/../b", "", " lead", "a\nb"]) {
+    const u = init(e, ["other", "--repo", join(e.home, "repos/other"), "--scope", bad]);
+    assert.equal(u.status, 64, `${JSON.stringify(bad)}: ${u.stderr}`);
+  }
+  assert.equal(existsSync(join(e.home, "factories/other")), false);
+  assert.deepEqual(parseInitArgs(["demo", "--repo", "/r", "--scope", "apps/web"]), {
+    project: "demo",
+    repo: "/r",
+    workspace: undefined,
+    dryRun: false,
+    gitInit: false,
+    acceptFlagged: false,
+    scope: "apps/web",
+  });
+  for (const alone of [["--check-login", "--scope", "x"], ["--git-preview", "/f", "--scope", "x"]]) {
+    assert.throws(
+      () => parseInitArgs(alone),
+      (err: unknown) => err instanceof FactoryError && err.exitCode === 64,
+    );
+  }
+});
+
+test("repo-not-top names --scope and the command", (t) => {
+  const e = setup(t);
+  const top = join(e.home, "repos/mono");
+  mkdirSync(join(top, "apps/web"), { recursive: true });
+  e.git(top, "init", "-q", "-b", "main");
+  writeFileSync(join(top, "apps/web/index.ts"), "export {};\n");
+  e.git(top, "add", "-A");
+  e.git(top, "commit", "-q", "-m", "first");
+  const r = init(e, ["web", "--repo", join(top, "apps/web")]);
+  assert.equal(r.status, 65, r.stderr);
+  assert.ok(r.stderr.includes("--scope apps/web"), r.stderr);
+  assert.ok(
+    r.stderr.includes(
+      `factory-init: repo-not-top: ${join(top, "apps/web")} is inside the git repo ${top}; ` +
+        `give the repo's top folder, with this folder as its scope: factory-init web --repo ${top} --scope apps/web\n`,
+    ),
+    r.stderr,
+  );
+  assert.equal(existsSync(join(e.home, "factories")), false);
+
+  // A path that needs quoting is printed as one shell word.
+  const spaced = join(e.home, "repos/two words");
+  mkdirSync(join(spaced, "my app"), { recursive: true });
+  e.git(spaced, "init", "-q", "-b", "main");
+  const q = init(e, ["app", "--repo", join(spaced, "my app")]);
+  assert.equal(q.status, 65, q.stderr);
+  assert.ok(q.stderr.includes(`factory-init app --repo '${spaced}' --scope 'my app'\n`), q.stderr);
 });

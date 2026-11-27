@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import { VERIFIED_CLAUDE } from "../../src/init/checks.ts";
 import { tempDir } from "./tmp.ts";
 
 /** What the stand-in `claude` does. Each field is optional; see `fake-claude-impl.ts` for the defaults. */
@@ -36,6 +37,8 @@ export interface FakeBehavior {
    * that variable is set (a stand-in for a token that would sign Claude Code in).
    */
   authStatus?: { exit: number; out: string; onlyFor?: string; envFile?: string; onlyWithEnv?: string };
+  /** The version `claude --version` prints, as `<version> (Claude Code)` (`VERIFIED_CLAUDE` when left out). */
+  version?: string;
 }
 
 /** What the fake writes to `.factory-output/fake-record.json`. */
@@ -69,7 +72,7 @@ export function installFakeClaude(t: TestContext, b: FakeBehavior): string {
   const bin = tempDir(t);
   const impl = join(bin, "fake-claude-impl.ts");
   copyFileSync(IMPL, impl);
-  writeFileSync(join(bin, "behavior.json"), `${JSON.stringify(b)}\n`);
+  writeFileSync(join(bin, "behavior.json"), `${JSON.stringify({ version: VERIFIED_CLAUDE, ...b })}\n`);
   const shim = join(bin, "claude");
   writeFileSync(shim, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(impl)} "$@"\n`);
   chmodSync(shim, 0o755);
