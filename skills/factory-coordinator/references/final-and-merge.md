@@ -110,6 +110,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    The commit that lands is exactly the commit that was tested. It prints `work/<slug>: landed on <main-branch>, <old>..<new>`. When it refuses:
    - `not-fast-forward`: the main branch moved again. Back to step 1.
    - `not-on-main` or `checkout-dirty`: tell the owner and wait, as in step 1.
+   - `no-branch` or `nothing-to-land`: `work/<slug>` isn't a branch of the repo, or is already at the main branch's head. Check the slug and the ledger; if the work was landed, ledger it and go on.
    - `run-live`: a run may still be going. Wait for it, or stop it ([runs.md](runs.md)), then step 1.
    - `guard-hit`: it names how many hits and their kinds. `factory-guard <main-branch>..work/<slug>` lists them, to handle as [guard-hits.md](guard-hits.md) says.
    - Anything else, a git failure included: read the error, and decide nothing.
@@ -143,6 +144,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
   - `remote-credentials`: a URL of the remote holds a credential. Tell the owner, who takes it out of the URL; never read or print the URL yourself.
   - `push-rejected`: the remote's main branch holds commits the main checkout doesn't. That is the owner's: resolving it would take a force-push or a merge they didn't see.
   - `no-such-remote`: the repo has no remote of that name. Tell the owner.
+  - `no-push-remote`: `push.remote` isn't set, so every push goes to the owner. Tell them the main branch is merged and ready to push.
   - `not-on-main`, `checkout-dirty` or `run-live`: as at the landing above, then run it again.
   - Anything else, a git failure or a push stopped at its time limit (`push-timeout`) included: read the error, and decide nothing.
 - A force-push, another branch, a tag, a release or a publish goes to the owner, at every level.

@@ -2014,8 +2014,8 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     assert.ok(coordinatorFile("references/decisions.md").includes(grep), `decisions.md doesn't read back with ${grep}`);
   }
 
-  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## 0.2.0 (2026-11-27)");
-  assert.ok(unreleased.trimStart().startsWith("- **Upgrade**"), "the changelog's 0.2.0 section doesn't start with its Upgrade line");
+  const release = sectionOf(readRepo("CHANGELOG.md"), "## 0.2.0 (2026-11-27)");
+  assert.ok(release.trimStart().startsWith("- **Upgrade**"), "the changelog's 0.2.0 section doesn't start with its Upgrade line");
   for (const anchor of [
     "fix-rounds.cap",
     "factory-upgrade",
@@ -2026,7 +2026,7 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     "repo-mismatch",
     "workspace-unregistered",
   ]) {
-    assert.ok(unreleased.includes(anchor), `the changelog's 0.2.0 section doesn't hold ${anchor}`);
+    assert.ok(release.includes(anchor), `the changelog's 0.2.0 section doesn't hold ${anchor}`);
   }
 
   assert.ok(
@@ -2056,7 +2056,7 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
   ]) {
     assert.ok(readme.includes(anchor), `the README doesn't hold ${anchor}`);
   }
-  assert.ok(unreleased.includes("or prefixes whose further arguments can't write outside their repo"), "the changelog overstates the allow rules");
+  assert.ok(release.includes("or prefixes whose further arguments can't write outside their repo"), "the changelog overstates the allow rules");
   assert.ok(amended.includes("`factory-land` reads no gate"), "the spec's known limits don't say factory-land reads no gate");
   assert.ok(amended.includes("reverable if needed"), "the spec's 18.2 doesn't quote the owner verbatim");
   assert.ok(amended.includes("unverified, and a trial check"), "the spec's S4 doesn't say it is unverified");

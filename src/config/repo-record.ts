@@ -169,7 +169,7 @@ export function checkRecordedRepo(workspace: string, repo: string, env: NodeJS.P
       "repo-unrecorded",
       "the workspace records no product repo (factory.repo in its .git/config): factory-upgrade records it, " +
         "and the project's name with it, or the owner sets it with the README's git config line (Configuration), " +
-        "and in a 0.1.0 workspace also `git config factory.project <name>`",
+        "and in a 0.1.0 workspace also `git -C <workspace> config factory.project <name>`",
       65,
     );
   }

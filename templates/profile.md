@@ -14,6 +14,9 @@ autonomy: autonomous
 sandbox.code-root: ~/repos
 auto-resume: off
 
+# models.fable: available
+# Set it to none for an account without Fable: every role whose model would be Fable then runs on Opus, at the same effort.
+
 # Examples: remove the "# " of a line to pin it for every project.
 # roles.architect.model: opus
 # roles.architect.effort: xhigh

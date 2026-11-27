@@ -342,5 +342,34 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `scenario-format` | A file in `scenarios/` isn't a scenario file. | `scenarios/` holds scenario files only. Move anything else out. |
 | `missing-brief`, `bad-brief`, `missing-input`, `unreadable-input`, `bad-base`, `unknown-role`, `bad-role` | What the code says. | Fix the path, the base or the role name. |
 | `bad-plugin-manifest` | The plugin's `.claude-plugin/plugin.json` can't be read, or names no version. | Tell the owner: the installed plugin is damaged. |
+| `fable-implements` | A role of kind `builder` has a Fable model, from `--model` or a setting. Fable never implements. | Never run a builder on Fable: take the `--model` flag off, or tell the owner their `roles.<role>.model` line is the cause. |
+| `upgrade-pending` | The workspace was made by an older plugin, and a migration is still to run. `factory-run` and `factory-guard` refuse until it has. | Stop and ask the owner for the upgrade: SKILL.md's step 2 runs `factory-upgrade --dry-run` and shows it. Start nothing before it. |
+| `workspace-newer` | A newer plugin upgraded this workspace than the one installed. | Tell the owner to install that version or a newer one, or to go back (the README's "Going back"). Start nothing. |
+| `workspace-unregistered` | The workspace isn't one `factory-init` made: it isn't in `~/.config/software-factory/workspaces`. | Tell the owner. They add its path, as `pwd -P` prints it, there themselves, if it is one of theirs. |
+| `repo-mismatch` | `factory.md`'s `repo` isn't the repo the workspace recorded (`factory.repo` in its `.git/config`). | Tell the owner, who sets `repo` back, or, if the repo moved, sets the recorded one with `git config` (the README's Configuration). Never edit the record yourself. |
+| `repo-unrecorded` | The workspace records no repo: it was made before 0.2.0. | Ask the owner for the upgrade (`factory-upgrade` records it), as for `upgrade-pending`. |
 
 Any other code: read its message, and fix the cause the same way.
+
+### The other tools' refusals
+
+Each tool prints `<tool>: <code>: <message>`. Exit 65 unless a row says otherwise. Land, push and deploy codes are in [final-and-merge.md](final-and-merge.md), at the step that runs them; the codes of `factory-guard`'s hits are in [guard-hits.md](guard-hits.md).
+
+| Tool | Code | Means and what to do |
+|---|---|---|
+| `factory-branch` | `no-integration` | The integration worktree isn't there, or isn't the folder it should be. It is made with `git worktree add` at the work's first promotion ([design-phase.md](design-phase.md)); until then make no work branch. |
+| `factory-branch` | `integration-dirty` | The integration worktree has changes. Commit or remove them as the step that left them says, then run it again. Never discard what you didn't make. |
+| `factory-branch` | `branch-exists` | `work/<slug>` already exists. Tell the owner. Never delete a branch yourself. |
+| `factory-upgrade` | `work-in-flight` | A run may be live, or a process carries a run's marker. Let it end, or handle it as step 3 of SKILL.md says, then upgrade. |
+| `factory-upgrade` | `workspace-not-repo`, `bad-ledger`, `bad-factory-version`, `settings-unreadable` | The workspace isn't a git repo of its own, its ledger has no `- next:` line, its `factory-version` can't be read, or its `.claude/settings.json` isn't the JSON it should be. Tell the owner; each is mended by hand, and the message says where. |
+| `factory-upgrade` | `project-unrecorded`, `project-mismatch` | The workspace records its repo but not its project, or `factory.md` names another project than the recorded one. Tell the owner, who checks the name and runs the `git -C <workspace> config factory.project <name>` line the message prints in their own terminal, then upgrades again. Never run it yourself: `factory.md` is the file you edit. |
+| `factory-upgrade` | `integration-taken` | Another worktree of the repo already holds git's `integration` folder, which the coordinator's rules name. The owner's to settle: they remove that worktree (`git worktree remove`) or use another repo. Also `factory-init`'s. |
+| `factory-upgrade` | `bad-migration` (70) | A migration's file is damaged: tell the owner, the installed plugin is damaged. |
+| `factory-init` | `repo-detached`, `repo-placement`, `workspace-not-empty`, `settings-invalid`, `template-block` (70), `no-home`, `interrupted` | Setup's own refusals: the repo's HEAD is detached, the repo is in a folder the factory keeps, the workspace folder isn't empty, a new factory's settings don't pass `factory-config check`, a template is damaged, `HOME` is unset, or a signal stopped it. The setup skill handles them; read the message. |
+| `factory-plan` | `fence-unclosed`, `no-tasks`, `task-outside-milestone`, `out-outside` | The plan has a code fence that never closes, no `### Task <n>` heading in a milestone, or a task before any milestone, or `--out` isn't in `briefs/`. Send the plan back to the architect (see [design-phase.md](design-phase.md)), or fix the path. |
+| `factory-tally` | `tally-outside` | The tally file isn't a plain `tally.md` in a decision's folder, `reviews/decisions/D<NNNN>/`, of the workspace you run it in, or is a link or has a second link. Give the board's own. |
+| `factory-config` | `unknown-key`, `bad-value`, `config-syntax`, `defaults-only-key`, `project-only-key`, `gate-unset`, `role-unset`, `no-factory-md` | A setting is misspelled, out of range, in a layer that can't hold it, or missing. `factory-config check` lists them. Fix a project's line yourself; a profile's is the owner's. |
+| `factory-guard` | `bad-commit`, `bad-range`, `nothing-to-scan` (64), `scan-failed` (70), `no-repo`, `bad-file` | A commit or range that git can't read or that holds no commits, a git failure, no repo in `factory.md`, or a file that can't be read. Fix the argument; for a failure, tell the owner. |
+| `factory-metrics` | `unreadable-runs` | The workspace's `runs/` folder can't be listed. Tell the owner. |
+| `factory-run` | `bad-clone`, `bad-path`, `bad-pgid`, `bad-repo`, `bad-run-id`, `bad-runner-dir`, `bad-effort`, `sandbox-path`, `stage-failed`, `command-failed`, `control-file-unreadable`, `input-folder-exists`, `objects-outside-repo`, `repo-is-worktree` | The runner's own checks of its clone, paths and arguments, and its failed steps. The message says which. Fix a wrong argument; for the rest, tell the owner and decide nothing: the run's folder records what failed. |
+| any | `internal-error` (70) | A bug in the tool. Tell the owner, with the code and the tool. |
