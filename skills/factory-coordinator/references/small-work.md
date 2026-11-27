@@ -1,6 +1,6 @@
 # Small work: the light lane
 
-A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and its commits and merges carry `-c core.hooksPath=<hooks>` ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `-c core.hooksPath=<hooks>` ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## When
 
@@ -62,7 +62,7 @@ The note stays in `proposals/<slug>/` and never goes into the repo. It goes to t
 Make the work branch from the main branch in the integration worktree. No allow rule covers it, so it asks the owner:
 
 ```sh
-git -C <integration> switch -c work/<slug> <main-branch>
+git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>
 ```
 
 Then the task runs as [milestones.md](milestones.md)'s "Each task" says, with `--work <slug>` in place of `--milestone <milestone>`:

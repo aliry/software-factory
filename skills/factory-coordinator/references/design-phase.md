@@ -107,20 +107,20 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
 ## Promotion
 
-The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Commits and merges there carry `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
+The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
 
 1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `git switch -c` in it, never `git worktree add`:
 
    ```sh
    git -C <repo> worktree add -b work/<slug> ~/.factory-worktrees/<project>/integration <main-branch>
-   git -C <integration> switch -c work/<slug> <main-branch>
+   git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>
    ```
 
-2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:
+2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md
-   git -C <integration> add docs/design/<slug>.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design"
+   git -C <integration> -c core.hooksPath=<hooks> add docs/design/<slug>.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design"
    ```
 
 3. **The guard,** from this folder. The range is read in the product repo, where `HEAD` is the owner's main checkout, so name the branch:
@@ -143,7 +143,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    ```
 
    Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. A word that none of them lists is new: record a `[base words]` ruling of its own, with only what is new, as [ledger.md](ledger.md) says, and list it in the next summary to the owner, so nothing loosens silently.
-4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
+4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> -c core.hooksPath=<hooks> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
 
 ## Plan
 
@@ -207,7 +207,7 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
     - `scenario-in-base`, at `scenarios/<m>.md <SC-id>`: the repo already holds that scenario's id or one of its guard values at the range's base, so it protects nothing. The guard reports it on every run until it is dealt with. First find which. This lists the files that hold the id at `<base>`, the commit before `..` in the guard's range (`<main-branch>` here), and prints nothing when it is a guard value:
 
       ```sh
-      git -C <integration> grep -l -i -w -F -e '<SC-id>' <base>
+      git -C <integration> -c core.hooksPath=<hooks> grep -l -i -w -F -e '<SC-id>' <base>
       ```
 
       - **The id.** New guard values can't clear it, and needn't: a scenario's guard values are what keep it hidden, and the guard and the runner already let through every id the base holds. Let this one through the same way, as an edit of `factory.md` the owner approves (`guard.allow` stays theirs to widen): propose to them the `guard.allow` entry and its `[base words]` ruling, which names the id ([ledger.md](ledger.md)), and wait for the owner's yes before the edit. Then, with no run going, add the id to `guard.allow` in `factory.md`, as a factory change with the owner as its approver ([learning.md](learning.md)), record the ruling, and run the guard again. While it waits, the hit blocks what the guard gates. The same hit again means a guard value is held too: go on as below. And a hit that new guard values didn't clear is the id, in a form the `grep` missed: propose it to the owner as here.

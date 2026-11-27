@@ -30,7 +30,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 5. **Commit the workspace.** Commit any pending work first (the ledger, a ruling, a brief), then the change, so the change is a commit of its own and `git show` of it is the whole change:
 
    ```sh
-   git add -A && git commit -q -m "factory: builder effort raised to xhigh"
+   git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks add -A && git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks commit -q -m "factory: builder effort raised to xhigh"
    ```
 
 **Undoing a change** is a new change: the old line back, and an entry in `factory-changes.md` that names the one it undoes. `git log -p -- factory.md roles/` shows every version.

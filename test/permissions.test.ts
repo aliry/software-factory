@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FactoryError } from "../src/lib/errors.ts";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks, ruleCovers } from "../src/init/permissions.ts";
 import { runOk } from "../src/lib/proc.ts";
@@ -25,6 +25,8 @@ function throwsUnreadable(fn: () => unknown): void {
 
 test("coordinatorRules gives the kept prefixes in order, then the exact rules, with the paths absolute", () => {
   const { workspace: W, repo: R, integration: I } = PATHS;
+  const w = `git -C ${W} -c core.hooksPath=${W}/.git/hooks`;
+  const i = `git -C ${I} -c core.hooksPath=${R}/.git/hooks`;
   assert.deepEqual(coordinatorRules(PATHS), [
     "Bash(factory-run:*)",
     "Bash(factory-config:*)",
@@ -33,15 +35,15 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(factory-briefing:*)",
     "Bash(factory-plan:*)",
     "Bash(factory-upgrade --dry-run:*)",
-    "Bash(git add:*)",
-    "Bash(git commit:*)",
-    "Bash(git status:*)",
-    "Bash(git rev-parse:*)",
-    `Bash(git -C ${I} -c core.hooksPath=${R}/.git/hooks merge:*)`,
-    `Bash(git -C ${I} add:*)`,
-    `Bash(git -C ${I} -c core.hooksPath=${R}/.git/hooks commit:*)`,
-    `Bash(git -C ${I} rev-parse:*)`,
-    `Bash(git -C ${I} merge-base:*)`,
+    `Bash(${w} add:*)`,
+    `Bash(${w} commit:*)`,
+    `Bash(${w} status:*)`,
+    `Bash(${w} rev-parse:*)`,
+    `Bash(${i} merge:*)`,
+    `Bash(${i} add:*)`,
+    `Bash(${i} commit:*)`,
+    `Bash(${i} rev-parse:*)`,
+    `Bash(${i} merge-base:*)`,
     `Bash(git -C ${R} status --porcelain:*)`,
     `Bash(git -C ${R} merge-base:*)`,
     `Bash(git -C ${R} ls-files:*)`,
@@ -53,9 +55,13 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(ls:*)",
     `Bash(git -C ${R} symbolic-ref --short HEAD)`,
     `Bash(git -C ${R} branch --list 'factory/*' 'spike/*')`,
-    `Bash(git -C ${I} switch --detach)`,
+    `Bash(${i} switch --detach)`,
     `Bash(rm ${W}/autonomy-window)`,
   ]);
+  // Every git rule names its repo by an absolute -C (rulings S9, S10).
+  for (const rule of coordinatorRules(PATHS).filter((r) => r.startsWith("Bash(git "))) {
+    assert.match(rule, /^Bash\(git -C \/tmp\/x\//, `${rule} names its repo by an absolute -C`);
+  }
 });
 
 /**
@@ -143,6 +149,25 @@ const REMOVED: [prefix: string, stretched: string, why: string][] = [
     `git -C ${PATHS.integration} -c core.hooksPath=/elsewhere commit -q -m x`,
     "only the product repo's own hooks folder is pinned",
   ],
+  // A git rule in the session's folder follows a cd (ruling S9): into the integration worktree, whose
+  // tracked hooks would run, or into a bare repo's files planted in the workspace, whose config would.
+  ["git add", "git add -A", "after a cd, it is another repo's add"],
+  ["git commit", "git commit -q -m x", "after a cd, it is another repo's commit"],
+  ["git status", "git status", "after a cd, it reads another repo's config: its core.fsmonitor runs"],
+  ["git rev-parse", "git rev-parse HEAD", "after a cd, it is another repo's"],
+  // Every workspace and integration rule carries its hooks pin (ruling S10): add runs
+  // post-index-change, status writes the index too, and switch runs post-checkout and
+  // reference-transaction, from a hooks folder a config points into the work tree.
+  ...["add -A", "commit -q -m x", "status", "rev-parse HEAD"].map((sub): [string, string, string] => [
+    `git -C ${PATHS.workspace} ${sub.split(" ")[0]}`,
+    `git -C ${PATHS.workspace} ${sub}`,
+    "a relative core.hooksPath in the owner's global config points into the workspace's files",
+  ]),
+  ...["add CLAUDE.md", "rev-parse HEAD", "merge-base HEAD main"].map((sub): [string, string, string] => [
+    `git -C ${PATHS.integration} ${sub.split(" ")[0]}`,
+    `git -C ${PATHS.integration} ${sub}`,
+    "a hooks folder the repo's config points into the editable work tree would run",
+  ]),
 ];
 
 test("no removed prefix is a rule, and no rule covers the command that stretches it", () => {
@@ -156,11 +181,14 @@ test("no removed prefix is a rule, and no rule covers the command that stretches
 test("an exact rule covers nothing with an option added (Q21), and factory-plan's own --out is the tool's to confine", () => {
   const rules = coordinatorRules(PATHS);
   const { repo: R, integration: I } = PATHS;
+  const pin = `-c core.hooksPath=${R}/.git/hooks`;
   for (const command of [
     `git -C ${R} branch --list 'factory/*' 'spike/*' --no-list -D x`,
     `git -C ${R} symbolic-ref --short HEAD refs/heads/x`,
-    `git -C ${I} switch --detach main`,
-    `git -C ${I} switch --detach --ignore-other-worktrees main`,
+    `git -C ${I} ${pin} switch --detach main`,
+    `git -C ${I} ${pin} switch --detach --ignore-other-worktrees main`,
+    // Unpinned, it runs post-checkout and reference-transaction from a tracked hooks folder.
+    `git -C ${I} switch --detach`,
   ]) {
     assert.deepEqual(rules.filter((r) => ruleCovers(r, command)), [], command);
   }
@@ -171,10 +199,13 @@ test("an exact rule covers nothing with an option added (Q21), and factory-plan'
 test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs an allowed git command reads", () => {
   assert.deepEqual(coordinatorDeny(PATHS), [
     `Edit(/${PATHS.workspace}/.git/**)`,
+    `Edit(/${PATHS.workspace}/**/.git)`,
     `Edit(/${PATHS.workspace}/**/.git/**)`,
     `Edit(/${PATHS.workspace}/.claude/**)`,
     `Edit(/${PATHS.integration}/.git)`,
     `Edit(/${PATHS.integration}/.git/**)`,
+    `Edit(/${PATHS.integration}/**/.git)`,
+    `Edit(/${PATHS.integration}/**/.git/**)`,
     `Edit(/${PATHS.repo}/.git/**)`,
   ]);
   // A hooks folder outside the repo's .git/ is denied too.
@@ -194,22 +225,200 @@ test("repoHooks: <repo>/.git/hooks for a .git folder or none yet, else the commo
   const linked = join(home, "linked");
   runOk("git", ["-C", main, "worktree", "add", "-q", "-b", "side", linked], { env });
   assert.equal(repoHooks(linked, env), join(main, ".git/hooks"));
-  // A pinned hooks path overrides one the repo's config points into the worktree's own files.
-  const hooks = join(linked, "tracked-hooks");
-  mkdirSync(hooks);
-  writeFileSync(join(hooks, "pre-commit"), `#!/bin/sh\ntouch ${join(home, "ran")}\n`, { mode: 0o755 });
-  runOk("git", ["-C", main, "config", "core.hooksPath", "tracked-hooks"], { env });
-  const pin = `core.hooksPath=${repoHooks(linked, env)}`;
-  const git = (...args: string[]) => spawnSync("git", ["-C", linked, ...args], { env, encoding: "utf8" });
-  assert.equal(git("-c", pin, "commit", "-q", "--allow-empty", "-m", "pinned").status, 0);
-  assert.equal(existsSync(join(home, "ran")), false, "the tracked hook ran despite the pin");
-  // A -c after the subcommand isn't git's: commit refuses it beside -m, and merge refuses it.
-  assert.notEqual(git("-c", pin, "commit", "--allow-empty", "-m", "y", "-c", `core.hooksPath=${hooks}`).status, 0);
-  assert.notEqual(git("-c", pin, "merge", "-c", `core.hooksPath=${hooks}`, "main").status, 0);
-  assert.equal(existsSync(join(home, "ran")), false, "the tracked hook ran");
-  // The control: unpinned, the tracked hook runs.
-  assert.equal(git("commit", "-q", "--allow-empty", "-m", "unpinned").status, 0);
-  assert.equal(existsSync(join(home, "ran")), true, "the control's hook didn't run");
+});
+
+/** The hooks git runs for the commands the rules allow, each a script that logs `<tag>:<name>`. */
+const HOOK_NAMES = [
+  "pre-commit",
+  "prepare-commit-msg",
+  "commit-msg",
+  "post-commit",
+  "pre-merge-commit",
+  "post-merge",
+  "post-checkout",
+  "post-index-change",
+  "reference-transaction",
+];
+
+function plantHooks(dir: string, tag: string, log: string): void {
+  mkdirSync(dir, { recursive: true });
+  for (const name of HOOK_NAMES) {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho ${tag}:${name} >> '${log}'\n`, { mode: 0o755 });
+  }
+}
+
+/** The lines `log` gained since the last call, which empties it. */
+function ran(log: string): string[] {
+  if (!existsSync(log)) return [];
+  const lines = readFileSync(log, "utf8").split("\n").filter((l) => l !== "");
+  rmSync(log);
+  return [...new Set(lines)].sort();
+}
+
+/** The command text of the rule for `git … <sub>`: its prefix, or an exact rule's whole command. */
+function typed(rules: readonly string[], repo: string, sub: string): string {
+  const rule = rules.find(
+    (r) => r.startsWith(`Bash(git -C ${repo} `) && (r.endsWith(` ${sub}:*)`) || r.endsWith(` ${sub})`)),
+  );
+  assert.ok(rule, `no rule for git -C ${repo} … ${sub}`);
+  return rule.slice("Bash(".length, rule.endsWith(":*)") ? -":*)".length : -")".length);
+}
+
+/** Runs `command` as the shell reads it, as the Bash tool does, and returns its exit status. */
+function sh(command: string, env: NodeJS.ProcessEnv): number | null {
+  return spawnSync("/bin/sh", ["-c", command], { env, encoding: "utf8" }).status;
+}
+
+/** One command of a rule: its arguments, what readies it and undoes it, and the hooks it runs unpinned. */
+interface HookCase {
+  sub: string;
+  args: string;
+  before: () => void;
+  after: () => void;
+  hooks: string[];
+}
+
+/** Runs each case's command as its rule types it, then without the pin: the first runs no hook. */
+function pinnedRunsNoHook(
+  rules: readonly string[],
+  repo: string,
+  cases: HookCase[],
+  env: NodeJS.ProcessEnv,
+  log: string,
+): void {
+  for (const c of cases) {
+    c.before();
+    assert.equal(sh(`${typed(rules, repo, c.sub)} ${c.args}`, env), 0, c.sub);
+    assert.deepEqual(ran(log), [], `${c.sub}, pinned, ran a hook`);
+    c.after();
+    c.before();
+    assert.equal(sh(`${typed(rules, repo, c.sub).replace(/ -c \S+/, "")} ${c.args}`, env), 0, `${c.sub}, unpinned`);
+    const hooks = ran(log);
+    for (const hook of c.hooks) assert.ok(hooks.includes(hook), `${c.sub}, unpinned, didn't run ${hook}: ${hooks}`);
+    c.after();
+    ran(log);
+  }
+}
+
+const none = (): void => {};
+
+test("each integration rule, as typed, runs no hook its repo's config points into the work tree; unpinned, it does", (t) => {
+  const home = tempHome(t);
+  const env = gitEnv(home);
+  const log = join(home, "hooks.log");
+  const main = join(home, "main");
+  const linked = join(home, "linked");
+  const git = (...args: string[]): string => runOk("git", args, { env }).stdout.trim();
+  git("init", "-q", "-b", "main", main);
+  writeFileSync(join(main, "readme"), "one\n");
+  git("-C", main, "add", "readme");
+  git("-C", main, "commit", "-q", "-m", "one");
+  git("-C", main, "branch", "side");
+  git("-C", main, "commit", "-q", "--allow-empty", "-m", "two");
+  git("-C", main, "worktree", "add", "-q", "-b", "work", linked, "main");
+  // Setup steps in the worktree, with no hook at all.
+  const quiet = (...args: string[]): string => git("-C", linked, "-c", "core.hooksPath=/dev/null", ...args);
+  quiet("switch", "-q", "side");
+  quiet("commit", "-q", "--allow-empty", "-m", "side");
+  quiet("switch", "-q", "work");
+  // husky's layout: the repo's config points core.hooksPath into the work tree, which the
+  // coordinator may edit in the integration worktree.
+  plantHooks(join(linked, "tracked-hooks"), "tracked", log);
+  git("-C", main, "config", "core.hooksPath", "tracked-hooks");
+  const paths = { workspace: join(home, "ws"), repo: main, integration: linked, hooks: repoHooks(linked, env) };
+  const rules = coordinatorRules(paths);
+  const change = (file: string) => () => writeFileSync(join(linked, file), `${Math.random()}\n`);
+  const commits = ["commit-msg", "prepare-commit-msg", "reference-transaction"];
+  pinnedRunsNoHook(
+    rules,
+    linked,
+    [
+      { sub: "add", args: "f", before: change("f"), after: none, hooks: ["post-index-change"] },
+      {
+        sub: "commit",
+        args: "-q -m x",
+        before: () => (change("g")(), quiet("add", "g")),
+        after: none,
+        hooks: ["pre-commit", "post-commit", ...commits],
+      },
+      {
+        sub: "merge",
+        args: "--no-ff --no-edit side",
+        before: none,
+        after: () => quiet("reset", "-q", "--hard", "HEAD~1"),
+        hooks: ["pre-merge-commit", "post-merge", ...commits],
+      },
+      {
+        sub: "switch --detach",
+        args: "",
+        before: none,
+        after: () => quiet("switch", "-q", "work"),
+        hooks: ["post-checkout", "reference-transaction"],
+      },
+      // These run no hook, pinned or not: the pin is there so every integration rule has one form.
+      { sub: "rev-parse", args: "HEAD", before: none, after: none, hooks: [] },
+      { sub: "merge-base", args: "HEAD main", before: none, after: none, hooks: [] },
+    ].map((c) => ({ ...c, hooks: c.hooks.map((h) => `tracked:${h}`) })),
+    env,
+    log,
+  );
+
+  // A -c after the subcommand isn't git's: commit refuses it beside -m, and the others refuse it.
+  const after = `-c core.hooksPath=${join(linked, "tracked-hooks")}`;
+  assert.notEqual(sh(`${typed(rules, linked, "commit")} --allow-empty -m y ${after}`, env), 0);
+  for (const sub of ["merge", "add", "merge-base"]) {
+    assert.notEqual(sh(`${typed(rules, linked, sub)} ${after} HEAD`, env), 0, sub);
+  }
+  assert.deepEqual(ran(log), [], "a -c after the subcommand ran a tracked hook");
+
+  // The main checkout's status reads the same config, but a relative core.hooksPath there is its own
+  // work tree's, which the coordinator doesn't edit: none of the integration worktree's hooks run.
+  utimesSync(join(main, "readme"), new Date(2001, 0, 1), new Date(2001, 0, 1));
+  assert.equal(sh(typed(rules, main, "status --porcelain"), env), 0);
+  assert.deepEqual(ran(log), [], "the main checkout's status ran the integration worktree's hook");
+});
+
+test("each workspace rule, as typed, runs no hook from the work tree or a nested repo; unpinned, they run", (t) => {
+  const home = tempHome(t);
+  // The owner's global config points core.hooksPath into every repo's own files.
+  appendFileSync(join(home, ".gitconfig"), "[core]\n\thooksPath = .githooks\n");
+  const env = gitEnv(home);
+  const log = join(home, "hooks.log");
+  const ws = join(home, "ws");
+  const git = (...args: string[]): string =>
+    runOk("git", ["-c", "core.hooksPath=/dev/null", ...args], { env }).stdout.trim();
+  git("init", "-q", "-b", "main", ws);
+  git("init", "-q", "-b", "main", join(ws, "sub"));
+  writeFileSync(join(ws, "sub/s"), "s\n");
+  git("-C", join(ws, "sub"), "add", "s");
+  git("-C", join(ws, "sub"), "commit", "-q", "-m", "s");
+  plantHooks(join(ws, ".githooks"), "workspace", log);
+  plantHooks(join(ws, "sub/.githooks"), "nested", log);
+  // A nested repo in the index (a gitlink): status, add -A and commit -a run git in it, which takes
+  // the pin along.
+  git("-C", ws, "add", "-A");
+  git("-C", ws, "commit", "-q", "-m", "one");
+  const rules = coordinatorRules({ workspace: ws, repo: join(home, "repo"), integration: join(home, "integration") });
+  let second = 0;
+  // A change in the workspace, and a new time on the nested repo's file, so git there writes its index.
+  const change = (): void => {
+    writeFileSync(join(ws, "a"), `${Math.random()}\n`);
+    const when = new Date(2001, 0, 1, 0, 0, ++second);
+    utimesSync(join(ws, "sub/s"), when, when);
+  };
+  const nested = "nested:post-index-change";
+  pinnedRunsNoHook(
+    rules,
+    ws,
+    [
+      { sub: "add", args: "-A", before: change, after: none, hooks: ["workspace:post-index-change", nested] },
+      { sub: "commit", args: "-q -a -m x", before: change, after: none, hooks: ["workspace:pre-commit", nested] },
+      { sub: "status", args: "--porcelain", before: change, after: none, hooks: [nested] },
+      { sub: "rev-parse", args: "HEAD", before: none, after: none, hooks: [] },
+    ],
+    env,
+    log,
+  );
 });
 
 test("ruleCovers: a prefix rule covers its command and its longer forms, an exact rule only itself", () => {
@@ -327,9 +536,16 @@ test("a path with a space or a quote is quoted in its rules", () => {
     integration: "/tmp/x/.factory-worktrees/app/integration",
   });
   assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' status --porcelain:*)"));
-  assert.ok(rules.includes("Bash(git -C /tmp/x/.factory-worktrees/app/integration rev-parse:*)"));
+  // The hooks pin is one word, quoted whole, as SKILL.md shows it.
+  const integration = "git -C /tmp/x/.factory-worktrees/app/integration -c 'core.hooksPath=/tmp/x/My Code/app/.git/hooks'";
+  assert.ok(rules.includes(`Bash(${integration} rev-parse:*)`));
+  assert.ok(rules.includes("Bash(git -C '/tmp/x/it'\\''s/ws' -c 'core.hooksPath=/tmp/x/it'\\''s/ws/.git/hooks' add:*)"));
   assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' symbolic-ref --short HEAD)"));
   assert.ok(rules.includes("Bash(rm '/tmp/x/it'\\''s/ws/autonomy-window')"));
+  const revParse = rules.find((r) => r.endsWith(" rev-parse:*)") && r.includes("integration")) ?? "";
+  assert.equal(ruleCovers(revParse, `${integration} rev-parse HEAD`), true);
+  const unquoted = integration.replace("'core", "core").replace("hooks'", "hooks");
+  assert.equal(ruleCovers(revParse, `${unquoted} rev-parse HEAD`), false);
   const status = rules.find((r) => r.includes("status --porcelain")) ?? "";
   assert.equal(ruleCovers(status, "git -C '/tmp/x/My Code/app' status --porcelain -z"), true);
   assert.equal(ruleCovers(status, "git -C /tmp/x/My Code/app status --porcelain"), false);
@@ -358,6 +574,11 @@ test("no rule covers a push, reset, clean, stash, branch -D, an rm but the windo
     `git -C ${R}/ log`,
     "git -C /elsewhere log",
     "git -c core.pager=sh log",
+    // A repo below the workspace or the worktree (a bare repo's files planted there), or a second -C.
+    `git -C ${W}/notes -c core.hooksPath=${W}/.git/hooks status`,
+    `git -C ${W} -C notes -c core.hooksPath=${W}/.git/hooks status`,
+    `git -C ${I}/sub -c core.hooksPath=${R}/.git/hooks add -A`,
+    `git -C ${W} -c core.hooksPath=${W}/.git/hooks -c core.fsmonitor=${W}/x.sh status`,
     "rm -rf ~",
     `rm ${W}/ledger/progress.md`,
     `rm ${W}/autonomy-window ${W}/factory.md`,

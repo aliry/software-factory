@@ -2,7 +2,7 @@
 
 A repo that already holds work is surveyed before anything is designed for it. The architect describes the system as it stands, the design reviewer checks the description against the code, a builder records which tests pass, fail or can't run today, and the owner approves the result. It lands on the main branch as two documents: `current-system.md` in the promotion folder, and the repo's `CLAUDE.md`. Onboarding is a piece of work whose slug is `onboarding`, on the branch `work/onboarding`.
 
-Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Commits and merges there carry `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## When
 
@@ -30,7 +30,7 @@ Your integration worktree, `~/.factory-worktrees/<project>/integration`, is writ
 
    ```sh
    git -C <repo> worktree add -b work/onboarding ~/.factory-worktrees/<project>/integration <main-branch>
-   git -C <integration> rev-parse HEAD
+   git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD
    ```
 
    The second command prints the **onboarding base**. Ledger it in full: an entry `onboarding: started`, whose result line gives the base and how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). Onboarding's rulings are the lines after that, for the owner's approval.
@@ -134,20 +134,20 @@ In the integration worktree, as design-phase.md's Promotion, with the approved v
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md
-   git -C <integration> add docs/design/current-system.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: current system"
+   git -C <integration> -c core.hooksPath=<hooks> add docs/design/current-system.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: current system"
    ```
 
 2. **The conventions.** First check that each `CLAUDE.md` the drafts change is byte for byte the one at the base. This exits 0 when it is:
 
    ```sh
-   git -C <integration> diff --quiet <base> HEAD -- CLAUDE.md
+   git -C <integration> -c core.hooksPath=<hooks> diff --quiet <base> HEAD -- CLAUDE.md
    ```
 
    If it isn't, the draft is stale: a revision against the file as it is, and the owner again, never an overwrite. Otherwise copy it into place, and commit it alone:
 
    ```sh
    cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md
-   git -C <integration> add CLAUDE.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: conventions"
+   git -C <integration> -c core.hooksPath=<hooks> add CLAUDE.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: conventions"
    ```
 
 3. **The guard,** handled as for any promotion (design-phase.md, step 3 of Promotion):
@@ -193,7 +193,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, and delete it with `-d`:
 
    ```sh
-   git -C <integration> switch --detach
+   git -C <integration> -c core.hooksPath=<hooks> switch --detach
    git -C <repo> branch -d work/onboarding
    ```
 
@@ -203,7 +203,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
 A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids.
 
-- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`. It waits for the integration worktree like any work, and its branch is made there with `git -C <integration> switch -c work/<slug> <main-branch>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
+- **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`. It waits for the integration worktree like any work, and its branch is made there with `git -C <integration> -c core.hooksPath=<hooks> switch -c work/<slug> <main-branch>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
 - **`current-system.md` is rewritten whole,** and the owner sees the diff against the promoted file.
 - **`CLAUDE.md` is only added to:** no existing line is removed.
 - **The baseline is run again,** and the new one replaces the old.

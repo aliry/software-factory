@@ -15,15 +15,10 @@ const TOOLS = [
   "factory-plan",
   "factory-upgrade --dry-run",
 ];
-/** git in the workspace, the coordinator's own folder. */
-const GIT_HERE = ["add", "commit", "status", "rev-parse"];
-/**
- * git in the integration worktree, the factory's own. A commit or merge runs hooks, so those two
- * carry `-c core.hooksPath=<hooks>` (`PINNED`): the product repo's own hooks folder, never one the
- * repo's config points into its work tree, which the coordinator may edit there.
- */
+/** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
+const GIT_WORKSPACE = ["add", "commit", "status", "rev-parse"];
+/** git in the integration worktree, the factory's own, each with the product repo's hooks pinned. */
 const GIT_INTEGRATION = ["merge", "add", "commit", "rev-parse", "merge-base"];
-const PINNED = new Set(["merge", "commit"]);
 /** git in the owner's main checkout: reads only. */
 const GIT_REPO = ["status --porcelain", "merge-base", "ls-files"];
 /** Commands that only read (ruling S2). */
@@ -44,6 +39,11 @@ function hooksOf(p: CoordinatorPaths): string {
   return p.hooks ?? join(p.repo, ".git", "hooks");
 }
 
+/** `git -C <repo> -c core.hooksPath=<hooks>`, each path written by `shellWord`, the pin as one word. */
+function pinnedGit(repo: string, hooks: string): string {
+  return `git -C ${shellWord(repo)} -c ${shellWord(`core.hooksPath=${hooks}`)}`;
+}
+
 /**
  * The product repo's own hooks folder, as git finds it for every worktree: `<repo>/.git/hooks`
  * while `.git` is a folder, or isn't there yet; else `hooks` in the real path of its common git
@@ -61,7 +61,7 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
 }
 
 /**
- * The allow rules of the coordinator's commands (spec 8.2, R62, rulings S1 to S8), in order: each
+ * The allow rules of the coordinator's commands (spec 8.2, R62, rulings S1 to S10), in order: each
  * prefix as `Bash(<prefix>:*)`, then the exact rules, each matching only its own text, with no
  * argument added (verified Q18, Q21): the main checkout's branch name, its leftover branches, leaving
  * the integration worktree's branch, and the `rm` that ends a scope window (spec 13.3, PF5). The
@@ -70,34 +70,44 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  *
  * A prefix is kept only where no argument after it can do harm: write a file outside its repo or
  * the workspace, run a program the coordinator could plant, move or delete a branch other than the
- * current one, or move the owner's HEAD. The programs git runs come from config and hooks: the
- * coordinator's edit tools are denied the folders that hold them (`coordinatorDeny`), the integration
- * worktree's commit and merge run with the hooks path pinned to the product repo's own (a `-c` after
- * the subcommand isn't git's: `commit -c` reuses a message, and `merge` refuses it), and
- * `factory-plan` writes only into the workspace's `briefs/`, never a `.git` or `.claude` folder. git
- * takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
+ * current one, or move the owner's HEAD. Every git rule names its repo by an absolute `-C` (S9, S10),
+ * so none follows the session's folder: after a `cd`, or with a nested repo or a bare repo's files
+ * in the workspace, git still reads only the workspace's, the integration worktree's or the main
+ * checkout's own config. Every workspace and integration rule carries `-c core.hooksPath=<hooks>`,
+ * that repo's own hooks folder, which the edit tools are denied (`coordinatorDeny`): a hooks path that
+ * a config points into the work tree (the repo's, or a relative one in the owner's global config)
+ * never runs there, and git passes the pin on to the git it starts in a nested repo (`status`,
+ * `add -A`, `commit -a`). A `-c` after the subcommand isn't git's: `commit -c` reuses a message, and
+ * the others fail on it. The other programs git runs, `core.fsmonitor` and filter, diff and merge
+ * drivers, come only from config: the repo's own, which the edit tools are denied, the owner's, or a
+ * nested repo's, reached through a path named `.git`, which they are denied too. The main checkout's
+ * rules only read, and its work tree and config are the owner's, outside the folders the coordinator
+ * edits. `factory-plan` writes only into the workspace's `briefs/`, never a `.git` or `.claude`
+ * folder, a link or a pipe.
+ *
+ * git takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,
  * `-O`), branch deletes (`-f`), `worktree add`, `switch -c` and `branch --list` (their `--no-`
- * forms), the landing's `merge --ff-only` (`--no-ff`, `--autostash`, any ref), an integration commit
- * or merge without the pinned hooks path, and `cp` and `mkdir` (any destination; `acceptEdits` covers
- * them in the workspace and the integration worktree): each asks, as does a push and anything else no
- * rule covers.
+ * forms), the landing's `merge --ff-only` (`--no-ff`, `--autostash`, any ref), a git command in the
+ * session's folder or without its pinned hooks path, and `cp` and `mkdir` (any destination;
+ * `acceptEdits` covers them in the workspace and the integration worktree): each asks, as does a push
+ * and anything else no rule covers.
  */
 export function coordinatorRules(p: CoordinatorPaths): string[] {
-  const i = shellWord(p.integration);
-  const r = shellWord(p.repo);
-  const pin = `-c ${shellWord(`core.hooksPath=${hooksOf(p)}`)}`;
+  const w = pinnedGit(p.workspace, join(p.workspace, ".git", "hooks"));
+  const i = pinnedGit(p.integration, hooksOf(p));
+  const r = `git -C ${shellWord(p.repo)}`;
   const prefixes = [
     ...TOOLS,
-    ...GIT_HERE.map((c) => `git ${c}`),
-    ...GIT_INTEGRATION.map((c) => (PINNED.has(c) ? `git -C ${i} ${pin} ${c}` : `git -C ${i} ${c}`)),
-    ...GIT_REPO.map((c) => `git -C ${r} ${c}`),
+    ...GIT_WORKSPACE.map((c) => `${w} ${c}`),
+    ...GIT_INTEGRATION.map((c) => `${i} ${c}`),
+    ...GIT_REPO.map((c) => `${r} ${c}`),
     ...READS,
   ];
   const exact = [
-    `git -C ${r} symbolic-ref --short HEAD`,
-    `git -C ${r} branch --list 'factory/*' 'spike/*'`,
-    `git -C ${i} switch --detach`,
+    `${r} symbolic-ref --short HEAD`,
+    `${r} branch --list 'factory/*' 'spike/*'`,
+    `${i} switch --detach`,
     `rm ${shellWord(`${p.workspace}/autonomy-window`)}`,
   ];
   return [...prefixes.map((x) => `Bash(${x}:*)`), ...exact.map((x) => `Bash(${x})`)];
@@ -105,22 +115,26 @@ export function coordinatorRules(p: CoordinatorPaths): string[] {
 
 /**
  * The deny rules that keep the coordinator's edit tools off what would let an allowed git command
- * run a program, or widen its own rules (rulings S5, S8): the workspace's `.git/`, any `.git` folder
- * nested in it, and its `.claude/`; the integration worktree's `.git`, a file or a folder; the
- * product repo's `.git/`, which holds that worktree's gitdir, the shared config and the hooks; and
- * the hooks folder itself when it lies elsewhere. Deny comes before `acceptEdits` and every allow
- * rule. Each is an `Edit` rule, which covers every tool that edits files, Write included (Claude Code
- * reads no `Write(<path>)` rule), and `cp`, `mv`, `tee` and `>` into it (verified Q22), with the
- * path absolute, as `//<path>`.
+ * run a program, or widen its own rules (rulings S5, S8): the workspace's `.git/`, and its
+ * `.claude/`; the integration worktree's `.git`, a file or a folder; in either, any `.git` file or
+ * folder nested deeper, since a nested repo in the index makes `status`, `add -A` and `commit -a` run
+ * git in it, with its own config's programs; the product repo's `.git/`, which holds that worktree's
+ * gitdir, the shared config and the hooks; and the hooks folder itself when it lies elsewhere. Deny
+ * comes before `acceptEdits` and every allow rule. Each is an `Edit` rule, which covers every tool
+ * that edits files, Write included (Claude Code reads no `Write(<path>)` rule), and `cp`, `mv`, `tee`
+ * and `>` into it (verified Q22), with the path absolute, as `//<path>`.
  */
 export function coordinatorDeny(p: CoordinatorPaths): string[] {
   const hooks = hooksOf(p);
   const paths = [
     `${p.workspace}/.git/**`,
+    `${p.workspace}/**/.git`,
     `${p.workspace}/**/.git/**`,
     `${p.workspace}/.claude/**`,
     `${p.integration}/.git`,
     `${p.integration}/.git/**`,
+    `${p.integration}/**/.git`,
+    `${p.integration}/**/.git/**`,
     `${p.repo}/.git/**`,
     ...(hooks.startsWith(`${p.repo}/.git/`) ? [] : [`${hooks}/**`]),
   ];

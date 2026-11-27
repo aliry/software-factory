@@ -643,7 +643,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "ran at the baseline and now can't",
       "factory-guard --base-words <main-branch>",
       "the main branch's list also holds",
-      "git -C <integration> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
+      "git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
       "An entry the work added or reworded isn't baseline",
     ],
   ],
@@ -1105,18 +1105,19 @@ const OWNER_ASKS: readonly (
   { starts: "git push", why: "a push leaves the owner's machine: the floor" },
   { starts: "git -C <repo> push", why: "a push from the owner's main checkout: the floor" },
   { starts: "kill", why: "it ends a process: runs.md's process-gone step, each pid the owner sees" },
-  // Forms with no rule (rulings S1, S3): their arguments can write files or run programs.
+  // Forms with no rule (rulings S1, S3): their arguments can write files or run programs. The
+  // integration worktree's carry the hooks pin too, so the owner's yes runs no tracked hook.
   { starts: "git diff", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> diff", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> show", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> grep", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> -c core.hooksPath=<hooks> diff", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> -c core.hooksPath=<hooks> show", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> -c core.hooksPath=<hooks> grep", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> -c core.hooksPath=<hooks> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> log", why: WRITES_OR_RUNS },
   // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing.
-  { starts: "git -C <integration> switch -c", why: "asks: git's --no-<option> forms widen it" },
+  { starts: "git -C <integration> -c core.hooksPath=<hooks> switch -c", why: "asks: git's --no-<option> forms widen it" },
   { starts: "git -C <repo> merge --ff-only", why: "asks: a landing onto the owner's main branch" },
   // A promotion's folder and copy in the integration worktree: no rule covers them, since a `cp` or
   // `mkdir` prefix's destination is open (rulings S4, S6), so they rest on the mode.
@@ -1152,9 +1153,23 @@ function passesInWorkspace(words: readonly string[]): boolean {
 }
 
 test("the allow rules cover every command in the coordinator skill's sh blocks", () => {
-  const paths =
-    "type `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character";
-  assert.ok(coordinatorFile("SKILL.md").includes(paths), `SKILL.md doesn't say to ${paths}`);
+  const skill = coordinatorFile("SKILL.md");
+  for (const says of [
+    "type `<workspace>`, `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character",
+    "Every git command names its repo with `-C`",
+    "`git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …`",
+    "`git -C <integration> -c core.hooksPath=<hooks> …`",
+    // The pin is one word: a spaced path quotes all of it, as `shellWord` writes the rule.
+    "`-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks'`",
+  ]) {
+    assert.ok(skill.includes(says), `SKILL.md doesn't say ${says}`);
+  }
+  assert.ok(
+    coordinatorRules({ workspace: "/w", repo: "/Users/me/My Code/app", integration: "/i" }).includes(
+      "Bash(git -C /i -c 'core.hooksPath=/Users/me/My Code/app/.git/hooks' add:*)",
+    ),
+    "SKILL.md's quoted pin isn't the rule's",
+  );
   assert.equal(passesInWorkspace(["mv", "scenarios/M3.md", "scenarios-dropped/M3.md"]), true);
   const stay = [["mv", "/x", "y"], ["rm", "-rf", "~"], ["cp", "../x", "y"], ["rm", "-rf"], ["git", "mv", "a", "b"]];
   for (const words of stay) {

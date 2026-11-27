@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { fenceLines } from "../src/guard/patterns.ts";
 import { runBin } from "./helpers/cli.ts";
 import { listing, tempDir } from "./helpers/tmp.ts";
@@ -272,6 +274,24 @@ test("--out is a file in the workspace's briefs/: anything else is out-outside, 
   assert.equal(run("briefs/old.md").status, 0);
   assert.equal(readFileSync(join(dir, "briefs/old.md"), "utf8"), "### Task 1: One\n\nDo the first thing.\n");
   assert.equal(run(join(dir, "briefs/abs.md")).status, 0);
+});
+
+test("--out naming a pipe in briefs/ is out-outside at once: it is never opened, so nothing waits on a reader", (t) => {
+  const dir = workspace(t);
+  writeFileSync(join(dir, "plan.md"), TWO_MILESTONES);
+  execFileSync("/usr/bin/mkfifo", [join(dir, "briefs/pipe.md")]);
+  const before = listing(dir);
+  // A writer's open of a pipe waits for a reader: the timeout turns a hang into a failure.
+  const bin = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/factory-plan");
+  const r = spawnSync(bin, ["task", "plan.md", "1", "--out", "briefs/pipe.md"], {
+    cwd: dir,
+    env: env(t),
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.equal(r.status, 65, `${r.signal ?? ""} ${r.stderr}`);
+  assert.match(r.stderr, /^factory-plan: out-outside: /);
+  assert.deepEqual(listing(dir), before, "nothing was written");
 });
 
 test("--out outside a factory workspace is out-outside: the current folder must hold factory.md", (t) => {

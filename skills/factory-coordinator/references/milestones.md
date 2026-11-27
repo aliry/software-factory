@@ -1,6 +1,6 @@
 # Milestones: tasks, checks, fixes and the summary
 
-Each milestone of the promoted plan runs as below, on the work branch `work/<slug>` in your integration worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` here. Commits and merges there carry `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Each milestone of the promoted plan runs as below, on the work branch `work/<slug>` in your integration worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` here. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## Milestone ids
 
@@ -13,7 +13,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 1. **Record its base,** the work branch's head as the milestone starts, in full, in the ledger. Its checks' briefs give it as BASE.
 
    ```sh
-   git -C <integration> rev-parse HEAD
+   git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD
    ```
 
    ```text
@@ -75,10 +75,10 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
      - **A guard value:** the scenario file goes back to the writer for new guard values, and stays in place meanwhile. Copy that revision run's output over the file the hit names, and only that file: its `scenarios.md` over `scenarios/<m>.md`, or its `scenarios-existing.md` over `scenarios/<m>-existing.md`.
 
      Then run the guard again on the task's branch, with the same range, and merge on exit 0.
-   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). The guard lets through every 10-word run that the whole tracked tree at the range's base holds, so these hits are words not at the range's base, as far as the check reads it: almost always words the task's commits brought in, or, rarely, words in a file the check doesn't read (one holding a NUL, a blob over its size cap, or files past its cap on bytes read). The quote-or-leak test is for that case. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product held those words earlier, before any worker could have seen them, in a file since changed or removed: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
+   - **`report-text` or `role-text`:** ten words of a filed report, or of a role prompt (the plugin's or this workspace's). The guard lets through every 10-word run that the whole tracked tree at the range's base holds, so these hits are words not at the range's base, as far as the check reads it: almost always words the task's commits brought in, or, rarely, words in a file the check doesn't read (one holding a NUL, a blob over its size cap, or files past its cap on bytes read). The quote-or-leak test is for that case. Find where the words come from: for `report-text`, the review under `reviews/` that holds the words at the place the hit names (`git -C <integration> -c core.hooksPath=<hooks> show factory/<run-id>:<path>` shows that file); for `role-text`, the role file. Then check whether the product held those words earlier, before any worker could have seen them, in a file since changed or removed: for a review, at its run's `base` (`runs/<review-run-id>/run.json`, the review being filed as `<review-run-id>-<role>.md`); for a role prompt, at the work's first base.
 
      ```sh
-     git -C <integration> show <base>:<path>
+     git -C <integration> -c core.hooksPath=<hooks> show <base>:<path>
      ```
 
      - **The product's own words, already there** (a review quoted the product, or a role prompt happens to share its wording): a quote, not a leak, and it is never rebuilt away unless the owner asks. Bring the owner the hit's kind and place and where the product held the words: propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going, then run the guard again. Until their yes, the hit blocks the merge.
@@ -90,7 +90,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 
    ```sh
    git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
-   git -C <integration> branch -d factory/<run-id>
+   git -C <integration> -c core.hooksPath=<hooks> branch -d factory/<run-id>
    ```
 
    `-d` refuses a branch that isn't merged: leave that one, and never use `-D`. Ledger the merge with its commit.
