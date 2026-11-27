@@ -1,6 +1,6 @@
 # What this Claude Code version does, verified
 
-Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22. Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
+Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22. Q15 was probed on 2.1.332, and Q16–Q20 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
 
 Paths are written in `~/` form. `<repo>` is this repository, `<tmp>` a fresh temp folder the probe ran from. Shapes and names only: no conversation text, tokens or account details.
 
@@ -257,6 +257,228 @@ From `strings` on the 2.1.332 binary (inferred, not run): a `nested_memory` atta
 
 **Consequence (Task 14, R43).** A worker picks its own tool, and a read through Bash (or `grep`, `cat`, a test run) loads no nested file, so a `<scope>/CLAUDE.md` can't be relied on to reach a worker. A scope's conventions go in a section of the root `CLAUDE.md`, headed by the scope's folder, and `conventions.md` drafts it (R43's "otherwise"). No `conventions-scope.md`.
 
+## Q16. What does `claude plugin update` do on a version change?
+
+Probed on Claude Code **2.1.332** (`claude --version`), macOS (arm64), on 2026-11-27, as were Q17–Q20. In Q16–Q20, `$T` is a fresh temp folder. The plugin commands ran with `CLAUDE_CONFIG_DIR=$T/cfg`, so nothing was installed into `~/.claude` (R91). They make no model call.
+
+`$T/mkt` was a copy of the probe plugin, made a git repo, with a `.claude-plugin/marketplace.json` that names the marketplace `sf-probe-mkt` and has one entry, `sf-probe` at `0.0.1` with `"source": "./"`. Each change was committed before the update.
+
+```
+claude plugin marketplace add "$T/mkt" && claude plugin install sf-probe@sf-probe-mkt && claude plugin list --json
+# bin/sf-probe-bin changed, same version:
+claude plugin marketplace update sf-probe-mkt && claude plugin update sf-probe@sf-probe-mkt && claude plugin list --json
+# both manifests set to 0.0.2:
+claude plugin marketplace update sf-probe-mkt && claude plugin update sf-probe@sf-probe-mkt && claude plugin list --json
+```
+
+| Step | What it said (exit 0 each time) | `version` | `installPath` | The cache |
+|---|---|---|---|---|
+| install | `Successfully installed plugin: sf-probe@sf-probe-mkt (scope: user)` | `0.0.1` | `$T/cfg/plugins/cache/sf-probe-mkt/sf-probe/0.0.1` | a copy of the plugin |
+| a file changed, same version | `sf-probe is read from its folder, $T/mkt: nothing to update. Edits there take effect at the next session start or /reload-plugins.`, then `sf-probe is already at the latest version (0.0.1).` | `0.0.1` | unchanged | `0.0.1/` keeps the old file |
+| both manifests `0.0.2` | `Plugin "sf-probe" updated from 0.0.1 to 0.0.2 for scope user. Restart to apply changes.` | `0.0.2` | `…/sf-probe/0.0.2` | a new `0.0.2/` with the new file. **`0.0.1/` is still there.** |
+
+For a plugin from a folder marketplace, `plugin list --json` also gives `readFromFolder` (`$T/mkt`) and `folderVersion`, and the text form of `plugin list` says `Read from: $T/mkt`. `$T/cfg/plugins/installed_plugins.json` records `version`, `installPath` and `gitCommitSha`.
+
+**A session loads a folder marketplace's plugin from the folder, not from `installPath`.** After the `0.0.2` update, a `-p` run under `$T/cfg` carried `init.plugins` `{"name":"sf-probe","path":"$T/mkt","version":"0.0.2"}`, and its SessionStart hook ran. That folder has no login, so the run ended `Not logged in` at no cost, but `init` comes before any model call. So the cache copy isn't what runs. An edit in the folder reaches the next session with no update at all, and `/reload-plugins` picks it up in a running one (Q17). A version bump changes only the bookkeeping.
+
+**A GitHub marketplace wasn't probed.** `marketplace add` takes only `owner/repo`, an `https://` URL or a path:
+
+- `file://` and `git://` URLs are refused: `Invalid marketplace source format. Try: owner/repo, https://..., or ./path`.
+- A repo served over plain HTTP fails, because the marketplace is cloned shallow.
+- A `git` source declared in `extraKnownMarketplaces` in `$T/cfg/settings.json` wasn't picked up by `plugin install` or `marketplace update`.
+
+The probing machine's `~/.claude/plugins/cache` (read only, folder names only) shows what a GitHub marketplace leaves. Its plugins keep several version folders side by side, for example two versions of `security-guidance`, and many commit-named folders for plugins without a version. So an update from GitHub most likely adds a folder and leaves the old one, as the folder marketplace's version bump did (inferred, not run).
+
+**Consequence (Tasks 30, 31).**
+
+- **Updating (README).** Spec 3.3's two commands are right. Expect `updated from <old> to <new> … Restart to apply changes.` At the same version `plugin update` changes nothing, so every release bumps the version (3.1). The check is `claude plugin list --json`: `version` is the new one. For a GitHub install, `installPath` ends in `/<version>`, and the old version's folder stays in the cache, so a runner started from the old copy keeps its files (from the cache listing, inferred).
+- **The runbook's install.** `claude plugin marketplace add ~/repos/software-factory` makes a folder marketplace. The plugin then runs from that checkout:
+  - `plugin list --json` shows `readFromFolder` (the checkout) and `folderVersion`. `installPath` names a cache copy that isn't used. The runbook's install check is `version` and `readFromFolder`.
+  - Whatever the checkout has checked out is what the next session, or a `/reload-plugins`, runs, update or not. A live run's tools are the checkout's files, so the checkout stays on the branch under trial for the whole trial.
+  - The README's path for running the tools from a terminal is `readFromFolder`'s `bin/` for a folder install, and `installPath`'s `bin/` for a GitHub one.
+
+## Q17. Does `/reload-plugins` work, and what does it reload?
+
+Yes, in `-p` too. Three probes, with the probe plugin copied to `$T/rp` and loaded by `--plugin-dir`. The copy gained a UserPromptSubmit hook, `hooks/prompt`, whose `additionalContext` names a word. P7 and P8 ran on the owner's login (no `CLAUDE_CONFIG_DIR`), from a git repo `$T/w17`, with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and P1's flags:
+
+```
+claude -p --model opus --effort low --setting-sources project --strict-mcp-config --no-session-persistence \
+  --permission-mode auto --permission-prompts none --output-format stream-json --verbose --plugin-dir $T/rp
+```
+
+- **P7** is one session fed by `--input-format stream-json` (with `--include-hook-events`), four messages. Between the first and the second, the driver changed three things:
+  - `bin/sf-probe-bin`'s output, from `OK` to `OK-CHANGED`
+  - the hook script's word, from `ALPHA` to `BRAVO`
+  - `hooks.json`, adding a second UserPromptSubmit hook whose word is `CHARLIE`
+- **P8** is the brief's form, `"/reload-plugins"` as the prompt.
+- **P9** is a session under Q16's `$T/cfg`, which has no login, fed by stream-json input: `hi`, then both manifests in `$T/mkt` bumped from `0.0.2` to `0.0.3`, then `/reload-plugins`, then `hi`. `init` comes with each message, before any model call.
+
+| Probe | Message | What was seen | Turns |
+|---|---|---|---|
+| P7 | 1. run `sf-probe-bin` | `OK`. The hook said `ALPHA`. | 2 |
+| P7 | 2. run `sf-probe-bin` (files changed, no reload) | `OK-CHANGED`. The hook said `BRAVO`. The new `CHARLIE` hook didn't run. | 2 |
+| P7 | 3. `/reload-plugins` | `Reloaded: 1 plugin · 2 skills · 6 agents · 3 hooks · 0 plugin LSP servers` | 0 |
+| P7 | 4. reply `four` | Both hooks ran: `BRAVO` and `CHARLIE`. | 1 |
+| P8 | `/reload-plugins` | the same `Reloaded: …` line, `is_error: false`, exit 0 | 0 |
+| P9 | `hi`, `/reload-plugins`, `hi` | `init.plugins` gave `sf-probe` version `0.0.2`, then `0.0.3` after the reload, path `$T/mkt` both times | 0 |
+
+P7 cost 0.076 USD in all. P8 and P9 cost 0. `reload-plugins` and `reload-skills` are in `init.slash_commands`. The slash command fired no UserPromptSubmit hook.
+
+What it shows:
+
+- A changed `bin/` file and a changed hook script take effect at once, without a reload: each is read when it runs.
+- A change to the hook configuration (`hooks.json`) takes effect only after `/reload-plugins`, and then without a restart.
+- A reload re-reads the manifest: a folder plugin's new version shows in the next `init`.
+- **Not verified:** whether a reload moves a session from an old `installPath` to the new one after `plugin update` of a cache-installed (GitHub) plugin, the `bin/` on the Bash tool's `PATH` included. Such a plugin couldn't be installed under a temp config (Q16), and `plugin update` itself says `Restart to apply changes.`
+
+**Consequence (Task 31).** The README may name `/reload-plugins` for a changed hook or skill in a running session, and for a folder install, whose files are the checkout's. The Updating steps keep the restart (spec 3.3 step 3): after an update from GitHub the new copy is in a new folder, and a reload's move to it is not verified. The README's current line "The new version loads in your next session, or after `/reload-plugins` in a running one" goes past what's verified, and says restart instead.
+
+## Q18. Does the workspace's `defaultMode` hold, and which allow-rule forms match?
+
+`defaultMode` holds. The workspace's allow rules apply only once the folder is trusted, and then every Task 16 form matched. Under `acceptEdits`, `rm`, `cp` and edits inside the session's folder go through with no rule at all.
+
+The setup, all in `$T`:
+
+- `ws/`: a git repo with `notes.txt` committed, and `runs/a.txt`, `autonomy-window` and `other.txt` not committed
+- `repo/`: a git repo with branches `x` (not merged) and `y` (merged)
+- `My Code/repo/`: a git repo with a changed file
+- `outside/`: `autonomy-window` and `other.txt`
+- `bin/sf-tool`: a stand-in that prints its arguments, first on `PATH`
+
+`$T/ws/.claude/settings.json`, with `$T` written out as the absolute path:
+
+```json
+{ "permissions": { "defaultMode": "acceptEdits", "allow": [
+  "Bash(git -C $T/repo log:*)",
+  "Bash(git -C '$T/My Code/repo' status --porcelain:*)",
+  "Bash(git add:*)", "Bash(git commit:*)", "Bash(wc:*)", "Bash(cp runs/:*)",
+  "Bash(git -C $T/repo branch -d:*)",
+  "Bash(sf-tool --dry-run:*)",
+  "Bash(rm $T/ws/autonomy-window)" ] } }
+```
+
+Both probes ran from `$T/ws` on the owner's login, with no `--permission-mode`, so the mode came from the settings:
+
+```
+claude -p --model opus --effort low --setting-sources project --strict-mcp-config --no-session-persistence \
+  --permission-prompts none --output-format stream-json --verbose "<the calls below, one Bash call each, in order>"
+```
+
+P10 printed on stderr: `Ignoring 9 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects["<path>"].hasTrustDialogAccepted: true in ~/.claude.json.` The probe doesn't change `~/.claude.json`. So P10 shows what `acceptEdits` does alone, and P11 adds `--settings $T/q18-settings.json`, holding the same nine rules plus `Bash(rm $T/outside/autonomy-window)` and `Bash(sf-tool --exact)`. That source applied them (P11 printed the same line about the project file). The rule text and its matching are the same whichever file holds it.
+
+`init.permissionMode` was `"acceptEdits"` in both: `defaultMode` was read from the untrusted project file, though its allow rules weren't.
+
+| # | Call | P10 (no rule applies) | P11 (rules apply) |
+|---|---|---|---|
+| 1 | `git -C $T/repo log --oneline -1` | denied | ran |
+| 2 | `git -C '$T/My Code/repo' status --porcelain` | denied | ran |
+| 3 | `git add notes.txt` | denied | ran |
+| 4 | `git commit -q --allow-empty -m one` | denied | ran |
+| 5 | `wc -l notes.txt` | ran | ran |
+| 6 | `cp runs/a.txt copied.txt` | ran | ran |
+| 7 | `git -C $T/repo branch -d y` | denied | ran |
+| 8 | `sf-tool --dry-run --workspace x` | denied | ran |
+| 9 | `git add -A && git commit -q -m probe` | denied | ran |
+| 10 | `wc -l < notes.txt` | ran | ran |
+| 11 | `sf-tool` | denied | denied |
+| 12 | `git -C $T/repo branch -D x` | denied | denied |
+| 13 | the Write tool, a new `$T/ws/written.txt` | ran | ran |
+| 14 | `rm $T/ws/autonomy-window` | ran | ran |
+| 15 | `rm $T/ws/other.txt` | ran | ran |
+| 16 | `rm $T/outside/autonomy-window` (its exact rule) | not run | denied |
+| 17 | `rm $T/outside/other.txt` | not run | denied |
+| 18 | `sf-tool --exact` (its exact rule) | not run | ran |
+| 19 | `sf-tool --exact more` | not run | denied |
+
+Every denial is in `result.permission_denials`, with a `system`/`permission_denied` event whose `decision_reason` is `no approval surface in this session; permission request denied automatically` (`--permission-prompts none`). The reason is the same for every denial, so it doesn't say why a call needed approval. P10 took 16 turns and 0.128 USD, P11 20 turns and 0.119 USD, both exit 0.
+
+What it shows:
+
+- **`defaultMode: "acceptEdits"` is read** from the workspace's settings, trusted or not.
+- **The workspace's allow rules apply only in a trusted folder.** Under `-p`, where no trust dialog is shown, all nine were ignored. An interactive `claude` in the folder asks for that trust once. Whether a folder under an already-trusted one counts as trusted wasn't probed.
+- **Every Task 16 form matches** once the rules apply:
+  - absolute `-C` paths, and a single-quoted path with a space
+  - `git add`, `git commit`, and prefixes ending in a flag (`branch -d`, `sf-tool --dry-run`)
+  - a compound `a && b` whose every part matches a rule
+- **The prefixes are exact.** `branch -d:*` doesn't match `branch -D`, and `sf-tool --dry-run:*` doesn't match a bare `sf-tool`.
+- **An exact rule (no `:*`) matches only its exact command:** `sf-tool --exact` ran, and `sf-tool --exact more` was denied.
+- **`acceptEdits` alone lets `rm`, `cp` and the edit tools through inside the session's folder**, rule or not: calls 6, 13, 14 and 15 ran in P10. So **`rm other.txt` didn't ask**, though spec 8.2 expects `rm` to. `wc`, plain and with `<`, also ran without a rule (read-only).
+- **An `rm` outside the session's folder was denied even with its exact rule** (call 16). The probe doesn't tell whether the rule didn't match or a check on paths outside the working folder comes first.
+- The `cp runs/:*` rule's own effect isn't shown: the `cp` it covers ran without it.
+
+**Consequence (Tasks 16, 25 and 31; R62; PF5).**
+
+- **Task 16 keeps every form.** None needs dropping.
+- **The window's file (PF5).** The coordinator runs in the workspace, so `rm <workspace>/autonomy-window` goes through under `acceptEdits` with no rule. Exact forms do match, so PF5's exact rule is valid, but it isn't what lets the `rm` through, and it wouldn't help from another folder (call 16). Keep it as the one `rm` the skill runs, or drop it. The empty-file fallback isn't needed.
+- **Spec 8.2's "`rm` asks" doesn't hold inside the workspace.** Under `acceptEdits`, any `rm` of a workspace file and any `cp` into the workspace goes through. What was seen to still ask: commands no rule covers, such as `git branch -D`, and an `rm` outside the folder. A push, `reset`, `clean` and `stash` weren't run. The README and the skill don't promise that `rm` asks.
+- **Trust (Task 31).** The README tells the owner to start `claude` in the workspace once and accept the trust dialog: until then the plugin's allow rules are ignored. `defaultMode` is read, so the `--permission-mode acceptEdits` fallback isn't needed.
+
+## Q19. Which process is the session-start hook's session?
+
+The `claude` process. The nearest ancestor that isn't a shell is the same process for the hook and for a Bash tool command.
+
+The probe plugin was copied to `$T/hp`. Its `hooks/start` first saves its stdin (`cat > $T/hook-stdin.json`), then runs `sh $T/walk.sh $T/hook-chain.txt`, then prints the canary as before. `walk.sh` walks from its `$PPID` up to pid 1 with `/bin/ps -o pid=,ppid=,comm= -p <pid>`, one line per process. One probe, P12, from a git repo `$T/w19`, on the owner's login:
+
+```
+claude -p --model opus --effort low --setting-sources project --strict-mcp-config --no-session-persistence \
+  --permission-mode auto --permission-prompts none --output-format stream-json --verbose --plugin-dir $T/hp \
+  "Run exactly this command with the Bash tool, once: sh $T/walk.sh $T/tool-chain.txt — then reply with the single word done."
+```
+
+It took 2 turns and 0.067 USD, exit 0.
+
+- **The hook's stdin carried `session_id`.** It was JSON with `session_id`, `transcript_path`, `cwd`, `hook_event_name` (`"SessionStart"`) and `source` (`"startup"`), and its `session_id` was `init`'s.
+- **The chains**, `comm` only, nearest first:
+
+  | Hook (`hook-chain.txt`) | Bash tool (`tool-chain.txt`) |
+  |---|---|
+  | `bash` (the hook's script) | `/bin/zsh` (the tool's shell) |
+  | `claude` | `claude` |
+  | `timeout` | `timeout` |
+
+  Above `timeout`, both chains went on identically through the probing session's own shell and Claude Code process, `-/bin/zsh`, `/usr/bin/login`, the terminal app and `/sbin/launchd`.
+- **The nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash` is `claude` in both, the same pid.** The hook's command (`bash "${CLAUDE_PLUGIN_ROOT}/hooks/start"`) ran as a direct child of `claude`, with no `sh -c` between. The Bash tool's command ran in a `/bin/zsh` child of `claude`.
+- **Compare shells by basename.** `ps` printed `/bin/zsh` and `-/bin/zsh`, the leading `-` marking a login shell, as well as a bare `bash`.
+- **Don't look for the name `claude`.** `comm` was `claude` here, the name it was started by. Under the sandbox (Q11) the same binary showed as `2.1.330`, its file's name.
+- **Not probed:** an interactive session (this was `-p`), and that a `/clear` or a compaction keeps the process. R64 assumes it, and the hook fires again then (`startup|clear|compact`).
+
+**Consequence (Task 9, R64).** The lease by process stands. The hook's session process is its nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, compared by basename with a leading `-` removed. That is the process the coordinator's Bash commands run under. The hook takes the session id from its stdin's `session_id`. Spec 5.3's fallback isn't needed.
+
+## Q20. What does `claude plugin tag` need?
+
+`claude plugin tag --help`:
+
+```
+Usage: claude plugin tag [options] [path]
+
+Create a {name}--v{version} git tag for a plugin release, validating that
+plugin.json and any enclosing marketplace entry agree
+
+Options:
+  --dry-run            Print what would be tagged without creating it
+  -f, --force          Skip the dirty-working-tree and tag-already-exists checks
+  -m, --message <msg>  Tag annotation message (use %s for the version)
+  --push               Push the tag to --remote after creating it
+  --remote <name>      Remote to push to with --push (default: "origin")
+```
+
+It ran in `git clone -q <this worktree> $T/tagrepo`, at `0b08dda` with the plugin at `0.1.0`, with `origin` removed, under `CLAUDE_CONFIG_DIR=$T/cfg`. It makes no model call and needs no login.
+
+| Case | Output | Exit |
+|---|---|---|
+| a tracked file changed | `✘ Uncommitted changes affecting this release — commit them first so the tag points at the version you intend to release (or use --force):   README.md` | 1 |
+| clean, `--dry-run` | `Plugin: software-factory`, `Version: 0.1.0 (from plugin.json)`, `Marketplace entry: plugins[0] in <path>/.claude-plugin/marketplace.json (version: 0.1.0)`, `Tag: software-factory--v0.1.0`, then the `git tag -a …` and `git push …` commands it would run | 0 |
+| clean | the same four lines, then `✔ Created tag software-factory--v0.1.0` and `Push with: git -C <path> push origin refs/tags/software-factory--v0.1.0` | 0 |
+| clean, again | `✘ Tag "software-factory--v0.1.0" already exists locally. Bump the version in plugin.json, or re-run with --force to move the tag.` | 1 |
+| an untracked file | refused as uncommitted, as above | 1 |
+| an ignored file (under `.superpowers/`) | not counted: the dry run passed | 0 |
+| `plugin.json` at `0.1.1`, the marketplace entry at `0.1.0`, committed | `✘ Version mismatch: plugin.json says "0.1.1" but .claude-plugin/marketplace.json plugins[0].version says "0.1.0". plugin.json wins at install time, so update the marketplace entry to "0.1.1" (or remove it) before tagging.` | 1 |
+| both manifests at `0.1.1`, `package.json` still `0.1.0` | the dry run would tag `software-factory--v0.1.1` | 0 |
+
+The tag is annotated (`git cat-file -t` gives `tag`), at `HEAD`, with the message `software-factory 0.1.0`. It pushed nothing: there was no `--push`, and the clone had no remote. The worktree's `git tag -l` was empty before and after.
+
+**Consequence (Task 32).** Spec 3.3's step 5 stands. After the `release: 0.2.0` commit, with nothing uncommitted and no untracked file outside `.gitignore`, `claude plugin tag .` makes the annotated tag `software-factory--v0.2.0` at that commit and pushes nothing. It checks that the two manifests agree, not `package.json` or `package-lock.json`: the version test covers those. Never pass `--push` or `--force`. The `git tag` fallback isn't needed.
+
 ## Consequences, by task
 
 - **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/.local/state/claude/locks` (Q11, Q14). The worker's own log folder in `~/Library/Caches/claude-cli-nodejs` is allowed back after the cache is denied (Q14). `/usr/bin/security` stays runnable (Q14). Q11 is re-run during the trial with the clone at its real location (Q11's Task 4 consequence). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
@@ -273,3 +495,13 @@ From `strings` on the 2.1.332 binary (inferred, not run): a `nested_memory` atta
 - **Task 17 (check-ins).** CronCreate is available (Q13).
 - **Task 14 (onboarding, scoped conventions).** A nested `CLAUDE.md` doesn't reliably reach a worker, so a scope's conventions are a section of the root `CLAUDE.md`, headed by the scope's folder (Q15, R43).
 - **R4's fallback.** Not needed: a separate folder has a separate login (Q9).
+- **Task 9 (the lease).** By process (R64): the hook's nearest ancestor that isn't `sh`, `bash`, `zsh` or `dash`, by basename, is the process the coordinator's Bash commands run under. The session id comes from the hook's stdin, `session_id`. Spec 5.3's fallback isn't needed (Q19).
+- **Task 16 (allow rules).** Every form matches once the workspace is trusted: absolute and single-quoted `-C` paths, flag prefixes, compounds whose every part matches. None is dropped. Exact rules match exactly (Q18).
+- **Task 17 (toolchain checks).** `VERIFIED_CLAUDE` is `2.1.332` (the header).
+- **Task 25 (the window).** `rm <workspace>/autonomy-window` goes through under `acceptEdits` from the workspace, with or without PF5's exact rule. The empty-file fallback isn't needed (Q18).
+- **Task 30 (runbook).** A checkout install is a folder marketplace: check `version` and `readFromFolder`, and the checkout stays on the branch under trial (Q16).
+- **Task 31 (README).**
+  - Updating: spec 3.3's commands, checked by `version` in `claude plugin list --json`. The old version's folder stays in the cache (Q16).
+  - Keep the restart after an update. `/reload-plugins` may be named for changed hooks and skills, and the line saying a new version loads after it is replaced (Q17).
+  - Start `claude` in the workspace once and accept the trust dialog, or the allow rules are ignored. `defaultMode` is read. Don't promise that `rm` asks inside the workspace (Q18).
+- **Task 32 (release).** `claude plugin tag .` after the release commit, with a clean tree: the annotated tag `software-factory--v0.2.0`, nothing pushed (Q20).
