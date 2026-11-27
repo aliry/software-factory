@@ -71,7 +71,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     for (const want of [
       "id: r0001",
       "role: builder",
-      "model: opus",
+      "model: sonnet",
       "effort: high",
       `base: ${base}`,
       `clone: ${f.clone("r0001")}`,
@@ -150,7 +150,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(rec.fetched, true);
     assert.equal(rec.sessionId, "fake-session-0001");
     assert.equal(rec.numTurns, 3);
-    assert.equal(rec.model, "opus");
+    assert.equal(rec.model, "sonnet");
     assert.equal(rec.effort, "high");
     assert.deepEqual(rec.integrity, []);
     assert.ok(rec.head && rec.head !== base);
@@ -182,7 +182,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const prompt = composePrompt(common, parseRoleFile(BUILDER_ROLE, "roles/builder.md"));
 
     const promptFile = join(clone, ".factory-input/role.md");
-    assert.deepEqual(got.argv, claudeArgs({ model: "opus", effort: "high", promptFile }));
+    assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile }));
     assert.equal(got.cwd, clone);
     const expected = workerSpawnEnv(f.env, {
       workerClaudeDir: join(f.home, ".config/software-factory/claude"),
@@ -220,13 +220,20 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(readFileSync(join(f.repo, "README.md"), "utf8"), "# test repo\n");
   });
 
-  test("--model and --effort override; --model sonnet → 65 model-below-floor, nothing created", async (t) => {
+  test("--model and --effort override; --model haiku → 65 model-below-floor, nothing created; sonnet passes", async (t) => {
     const f = factory(t);
-    const low = await runIn(f, "builder", ["--model", "sonnet"]);
-    assert.equal(low.code, 65);
-    assert.match(low.stderr, /model-below-floor/);
-    assert.equal(low.stdout, "");
-    assertNothingCreated(f);
+    for (const model of ["haiku", "claude-haiku-5-5"]) {
+      const low = await runIn(f, "builder", ["--model", model]);
+      assert.equal(low.code, 65, model);
+      assert.match(low.stderr, /model-below-floor/, model);
+      assert.equal(low.stdout, "", model);
+      assertNothingCreated(f);
+    }
+    for (const model of ["sonnet", "claude-sonnet-5-5"]) {
+      const ok = await runIn(f, "builder", ["--model", model, "--dry-run"]);
+      assert.equal(ok.code, 0, ok.stderr);
+      assert.match(ok.stdout, new RegExp(`^model: ${model}$`, "m"));
+    }
 
     const r = await runIn(f, "builder", ["--model", "claude-opus-5-5", "--effort", "xhigh"]);
     assert.equal(r.code, 0, r.stderr);

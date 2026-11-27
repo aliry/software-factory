@@ -326,7 +326,7 @@ At each intake after an onboarding, the coordinator lists the commits on the mai
 
 ### 8.1 Models
 
-**Decided:** accounts without Fable are supported. One line in the profile, `models.fable: none` (the default is `available`), turns every role whose model would be `fable` into `opus`, at the same effort. `factory-config show` names its layer (`models.fable@profile`). It is the owner's own line, so the rule against downgrades holds: nothing lowers a model on its own. The README's requirements say that every role runs on Opus, and the four reviewers on Fable unless that line is set. runs.md: a run that fails because its model isn't available goes to the owner, with this line.
+**Decided:** accounts without Fable are supported. One line in the profile, `models.fable: none` (the default is `available`), turns every role whose model would be `fable` into `opus`, at the same effort. `factory-config show` names its layer (`models.fable@profile`). It is the owner's own line, so the rule against downgrades holds: nothing lowers a model on its own. The README's requirements say which roles run on Fable unless that line is set (18.5 changed the defaults). runs.md: a run that fails because its model isn't available goes to the owner, with this line.
 
 ### 8.2 Permissions
 
@@ -691,6 +691,23 @@ After a mid-build amendment (9.2), the latest design promotion is a commit on th
 ### 18.4 Accepted as known limits
 
 The README lists them. The checks of `factory-land`, `factory-push` and `factory-deploy` read the level from `factory.md` and `autonomy-window`, which the coordinator edits, so a steered coordinator could raise its own level. `factory-run --brief` and `--input` can hand a worker any file the owner can read. `sandbox.code-root` and `sandbox.deny-read` can be set in `factory.md`. An owner's git-lfs `pre-push` hook may send LFS objects to the `lfs.url` of a tracked `.lfsconfig`.
+
+### 18.5 The owner's model rule as the defaults (5.2 of the first design, 8.1)
+
+The owner's rule of 2026-11-27: "Implementers=Sonnet/high / code reviewers=Opus xhigh / design and plan=Opus xhigh / Review of technical design and security review = Fable high / testers = Opus medium". The defaults follow it, and the model floor widens to Sonnet, so the first design's "Opus is the floor" no longer holds.
+
+| Role | Model | Effort |
+|---|---|---|
+| `builder`, `stand-in-builder` | Sonnet | `high` |
+| `architect` | Opus | `xhigh` |
+| `task-reviewer`, `final-reviewer` | Opus | `xhigh` |
+| `design-checker`, `design-reviewer`, `architecture-reviewer`, `security-reviewer` | Fable | `high` |
+| `verifier`, `scenario-writer` | Opus | `medium` |
+| the board's seats | unchanged (13.4) | `xhigh` |
+
+- A model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name. Anything else, Haiku included, is `model-below-floor` (exit 65) in `factory-config check` from any layer, and for `--model`.
+- Fable still never implements (`fable-implements`), and `models.fable: none` still turns every Fable role into Opus at the same effort, so the design checker and the reviewers of designs, architecture and security run on Opus at `high`.
+- Nothing lowers a model on its own: a layer's line or `--model` is the only way, as before. Any layer may move a role's model within the floor.
 
 ## Coverage
 

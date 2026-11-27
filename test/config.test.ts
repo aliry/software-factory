@@ -164,20 +164,20 @@ test("project beats profile beats defaults", (t) => {
   assert.deepEqual(keys, [...keys].sort());
 });
 
-test("role defaults match the role table", (t) => {
+test("role defaults match the owner's model rule", (t) => {
   const c = load(t, VALID);
   const table: [string, string, string][] = [
     ["architect", "opus", "xhigh"],
-    ["design-checker", "opus", "high"],
+    ["design-checker", "fable", "high"],
     ["design-reviewer", "fable", "high"],
-    ["builder", "opus", "high"],
-    ["task-reviewer", "opus", "high"],
+    ["builder", "sonnet", "high"],
+    ["task-reviewer", "opus", "xhigh"],
     ["architecture-reviewer", "fable", "high"],
     ["security-reviewer", "fable", "high"],
-    ["scenario-writer", "opus", "xhigh"],
-    ["verifier", "opus", "high"],
-    ["stand-in-builder", "opus", "high"],
-    ["final-reviewer", "fable", "high"],
+    ["scenario-writer", "opus", "medium"],
+    ["verifier", "opus", "medium"],
+    ["stand-in-builder", "sonnet", "high"],
+    ["final-reviewer", "opus", "xhigh"],
     ["board-product", "opus", "xhigh"],
     ["board-architecture", "fable", "xhigh"],
     ["board-risk", "fable", "xhigh"],
@@ -391,15 +391,16 @@ test("models.fable: none turns every Fable role to Opus at the same effort", (t)
   const c = load(t, VALID, ["models.fable: none"]);
   assert.deepEqual(entry(c, "roles.design-reviewer.model"), { value: "opus", source: "models.fable@profile" });
   assert.deepEqual(entry(c, "roles.design-reviewer.effort"), { value: "high", source: "defaults" });
-  for (const role of ["architecture-reviewer", "security-reviewer", "final-reviewer"]) {
+  for (const role of ["design-checker", "architecture-reviewer", "security-reviewer"]) {
     assert.deepEqual(roleConfig(c, role), { name: role, enabled: true, model: "opus", effort: "high" }, role);
   }
-  assert.deepEqual(entry(c, "roles.builder.model"), { value: "opus", source: "defaults" });
+  assert.deepEqual(entry(c, "roles.builder.model"), { value: "sonnet", source: "defaults" });
+  assert.deepEqual(entry(c, "roles.final-reviewer.model"), { value: "opus", source: "defaults" });
   assert.deepEqual(problems(c), []);
 
   const pinned = load(t, [...VALID, "roles.final-reviewer.model: claude-fable-5"], ["models.fable: none"]);
   assert.deepEqual(entry(pinned, "roles.final-reviewer.model"), { value: "opus", source: "models.fable@profile" });
-  assert.deepEqual(entry(pinned, "roles.final-reviewer.effort"), { value: "high", source: "defaults" });
+  assert.deepEqual(entry(pinned, "roles.final-reviewer.effort"), { value: "xhigh", source: "defaults" });
 
   const maybe = problems(load(t, [...VALID, "models.fable: maybe"]));
   assert.deepEqual(maybe, ["bad-value: models.fable = maybe  (project)"]);
@@ -586,8 +587,8 @@ test("with models.fable: none, every seat resolves to Opus at xhigh", (t) => {
 });
 
 test("floor", (t) => {
-  assert.equal(ALLOWED_MODEL.source, "^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$");
-  for (const model of ["sonnet", "haiku", "opus-lite", "claude-sonnet-4-5", "Opus"]) {
+  assert.equal(ALLOWED_MODEL.source, "^(sonnet|opus|fable|claude-(sonnet|opus|fable)-[a-z0-9-]+)$");
+  for (const model of ["haiku", "claude-haiku-5-5", "opus-lite", "sonnet-lite", "claude-sonnet", "Opus", "Sonnet"]) {
     const c = load(t, [...VALID, `roles.builder.model: ${model}`]);
     assert.deepEqual(codes(problems(c)), ["model-below-floor"], model);
     assert.throws(
@@ -595,13 +596,24 @@ test("floor", (t) => {
       (e: unknown) => e instanceof FactoryError && e.code === "model-below-floor" && e.exitCode === 65,
     );
   }
-  for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1"]) {
+  for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1", "sonnet", "claude-sonnet-5-5"]) {
     const c = load(t, [...VALID, `roles.task-reviewer.model: ${model}`]);
     assert.deepEqual(problems(c), [], model);
     assert.equal(roleConfig(c, "task-reviewer").model, model);
   }
-  const inStage = load(t, [...VALID, "stages.hardening.roles.builder.model: sonnet"]);
+  for (const model of ["sonnet", "claude-sonnet-5-5"]) {
+    const c = load(t, [...VALID, `roles.builder.model: ${model}`]);
+    assert.deepEqual(problems(c), [], model);
+    assert.equal(roleConfig(c, "builder").model, model);
+  }
+  const fromProfile = load(t, VALID, ["roles.builder.model: haiku"]);
+  assert.deepEqual(codes(problems(fromProfile)), ["model-below-floor"], "profile");
+  const fromProject = load(t, [...VALID, "roles.builder.model: claude-haiku-5-5"]);
+  assert.deepEqual(codes(problems(fromProject)), ["model-below-floor"], "project");
+  const inStage = load(t, [...VALID, "stages.hardening.roles.builder.model: haiku"]);
   assert.deepEqual(codes(problems(inStage)), ["model-below-floor"]);
+  const sonnetInStage = load(t, [...VALID, "stages.hardening.roles.builder.model: sonnet"]);
+  assert.deepEqual(problems(sonnetInStage), []);
 });
 
 test("push.remote outside the project", (t) => {
@@ -960,17 +972,17 @@ test("CLI", (t) => {
 
   const show = run(["show"], s.home, s.workspace);
   assert.equal(show.status, 0, show.stderr);
-  assert.ok(show.stdout.split("\n").includes("roles.builder.model = opus  (defaults)"));
+  assert.ok(show.stdout.split("\n").includes("roles.builder.model = sonnet  (defaults)"));
   assert.ok(show.stdout.split("\n").includes("project = demo  (project)"));
 
   const get = run(["get", "roles.builder.model", "--workspace", s.workspace], s.home, elsewhere);
-  assert.deepEqual([get.status, get.stdout], [0, "opus\n"]);
+  assert.deepEqual([get.status, get.stdout], [0, "sonnet\n"]);
   assert.equal(run(["get", "no.such.key", "--workspace", s.workspace], s.home, elsewhere).status, 1);
 
   const clean = run(["check", "--workspace", s.workspace], s.home, elsewhere);
   assert.deepEqual([clean.status, clean.stdout], [0, ""]);
 
-  writeFileSync(join(s.workspace, "factory.md"), block([...VALID, "roles.builder.model: sonnet", "fix-rounds.cap: 0"]));
+  writeFileSync(join(s.workspace, "factory.md"), block([...VALID, "roles.builder.model: haiku", "fix-rounds.cap: 0"]));
   const dirty = run(["check"], s.home, s.workspace);
   assert.equal(dirty.status, 1);
   assert.deepEqual(codes(dirty.stdout.trimEnd().split("\n")).sort(), ["bad-value", "model-below-floor"]);

@@ -40,7 +40,7 @@ Any layer may set these:
 - `autonomy`: `all-decisions`, `major-decisions` or `autonomous`, the level whose preset fills the gates below. The old names `guided` (now `all-decisions`) and `balanced` (now `major-decisions`) still work until 1.0: `factory-config show` prints the new name, and `factory-config check` notes the rename.
 - `auto-resume`: `off` or `on`. With `off`, nothing spends the owner's usage pool without them: no scheduled check-ins, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and a check-in runs while work is in flight.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
-- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name: nothing smaller, ever. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The defaults follow the owner's rule: Sonnet on `high` for the builders, Opus on `xhigh` for the architect and the code reviewers (the task and final reviewers), Fable on `high` for the design checker and the design, architecture and security reviewers, and Opus on `medium` for the verifier and the scenario writer; the decision board's seats are set below. Any layer may change a role's model within the floor: the model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and Haiku or anything else is refused. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
 - `models.fable`: `available` or `none`. With `none`, for an account without Fable, every role whose model would be Fable runs on `opus` instead, at the same effort, and `factory-config show` names the layer of that line (`models.fable@profile`). It is the owner's own line: nothing else lowers a model.
 - `board.size`: how many seats the decision board has, `3` or `5`. Its three seats are the roles `board-product`, `board-architecture` and `board-risk`, which judge a major decision at `autonomous` and never implement; at `5`, a second risk seat and a second architecture seat join them, run from those roles' prompts on `opus` at `xhigh`. The `critical` shape sets `5`. A smaller board checks less, and a larger one spends more, so a change is the owner's.
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
@@ -117,22 +117,24 @@ The project's `size`, or a piece of work's, fills each budget that no line sets,
 - `maintaining`: small changes with a lighter process: the coordinator proposes `small` for each new piece of work (`intake.default-size: small`), which sends it through small work's light lane.
 
 ```factory
-# Roles (design §5.2). Fable reviews; it never implements.
+# Roles, by the owner's rule (2026-11-27): Sonnet builds on high; Opus writes designs and plans and
+# reviews code, on xhigh; Fable reviews designs, architecture and security, on high; Opus tests, on medium.
+# Fable never implements.
 roles.architect.enabled: true
 roles.architect.model: opus
 roles.architect.effort: xhigh
 roles.design-checker.enabled: true
-roles.design-checker.model: opus
+roles.design-checker.model: fable
 roles.design-checker.effort: high
 roles.design-reviewer.enabled: true
 roles.design-reviewer.model: fable
 roles.design-reviewer.effort: high
 roles.builder.enabled: true
-roles.builder.model: opus
+roles.builder.model: sonnet
 roles.builder.effort: high
 roles.task-reviewer.enabled: true
 roles.task-reviewer.model: opus
-roles.task-reviewer.effort: high
+roles.task-reviewer.effort: xhigh
 roles.architecture-reviewer.enabled: true
 roles.architecture-reviewer.model: fable
 roles.architecture-reviewer.effort: high
@@ -141,16 +143,16 @@ roles.security-reviewer.model: fable
 roles.security-reviewer.effort: high
 roles.scenario-writer.enabled: true
 roles.scenario-writer.model: opus
-roles.scenario-writer.effort: xhigh
+roles.scenario-writer.effort: medium
 roles.verifier.enabled: true
 roles.verifier.model: opus
-roles.verifier.effort: high
+roles.verifier.effort: medium
 roles.stand-in-builder.enabled: true
-roles.stand-in-builder.model: opus
+roles.stand-in-builder.model: sonnet
 roles.stand-in-builder.effort: high
 roles.final-reviewer.enabled: true
-roles.final-reviewer.model: fable
-roles.final-reviewer.effort: high
+roles.final-reviewer.model: opus
+roles.final-reviewer.effort: xhigh
 # The decision board's seats (spec 13.4): hidden reviewers that judge and never implement.
 roles.board-product.enabled: true
 roles.board-product.model: opus

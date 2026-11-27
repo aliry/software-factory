@@ -68,8 +68,8 @@ export const SIZES: readonly string[] = ["small", "medium", "large"];
 /** A project's name: lowercase letters, digits and hyphens. */
 export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
-/** The floor: Opus or Fable, by alias or full name. Nothing smaller, ever (design §5.2, §8). */
-export const ALLOWED_MODEL = /^(opus|fable|claude-(opus|fable)-[a-z0-9-]+)$/;
+/** The floor: Sonnet, Opus or Fable, by alias or full name; Haiku and anything else is refused (spec 18.5). */
+export const ALLOWED_MODEL = /^(sonnet|opus|fable|claude-(sonnet|opus|fable)-[a-z0-9-]+)$/;
 /** A Fable model, by alias or full name: never on a role of `kind: builder` (spec 5.4). */
 export const FABLE_MODEL = /^(fable|claude-fable-[a-z0-9-]+)$/;
 

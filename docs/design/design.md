@@ -116,7 +116,7 @@ Every role but the coordinator is a worker. Defaults come from the owner's rule,
 | Stand-in builder | Builds a stand-in for an outside service the design names (a builder with a stand-in brief) | Opus, high |
 | Final reviewer | Reviews the whole branch before merge, and triages the deferred minor findings | Fable, high |
 
-- **Never downgrade.** Opus is the floor. When a usage limit stops a worker, the coordinator waits for the reset, or asks the owner whether to switch the model. It never switches to a smaller model on its own.
+- **Never downgrade.** Opus was the floor here; the owner's rule of 2026-11-27 moved it to Sonnet and changed the defaults above (`2026-11-26-review-fixes-and-versioning.md`, 18.5). When a usage limit stops a worker, the coordinator waits for the reset, or asks the owner whether to switch the model. It never switches to a smaller model on its own.
 - **Effort goes in explicitly** on every run.
 
 ### 5.3 What a worker sees

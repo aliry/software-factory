@@ -5,7 +5,7 @@ Your settings for every project, between the plugin's defaults and each project'
 - `autonomy` is how much the coordinator decides alone, named by the decisions that wait for you: `all-decisions`, `major-decisions` or `autonomous`. The old names `guided` and `balanced` still work until 1.0.
 - `sandbox.code-root` is the folder that holds your repos. Workers can't read it, except the product repo they work on, so set it to the folder where your code lives.
 - `auto-resume` is whether the factory spends your usage pool while you are away: `off` reports a run a usage limit stopped and waits for your go, with no scheduled check-ins; `on` restarts it after the limit resets, and checks in while work is in flight.
-- The `roles.<role>.model` and `.effort` lines are commented out: they show the plugin's defaults, which already apply. Remove the `# ` of a line only to pin that model or effort for every project. A pinned line beats the stages' lines of the defaults, so the `hardening` stage's raise of a role's effort no longer reaches a role whose effort you pin. The model is `opus`, `fable`, or a full `claude-opus-*` or `claude-fable-*` name, and nothing smaller.
+- The `roles.<role>.model` and `.effort` lines are commented out: they show the plugin's defaults, which already apply. Remove the `# ` of a line only to pin that model or effort for every project. A pinned line beats the stages' lines of the defaults, so the `hardening` stage's raise of a role's effort no longer reaches a role whose effort you pin. The defaults follow the owner's rule: Sonnet builds, Opus writes designs and plans and reviews code, Fable reviews designs, architecture and security, and Opus tests. The model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and nothing else: Haiku is refused.
 
 A project's `factory.md` can still set any of these for itself. `factory-config show`, run in a project's folder, prints every value with the layer it came from.
 
@@ -17,26 +17,26 @@ auto-resume: off
 # Examples: remove the "# " of a line to pin it for every project.
 # roles.architect.model: opus
 # roles.architect.effort: xhigh
-# roles.design-checker.model: opus
+# roles.design-checker.model: fable
 # roles.design-checker.effort: high
 # roles.design-reviewer.model: fable
 # roles.design-reviewer.effort: high
-# roles.builder.model: opus
+# roles.builder.model: sonnet
 # roles.builder.effort: high
 # roles.task-reviewer.model: opus
-# roles.task-reviewer.effort: high
+# roles.task-reviewer.effort: xhigh
 # roles.architecture-reviewer.model: fable
 # roles.architecture-reviewer.effort: high
 # roles.security-reviewer.model: fable
 # roles.security-reviewer.effort: high
 # roles.scenario-writer.model: opus
-# roles.scenario-writer.effort: xhigh
+# roles.scenario-writer.effort: medium
 # roles.verifier.model: opus
-# roles.verifier.effort: high
-# roles.stand-in-builder.model: opus
+# roles.verifier.effort: medium
+# roles.stand-in-builder.model: sonnet
 # roles.stand-in-builder.effort: high
-# roles.final-reviewer.model: fable
-# roles.final-reviewer.effort: high
+# roles.final-reviewer.model: opus
+# roles.final-reviewer.effort: xhigh
 # roles.board-product.model: opus
 # roles.board-product.effort: xhigh
 # roles.board-architecture.model: fable
