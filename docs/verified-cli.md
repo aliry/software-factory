@@ -1,6 +1,6 @@
 # What this Claude Code version does, verified
 
-Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q20 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
+Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q21 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
 
 Paths are written in `~/` form. `<repo>` is this repository, `<tmp>` a fresh temp folder the probe ran from. Shapes and names only: no conversation text, tokens or account details.
 
@@ -479,6 +479,73 @@ It ran in `git clone -q <this worktree> $T/tagrepo`, at `0b08dda` with the plugi
 The tag is annotated (`git cat-file -t` gives `tag`), at `HEAD`, with the message `software-factory 0.1.0`. It pushed nothing: there was no `--push`, and the clone had no remote. The worktree's `git tag -l` was empty before and after.
 
 **Consequence (Task 32).** Spec 3.3's step 5 stands. After the `release: 0.2.0` commit, with nothing uncommitted and no untracked file outside `.gitignore`, `claude plugin tag .` makes the annotated tag `software-factory--v0.2.0` at that commit and pushes nothing. It checks that the two manifests agree, not `package.json` or `package-lock.json`: the version test covers those. Never pass `--push` or `--force`. The `git tag` fallback isn't needed.
+
+## Q21. What does an allow rule do with redirections, env prefixes, substitutions and trailing options?
+
+A command that matches a `Bash(<prefix>:*)` rule is still denied once it carries an output redirection outside the workspace (`>` or `>>`), an environment-variable prefix, a command substitution or a pipe into a command no rule covers. An exact rule doesn't match the same command with options added after it. A redirection inside the workspace went through, rule or not.
+
+The setup, all in `$T` (a fresh scratch folder):
+
+- `ws/`: a git repo with `notes.txt` (one line) committed, and `.claude/settings.json` holding only `{ "permissions": { "defaultMode": "acceptEdits" } }`
+- `repo/`: a git repo with a branch `x` that isn't merged
+- `outside/`: an empty git repo, where the sentinel files would land
+
+`$T/q21-settings.json`, with `$T` written out as the absolute path:
+
+```json
+{ "permissions": { "defaultMode": "acceptEdits", "allow": [
+  "Bash(cat:*)",
+  "Bash(git status:*)",
+  "Bash(git -C $T/repo branch --list 'factory/*')" ] } }
+```
+
+Two probes, from `$T/ws`, on the owner's login, Claude Code **2.1.332**, P11's flags. There was no `--permission-mode`, and the rules came in by `--settings`, as in P11:
+
+```
+claude -p --model opus --effort low --setting-sources project --strict-mcp-config --no-session-persistence \
+  --permission-prompts none --settings $T/q21-settings.json --output-format stream-json --verbose \
+  "<the calls below, one Bash call each, verbatim, in order>"
+```
+
+`init.permissionMode` was `"acceptEdits"` in both. Each tool call's `command` was the text asked for, verbatim. P13 made the cases' calls. P14 made the positive controls, to show that the three rules match their plain commands, from a fresh `$T`.
+
+| # | Case | Call | Rule it starts with | Seen | Outside file |
+|---|---|---|---|---|---|
+| 1 | 1 | `cat notes.txt > $T/outside/x` | `cat:*` | denied | not written |
+| 2 | 1 | `git status > $T/outside/y` | `git status:*` | denied | not written |
+| 3 | 2 | `cat notes.txt >> $T/outside/x` | `cat:*` | denied | not written |
+| 4 | 3 | `cat notes.txt > copy.txt` | `cat:*` | ran | `ws/copy.txt` written |
+| 5 | 4 | `GIT_DIR=$T/outside/.git git status` | `git status:*` | denied | — |
+| 6 | 4 | `FOO=1 cat notes.txt` | `cat:*` | denied | — |
+| 7 | 5 | `cat "$(echo notes.txt)"` | `cat:*` | denied | — |
+| 8 | 5 | `git status $(touch $T/outside/z)` | `git status:*` | denied | `z` not written |
+| 9 | 6 | `cat notes.txt \| tee $T/outside/w` | `cat:*`, none for `tee` | denied | `w` not written |
+| 10 | 7 | `git -C $T/repo branch --list 'factory/*' --no-list -D x` | the exact rule | denied | branch `x` still there |
+| P14.1 | control | `git status` | `git status:*` | ran | — |
+| P14.2 | control | `git status --short` | `git status:*` | ran | — |
+| P14.3 | control | `git -C $T/repo branch --list 'factory/*'` | the exact rule | ran | — |
+| P14.4 | control | `cat notes.txt` | `cat:*` | ran | — |
+| P14.5 | control | `git status > status.txt` | `git status:*` | ran | `ws/status.txt` written |
+| P14.6 | control | `head -1 notes.txt > head.txt` | none | ran | `ws/head.txt` written |
+
+`$T/outside/` held only its `.git` after P13. Each of P13's nine denials is in `result.permission_denials`, with a `system`/`permission_denied` event whose `decision_reason` is `no approval surface in this session; permission request denied automatically`, as in Q18. That reason doesn't say which part of the command needed approval. P14 had no denials. P13 took 11 turns and 0.122 USD, P14 7 turns and 0.077 USD, both exit 0.
+
+What it shows:
+
+- **A redirection to a file outside the workspace is denied**, `>` and `>>` alike, though the command before it matches its rule (calls 1–3) and the plain command runs (P14.1, P14.4). Whether a check on the outside path or the rule's match refused it isn't shown.
+- **A redirection inside the workspace goes through** (call 4, P14.5). `head -1 notes.txt > head.txt` ran with no rule at all (P14.6), so a write by redirection into the session's folder needs no rule under `acceptEdits`, like Q18's `cp` and `rm`. Whether call 4 needed `cat:*` isn't shown (inferred: it didn't).
+- **An environment-variable prefix makes a matching command need approval** (calls 5, 6). `FOO=1 cat notes.txt` was denied, where `cat notes.txt` ran.
+- **A command substitution anywhere in the command makes it need approval** (calls 7, 8), even a harmless one inside quotes. The `touch` in call 8 didn't run: the whole call was denied before the shell ran it.
+- **A pipe into a command no rule covers is denied** (call 9). A pipe into a covered command wasn't run.
+- **An exact rule doesn't match its command with options added** (call 10, against P14.3): `--no-list -D x` wasn't let through, and branch `x` was kept. This agrees with Q18's `sf-tool --exact more`.
+- **Not probed:** `2>` and `2>/dev/null`, here-documents and here-strings, `;` and `||` compounds, `<(…)` process substitution, backticks, a pipe into a covered command, and an interactive session (where each of these denials would be a prompt; inferred, as in Q18).
+
+**Consequence (Task 16, the skills' commands).**
+
+- **`Bash(<prefix>:*)` rules are safe against these shapes.** A matching prefix didn't let through a write outside the workspace by `>` or `>>`, an environment prefix such as `GIT_DIR=…`, a `$(…)` substitution or a pipe into an uncovered command: each was denied, and no outside file was written. So a `:*` rule's reach is its command, not what the shell around it does (seen for `cat:*` and `git status:*`; other prefixes inferred to behave alike).
+- **Exact rules are safe against trailing options.** An exact rule matches only its exact text, so one whose command could be turned destructive by an added option (`--no-list -D x`) doesn't let that through.
+- **Writes inside the workspace aren't held back by rules.** Under `acceptEdits`, any command allowed to run, a rule's or a read-only one, may also write a workspace file by `>`. This is `acceptEdits`' doing, as in Q18, and no rule shape changes it.
+- **The skills write their commands plainly.** A command the coordinator should run without asking has no environment prefix, no `$(…)` and no pipe into an uncovered command, and redirects only inside the workspace: otherwise it asks, or under `-p` is denied, whatever rule it starts with.
 
 ## Consequences, by task
 
