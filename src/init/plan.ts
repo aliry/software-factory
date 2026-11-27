@@ -14,7 +14,7 @@ import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
 import { FACTORY_VERSION, currentFactoryVersion, formatFactoryVersion } from "../upgrade/state.ts";
-import { coordinatorDeny, coordinatorRules, mergeSettings } from "./permissions.ts";
+import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks } from "./permissions.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -207,11 +207,19 @@ const SETTINGS = ".claude/settings.json";
 /**
  * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules,
  * `acceptEdits`, the integration worktree, `<worktreesRoot>/<project>/integration`, as an additional
- * directory, and the coordinator's deny rules merged in (spec 8.2, rulings S4, S5).
+ * directory, and the coordinator's deny rules merged in, its integration commits and merges pinned to
+ * the product repo's own hooks folder (spec 8.2, rulings S4, S5, S7).
  */
-function settingsJson(template: string, workspace: string, repo: string, project: string, l: Layout): string {
+function settingsJson(
+  template: string,
+  workspace: string,
+  repo: string,
+  project: string,
+  l: Layout,
+  env: NodeJS.ProcessEnv,
+): string {
   const integration = join(l.worktreesRoot, project, "integration");
-  const paths = { workspace, repo, integration };
+  const paths = { workspace, repo, integration, hooks: repoHooks(repo, env) };
   const { settings } = mergeSettings(template, coordinatorRules(paths), [integration], coordinatorDeny(paths));
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
@@ -477,7 +485,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       rel === "factory.md"
         ? factoryMd(o, l, info, now)
         : rel === SETTINGS
-          ? settingsJson(render(readFileSync(join(t, "workspace", rel), "utf8"), v), workspace, repo, o.project, l)
+          ? settingsJson(render(readFileSync(join(t, "workspace", rel), "utf8"), v), workspace, repo, o.project, l, env)
           : rel === CHANGES
             ? factoryChanges(render(readFileSync(join(t, "workspace", rel), "utf8"), v), o, now)
             : render(readFileSync(join(t, "workspace", rel), "utf8"), v);

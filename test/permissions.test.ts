@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FactoryError } from "../src/lib/errors.ts";
-import { coordinatorDeny, coordinatorRules, mergeSettings, ruleCovers } from "../src/init/permissions.ts";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks, ruleCovers } from "../src/init/permissions.ts";
+import { runOk } from "../src/lib/proc.ts";
+import { gitEnv, tempHome } from "./helpers/tmp.ts";
 
 const PATHS = {
   workspace: "/tmp/x/factories/demo",
@@ -32,9 +37,9 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(git commit:*)",
     "Bash(git status:*)",
     "Bash(git rev-parse:*)",
-    `Bash(git -C ${I} merge:*)`,
+    `Bash(git -C ${I} -c core.hooksPath=${R}/.git/hooks merge:*)`,
     `Bash(git -C ${I} add:*)`,
-    `Bash(git -C ${I} commit:*)`,
+    `Bash(git -C ${I} -c core.hooksPath=${R}/.git/hooks commit:*)`,
     `Bash(git -C ${I} rev-parse:*)`,
     `Bash(git -C ${I} merge-base:*)`,
     `Bash(git -C ${R} status --porcelain:*)`,
@@ -122,6 +127,22 @@ const REMOVED: [prefix: string, stretched: string, why: string][] = [
   ["cp proposals/", "cp proposals/ ~/.zshrc", "its destination is any file"],
   ["cp runs/", "cp runs/ ~/.zshrc", "its destination is any file"],
   ["mkdir -p", "mkdir -p ~/.ssh/authorized_keys", "its folder is anywhere; acceptEdits covers the factory's own"],
+  // The integration worktree's commit and merge run hooks: only with the hooks path pinned (ruling S7).
+  [
+    `git -C ${PATHS.integration} commit`,
+    `git -C ${PATHS.integration} commit -q -m x`,
+    "a hooks folder the repo's config points into the editable work tree would run",
+  ],
+  [
+    `git -C ${PATHS.integration} merge`,
+    `git -C ${PATHS.integration} merge --no-ff --no-edit factory/r0001`,
+    "a hooks folder the repo's config points into the editable work tree would run",
+  ],
+  [
+    `git -C ${PATHS.integration} -c core.hooksPath=/elsewhere commit`,
+    `git -C ${PATHS.integration} -c core.hooksPath=/elsewhere commit -q -m x`,
+    "only the product repo's own hooks folder is pinned",
+  ],
 ];
 
 test("no removed prefix is a rule, and no rule covers the command that stretches it", () => {
@@ -150,11 +171,45 @@ test("an exact rule covers nothing with an option added (Q21), and factory-plan'
 test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs an allowed git command reads", () => {
   assert.deepEqual(coordinatorDeny(PATHS), [
     `Edit(/${PATHS.workspace}/.git/**)`,
+    `Edit(/${PATHS.workspace}/**/.git/**)`,
     `Edit(/${PATHS.workspace}/.claude/**)`,
     `Edit(/${PATHS.integration}/.git)`,
+    `Edit(/${PATHS.integration}/.git/**)`,
     `Edit(/${PATHS.repo}/.git/**)`,
   ]);
+  // A hooks folder outside the repo's .git/ is denied too.
+  const elsewhere = coordinatorDeny({ ...PATHS, hooks: "/tmp/x/common.git/hooks" });
+  assert.equal(elsewhere.at(-1), "Edit(//tmp/x/common.git/hooks/**)");
   for (const rule of coordinatorDeny(PATHS)) assert.match(rule, /^Edit\(\/\/[^/]/, `${rule} is absolute, as //<path>`);
+});
+
+test("repoHooks: <repo>/.git/hooks for a .git folder or none yet, else the common git folder's", (t) => {
+  const home = tempHome(t);
+  const env = gitEnv(home);
+  const main = join(home, "main");
+  runOk("git", ["init", "-q", "-b", "main", main], { env });
+  runOk("git", ["-C", main, "commit", "-q", "--allow-empty", "-m", "one"], { env });
+  assert.equal(repoHooks(main, env), join(main, ".git/hooks"));
+  assert.equal(repoHooks(join(home, "new"), env), join(home, "new/.git/hooks"));
+  const linked = join(home, "linked");
+  runOk("git", ["-C", main, "worktree", "add", "-q", "-b", "side", linked], { env });
+  assert.equal(repoHooks(linked, env), join(main, ".git/hooks"));
+  // A pinned hooks path overrides one the repo's config points into the worktree's own files.
+  const hooks = join(linked, "tracked-hooks");
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, "pre-commit"), `#!/bin/sh\ntouch ${join(home, "ran")}\n`, { mode: 0o755 });
+  runOk("git", ["-C", main, "config", "core.hooksPath", "tracked-hooks"], { env });
+  const pin = `core.hooksPath=${repoHooks(linked, env)}`;
+  const git = (...args: string[]) => spawnSync("git", ["-C", linked, ...args], { env, encoding: "utf8" });
+  assert.equal(git("-c", pin, "commit", "-q", "--allow-empty", "-m", "pinned").status, 0);
+  assert.equal(existsSync(join(home, "ran")), false, "the tracked hook ran despite the pin");
+  // A -c after the subcommand isn't git's: commit refuses it beside -m, and merge refuses it.
+  assert.notEqual(git("-c", pin, "commit", "--allow-empty", "-m", "y", "-c", `core.hooksPath=${hooks}`).status, 0);
+  assert.notEqual(git("-c", pin, "merge", "-c", `core.hooksPath=${hooks}`, "main").status, 0);
+  assert.equal(existsSync(join(home, "ran")), false, "the tracked hook ran");
+  // The control: unpinned, the tracked hook runs.
+  assert.equal(git("commit", "-q", "--allow-empty", "-m", "unpinned").status, 0);
+  assert.equal(existsSync(join(home, "ran")), true, "the control's hook didn't run");
 });
 
 test("ruleCovers: a prefix rule covers its command and its longer forms, an exact rule only itself", () => {

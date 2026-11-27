@@ -1,5 +1,15 @@
-import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { FactoryError } from "../lib/errors.ts";
 import { outline, readPlan, taskText } from "./read.ts";
@@ -37,13 +47,25 @@ export function parsePlanArgs(argv: string[]): PlanArgs {
   return { command, plan, n: Number(n), out };
 }
 
+/** The folder of a factory workspace that `--out` writes into. */
+const BRIEFS = "briefs";
+
+function outside(why: string): FactoryError {
+  return new FactoryError("out-outside", why, 65);
+}
+
 /**
- * The file `out` names, confined to the current folder (ruling S6): the real path of its folder
- * must be the current folder's real path or inside it, and the file itself not a symlink. Refuses
- * `out-outside` (65) otherwise, and `bad-file` (65) for a folder that isn't there.
+ * The file `out` names, confined to the `briefs/` folder of the factory workspace the tool runs in
+ * (rulings S6, S7): the current folder must hold `factory.md`, the real path of `out`'s folder must
+ * be its `briefs/` or inside it, and no part of the path, as given or as resolved, may be `.git` or
+ * `.claude` in any case. Refuses `out-outside` (65) otherwise, and `bad-file` (65) for a folder that
+ * isn't there. `writeOut` then refuses a symlink, or a file with a second link.
  */
 export function confinedOut(out: string): string {
   const here = realpathSync.native(process.cwd());
+  if (lstatSync(join(here, "factory.md"), { throwIfNoEntry: false })?.isFile() !== true) {
+    throw outside("--out is written only in a factory workspace, in its briefs/ folder");
+  }
   const target = resolve(out);
   let folder: string;
   try {
@@ -52,29 +74,38 @@ export function confinedOut(out: string): string {
     const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
     throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
   }
-  if (folder !== here && !folder.startsWith(here === "/" ? "/" : `${here}/`)) {
-    throw new FactoryError("out-outside", "--out must name a file inside the current folder", 65);
-  }
   const file = join(folder, basename(target));
-  if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-    throw new FactoryError("out-outside", "--out must not name a symlink", 65);
+  const inBriefs = relative(join(here, BRIEFS), file);
+  if (inBriefs === "" || inBriefs === ".." || inBriefs.startsWith(`..${sep}`) || isAbsolute(inBriefs)) {
+    throw outside("--out must name a file in the workspace's briefs/ folder");
+  }
+  const parts = [...out.split(/[\\/]/), ...relative(here, file).split(sep)];
+  if (parts.some((part) => /^\.(git|claude)$/i.test(part))) {
+    throw outside("--out must not name a .git or .claude folder");
   }
   return file;
 }
 
-/** Writes `text` to `file`, never through a symlink there (`O_NOFOLLOW`). */
+/**
+ * Writes `text` to `file`: a new file, or an existing regular file with one link, opened with
+ * `O_NOFOLLOW` so a symlink there is refused (`out-outside`), and emptied only once it is checked.
+ */
 function writeOut(file: string, text: string): void {
   let fd: number;
   try {
-    fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
+    fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
-    if (code === "ELOOP") throw new FactoryError("out-outside", "--out must not name a symlink", 65);
+    if (code === "ELOOP") throw outside("--out must not name a symlink");
     throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
   }
   try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) throw outside("--out must name a new file or a regular file with one link");
+    ftruncateSync(fd, 0);
     writeFileSync(fd, text);
   } catch (e) {
+    if (e instanceof FactoryError) throw e;
     const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
     throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
   } finally {
@@ -84,10 +115,10 @@ function writeOut(file: string, text: string): void {
 
 /**
  * Runs one command and returns its exit code. `check` prints the plan's outline; `task` writes Task
- * `<n>`'s text to `--out`, a file inside the current folder (`confinedOut`), and prints
+ * `<n>`'s text to `--out`, a file in the workspace's `briefs/` (`confinedOut`), and prints
  * `task <n>: <lines> lines`. Both exit 0, 65 on a refusal (the plan's: R71's codes, `out-outside`
- * for an `--out` elsewhere or a symlink, checked before anything is read, or `bad-file` for a file
- * that can't be read or written), 64 on a usage error.
+ * for an `--out` anywhere else, checked before anything is read, or a symlink or linked file there,
+ * or `bad-file` for a file that can't be read or written), 64 on a usage error.
  * Nothing of the plan's text goes to stdout or stderr but the outline's titles.
  */
 export function main(argv: string[]): number {

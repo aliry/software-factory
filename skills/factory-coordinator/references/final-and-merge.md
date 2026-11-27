@@ -1,6 +1,6 @@
 # The final review and the merge
 
-Once the last milestone's summary and retrospective are done, the whole work branch is reviewed, fixed in one wave, and merged into the main branch. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Once the last milestone's summary and retrospective are done, the whole work branch is reviewed, fixed in one wave, and merged into the main branch. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Commits and merges there carry `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## The final review
 
@@ -40,7 +40,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug>
    ```
 
-2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge: a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
+2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge: a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
@@ -88,8 +88,8 @@ Merge with no run going: the merge changes the main checkout, which every run ch
    ```
 
    Exit 0: the work branch already holds it, so go to step 4. Exit 1: it moved, so step 3. Anything else: read the error, and decide nothing.
-3. **Bring it in,** on the work branch: `git -C <integration> merge --no-ff --no-edit <main-branch>`.
-   - **On a conflict,** `git -C <integration> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
+3. **Bring it in,** on the work branch: `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
+   - **On a conflict,** `git -C <integration> -c core.hooksPath=<hooks> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
    - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
 
      ```sh

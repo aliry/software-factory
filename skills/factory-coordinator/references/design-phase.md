@@ -93,7 +93,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
 ## Promotion
 
-The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge.
+The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Commits and merges there carry `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
 
 1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `git switch -c` in it, never `git worktree add`:
 
@@ -106,7 +106,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md
-   git -C <integration> add docs/design/<slug>.md && git -C <integration> commit -q -m "docs: <slug> design"
+   git -C <integration> add docs/design/<slug>.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design"
    ```
 
 3. **The guard,** from this folder. The range is read in the product repo, where `HEAD` is the owner's main checkout, so name the branch:
@@ -118,7 +118,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    - **Exit 0,** `guard: clean (<n> commits)`: go on.
    - **Exit 1:** one `<kind>  <where>` line per hit, never the matched text.
      - A false positive (the product's own word that looks hidden): every `guard.allow` entry is the owner's ([learning.md](learning.md)), so propose the entry and its ruling to the owner, and edit `factory.md` at their yes, with no run going (`factory.md` is a control file). Then run the guard again. Until their yes, the hit blocks the promotion.
-     - Hidden material in the text itself: take it out of the copy, `git -C <integration> commit -q --amend --no-edit`, and run the guard again until it is clean. Make the same change in the proposal, so the two stay the same, and record it as a ruling. A change to what the design says is a revision instead: back to the architect, then amend the commit with the approved revision.
+     - Hidden material in the text itself: take it out of the copy, `git -C <integration> -c core.hooksPath=<hooks> commit -q --amend --no-edit`, and run the guard again until it is clean. Make the same change in the proposal, so the two stay the same, and record it as a ruling. A change to what the design says is a revision instead: back to the architect, then amend the commit with the approved revision.
      - `scenario-in-base`, at `scenarios/<m>.md <SC-id>`: not the commit's, but a scenario whose id or guard value the base already holds. Send that file back to the writer, as at the scenario check (Scenarios, below).
    - **Exit 65,** `scenario-format`: a file in `scenarios/` isn't a scenario file (Scenarios, below). **Exit 64** is a bad range, and **70** a failure of git or the guard: read the message.
 

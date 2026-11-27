@@ -72,6 +72,7 @@ const SAMPLES: Record<string, string> = {
   slug: "samplework",
   "main-branch": "main",
   integration: "/samples/worktrees/sample-app/integration",
+  hooks: "/samples/repo/.git/hooks",
   n: "3",
 };
 
@@ -1130,6 +1131,7 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
     workspace: SAMPLES.workspace ?? "",
     repo: SAMPLES.repo ?? "",
     integration: SAMPLES.integration ?? "",
+    hooks: SAMPLES.hooks ?? "",
   });
   const sample = (s: string): string => s.replace(/<([^<>\s]+)>/g, (m, name: string) => SAMPLES[name] ?? m);
   for (const ask of OWNER_ASKS) {
