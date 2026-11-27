@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../../src/lib/proc.ts";
@@ -9,11 +10,22 @@ import { factoryRun } from "../../src/run/main.ts";
 import type { RunIo } from "../../src/run/main.ts";
 import { readRun } from "../../src/run/status.ts";
 import type { RunRecord } from "../../src/run/status.ts";
+import { currentFactoryVersion, writeFactoryVersion } from "../../src/upgrade/state.ts";
 import { installFakeClaude } from "./fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./fake-claude.ts";
 import { gitEnv, tempHome, tempRepo } from "./tmp.ts";
 
 /* A test factory: a temp HOME, a product repo and a workspace, and `factoryRun` run in this process. */
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+/**
+ * Writes the workspace's `factory-version` as this plugin's `factory-init` would: current, with
+ * every migration the plugin has, so no test workspace is refused as `upgrade-pending`.
+ */
+export function writeCurrentVersion(workspace: string): void {
+  writeFactoryVersion(workspace, currentFactoryVersion(root));
+}
 
 /** The test factory's project, named after this process so its run markers are no other process's. */
 export const PROJECT = `demo-${process.pid}`;
@@ -38,8 +50,9 @@ export interface Factory {
 
 /**
  * A temp HOME, a product repo (on main, with one commit), and a workspace at
- * `~/factories/demo` holding a minimal `factory.md`, the ledger, a brief, and the test roles
- * `builder` (open, commits) and `verifier` (hidden, no commits). `lines` go in the factory block.
+ * `~/factories/demo` holding a minimal `factory.md`, a current `factory-version`, the ledger, a
+ * brief, and the test roles `builder` (open, commits) and `verifier` (hidden, no commits). `lines`
+ * go in the factory block.
  */
 export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: string[]; repo?: string } = {}): Factory {
   const home = tempHome(t);
@@ -51,6 +64,7 @@ export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: strin
   const block = [`project: ${PROJECT}`, `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   writeFileSync(join(workspace, "ledger/progress.md"), "# Progress\n");
+  writeCurrentVersion(workspace);
   writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
   writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
   const brief = join(workspace, "briefs/t1.md");

@@ -1,7 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -13,10 +14,12 @@ import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
 import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
+import { factoryRun } from "../src/run/main.ts";
+import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
 import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
-import { record, runDir, runIn, until } from "./helpers/factory.ts";
+import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
@@ -941,5 +944,52 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(await w.drain(), 0);
     assert.deepEqual(w.outputErrors, ["log.jsonl: EEXIST"]);
     assert.equal(readFileSync(join(dir, "log.jsonl"), "utf8"), "", "nothing written through the failed stream");
+  });
+  test("a workspace upgraded by a newer plugin is refused, and --close, --stop and --leftovers still work", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    appendFileSync(join(f.workspace, "factory-version"), "migration: 9999-future\n");
+    for (const extra of [["--dry-run"], []]) {
+      const r = await runIn(f, "builder", extra);
+      assert.equal(r.code, 65, r.stderr);
+      assert.match(r.stderr, /^factory-run: workspace-newer: this workspace was upgraded by \d+\.\d+\.\d+, newer/);
+      assert.equal(r.stdout, "");
+    }
+    assertNothingCreated(f);
+
+    // What makes a run stoppable and closable before an upgrade works as ever (R57).
+    const pid = spawnSync("/usr/bin/true").pid;
+    assert.ok(pid !== undefined);
+    mkdirSync(runDir(f, "r0001"), { recursive: true });
+    writeStatus(runDir(f, "r0001"), {
+      id: "r0001",
+      role: "builder",
+      kind: "builder",
+      model: "opus",
+      effort: "high",
+      base: "0".repeat(40),
+      branch: "factory/r0001",
+      clone: f.clone("r0001"),
+      startedAt: new Date().toISOString(),
+      pid,
+      state: "failed",
+      reason: "command-failed",
+      fetched: false,
+      integrity: [],
+    });
+    const argv = async (args: string[]): Promise<Ran> => {
+      const out = sink();
+      const err = sink();
+      const io = { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream };
+      const code = await factoryRun(args, io);
+      return { code, stdout: out.text(), stderr: err.text() };
+    };
+    const closed = await argv(["--close", "r0001", "--abandoned"]);
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.equal(record(f, "r0001").handled, "abandoned");
+    const stop = await argv(["--stop", "r0001"]);
+    assert.equal(stop.code, 65, stop.stderr);
+    assert.match(stop.stderr, /^factory-run: run-not-live: /);
+    const left = await argv(["--leftovers"]);
+    assert.equal(left.code, 0, left.stderr);
   });
 });

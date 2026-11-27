@@ -10,6 +10,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
+import { checkUpgradeState } from "../upgrade/state.ts";
 import type { RunArgs } from "./args.ts";
 import { claudeArgs } from "./claude.ts";
 import {
@@ -173,13 +174,15 @@ function readText(path: string, code: string, what: string): string {
 }
 
 /**
- * Steps 1-5: the settings, the role, the repo and the base, the folders above the clones, the
- * brief and the inputs, and what an open role never gets (`preflight`). Every refusal here comes
- * before anything is made.
+ * Steps 1-5: the workspace at the plugin's migrations (`checkUpgradeState`, R57), the settings,
+ * the role, the repo and the base, the folders above the clones, the brief and the inputs, and
+ * what an open role never gets (`preflight`). Every refusal here comes before anything is made.
  */
 export function prepare(args: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
   const c = loadConfig(args.workspace, l);
+  // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
+  checkUpgradeState(c.workspace, l.pluginRoot);
   const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
   if (problems.length > 0) {
     io.stderr.write(problems.map((p) => `factory-run: ${p}\n`).join(""));

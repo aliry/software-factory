@@ -37,6 +37,18 @@
 # <plugin root>/.claude-plugin/plugin.json, the plugin root found from this script's own path, or
 # "?" when it isn't there.
 #
+# The upgrade line (spec 3.5), the twin of upgradeState in src/upgrade/state.ts: the plugin's
+# migrations are the names of <plugin root>/src/upgrade/migrations/ that match
+# [0-9][0-9][0-9][0-9]-*.ts and MIGRATION_FILE (^[0-9]{4}-[a-z0-9-]+\.ts$), less ".ts"; the
+# workspace's are the `migration:` lines of its factory-version, read as readFactoryVersion reads
+# them (R58: CRLF, blank lines and a repeated `migration:` line are as if not there). A workspace
+# that lists a migration the plugin doesn't have needs attention, as `upgrade: this workspace was
+# upgraded by <v>, newer than this plugin`; else one that lacks some of the plugin's, as
+# `upgrade: <n> migration(s) pending (workspace last upgraded by <v>)`. <v> is `upgraded-by`, else
+# `made-by`, else "unrecorded" when there is no factory-version. A factory-version the tools would
+# refuse (bad-factory-version), or one over 64 KB, gives no upgrade line: factory-run names the
+# refusal.
+#
 # The lease (spec 5.3, R64, Q19) marks the live coordinator session. A session is its process:
 # the briefing's nearest ancestor that isn't sh, bash, zsh or dash, by basename with a login
 # shell's leading "-" removed, which is the process the coordinator's Bash commands run under too
@@ -130,6 +142,12 @@ STDIN_LIMIT=65536
 LEASE_LIMIT=1024
 # A live run this many minutes past its cap is stuck.
 GRACE=15
+# factory-version's lines, and the names of the plugin's migrations (src/upgrade/state.ts).
+re_migration_file='^[0-9]{4}-[a-z0-9-]+\.ts$'
+re_migration_id='^[0-9]{4}-[a-z0-9-]+$'
+re_fv_line='^(made-by|upgraded-by|migration): (.*)$'
+re_recorded='^((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|unknown)$'
+re_blank=$'^[ \t]*$'
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
 byte() {
@@ -490,6 +508,73 @@ plugin_version() {
   return 0
 }
 
+# Sets `upgrade` to the briefing's upgrade line, or empty when the workspace (the current folder)
+# has the plugin's migrations, or its factory-version can't be read as the tools read it.
+upgrade_line() {
+  local f name plugin_ids=' ' ws_ids=' ' made='' upgraded='' by=unrecorded content='' rest line key value id n=0
+  upgrade=''
+  for f in "$plugin_root"/src/upgrade/migrations/[0-9][0-9][0-9][0-9]-*.ts; do
+    name=${f##*/}
+    [[ $name =~ $re_migration_file ]] || continue
+    plugin_ids+="${name%.ts} "
+  done
+  if [ -e factory-version ]; then
+    [ -f factory-version ] && [ -r factory-version ] || return 0
+    {
+      # As read_record's read: status 0 means a NUL or more than LIMIT bytes.
+      if IFS= read -r -d '' -n $((LIMIT + 1)) content; then return 0; fi
+    } <factory-version
+    rest=$content
+    while [ -n "$rest" ]; do
+      if [[ $rest == *$nl* ]]; then
+        line=${rest%%$nl*}
+        rest=${rest#*$nl}
+      else
+        line=$rest
+        rest=''
+      fi
+      line=${line%$'\r'}
+      [[ $line =~ $re_blank ]] && continue
+      [[ $line =~ $re_fv_line ]] || return 0
+      key=${BASH_REMATCH[1]}
+      value=${BASH_REMATCH[2]}
+      case $key in
+        migration)
+          [[ $value =~ $re_migration_id ]] || return 0
+          case $ws_ids in *" $value "*) ;; *) ws_ids+="$value " ;; esac
+          ;;
+        made-by)
+          [ -z "$made" ] && [[ $value =~ $re_recorded ]] || return 0
+          made=$value
+          ;;
+        *)
+          [ -z "$upgraded" ] && [[ $value =~ $re_recorded ]] || return 0
+          upgraded=$value
+          ;;
+      esac
+    done
+    [ -n "$made" ] || return 0
+    by=${upgraded:-$made}
+  fi
+  set -f
+  for id in $ws_ids; do
+    case $plugin_ids in
+      *" $id "*) ;;
+      *)
+        set +f
+        upgrade="upgrade: this workspace was upgraded by $by, newer than this plugin"
+        return 0
+        ;;
+    esac
+  done
+  for id in $plugin_ids; do
+    case $ws_ids in *" $id "*) ;; *) n=$((n + 1)) ;; esac
+  done
+  set +f
+  [ $n = 0 ] || upgrade="upgrade: $n migration(s) pending (workspace last upgraded by $by)"
+  return 0
+}
+
 # True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init
 # made, exactly. A list that isn't the user's, or that its group or others can write, counts for nothing.
 registered() {
@@ -508,7 +593,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state
-  local attention='' running='' run_secs age version
+  local attention='' running='' run_secs age version upgrade
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
@@ -535,6 +620,7 @@ briefing() {
     fi
   fi
   plugin_version
+  upgrade_line
 
   [ -r ledger/progress.md ] || return 1
   ledger=$(/usr/bin/tail -c $((LIMIT + 1)) ledger/progress.md && printf .) || return 1
@@ -621,6 +707,7 @@ briefing() {
     [ $ledger_n -lt 2 ] || quote "$h2"
     quote "$h3"
   fi
+  [ -z "$upgrade" ] || attention="  $upgrade$nl$attention"
   if [ -n "$attention" ]; then
     emit 'Needs attention:'
     text+=$attention

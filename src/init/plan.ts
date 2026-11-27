@@ -9,8 +9,10 @@ import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose, isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
+import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
+import { FACTORY_VERSION, currentFactoryVersion, formatFactoryVersion } from "../upgrade/state.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -94,10 +96,20 @@ export function targets(o: InitOptions, l: Layout): { workspace: string; repo: s
   };
 }
 
-/** The values the templates are rendered with; `next` is the ledger's first step, by what the repo holds. */
+/**
+ * The values the templates are rendered with; `next` is the ledger's first step, by what the repo
+ * holds, and `version` the plugin's.
+ */
 function values(o: InitOptions, l: Layout, info: RepoInfo, now: Date): Record<string, string> {
   const { workspace, repo } = targets(o, l);
-  return { project: o.project, repo, workspace, date: stamp(now), next: info.work ? NEXT_ONBOARDING : NEXT_INTAKE };
+  return {
+    project: o.project,
+    repo,
+    workspace,
+    date: stamp(now),
+    next: info.work ? NEXT_ONBOARDING : NEXT_INTAKE,
+    version: pluginVersion(l.pluginRoot),
+  };
 }
 
 /** `text` with `key: value` added as the last line of its factory block. */
@@ -345,7 +357,8 @@ export function inspectRepo(
  * folder of code made a repo on `main` in place, with one commit of what `git add -A` adds (spec
  * 4.2), so a missing git identity or a refusing hook fails before anything else is made, then
  * adopted as below; the owner's profile from `templates/profile.md` when there is none; the
- * workspace from `templates/workspace/` with its first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
+ * workspace from `templates/workspace/`, with a current `factory-version` (`currentFactoryVersion`),
+ * and its first commit; the product repo, created on `main` with `templates/repo/CLAUDE.md`, or adopted
  * untouched (its branch goes in `factory.md` as `main-branch` when it isn't `main`); last, the
  * workspace's real path, as the file system spells it, added to `~/.config/software-factory/workspaces`,
  * the folders `factory-briefing` briefs. Nothing is changed here. Refuses (65):
@@ -416,6 +429,9 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
       rel === "factory.md" ? factoryMd(o, l, info, now) : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
     actions.push({ kind: "write", path: join(workspace, rel), detail: text });
   }
+  // The templates are current, so every migration the plugin has counts as applied (spec 3.4).
+  const version = formatFactoryVersion(currentFactoryVersion(l.pluginRoot));
+  actions.push({ kind: "write", path: join(workspace, FACTORY_VERSION), detail: version });
   actions.push({ kind: "git-init", path: workspace, detail: MAIN_BRANCH });
   actions.push({ kind: "git-commit", path: workspace, detail: WORKSPACE_COMMIT });
 

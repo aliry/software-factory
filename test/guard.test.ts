@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { symlinkSync } from "node:fs";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ import { parseGuardArgs } from "../src/guard/cli.ts";
 import { parsePatch } from "../src/guard/patch.ts";
 import { BASE_TEXT_CAP, BLOB_CAP, baseText } from "../src/guard/repo.ts";
 import { runBin } from "./helpers/cli.ts";
+import { writeCurrentVersion } from "./helpers/factory.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,8 +56,9 @@ interface G {
 }
 
 /**
- * A temp HOME, a product repo on main, a workspace at `~/factories/demo` holding the fixture's
- * scenarios and a security report, and a `work` branch checked out, made from main. `lines` go in
+ * A temp HOME, a product repo on main, a workspace at `~/factories/demo` holding a current
+ * `factory-version`, the fixture's scenarios and a security report, and a `work` branch checked
+ * out, made from main. `lines` go in
  * the factory block. `base` runs on main before the branch is made.
  */
 function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; scenarios?: string } = {}): G {
@@ -66,6 +69,7 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; sce
   mkdirSync(join(workspace, "reviews/M1"), { recursive: true });
   const block = ["project: demo", `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
+  writeCurrentVersion(workspace);
   if (o.scenarios === undefined) copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
   else writeFileSync(join(workspace, "scenarios/M1.md"), o.scenarios);
   writeFileSync(join(workspace, "reviews/M1/security.md"), SECURITY_REPORT);
@@ -906,6 +910,25 @@ test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad 
   assert.equal(runBin("factory-guard", [], o).status, 64);
   rmSync(join(g.workspace, "factory.md"));
   assert.equal(runBin("factory-guard", ["main..work"], o).status, 64);
+});
+
+test("a workspace upgraded by a newer plugin: a range scan refuses workspace-newer, and --base-words and --words still work", (t) => {
+  const g = setup(t);
+  g.commit({ "a.txt": "plain\n" });
+  appendFileSync(join(g.workspace, "factory-version"), "migration: 9999-future\n");
+  const o = { env: g.env, cwd: g.workspace };
+  for (const range of ["main..x", "main..work"]) {
+    const r = runBin("factory-guard", [range], o);
+    assert.equal(r.status, 65, r.stderr);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /^factory-guard: workspace-newer: this workspace was upgraded by \d+\.\d+\.\d+, newer/);
+  }
+  const base = runBin("factory-guard", ["--base-words", "main"], o);
+  assert.equal(base.status, 0, base.stderr);
+  assert.match(base.stdout, /^base-ids \d+\n$/m);
+  writeFileSync(join(g.home, "draft.md"), "plain words\n");
+  const words = runBin("factory-guard", ["--words", join(g.home, "draft.md")], o);
+  assert.equal(words.status, 0, words.stderr);
 });
 
 test("a guard value or scenario id the base holds is scenario-in-base, on every guard run", (t) => {

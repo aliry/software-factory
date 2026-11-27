@@ -4,5 +4,5 @@ Where things stand and where to resume, newest last; every step appends an entry
 
 ## {{date}} — setup: factory created
 - run: none
-- result: the workspace and the product repo are ready
+- result: the workspace and the product repo are ready (plugin {{version}})
 - next: {{next}}

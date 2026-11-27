@@ -18,7 +18,10 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import type { RunRecord } from "../src/run/status.ts";
+import { FactoryError } from "../src/lib/errors.ts";
 import { pluginVersion } from "../src/lib/version.ts";
+import { MIGRATIONS_DIR, currentFactoryVersion, upgradeState, writeFactoryVersion } from "../src/upgrade/state.ts";
+import { writeCurrentVersion } from "./helpers/factory.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,11 +92,15 @@ function entry(heading: string, next: string): string {
   return `## ${heading}\n- run: none\n- result: synthetic\n- next: ${next}\n\n`;
 }
 
-/** A workspace, registered: `factory.md`, `ledger/progress.md` holding `ledger`, and `runs/`. */
+/**
+ * A workspace, registered: `factory.md`, a current `factory-version`, `ledger/progress.md` holding
+ * `ledger`, and `runs/`.
+ */
 function workspace(t: TestContext, ledger = entry("2026-11-22 09:00 — setup: factory created", "intake")): string {
   const ws = tempDir(t);
   appendFileSync(registry, `${ws}\n`);
   writeFileSync(join(ws, "factory.md"), "# Factory\n");
+  writeCurrentVersion(ws);
   mkdirSync(join(ws, "ledger"));
   writeFileSync(join(ws, "ledger/progress.md"), `# Progress\n\nSynthetic.\n\n${ledger}`);
   mkdirSync(join(ws, "runs"));
@@ -971,5 +978,105 @@ test("the hook never fails on the lease", (t) => {
     assert.ok(!readdirSync(ws).some((f) => f.startsWith("coordinator.lease")));
   } finally {
     chmodSync(ws, 0o755);
+  }
+});
+
+/** A copy of the briefing in a plugin of its own, at version 9.9.9, whose migrations are `ids`. */
+function pluginCopy(t: TestContext, ids: string[]): { root: string; script: string } {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "bin"));
+  mkdirSync(join(dir, ".claude-plugin"));
+  writeFileSync(join(dir, ".claude-plugin/plugin.json"), '{\n  "version": "9.9.9"\n}\n');
+  mkdirSync(join(dir, MIGRATIONS_DIR), { recursive: true });
+  writeFileSync(join(dir, MIGRATIONS_DIR, ".gitkeep"), "");
+  for (const id of ids) writeFileSync(join(dir, MIGRATIONS_DIR, `${id}.ts`), "export default {};\n");
+  const copy = join(dir, "bin/factory-briefing");
+  writeFileSync(copy, readFileSync(script), { mode: 0o755 });
+  return { root: dir, script: copy };
+}
+
+test("a workspace upgraded by a newer plugin needs attention, before its runs", (t) => {
+  const ws = workspace(t);
+  const current = currentFactoryVersion(root);
+  writeFactoryVersion(ws, { ...current, upgradedBy: "9.9.9", migrations: [...current.migrations, "9999-future"] });
+  writeRun(ws, "r0001", { state: "failed" });
+  const r = briefing([], { cwd: ws });
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    lines(
+      first(ws),
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  upgrade: this workspace was upgraded by 9.9.9, newer than this plugin",
+      "  r0001 builder: failed",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
+test("a workspace with no factory-version, and a plugin with one migration: 1 pending, last upgraded by unrecorded", (t) => {
+  const ws = workspace(t);
+  rmSync(join(ws, "factory-version"));
+  const p = pluginCopy(t, ["0001-a"]);
+  const r = spawnSync(p.script, ["--workspace", ws], { cwd: ws, env: ENV, encoding: "utf8" });
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    lines(
+      `Factory workspace: ${ws} (plugin 9.9.9)`,
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  upgrade: 1 migration(s) pending (workspace last upgraded by unrecorded)",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
+test("the briefing's upgrade line agrees with upgradeState, and a factory-version the tools refuse gives none", (t) => {
+  const p = pluginCopy(t, ["0001-a", "0002-b"]);
+  writeFileSync(join(p.root, MIGRATIONS_DIR, "0003-C.ts"), "");
+  writeFileSync(join(p.root, MIGRATIONS_DIR, "0004-d.js"), "");
+  const ws = workspace(t);
+  const upgradeOf = (): string | undefined => {
+    const out = spawnSync(p.script, ["--workspace", ws], { cwd: ws, env: ENV, encoding: "utf8" }).stdout;
+    return out.split("\n").find((l) => l.startsWith("  upgrade: "));
+  };
+  const expected: Record<string, string | undefined> = {
+    same: undefined,
+    pending: "  upgrade: 1 migration(s) pending (workspace last upgraded by 0.3.0)",
+    newer: "  upgrade: this workspace was upgraded by unknown, newer than this plugin",
+  };
+  for (const text of [
+    "made-by: 0.2.0\nmigration: 0001-a\nmigration: 0002-b\n",
+    "made-by: 0.2.0\r\n\r\n  \nmigration: 0002-b\nmigration: 0001-a\nmigration: 0002-b",
+    "made-by: 0.2.0\nupgraded-by: 0.3.0\nmigration: 0001-a\n",
+    "upgraded-by: 0.3.0\r\nmade-by: 0.1.0\r\nmigration: 0002-b\r\nmigration: 0002-b\r\n",
+    "made-by: unknown\nmigration: 0001-a\nmigration: 0003-c\n",
+  ]) {
+    writeFileSync(join(ws, "factory-version"), text);
+    const s = upgradeState(ws, p.root);
+    assert.equal(upgradeOf(), expected[s.kind], JSON.stringify(text));
+  }
+  for (const text of [
+    "made-by: 0.2.0\nmigration 0001-a\n",
+    "made-by: 0.2.0\nmigration: 0001-A\n",
+    "made-by: 0.2.0\nmigration: 0001-a \n",
+    "made-by: 0.2\n",
+    "made-by: 0.2.0\nmade-by: 0.2.0\n",
+    "made-by: 0.2.0\r\r\n",
+    "migration: 0001-a\n",
+    "",
+  ]) {
+    writeFileSync(join(ws, "factory-version"), text);
+    const refused = (e: unknown): boolean => e instanceof FactoryError && e.code === "bad-factory-version";
+    assert.throws(() => upgradeState(ws, p.root), refused);
+    assert.equal(upgradeOf(), undefined, JSON.stringify(text));
   }
 });

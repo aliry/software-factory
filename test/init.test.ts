@@ -20,6 +20,8 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { HIDDEN_PHRASES, tokens } from "../src/guard/text.ts";
+import { pluginVersion } from "../src/lib/version.ts";
+import { currentFactoryVersion, formatFactoryVersion } from "../src/upgrade/state.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
 import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
@@ -44,6 +46,7 @@ const WORKSPACE_FILES = [
   ".claude/settings.json",
   "ledger/progress.md",
   "ledger/rulings.md",
+  "factory-version",
 ];
 
 interface Env {
@@ -117,6 +120,9 @@ test("new project: every workspace path exists; the workspace is a git repo with
   const progress = readFileSync(join(ws, "ledger/progress.md"), "utf8");
   assert.match(progress, /^## \d{4}-\d\d-\d\d \d\d:\d\d — /m);
   assert.match(progress, /^- next: intake with the owner, then design this factory$/m);
+  const result = progress.split("\n").find((line) => line.startsWith("- result: "));
+  assert.equal(result, `- result: the workspace and the product repo are ready (plugin ${pluginVersion(root)})`);
+  assert.equal(readFileSync(join(ws, "factory-version"), "utf8"), formatFactoryVersion(currentFactoryVersion(root)));
   assert.match(readFileSync(join(ws, "factory-changes.md"), "utf8"), /factory created from the defaults/);
 
   assert.match(r.stdout, /^profile: created .*profile\.md$/m);

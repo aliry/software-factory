@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { loadConfig } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
+import { checkUpgradeState } from "../upgrade/state.ts";
 import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "./patterns.ts";
 import { baseText, resolveCommit } from "./repo.ts";
@@ -92,9 +93,11 @@ function printWords(file: string, c: Effective): void {
  * Scans the range of the factory's product repo and returns the exit code: 0 and
  * `guard: clean (<n> commits)`, or 1 and one `<kind>  <where>` line per hit (never the text that
  * matched); 64 on a usage error, a bad or empty range or no `factory.md`; 65 on a scenario file
- * that doesn't parse; 70 when git or the guard itself fails. With `--base-words`, lists the hidden
- * words the commit holds and exits 0; 64 when it names no commit, 70 when git fails. With
- * `--words`, lists the hidden words a file holds and exits 0; 65 when the file can't be read.
+ * that doesn't parse, a bad `factory-version`, or a workspace that needs an upgrade
+ * (`upgrade-pending`) or is newer than this plugin (`workspace-newer`); 70 when git or the guard
+ * itself fails. With `--base-words`, lists the hidden words the commit holds and exits 0; 64 when
+ * it names no commit, 70 when git fails. With `--words`, lists the hidden words a file holds and
+ * exits 0; 65 when the file can't be read. Neither list checks the workspace's upgrades (R57).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: GuardArgs;
@@ -106,7 +109,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     return e.exitCode;
   }
   try {
-    const c = loadConfig(args.workspace, layout(env));
+    const l = layout(env);
+    const c = loadConfig(args.workspace, l);
     if ("words" in args) {
       printWords(args.words, c);
       return 0;
@@ -117,6 +121,9 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       printBaseWords(repo, args.baseWords, c, env);
       return 0;
     }
+    // A range scan gates what reaches the repo: never from a workspace that needs an upgrade or
+    // is newer than this plugin (R57). The word lists above are informational, and still work.
+    checkUpgradeState(c.workspace, l.pluginRoot);
     const { commits } = resolveRange(repo, args.range, env);
     const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c, env), env);
     if (hits.length === 0) {
