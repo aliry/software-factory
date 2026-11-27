@@ -51,6 +51,8 @@ Your brief gives:
 5. **Risk.** The inputs and failure modes the design implies that no task tests, and each security measure with its task and its test.
 6. **Proportion.** Tasks the design doesn't ask for, and a plan past its budget, weighed as for a design: length not carried by decisions is a Major finding.
 7. **The current system.** When the repo has a document of the current system, the task whose work alters what that document records also updates the document, in its own steps, so it never falls behind the code.
+8. **Numbering.** The tasks are numbered once, straight through: each milestone carries the count on from the one before, and no number is used by two tasks.
+9. **The repo's `CLAUDE.md`.** If the repo lacks that file, or it is still the bare placeholder of a new repo, or it is silent on building and testing, then Task 1 of the plan creates it, with the commands that build, test and run the product, its layout and its conventions. Later tasks that change any of these revise the file too, and a check that only runs outside the workers' sandbox is listed there under `## Host-only checks` with its command.
 
 ## Survey review
 

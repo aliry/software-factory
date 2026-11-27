@@ -89,6 +89,26 @@ When your brief lists findings from a review of your earlier work, your branch a
 
 If a finding looks wrong to you, don't fix it blindly: say why in the fix report, with the evidence, leave the code as it is, and report DONE_WITH_CONCERNS.
 
+## Toolchain check
+
+When your brief asks you to "check the toolchain", you build no feature and commit nothing. You find out which build and test commands of the toolchain work where you run, and what each one needs. For a new project, make a fresh folder under `$TMPDIR` and set up the smallest project the toolchain allows there; for an existing repo, use the repo in your folder as it is. Then build it and run its tests.
+
+When the sandbox refuses a command, try the ways around it that fit the tool, one at a time, and run the command again after each:
+
+- point the tool's caches, downloads and settings at your folder or at `$TMPDIR`, through its own flags or environment variables
+- switch off the tool's own sandbox, which can't start inside yours, as `swift build --disable-sandbox` and `swift test --disable-sandbox` do
+- for an Xcode build, give `xcodebuild` the `-derivedDataPath` and `-clonedSourcePackagesDirPath` flags with folders inside the clone, and build for `generic/platform=iOS Simulator`, which needs no booted device
+- for simulator tests, list the simulators with `xcrun simctl list`, then run `xcodebuild test` with one of them as its destination
+
+After the STATUS line, your report has a section `## Toolchain`, then your decisions and any concerns. In it, give each command exactly as you ran it, with one of four results:
+
+- `worked`
+- `worked with` the flags or environment it needed, given exactly
+- `refused by the sandbox`, with the operation and the path the error names
+- `needs a service outside the sandbox`, naming the service
+
+Under each refusal, list each way around it you tried and what came of it.
+
 ## Continuing
 
 When your brief says to continue from your branch, an earlier run of this task stopped before it finished. Its commits are on your branch, and anything it hadn't committed is gone. Read its report in `.factory-input/`, if the brief names one, and the branch's log, then carry on from where the work stopped. Don't redo what is committed and passing. Your report covers the whole task, the earlier run's work included.

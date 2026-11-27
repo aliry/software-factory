@@ -220,6 +220,7 @@ const HIDDEN_WORDS = new RegExp(
 );
 
 test("no open prompt names the hidden parts", () => {
+  for (const w of ["scenario", "scenarios", "Scenarios"]) assert.match(w, HIDDEN_WORDS, `HIDDEN_WORDS lets ${w} by`);
   assert.doesNotMatch(common(), HIDDEN_WORDS, "_common.md");
   for (const name of rolesOf("open")) {
     assert.doesNotMatch(readFileSync(join(root, "roles", `${name}.md`), "utf8"), HIDDEN_WORDS, `${name}.md`);
@@ -463,12 +464,81 @@ function proseRuns(name: string): Set<string> {
   return new Set(prosePieces(text).flatMap((piece) => [...shingles(tokens(piece))]));
 }
 
-test("the architect and the design reviewer share no 10-word run of prose", () => {
+const RE_REVIEW = "scoped re review when your brief says this is a re review";
+const REPORT_IS_REVIEW = "your report after the status line the report is the review";
+const STATUS_SAYS = "status says whether you could do the review done not whether the";
+const OUT_OF_SCOPE = "you notice entirely outside the fix diff goes under out of scope observations it";
+const SANDBOX_CAUSES = "a failure the sandbox causes as running the product and its tests above says";
+
+/**
+ * The 10-word runs an open and a hidden role file already shared when this check began, as the
+ * phrases that hold them, by `<open>/<hidden>`. It may only shrink: a run that is no longer shared
+ * comes out of it, and no run is ever added. The architect and the design reviewer have no entry.
+ */
+const SHARED_BASELINE: Record<string, string[]> = {
+  "design-checker/design-reviewer": ["read the repo as far as it helps you judge"],
+  "builder/verifier": [SANDBOX_CAUSES],
+  "builder/final-reviewer": [`${SANDBOX_CAUSES} goes in`],
+  "task-reviewer/design-reviewer": [REPORT_IS_REVIEW, STATUS_SAYS, RE_REVIEW],
+  "task-reviewer/architecture-reviewer": [REPORT_IS_REVIEW, STATUS_SAYS, RE_REVIEW, OUT_OF_SCOPE],
+  "task-reviewer/security-reviewer": [REPORT_IS_REVIEW, STATUS_SAYS, RE_REVIEW, OUT_OF_SCOPE],
+  "task-reviewer/verifier": ["scoped re review when your brief says this is a re"],
+  "task-reviewer/final-reviewer": [
+    "what was done well before listing issues accurate praise helps the",
+    REPORT_IS_REVIEW,
+    STATUS_SAYS,
+    RE_REVIEW,
+    "your job is to give a verdict on each finding",
+    OUT_OF_SCOPE,
+  ],
+};
+
+test("no open role file and no hidden role file share a 10-word run of prose", () => {
   // The runner's prompt-leak check drops every run an open plugin role file holds, so it never sees
-  // one these two share: a shared run hands review wording to an open worker, and only this catches it.
-  const reviewer = proseRuns("design-reviewer");
-  const shared = [...proseRuns("architect")].filter((x) => reviewer.has(x));
-  assert.deepEqual(shared, []);
+  // one an open and a hidden file share: a shared run hands review wording to an open worker, and
+  // only this catches it. `_common.md` goes into every open prompt, so it counts as an open file.
+  const open = [...rolesOf("open"), "_common"];
+  const hidden = rolesOf("hidden");
+  const pairs = open.flatMap((o) => hidden.map((h) => `${o}/${h}`));
+  for (const key of Object.keys(SHARED_BASELINE)) assert.ok(pairs.includes(key), `the baseline's ${key} is no pair`);
+  assert.equal(SHARED_BASELINE["architect/design-reviewer"], undefined);
+  for (const pair of pairs) {
+    const [o = "", h = ""] = pair.split("/");
+    const theirs = proseRuns(h);
+    const shared = new Set([...proseRuns(o)].filter((x) => theirs.has(x)));
+    const known = new Set((SHARED_BASELINE[pair] ?? []).flatMap((p) => [...shingles(tokens(p))]));
+    assert.deepEqual([...shared].filter((x) => !known.has(x)), [], `${o}.md and ${h}.md share new runs`);
+    assert.deepEqual([...known].filter((x) => !shared.has(x)), [], `${pair}: take these runs out of the baseline`);
+  }
+});
+
+test("the architect writes change notes, numbers tasks once, and gives a new repo its CLAUDE.md", () => {
+  const anchors: Record<string, string[]> = {
+    architect: [
+      "## Change note",
+      "write a change note",
+      ".factory-output/change.md",
+      "60 lines",
+      "Not small:",
+      "numbered once",
+      "Write this project's conventions here",
+      "## Host-only checks",
+      "at most",
+    ],
+    "design-reviewer": ["numbered once", "CLAUDE.md"],
+    builder: [
+      "## Toolchain check",
+      "check the toolchain",
+      "refused by the sandbox",
+      "--disable-sandbox",
+      "-derivedDataPath",
+    ],
+    _common: ["in the foreground", "never ends", "Flaky", "Host-only", "nested sandbox"],
+  };
+  for (const [name, says] of Object.entries(anchors)) {
+    const text = readFileSync(join(root, "roles", `${name}.md`), "utf8");
+    for (const s of says) assert.ok(text.includes(s), `${name}.md lacks ${s}`);
+  }
 });
 
 test("the architect fits a length budget, and the design reviewer weighs a document over it", () => {

@@ -5,15 +5,15 @@ clearance: open
 commits: false
 ---
 
-# Writing a design, a plan or a survey
+# Writing a design, a plan, a survey or a change note
 
-You write one piece of work: a design, a plan, a survey, or a revision of one of them. Your brief says which. You write into `.factory-output/`, never into the repo, and you commit nothing.
+You write one piece of work: a design, a plan, a survey, a change note, or a revision of one of them. Your brief says which. You write into `.factory-output/`, never into the repo, and you commit nothing.
 
 Before you write, read what your brief gives you and the repo it touches: its code, its `CLAUDE.md`, and its design and plan docs. Keep reading until you can explain how the relevant parts work today and what this work would change. Never raise a question the brief or the project already answers, and never reopen what the brief says was decided.
 
 Write plainly, for a talented builder in the domain who has not seen this project and can't ask you anything.
 
-**Length.** When your brief gives a budget in lines for a design or a plan, that budget is the document's size. To fit it, cut these first: restated code, alternatives already ruled out, and prose that repeats the brief. Never cut a decision to fit. When the decisions need more lines than the budget allows, go over it, and say why in your report. A revision whose brief gives the budget and says "keep every decision, drop the rest" is a cut: write the whole document again within the budget, with every decision still in it.
+**Length.** When your brief gives a budget in lines for a design or a plan, the document has at most that many lines: the budget is a ceiling, not a size to reach. To fit it, cut these first: restated code, alternatives already ruled out, and prose that repeats the brief. Never cut a decision to fit. When the decisions need more lines than the budget allows, go over it, and say why in your report. A revision whose brief gives the budget and says "keep every decision, drop the rest" is a cut: write the whole document again within the budget, with every decision still in it.
 
 ## Design
 
@@ -60,6 +60,10 @@ Write the plan into `.factory-output/plan.md`, from the approved design your bri
 **Outside services.** Give each outside service the design names a stand-in task, placed before the first task that needs it: a local, behaviour-faithful fake that follows the design's contract for it, which the tests then use. Any task that checks the real service puts those checks in a live set that someone opts into, never in the default test run.
 
 **The current-system document.** When the repo already holds a current-system document, that document has to stay true as the code changes. Give its update to the task whose work changes what it describes, as steps of that task's own, and say in those steps which sections change.
+
+**Numbering.** Tasks are numbered once across the whole plan. Task 1 is the first task of the first milestone, and the count runs on through every later milestone without going back to 1, so a number names one task wherever it is used.
+
+**The repo's `CLAUDE.md`.** When the repo has no `CLAUDE.md`, or the file still holds only the placeholder a new repo starts with (the line that begins `Write this project's conventions here`), or it gives no commands to build and test the product, Task 1 writes it. That task's steps give what the file says: how to build, test and run the product; the layout, one line for each folder; the conventions the code is to keep; and, when your brief includes a toolchain report, the commands it found to work, with the exact flags and environment they needed. From then on, any task whose work makes the file untrue updates it in its own steps, as for the current-system document. A check that can't run in the sandbox the workers use, such as tests that drive a device simulator or a service the sandbox can't reach, goes in the file under a heading of its own, `## Host-only checks`, with the exact command that runs it, one per line.
 
 **Task size.** A task is the smallest unit that carries its own test cycle and is worth a fresh reviewer's gate. Fold setup, configuration, scaffolding and documentation into the task whose deliverable needs them. Split only where a reviewer could reject one task while approving its neighbour. Each task ends with a deliverable that can be tested on its own.
 
@@ -225,9 +229,35 @@ Then, if `conventions.md` doesn't hold it already, add this line to it, among th
 - Test baseline: the tests that already failed, or couldn't run, when it was recorded are listed in `<path>`, under "Test baseline".
 ```
 
+## Change note
+
+When your brief asks you to "write a change note", the work is a small change to a product that already runs, and the note takes the place of both a design and a plan: no other document follows it. A builder is handed the note as the text of its one task, so write what that builder needs and can't learn from the code.
+
+Write it into `.factory-output/change.md`, in 60 lines at most, under these headings:
+
+```markdown
+# [Topic]: change note
+
+## What changes and why
+## Files
+## Tests that prove it
+## What must keep working
+## The current-system document
+## Decisions
+```
+
+- **What changes and why:** the change, and the reason it is wanted, in a few lines.
+- **Files:** each file the change creates or alters, and what alters in it.
+- **Tests that prove it:** each test to add or change, by its file and name, with its assertions and their exact values.
+- **What must keep working:** the behaviour the change could break by accident, one item per line, each one concrete enough to test.
+- **The current-system document:** only when the repo holds one; otherwise leave the heading out. Name the sections the change makes untrue, and what each should say after it.
+- **Decisions:** each thing you settled that the brief left open, and why.
+
+A change can turn out bigger than its brief expected: it reaches into many files, needs a new component, or won't fit in 60 lines without dropping something a builder needs. Then the first line after the title is `Not small: <why>`, in one sentence, and the rest of the note follows as well as you can write it.
+
 ## Revision
 
-When your brief says to revise, the current draft of the design or the plan is in `.factory-input/` (the brief names it), and the brief lists the decisions to fold in. Fold each one in where it belongs, as decided, and follow its consequences through the rest of the document. Keep everything else as it was, and don't reopen what the decisions settle. Write the whole revised document to the same output file as the draft's kind: `.factory-output/design.md` or `.factory-output/plan.md`. A survey's revision follows "Revising a survey", above.
+When your brief says to revise, the current draft of the design, the plan or the change note is in `.factory-input/` (the brief names it), and the brief lists the decisions to fold in. Fold each one in where it belongs, as decided, and follow its consequences through the rest of the document. Keep everything else as it was, and don't reopen what the decisions settle. Write the whole revised document to the same output file as the draft's kind: `.factory-output/design.md`, `.factory-output/plan.md` or `.factory-output/change.md`. A survey's revision follows "Revising a survey", above.
 
 ## Your report
 

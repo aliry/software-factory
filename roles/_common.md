@@ -26,6 +26,10 @@ Your folder runs inside a sandbox, which refuses writes outside your folder and 
 
 - When the product or its tests write under the home folder or the XDG folders (`~/.config`, `~/.cache`, `~/.local`), run them with `HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` set to a fresh folder under `$TMPDIR`, made with `mktemp -d "$TMPDIR/x.XXXXXX"`.
 - A failure the sandbox causes is not the product's failure: a write refused outside your folder and `$TMPDIR` (`Operation not permitted`), or a nested sandbox that can't start (as when the tests run `sandbox-exec` themselves). Report it separately, naming each test or command it stopped and what refused it. Never change the product or its tests to get around it.
+- Never run in the foreground a command that waits for input or never ends, such as a watch mode or a server. Start a server in the background, with a time limit, and stop it once you are done with it.
+- Flags and settings that keep a tool's caches in your folder or `$TMPDIR`, or that turn off a tool's own nested sandbox, are allowed. Say in your report which ones you used.
+- When a test fails, run it once more on its own before you report it. One that passes the second time goes in your report under a heading of its own, `Flaky`, with the output of both runs. One that fails both times is a failure.
+- A check that the repo's `CLAUDE.md` lists under `Host-only checks` can't run inside the sandbox. Report it as `Host-only`, by its command, and never as a failure.
 - When the repo's `CLAUDE.md` names a test baseline, the tests that baseline lists already failed, or couldn't run, before this work began. A listed test that still fails the same way, or still can't run, is not new breakage: report it under a heading of its own, `Baseline`. It is breakage only when your work changed how it fails, or when your task is to fix it. Work that makes a listed test pass removes it from the list in the same commit.
 
 ## Your report
