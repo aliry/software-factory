@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSyn
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
+import { roleTimeout } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
@@ -64,6 +65,8 @@ export interface RunIo {
   cwd: string;
   stdout: Writable;
   stderr: Writable;
+  /** How long a minute of the time cap lasts, in ms: 60,000 unless a test sets it (R65). */
+  minuteMs?: number;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -76,6 +79,8 @@ export interface Plan {
   role: RolePrompt;
   model: string;
   effort: string;
+  /** The run's time cap in minutes (`roleTimeout`, spec 5.1). */
+  timeoutMinutes: number;
   /** The base commit's full id. */
   base: string;
   brief: string;
@@ -192,6 +197,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     throw refuse("fable-implements", `model ${model} on ${args.role}, a role of kind builder: Fable never implements`);
   }
   const effort = args.effort ?? rc.effort;
+  const timeoutMinutes = roleTimeout(c, args.role);
 
   const env = ownerGitEnv(io.env);
   checkRepo(repo, env);
@@ -246,6 +252,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     role,
     model,
     effort,
+    timeoutMinutes,
     base: base.stdout.trim(),
     brief,
     prompt,

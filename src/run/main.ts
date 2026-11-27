@@ -31,6 +31,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     kind: plan.role.kind,
     model: plan.model,
     effort: plan.effort,
+    timeoutMinutes: plan.timeoutMinutes,
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
     ...(args.work !== undefined ? { work: args.work } : {}),
     plugin,
@@ -180,8 +181,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const failure = failures[0];
     const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code);
 
-    // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and
-    // a stop (a signal, or the trial's simulated limit) is one whatever the worker's log says.
+    // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
+    // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.
     if (gone && !failure && !args.keep) cleanUp(gone);
     const { integrity, mainCheckout } = integrityAfter(plan, io, r);
     if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
@@ -257,11 +258,11 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * `factory-run`: starts one worker in a private clone, inside the sandbox, and waits for it. Its
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
  * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 2 finished but something
- * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal),
- * 64 a usage error, 65 refused before start, 75 the role's parallel cap reached (or the runs' lock
- * held too long). With `--close`, it closes a run instead (`closeRun`): 0 closed, 64 a usage
- * error, 65 refused, 75 the runs' lock held too long. It never throws: an unforeseen error is
- * said on stderr.
+ * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal,
+ * or the time cap), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
+ * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
+ * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. It never throws: an
+ * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   let parsed: RunArgs | CloseArgs;
@@ -288,6 +289,7 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   try {
     // Steps 1-5, and the places the run would take: every refusal before anything is made.
     const plan = prepare(args, io);
+    stopper.capAfter(plan.timeoutMinutes * (io.minuteMs ?? 60_000));
     const plugin = pluginVersion(plan.l.pluginRoot);
     const first = checkFirstPlaces(plan, args, io);
     if (args.dryRun) return printPlan(plan, first, io);

@@ -1,10 +1,11 @@
 /*
- * Stopping a run partway: on SIGINT, SIGTERM or SIGHUP to the runner, or after the trial's
- * `--simulate-limit-after` (R23). The worker's process group gets SIGTERM, then SIGKILL once
- * `GRACE_MS` has passed. The runner then goes on as after any exit: the reap and its proof, the
- * outputs, the branch, and the record, as `stopped` or `stopped-limit`. A second signal hurries
- * it: the group gets SIGKILL at once, the reap checks once instead of waiting, and the steps
- * after it get a short timeout.
+ * Stopping a run partway: on SIGINT, SIGTERM or SIGHUP to the runner, at the run's time cap
+ * (`capAfter`, spec 5.1), or after the trial's `--simulate-limit-after` (R23). The worker's
+ * process group gets SIGTERM, then SIGKILL once `GRACE_MS` has passed. The runner then goes on as
+ * after any exit: the reap and its proof, the outputs, the branch, and the record, as `stopped`
+ * (reason the signal, or `timeout`) or `stopped-limit`. A second signal hurries it: the group
+ * gets SIGKILL at once, the reap checks once instead of waiting, and the steps after it get a
+ * short timeout. The cap, like the simulated limit, is no signal: a signal after it is a first.
  */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -30,26 +31,28 @@ export async function turns(): Promise<void> {
 }
 
 export type Stop =
-  | { state: "stopped"; reason: NodeJS.Signals }
+  | { state: "stopped"; reason: NodeJS.Signals | "timeout" }
   | { state: "stopped-limit"; reason: "simulated-limit"; resetsAt: string };
 
 /**
  * One run's stop. `listen` from before the run's id is claimed (so a signal can't end the runner
- * with a `running` record, and one that comes during the synchronous steps waits for them); tell
- * it when the worker `started` and `exited`; `close` once the record is written. The group is
- * signalled only between `started` and `exited`: after the exit its id may be another group's,
- * and the reap (`reapRun`) owns what is left.
+ * with a `running` record, and one that comes during the synchronous steps waits for them), and
+ * set the run's time cap (`capAfter`); tell it when the worker `started` and `exited`; `close`
+ * once the record is written. The group is signalled only between `started` and `exited`: after
+ * the exit its id may be another group's, and the reap (`reapRun`) owns what is left.
  */
 export class Stopper {
   readonly #simulateLimitAfterMs: number | undefined;
   readonly #graceMs: number;
+  /** The run's time cap, timed from the worker's start (`capAfter`). */
+  #capMs: number | undefined;
   #pgid: number | undefined;
   #exited = false;
   #stop: Stop | undefined;
   /** A signal that came after the worker had exited: its outcome stands, and this is said. */
   late: NodeJS.Signals | undefined;
   #hurried = false;
-  /** True once a signal has come: the next one hurries the run (the simulated limit is no signal). */
+  /** True once a signal has come: the next one hurries the run (the cap and the simulated limit aren't signals). */
   #signalled = false;
   /** True when a second signal killed the worker's group before its grace was over. */
   #killedEarly = false;
@@ -67,6 +70,14 @@ export class Stopper {
 
   listen(): void {
     for (const signal of STOP_SIGNALS) process.on(signal, this.#onSignal);
+  }
+
+  /**
+   * Stops the run `ms` after the worker starts, as a signal would, with reason `timeout`. The timer
+   * runs from `started` until `exited`.
+   */
+  capAfter(ms: number): void {
+    this.#capMs = ms;
   }
 
   /** Why the run was stopped, if it was. */
@@ -87,6 +98,10 @@ export class Stopper {
   started(pgid: number): void {
     this.#pgid = pgid;
     if (this.#stop) return this.#term();
+    const cap = this.#capMs;
+    if (cap !== undefined) {
+      this.#timers.push(setTimeout(() => this.#request({ state: "stopped", reason: "timeout" }), cap));
+    }
     const after = this.#simulateLimitAfterMs;
     if (after !== undefined) {
       this.#timers.push(
@@ -110,7 +125,8 @@ export class Stopper {
 
   #request(stop: Stop): void {
     if (this.#exited) {
-      if (stop.state === "stopped") this.late = stop.reason;
+      // Only a signal can come late: the cap's timer ends at the exit.
+      if (stop.state === "stopped" && stop.reason !== "timeout") this.late = stop.reason;
       return;
     }
     if (this.#stop) return;

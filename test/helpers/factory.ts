@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../../src/lib/proc.ts";
 import { factoryRun } from "../../src/run/main.ts";
+import type { RunIo } from "../../src/run/main.ts";
 import { readRun } from "../../src/run/status.ts";
 import type { RunRecord } from "../../src/run/status.ts";
 import { installFakeClaude } from "./fake-claude.ts";
@@ -79,12 +80,15 @@ export function sink(): { stream: Writable; text: () => string } {
   return { stream, text: () => Buffer.concat(chunks).toString("utf8") };
 }
 
-/** `factoryRun` in this process, from the workspace, with `role --brief <brief> --base main` and `extra`. */
-export async function runIn(f: Factory, role: string, extra: string[] = []): Promise<Ran> {
+/**
+ * `factoryRun` in this process, from the workspace, with `role --brief <brief> --base main` and
+ * `extra`, and `io` over the test's (`minuteMs`, say).
+ */
+export async function runIn(f: Factory, role: string, extra: string[] = [], io: Partial<RunIo> = {}): Promise<Ran> {
   const out = sink();
   const err = sink();
   const argv = [role, "--brief", f.brief, "--base", "main", ...extra];
-  const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream });
+  const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream, ...io });
   return { code, stdout: out.text(), stderr: err.text() };
 }
 

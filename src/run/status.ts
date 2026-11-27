@@ -5,7 +5,7 @@ import { run } from "../lib/proc.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
 
-/** R9: the design's four states, plus `stopped` for a runner a signal interrupted. */
+/** R9: the design's four states, plus `stopped` for a runner a signal or the time cap interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
 export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BLOCKED" | "missing";
 
@@ -21,6 +21,8 @@ export interface RunRecord {
   kind?: RoleKind;
   model: string;
   effort: string;
+  /** The run's time cap in minutes, set when it started (older records lack it: no cap shown). */
+  timeoutMinutes?: number;
   milestone?: string;
   /** The piece of work's slug (`--work`), when given. */
   work?: string;

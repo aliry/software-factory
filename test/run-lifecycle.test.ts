@@ -225,6 +225,29 @@ describe("factory-run when interrupted", { skip: process.platform !== "darwin" }
   });
 });
 
+describe("factory-run's time cap", { skip: process.platform !== "darwin" }, () => {
+  test("a worker that hangs ends stopped, with reason timeout, exit 4, and its branch back", async (t) => {
+    const { f } = gated(t, {}, ["roles.builder.timeout-minutes: 1"]);
+    const r = await runIn(f, "builder", [], { minuteMs: 300 });
+    assert.equal(r.code, 4, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["stopped", "timeout", 4]);
+    assert.equal(rec.timeoutMinutes, 1);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+    assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
+    assert.equal(alive(fakeRecord(f, "r0001").pid), false, "the worker is gone");
+  });
+
+  test("a run that ends before its cap is untouched", async (t) => {
+    const f = factory(t, { commit: COMMIT }, { lines: ["timeout.minutes: 1"] });
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "done");
+    assert.equal(rec.timeoutMinutes, 1);
+  });
+});
+
 describe("factory-run when interrupted at other moments", { skip: process.platform !== "darwin" }, () => {
   test("a signal while the run is prepared → exit 4, and nothing is made", async (t) => {
     const f = factory(t, { commit: COMMIT });
@@ -1116,6 +1139,22 @@ describe("Stopper", () => {
     stopper.started(pgid);
     process.emit("SIGTERM", "SIGTERM");
     assert.deepEqual(stopper.stop, { state: "stopped", reason: "SIGTERM" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(alive(pgid) && !isZombie(pgid), true, "SIGTERM alone doesn't end it");
+    await until(() => !alive(pgid) || isZombie(pgid), 3000);
+  });
+
+  test("the cap sends SIGTERM to the group, then SIGKILL once the grace has passed", async (t) => {
+    const pgid = stubborn(t);
+    await new Promise((r) => setTimeout(r, 200)); // perl has set its handler
+    const stopper = new Stopper({ graceMs: 300 });
+    stopper.listen();
+    t.after(() => stopper.close());
+    stopper.capAfter(50);
+    stopper.started(pgid);
+    assert.equal(stopper.stop, undefined, "the cap starts with the worker");
+    await until(() => stopper.stop !== undefined, 3000);
+    assert.deepEqual(stopper.stop, { state: "stopped", reason: "timeout" });
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(alive(pgid) && !isZombie(pgid), true, "SIGTERM alone doesn't end it");
     await until(() => !alive(pgid) || isZombie(pgid), 3000);
