@@ -42,12 +42,18 @@ factory-run verifier --brief <brief> --base <base> --milestone <milestone> --inp
 # The final review, at the work branch's head
 factory-run final-reviewer --brief <brief> --base work/<slug> --input <path>
 
+# Small work: the change note at the main branch, then the task, its review and the suite run, each with --work in place of --milestone
+factory-run architect --brief briefs/<slug>-change.md --base <main-branch> --work <slug>
+factory-run builder --brief <brief> --base work/<slug> --work <slug>
+factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
+factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <slug>
+
 # A spike
 factory-run builder --brief <brief> --base <base> --spike
 ```
 
 - **Inputs, by role:**
-  - architect: none for a draft or a survey; the draft for a revision; for the survey's revision, both survey drafts and the baseline's report
+  - architect: none for a draft, a survey or a change note; the draft for a revision; for the survey's revision, both survey drafts and the baseline's report
   - design checker and design reviewer: the draft; for the reviewer's re-review, both versions; for the survey review, both survey drafts
   - scenario writer: earlier milestones' scenario files
   - builder: none for a first run or the test baseline; the previous report for a fix round or a continue run

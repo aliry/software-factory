@@ -17,13 +17,13 @@ This folder is the factory's workspace, and it is yours alone. The product repo'
 - Never ask for, read or print a secret: a token, a key, a password, a login's output.
 - Anything irreversible or costly to revert, and any major change of direction, goes to them first, even at `autonomous` (the floor, below).
 
-The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
+The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-plan`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
 
 **Commands run as written.** Setup gave this folder allow rules for most of the commands this skill and its references show, and the `acceptEdits` mode, with your integration worktree as an additional folder: edits and file commands in this folder and in that worktree go through, and so does each command that matches a rule. In those commands, type `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character, as the rules hold them: `<repo>` is the `repo` line of `factory.md`, and `<integration>` is `~/.factory-worktrees/<project>/integration` with the home folder written out. `<hooks>` is the product repo's hooks folder, `<repo>/.git/hooks`, as the workspace's `.claude/settings.json` writes it after `core.hooksPath=`: every commit and merge in the integration worktree carries `-c core.hooksPath=<hooks>`, so the repo's own hooks run there and never a hooks folder its files hold. A path written another way (relative, with `~`, or with a trailing `/`) matches no rule, and the command asks the owner. So does every command no rule covers: a push above all; `git log`, `diff`, `show` and `grep`, `git worktree add` and branch deletes, whose arguments can write files or run programs; and making a work branch (`git switch -c`) and the landing onto the main branch (`git merge --ff-only`), which git's `--no-<option>` forms would widen. Those ask even in an unattended check-in.
 
 ## At the start of every session
 
-1. **One coordinator session at a time.** When the briefing's first line, from the start-up hook or a briefing you run, says `Another coordinator session is live here (since <time>): this session is read-only.`, then this session is read-only: answer the owner and read, and start nothing, no run, check-in, ledger entry, commit or edit. Tell the owner so in one line. When the owner says the other session is gone, take the lease over, then go on from step 2:
+1. **One coordinator session at a time.** When the briefing's first line, from the start-up hook or a briefing you run, says `Another coordinator session is live here (since <time>): this session is read-only.`, then this session is read-only: answer the owner and read, and start nothing, no run, check-in, ledger entry, commit or edit. Tell the owner so in one line. When the owner says the other session is gone, take the lease over, then go on from step 2. If it doesn't print `lease taken`, tell the owner, and stay read-only:
 
    ```sh
    factory-briefing --take-lease
@@ -170,7 +170,8 @@ Never put factory matters into the product repo's memory or files: not the works
 |---|---|---|
 | Setup | `/software-factory:factory-setup` made this workspace and the repo | |
 | Onboarding | when the ledger's next step is `onboarding: survey the existing code`, before the first intake: the survey of the existing code, its review and the test baseline, the owner's approval, then the landing of `current-system.md` and `CLAUDE.md` | [onboarding.md](references/onboarding.md) |
-| Intake | superpowers' brainstorming, with the owner, in this session only. When there was no onboarding, confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
+| Intake | superpowers' brainstorming, with the owner, in this session only, and the size of the piece of work. When there was no onboarding, confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
+| Small work | after the project's first merge, a piece of work sized `small`: a short intake, an architect's change note, one task with its review, one suite run, then the merge | [small-work.md](references/small-work.md) |
 | The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | [learning.md](references/learning.md) |
 | Design | architect, design checker, design reviewer, the `gates.design` gate, then promotion | [design-phase.md](references/design-phase.md) |
 | Plan | architect, design reviewer, the `gates.plan` gate, then promotion | [design-phase.md](references/design-phase.md) |

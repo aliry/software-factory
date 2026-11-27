@@ -74,6 +74,8 @@ const SAMPLES: Record<string, string> = {
   integration: "/samples/worktrees/sample-app/integration",
   hooks: "/samples/repo/.git/hooks",
   n: "3",
+  size: "small",
+  scope: "services/api",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -523,7 +525,7 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
 
 test("a second coordinator session is read-only, and takes the lease when the owner says the other is gone", () => {
   const body = coordinatorFile("SKILL.md");
-  for (const anchor of ["this session is read-only", "factory-briefing --take-lease"]) {
+  for (const anchor of ["this session is read-only", "factory-briefing --take-lease", "lease taken"]) {
     assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor}`);
   }
   // The step comes before the start-up's reading of where things stand.
@@ -540,6 +542,13 @@ test("the coordinator stops at the briefing's upgrade line: a dry run at pending
   // At start-up: after the briefing is read, before the runs it lists are handled.
   const at = body.indexOf("factory-upgrade --dry-run");
   assert.ok(body.indexOf("Read where things stand") < at && at < body.indexOf("Handle every run the briefing lists"));
+});
+
+test("SKILL.md's tools line names factory-plan, which reads a plan's tasks (PF22)", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-plan`"), "the tools line doesn't name factory-plan");
 });
 
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
@@ -586,6 +595,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "keep every decision, drop the rest",
       "isn't a new round",
       "the security reviewer's included",
+      // The size of each piece of work, and a stale current-system document (spec 6.1, 7.4).
+      "intake.default-size",
+      "git -C <repo> log --no-merges",
     ],
   ],
   [
@@ -681,6 +693,19 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "whatever `size` says",
     ],
   ],
+  [
+    // The light lane for small work after the first merge (spec 6.1).
+    "small-work.md",
+    [
+      "factory-config get intake.default-size",
+      "write a change note",
+      "--work <slug>",
+      "four runs",
+      "medium",
+      "onboarding's landing doesn't count",
+      "factory-run builder --brief briefs/<slug>-suite.md",
+    ],
+  ],
 ];
 
 /** What learning.md no longer says (Task 19 fix round 1): the old model rule, a one-step raise, the old id prefix. */
@@ -725,6 +750,7 @@ test("a rebuilt branch's old run is ledgered as replaced, so the trial's check c
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
   const body = coordinatorFile("SKILL.md");
   assert.ok(body.includes("| Onboarding |"), "SKILL.md's lifecycle map has no Onboarding row");
+  assert.ok(body.includes("| Small work |"), "SKILL.md's lifecycle map has no Small work row");
   for (const [ref, anchors] of LIFECYCLE) {
     const text = coordinatorFile(`references/${ref}`);
     assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
@@ -812,6 +838,7 @@ const MODE_WORDING: [role: string, phrase: string][] = [
   ["architect", "survey the code as it is"],
   ["design-reviewer", "this is a survey review"],
   ["architect", "keep every decision, drop the rest"],
+  ["architect", "write a change note"],
 ];
 
 test("briefs.md says how a brief is made: factory-plan, the modes' wording, and what never goes in", () => {
@@ -958,6 +985,11 @@ test("ledger.md gives every format the coordinator writes", () => {
     "current-system-v1: under review",
     "conventions-v2: promoted 1a2b3c4",
     "[base words]",
+    // A piece of work's size, and a question to the owner (spec 6.1, 6.7).
+    "size: small",
+    "question to the owner",
+    "the owner answered",
+    "- next: owner:",
   ]) {
     assert.ok(text.includes(anchor), `ledger.md doesn't give ${anchor.split("\n")[0] ?? ""}`);
   }
@@ -1082,6 +1114,7 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
+  { starts: "git -C <repo> log", why: WRITES_OR_RUNS },
   // Forms with no rule (ruling S6): git negates options, so a prefix naming one narrows nothing.
   { starts: "git -C <integration> switch -c", why: "asks: git's --no-<option> forms widen it" },
   { starts: "git -C <repo> merge --ff-only", why: "asks: a landing onto the owner's main branch" },

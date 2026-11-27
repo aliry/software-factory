@@ -50,6 +50,7 @@ The role prompts switch mode on these words. Use them as written:
 | Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name. The architect's cut, of a design or a plan over its budget, gives the budget and says "keep every decision, drop the rest" | the current draft |
 | Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
 | Survey review | design reviewer | "this is a survey review", and `<doc>` `survey1` | both survey drafts |
+| Change note | architect | asks it to "write a change note", then what [The other roles](#the-other-roles) lists | none: the code at the main branch |
 
 Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a builder run and a full task review.
 
@@ -74,6 +75,8 @@ In this order:
 5. **The global constraints:** the plan's Global Constraints section, verbatim.
 
 Nothing else: no history of earlier tasks, and no other task's text. A stand-in builder's brief is the same, plus the contract of the service it stands in for.
+
+In small work, the approved change note is the task's text: append `proposals/<slug>/change-v<n>.md` with `cat`. There is no plan, so there are no Global Constraints ([small-work.md](small-work.md)).
 
 ## The task reviewer
 
@@ -105,6 +108,7 @@ The verifier runs the product. Its brief says nothing about how the product is b
 
 - **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design's budget, `budget.design-lines`, when it is set.
 - **Architect, plan:** the approved design's path in the repo, and the decisions since. The plan's budget, `budget.plan-lines`, when it is set.
+- **Architect, change note** (small work): the intake's decisions in the owner's words, and what must keep working. When the repo has a current-system document, its path in the repo, and the `scope` when `factory.md` sets one ([small-work.md](small-work.md)).
 - **Design checker:** the domain, and the draft's file name.
 - **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too. With a budget set, the document's: `budget.design-lines` for a design, `budget.plan-lines` for a plan.
 - **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.

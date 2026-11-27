@@ -10,7 +10,21 @@ A repo that already held work when the factory adopted it goes through [onboardi
 - **Where the factory departs from that skill.** Brainstorming ends with a design doc written into the repo, a builder check by a subagent, and superpowers' writing-plans. Here those are workers' jobs: the architect writes the design and the plan, and the design checker does the builder check. So stop once the decisions are settled and the owner has picked an approach. Write no design doc, start no subagent, and don't invoke writing-plans.
 - **A spike** the conversation calls for is a `--spike` run ([runs.md](runs.md)). Its findings come back into the intake in your words.
 - **The sandbox's code root,** when there was no onboarding. Confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo. After an onboarding it is already confirmed: onboarding checks it at its start, before the survey, the first worker run.
+- **Commits made outside the factory,** at each intake after an onboarding. List the commits on the main branch since the factory's last landing, `<base>`: the main branch's head in the result line of the ledger's last `fast-forwarded` entry, onboarding's landing or a merge. With no `scope`, leave out `-- <scope>`. It asks the owner, as every `git log` does:
+
+  ```sh
+  git -C <repo> log --no-merges --oneline <base>..<main-branch> -- <scope>
+  ```
+
+  Each commit it lists is the owner's. When it lists any, say how many in one line, and offer a re-survey, since the current-system document may no longer be true ([onboarding.md](onboarding.md), "A re-survey"). The owner decides.
 - **Name the work** with a slug: lowercase letters and digits only, as `notesexport`. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
+- **Its size.** Propose one, with one line on why, starting from the setting below: `project` means the project's own `size` (`factory-config get size`), and otherwise it names a size. At a project's first intake there is no `size` yet: the factory's design sets it, and the first piece of work takes it. The owner confirms or corrects the size in their answer. Record it as `size: <size>` in the intake's ledger entry and as the first line of `proposals/<slug>/STATUS.md` ([ledger.md](ledger.md)). When it differs from the project's, every `factory-config get` of a budget or of `fix-rounds.cap` for this work takes `--size <size>`, so a medium change in a small project gets a medium budget.
+
+  ```sh
+  factory-config get intake.default-size
+  ```
+
+- **Its lane.** A piece of work sized `small`, once the project has merged a first piece of work, takes the light lane of [small-work.md](small-work.md), whose intake is a short one, with no brainstorming. The `maintaining` stage sets `intake.default-size: small`, so there you propose the light lane. Every other piece of work takes the full lane below.
 - **Record it:**
   - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's rulings are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
   - When it ends, draft the architect's brief (below) in `briefs/`. It holds the decisions in the owner's own words, so a later session resumes from it, not from memory.

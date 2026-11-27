@@ -13,7 +13,7 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 - next: task review of M1 T3 on factory/r0012
 ```
 
-- **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`onboarding`, `intake`, `design`, `plan`, `final review`, `merge`).
+- **The heading:** `## <date> <time> — <where>: <what happened>`. `<where>` is the milestone and task (`M1 T3`), or the phase (`onboarding`, `intake`, `design`, `plan`, `final review`, `merge`). Small work's change note, task and suite run use the slug ([small-work.md](small-work.md)).
 - **`- run:`** `<run-id> <role> → <branch> @ <sha7>`, or `none` for a step without a run.
 - **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit.
 - **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
@@ -23,6 +23,15 @@ A run that is started gets an entry too (`M1 T3: builder started`, with its run 
 Two more lines may come before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).
 - **In an intake's first entry,** the result line gives how many lines `ledger/rulings.md` has then, as `rulings.md has 41 lines`: the work's rulings are the lines after it.
+- **In the intake's entry that settles the size,** the result line holds `size: <size>`, the size the owner confirmed, with its reason ([design-phase.md](design-phase.md)):
+
+  ```text
+  ## 2026-12-02 10:15 — intake: notesexport sized
+  - run: none
+  - result: size: small, confirmed by the owner (one command and its tests)
+  - next: the change note: an architect run with briefs/notesexport-change.md
+  ```
+
 - **In onboarding's first entry,** the result line gives the onboarding base in full, and the same count ([onboarding.md](onboarding.md)):
 
   ```text
@@ -58,6 +67,20 @@ Before acting on a run the briefing lists, look it up: a match was dealt with, a
 
 ```sh
 grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+```
+
+**A question to the owner** is an entry of its own, so that a compaction or a break loses nothing. Its heading is `<where>: question to the owner`, its result line is the question, in one line of your words, and its `next:` line starts `owner:` and says what waits on the answer. The answer is an entry `<where>: the owner answered`, whose result line gives their ruling or their preference:
+
+```text
+## 2026-12-02 10:05 — intake: question to the owner
+- run: none
+- result: should the export keep each note's own timestamps, or stamp the export time?
+- next: owner: the change note's brief waits on the answer
+
+## 2026-12-02 10:12 — intake: the owner answered
+- run: none
+- result: keep each note's own timestamps
+- next: the size of notesexport
 ```
 
 ## `ledger/rulings.md`
@@ -129,12 +152,20 @@ One row per milestone, with this header:
 
 ## `proposals/<slug>/STATUS.md`
 
-One line per version of the proposal, kept as history:
+One line per version of the proposal, kept as history. For a piece of work from an intake, the first line is its size, as the owner confirmed it there ([design-phase.md](design-phase.md)):
 
 ```text
+size: medium
 design-v1: superseded by v2
 design-v2: promoted 1a2b3c4
 plan-v1: under review
+```
+
+Small work's change note has lines of its own. It is approved, never promoted ([small-work.md](small-work.md)):
+
+```text
+size: small
+change-v1: under review
 ```
 
 Onboarding's drafts are two, each with its own lines: while the survey is reviewed,
@@ -153,7 +184,7 @@ current-system-v2: promoted 9e8d7c6
 conventions-v2: promoted 1a2b3c4
 ```
 
-- A promoted version names the repo commit that holds its copy.
+- A promoted version names the repo commit that holds its copy. An approved change note says `approved`, as `change-v2: approved`.
 - A superseded or rejected version stays in the folder, and is never given to a worker. The one exception is the design reviewer's re-review, which compares the version it reviewed with the revision ([design-phase.md](design-phase.md)).
 
 ## `preferences.md`
