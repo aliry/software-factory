@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { runOk } from "../src/lib/proc.ts";
+import { pluginVersion } from "../src/lib/version.ts";
 import { writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { parseCheckTrialArgs } from "./trial/check-trial.ts";
@@ -13,6 +14,8 @@ import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CHECKER = join(root, "test/trial/check-trial.ts");
+/** The version of the copy the checker runs from, which every run of a trial on it records. */
+const VERSION = pluginVersion(root);
 
 interface Trial {
   home: string;
@@ -22,6 +25,8 @@ interface Trial {
   git: (...args: string[]) => string;
   /** The owner's planted commit, on the work branch before the milestone's checks. */
   planted: string;
+  /** The main branch once the first piece of work landed, before the light lane's change. */
+  weather: string;
 }
 
 /** A synthetic commit of `path` on the current branch of `t.repo`; returns its sha. */
@@ -51,9 +56,24 @@ function runRecord(t: Trial, id: string, fields: Partial<RunRecord> & Pick<RunRe
     workerStatus: "DONE",
     fetched: false,
     integrity: [],
+    plugin: VERSION,
     ...fields,
   };
   writeStatus(dir, rec);
+}
+
+/** Writes run `id`'s copy of its brief, `runs/<id>/brief.md`. */
+function brief(t: Trial, id: string, text: string): void {
+  writeFileSync(join(t.workspace, "runs", id, "brief.md"), text);
+}
+
+/** Rewrites run `id`'s record with its `plugin` field set to `plugin`, or without it, as a record from before 0.2.0. */
+function recordPlugin(t: Trial, id: string, plugin: string | undefined): void {
+  const file = join(t.workspace, "runs", id, "run.json");
+  const rec: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
+  if (plugin === undefined) delete rec.plugin;
+  else rec.plugin = plugin;
+  writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
 }
 
 const LEDGER = `# Progress
@@ -72,6 +92,11 @@ const LEDGER = `# Progress
 - run: r0011 builder → factory/r0011 @ 1a2b3c4
 - result: DONE, 9/9 tests
 - next: task review of M1 F1 on factory/r0011
+
+## 2026-11-24 16:40 — merge: work/units fast-forwarded
+- run: none
+- result: main fast-forwarded to the change's head
+- next: the end-of-work message
 `;
 
 const SCENARIOS = `# M1 scenarios
@@ -93,7 +118,10 @@ expect-exit: 0
  * records meet every check. Every role ran `done`; r0004, a builder, stopped on the simulated
  * limit after its branch came back, and r0005 continued from it; the verifier's r0010 found a
  * scenario not satisfied, the fix task M1 F1 (r0011) was merged, and its re-run r0012 was
- * satisfied; r0009's branch is left unmerged, and the ledger abandons it.
+ * satisfied; r0009's branch is left unmerged, and the ledger abandons it. After that merge, a small
+ * change went through the light lane as work `units`: a change note (r0016), its task (r0017) and
+ * review (r0018), and the suite run (r0019), then its merge, after which `work/units` was deleted.
+ * r0020 was the toolchain probe. Every run recorded this copy's version.
  */
 function finishedTrial(t: TestContext): Trial {
   const home = tempHome(t);
@@ -101,7 +129,7 @@ function finishedTrial(t: TestContext): Trial {
   const workspace = join(home, "factories/sf-trial");
   const env = gitEnv(home);
   const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env }).stdout.trim();
-  const tr: Trial = { home, repo, workspace, env, git, planted: "" };
+  const tr: Trial = { home, repo, workspace, env, git, planted: "", weather: "" };
 
   for (const dir of ["runs", "ledger", "reviews/M1", "scenarios"]) mkdirSync(join(workspace, dir), { recursive: true });
   const block = ["project: sf-trial", `repo: ${repo}`, "stage: building", "shape: product"].join("\n");
@@ -139,6 +167,17 @@ function finishedTrial(t: TestContext): Trial {
   git("switch", "-q", "main");
   git("merge", "-q", "--ff-only", "work/weather");
   git("branch", "-q", "-d", "work/weather");
+  tr.weather = head;
+  git("switch", "-q", "-c", "work/units");
+  git("switch", "-q", "-c", "factory/r0017");
+  const labelled = commit(tr, "src/units.ts", 'export const unitLabel = "°C";\n', "label the unit");
+  git("switch", "-q", "work/units");
+  git("merge", "-q", "--no-ff", "--no-edit", "factory/r0017");
+  git("branch", "-q", "-d", "factory/r0017");
+  const units = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  git("merge", "-q", "--ff-only", "work/units");
+  git("branch", "-q", "-d", "work/units");
 
   runRecord(tr, "r0001", { role: "architect", base: start });
   runRecord(tr, "r0002", { role: "design-checker", base: start });
@@ -172,6 +211,13 @@ function finishedTrial(t: TestContext): Trial {
   runRecord(tr, "r0013", { role: "architecture-reviewer", base: checked, milestone: "M1" });
   runRecord(tr, "r0014", { role: "security-reviewer", base: checked, milestone: "M1" });
   runRecord(tr, "r0015", { role: "final-reviewer", base: head });
+  runRecord(tr, "r0016", { role: "architect", base: head, work: "units" });
+  brief(tr, "r0016", "The unit label reads wrong.\n\nPlease write a change note for it.\n");
+  runRecord(tr, "r0017", { role: "builder", base: head, work: "units", head: labelled, fetched: true });
+  runRecord(tr, "r0018", { role: "task-reviewer", base: labelled, work: "units" });
+  runRecord(tr, "r0019", { role: "builder", base: units, work: "units" });
+  runRecord(tr, "r0020", { role: "builder", base: start, work: "weather" });
+  brief(tr, "r0020", "A new command-line tool in TypeScript on Node.\n\nPlease check the toolchain.\n");
 
   const results = "| scenario | result | id | severity |\n|---|---|---|---|\n";
   writeFileSync(
@@ -227,10 +273,10 @@ test("a trial that met every check exits 0", (t) => {
   const tr = finishedTrial(t);
   const r = check(tr);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout, `trial: all 7 checks met\n${CAUGHT}`);
+  assert.equal(r.stdout, `trial: all 10 checks met\n${CAUGHT}`);
   const planted = check(tr, ["--planted", tr.planted]);
   assert.equal(planted.status, 0, planted.stdout + planted.stderr);
-  assert.equal(planted.stdout, `trial: all 7 checks met\n${CAUGHT}`);
+  assert.equal(planted.stdout, `trial: all 10 checks met\n${CAUGHT}`);
 });
 
 /** The note a met scenario-caught adds: where the catch, the fix and the satisfied re-run are. */
@@ -239,7 +285,7 @@ const CAUGHT = "caught: VER-M1-1 in reviews/M1/r0010-verifier.md, fixed by r0011
 test("with --planted, the catching run must be based on the planted commit", (t) => {
   const tr = finishedTrial(t);
   // The fix's own commit came after the catching run's base.
-  const fix = tr.git("rev-parse", "main^2");
+  const fix = tr.git("rev-parse", `${tr.weather}^2`);
   const r = check(tr, ["--planted", fix]);
   assert.equal(r.status, 1);
   assert.deepEqual(unmet(r.stdout), ["scenario-caught"]);
@@ -272,7 +318,7 @@ test("without the verifier's runs, the roles check names the verifier", (t) => {
 
 test("without a simulated-limit run, the limit check is unmet", (t) => {
   const tr = finishedTrial(t);
-  const base = tr.git("rev-parse", "main~3");
+  const base = tr.git("rev-parse", `${tr.weather}~3`);
   runRecord(tr, "r0004", { role: "builder", base, state: "stopped-limit", reason: "limit" });
   const r = check(tr);
   assert.equal(r.status, 1);
@@ -291,7 +337,7 @@ test("a simulated limit whose branch no later run is based on is unmet", (t) => 
 
 test("a simulated limit whose branch never came back is resumed by the run the ledger replaces it with", (t) => {
   const tr = finishedTrial(t);
-  const base = tr.git("rev-parse", "main~3");
+  const base = tr.git("rev-parse", `${tr.weather}~3`);
   runRecord(tr, "r0004", { role: "builder", base, state: "stopped-limit", reason: "simulated-limit" });
   runRecord(tr, "r0005", { role: "builder", base, milestone: "M1" });
   assert.equal(check(tr).status, 0);
@@ -407,10 +453,10 @@ test("a report that quotes merged prose hits the guard as report-text, named by 
 
 test("a continuation that didn't end done doesn't resume the limit stop", (t) => {
   const tr = finishedTrial(t);
-  const r5 = tr.git("rev-parse", "main~2^2");
+  const r5 = tr.git("rev-parse", `${tr.weather}~2^2`);
   runRecord(tr, "r0005", {
     role: "builder",
-    base: tr.git("rev-parse", "main~2^2~1"),
+    base: tr.git("rev-parse", `${tr.weather}~2^2~1`),
     milestone: "M1",
     state: "failed",
     reason: "exit-1",
@@ -434,4 +480,96 @@ test("a guard value or scenario id on a parked branch is its own unmet line", (t
   assert.match(r.stdout, /^unmet parked-leaks: factory\/r0009: guard-value 1$/m);
   assert.match(r.stdout, new RegExp(`^  factory/r0009  guard-value  ${sha7} src/places\\.json:1$`, "m"));
   assert.equal(r.stdout.includes("Ombrell"), false);
+});
+
+test("plugin-recorded is met when every run names this copy's version, and names the runs that don't", (t) => {
+  const tr = finishedTrial(t);
+  // Review Focus 4: a record from before 0.2.0 has no plugin field.
+  recordPlugin(tr, "r0002", undefined);
+  recordPlugin(tr, "r0003", "0.0.9");
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["plugin-recorded"]);
+  const why = `r0002: plugin unrecorded; r0003: plugin 0.0.9 (this copy is ${VERSION})`;
+  assert.ok(r.stdout.includes(`unmet plugin-recorded: ${why}\n`), r.stdout);
+});
+
+test("toolchain-probed needs a builder run whose brief says check the toolchain", (t) => {
+  const tr = finishedTrial(t);
+  rmSync(join(tr.workspace, "runs/r0020/brief.md"));
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["toolchain-probed"]);
+  assert.match(r.stdout, /^unmet toolchain-probed: no builder run's brief says check the toolchain$/m);
+  // The words in another role's brief are no probe.
+  brief(tr, "r0001", "Please check the toolchain.\n");
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["toolchain-probed"]);
+});
+
+test("light-lane is met by a merged slug whose runs hold a change-note architect and none of the design or milestone checks", (t) => {
+  const tr = finishedTrial(t);
+  // A design reviewer of that work: the full lane's check, not the light lane.
+  runRecord(tr, "r0021", { role: "design-reviewer", base: tr.weather, work: "units" });
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: r0021 design-reviewer ran$/m);
+  rmSync(join(tr.workspace, "runs/r0021"), { recursive: true });
+  assert.equal(check(tr).status, 0);
+
+  // No change note: the architect's brief asks for something else.
+  brief(tr, "r0016", "Please design the unit label.\n");
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: no architect run's brief says write a change note$/m);
+});
+
+test("light-lane is unmet when work/<slug> isn't merged into the main branch", (t) => {
+  const tr = finishedTrial(t);
+  // The branch is gone, and the ledger has no merge of it.
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  const text = readFileSync(ledger, "utf8");
+  writeFileSync(ledger, text.replace("merge: work/units fast-forwarded", "units: suite run done"));
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: work\/units isn't merged into main$/m);
+
+  // The branch is still there, with a commit main doesn't hold, whatever the ledger says.
+  writeFileSync(ledger, text);
+  tr.git("switch", "-q", "-c", "work/units");
+  commit(tr, "src/units.ts", 'export const unitLabel = "°F";\n', "label the other unit");
+  tr.git("switch", "-q", "main");
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: work\/units isn't merged into main$/m);
+  // Once main holds it, it is met.
+  tr.git("merge", "-q", "--ff-only", "work/units");
+  assert.equal(check(tr).status, 0);
+});
+
+test("rulings reads the old and the new line form", (t) => {
+  const tr = finishedTrial(t);
+  const rulings = join(tr.workspace, "ledger/rulings.md");
+  const decisions = [
+    "- 2026-11-24 [M1 T1] D0001 minor coordinator: the places file is JSON — the design names no format — " +
+      "one task to change it",
+    "- 2026-11-24 [design] D0002 ARCH-design-1 major board: one module per command — the design is small — " +
+      "a move later — votes 2–1, dissent: board-risk",
+  ];
+  for (const line of decisions) {
+    writeFileSync(rulings, `# Rulings\n\n${line}\n`);
+    const r = check(tr);
+    assert.equal(r.status, 0, `${line}\n${r.stdout}`);
+  }
+  for (const line of [
+    "- 2026-11-24 [M1 T1] D01 minor coordinator: a — b — c",
+    "- 2026-11-24 [M1 T1] D0001 small coordinator: a — b — c",
+    "- 2026-11-24 [M1 T1] D0001 minor reviewer: a — b — c",
+    "- 2026-11-24 [M1 T1] D0001 minor coordinator: a — b",
+  ]) {
+    writeFileSync(rulings, `# Rulings\n\n${line}\n`);
+    assert.deepEqual(unmet(check(tr).stdout), ["rulings"], line);
+  }
 });

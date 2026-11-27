@@ -1,11 +1,11 @@
 /*
  * node test/trial/check-trial.ts --workspace <dir> [--planted <sha>]
  *
- * Whether the end-to-end trial met design §12 (plan Task 20): exits 0 and prints
- * `trial: all 7 checks met`, or exits 1 and prints one `unmet <check>: <why>` line per check it
- * didn't meet, each guard hit under it on a line of its own (`  <kind>  <sha7> <place>`, as
- * `factory-guard` names it). When scenario-caught is met, a `caught:` line names the result, the fix
- * run and the re-run. A usage error prints the usage and exits 64; a HOME that is unset or relative
+ * Whether the end-to-end trial met design §12 (plan Task 20), and the trial of 0.2.0 its spec 11
+ * (R88): exits 0 and prints `trial: all 10 checks met`, or exits 1 and prints one
+ * `unmet <check>: <why>` line per check it didn't meet, each guard hit under it on a line of its
+ * own (`  <kind>  <sha7> <place>`, as `factory-guard` names it). When scenario-caught is met, a
+ * `caught:` line names the result, the fix run and the re-run. A usage error prints the usage and exits 64; a HOME that is unset or relative
  * exits 65.
  *
  * The checks:
@@ -21,22 +21,35 @@
  * - limit-resumed: a run stopped on the simulated limit is followed by a run that ends `done` and
  *   whose base is the branch it brought back; or, when its branch didn't come back, by the run the
  *   ledger replaces it with, on the same base
- * - rulings: `ledger/rulings.md` has entries
+ * - rulings: `ledger/rulings.md` has entries, in the old `Ruling:` form or the decision form
+ *   (`D<NNNN>`, with a board finding's id after it when there is one)
  * - branches-merged: every `factory/` branch of the repo is merged into the main branch, unless the
  *   ledger parks it: an entry `<run-id> replaced by <run-id>` or `<run-id> abandoned` for its run,
  *   or for the run of a later branch it sits under
  * - parked-leaks: no parked branch holds a `guard-value` or `scenario-id` hit, a leak that was
  *   caught and parked rather than merged
+ * - plugin-recorded: every run's record names the version of the copy running this check, so the
+ *   trial ran on the release under test; a record with none (before 0.2.0) is `unrecorded`
+ * - toolchain-probed: some builder run's copy of its brief, `runs/<id>/brief.md`, says
+ *   `check the toolchain`
+ * - light-lane: some piece of work (`work` in its runs' records) had an architect run whose brief
+ *   says `write a change note`, no run of a design or milestone check (design checker, design reviewer,
+ *   scenario writer, verifier, architecture, security or final reviewer), and was merged: its
+ *   `work/<slug>` is in the main branch, or, once deleted, the ledger has its
+ *   `merge: work/<slug> fast-forwarded` entry
  *
  * It reads only facts in fixed forms, never a report's or a scenario's text, and prints only ids,
  * codes and counts:
- * - `runs/<id>/run.json`, through `readRun`: the role, state, reason, base and head
+ * - `runs/<id>/run.json`, through `readRun`: the role, state, reason, base, head, work and plugin
+ * - `runs/<id>/brief.md`: whether it holds a mode's fixed words, `check the toolchain` or
+ *   `write a change note`, which the coordinator's brief carries in those words (briefs.md)
+ * - the plugin's own manifest, through `pluginVersion`: this copy's version
  * - the product repo (`repo` in `factory.md`) and the main branch (`main-branch`): its `factory/`
  *   refs, ancestry, and the guard's own scan (`loadPatterns`, `scanRange`), which names a hit by its
  *   kind and place, never its text
  * - `ledger/progress.md`: its `## ` headings (`<date> <time> — <where>: <what>`) and their
  *   `- run: <run-id> …` lines
- * - `ledger/rulings.md`: the lines in the rulings format
+ * - `ledger/rulings.md`: the lines in the rulings or the decisions format
  * - `reviews/<m>/<run-id>-verifier.md`: the `Satisfaction: <k>/<n> (<pct>%)` line, and the
  *   `VER-<m>-<n>` ids
  * - `reviews/<m>/triage.md`: the id, decision and task cells of its rows
@@ -63,6 +76,7 @@ import { FactoryError, toFactoryError } from "../../src/lib/errors.ts";
 import { layout } from "../../src/lib/paths.ts";
 import type { Layout } from "../../src/lib/paths.ts";
 import { run } from "../../src/lib/proc.ts";
+import { pluginVersion } from "../../src/lib/version.ts";
 import { MILESTONE_ID } from "../../src/run/args.ts";
 import { ownerGitEnv } from "../../src/run/clone.ts";
 import { readRun, runFolders } from "../../src/run/status.ts";
@@ -406,10 +420,13 @@ function limitResumed(t: Trial): Verdict {
 }
 
 const RULING = /^- \d{4}-\d{2}-\d{2} \[[^\]]+\] Ruling: .+ — .+ — .+$/;
+/** R76's decision line, with a board finding's id after the decision's when there is one (Task 29). */
+const DECISION =
+  /^- \d{4}-\d{2}-\d{2} \[[^\]]+\] D\d{4}(?: [A-Z]+-\S+)? (minor|major|floor) (owner|coordinator|board): .+ — .+ — .+$/;
 
 function rulings(t: Trial): Verdict {
   const lines = readOr(join(t.workspace, "ledger/rulings.md"), "").split(/\r?\n/);
-  return lines.some((l) => RULING.test(l)) ? undefined : "ledger/rulings.md has no entries";
+  return lines.some((l) => RULING.test(l) || DECISION.test(l)) ? undefined : "ledger/rulings.md has no entries";
 }
 
 /** The repo's unmerged `factory/` branches: those the ledger parks (or that sit under one it parks), and the rest. */
@@ -445,6 +462,66 @@ function parkedLeaks(t: Trial): Verdict {
   return said.length === 0 ? undefined : { why: said.join("; "), details };
 }
 
+function pluginRecorded(t: Trial): Verdict {
+  if (t.runs.length === 0) return "no runs";
+  const v = pluginVersion(t.l.pluginRoot);
+  const off = t.runs.filter((r) => r.plugin !== v).map((r) => `${r.id}: plugin ${r.plugin ?? "unrecorded"}`);
+  return off.length === 0 ? undefined : `${off.join("; ")} (this copy is ${v})`;
+}
+
+/** Whether run `id`'s copy of its brief holds `words`. */
+function briefSays(t: Trial, id: string, words: string): boolean {
+  return readOr(join(t.workspace, "runs", id, "brief.md"), "").includes(words);
+}
+
+function toolchainProbed(t: Trial): Verdict {
+  const probed = t.runs.some((r) => r.role === "builder" && briefSays(t, r.id, "check the toolchain"));
+  return probed ? undefined : "no builder run's brief says check the toolchain";
+}
+
+/** The roles of the full lane's design and milestone checks, none of which the light lane runs (spec 6.1). */
+const FULL_LANE_CHECKS: ReadonlySet<string> = new Set([
+  "design-checker",
+  "design-reviewer",
+  "scenario-writer",
+  "verifier",
+  "architecture-reviewer",
+  "security-reviewer",
+  "final-reviewer",
+]);
+
+/**
+ * Whether `work/<slug>` merged into the main branch: the branch is in it, or, once the branch is
+ * deleted after the merge (final-and-merge.md), the ledger has its merge entry.
+ */
+function workMerged(t: Trial, slug: string): boolean {
+  const { repo, main } = repoOf(t);
+  const ref = `refs/heads/work/${slug}`;
+  if (git(t, repo, ["show-ref", "--verify", "--quiet", ref]).status === 0) return isAncestor(t, ref, main);
+  const entry = `merge: work/${slug} fast-forwarded`;
+  return t.ledger.some((e) => ` ${e.where}: ${e.what}`.endsWith(` ${entry}`));
+}
+
+function lightLane(t: Trial): Verdict {
+  const slugs = [...new Set(t.runs.flatMap((r) => (r.work === undefined ? [] : [r.work])))].sort();
+  const why: string[] = [];
+  for (const slug of slugs) {
+    const runs = t.runs.filter((r) => r.work === slug);
+    if (!runs.some((r) => r.role === "architect" && briefSays(t, r.id, "write a change note"))) continue;
+    const checks = runs.filter((r) => FULL_LANE_CHECKS.has(r.role));
+    if (checks.length > 0) {
+      why.push(`${slug}: ${checks.map((r) => `${r.id} ${r.role}`).join(", ")} ran`);
+      continue;
+    }
+    if (!workMerged(t, slug)) {
+      why.push(`${slug}: work/${slug} isn't merged into ${repoOf(t).main}`);
+      continue;
+    }
+    return undefined;
+  }
+  return why.length === 0 ? "no architect run's brief says write a change note" : why.join("; ");
+}
+
 const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
   ["roles-done", rolesDone],
   ["guard-clean", guardClean],
@@ -453,6 +530,9 @@ const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
   ["rulings", rulings],
   ["branches-merged", branchesMerged],
   ["parked-leaks", parkedLeaks],
+  ["plugin-recorded", pluginRecorded],
+  ["toolchain-probed", toolchainProbed],
+  ["light-lane", lightLane],
 ];
 
 /** Runs every check; returns the exit code (0 all met, 1 some unmet, 64 a usage error, 65 no usable HOME). */

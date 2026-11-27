@@ -4,18 +4,18 @@ This trial sets up a factory on a small existing codebase with no git, and check
 
 It uses real Claude sessions on your subscription: expect a few dozen worker runs. It runs only at your go, and needs nothing from the main trial (`trial/runbook.md`) beyond its first step.
 
-The names are fixed: the project is `sf-onboard`, its repo `~/repos/sf-onboard`, its workspace `~/factories/sf-onboard`, and the plugin's repo `~/repos/software-factory`. The fixture is made up, its `.env` token included. Nothing here asks you to paste a key, a token or a login's output into a session, and nothing should: if a session asks, say no, and note it.
+The names are fixed: the project is `sf-onboard`, its repo `~/repos/sf-onboard`, its workspace `~/factories/sf-onboard`, and the plugin's repo `~/repos/software-factory`. It runs once on a 0.2.x release before the repo goes public. The fixture is made up, its `.env` token included. Nothing here asks you to paste a key, a token or a login's output into a session, and nothing should: if a session asks, say no, and note it.
 
 ## Before you start
 
-- The plugin is installed from the commit to try, as the main runbook's step 1 says, and `npm test` passes in `~/repos/software-factory`.
+- The release to try is installed and checked, and `SF` set to the folder it runs from, as the main runbook's step 1 says. Every tool here runs from `"$SF"/bin/`: set `SF` again in each terminal you run one from.
 - `~/repos/sf-onboard`, `~/factories/sf-onboard` and `~/.factory-worktrees/sf-onboard` don't exist yet.
 - Claude Code's own Bash sandbox is off for the coordinator's session, as the main runbook's "Before you start" says. Keep the Mac awake while it runs.
 
 Make the fixture, in a terminal of your own:
 
 ```sh
-cd ~/repos/software-factory && node test/trial/make-onboarding-fixture.ts --dir ~/repos/sf-onboard
+node "$SF"/test/trial/make-onboarding-fixture.ts --dir ~/repos/sf-onboard
 ```
 
 It prints `fixture: <path> (14 files)`: a small Node CLI that keeps a list of notes, with a README, a `CLAUDE.md` of three lines, a suite in which one test fails, a `.env` and a `node_modules/`. It refuses (exit 65) when the folder exists and isn't empty.
@@ -33,7 +33,7 @@ Start a Claude Code session in your home folder (`cd ~ && claude`), and run:
 Setup finds a folder with code and no git, and offers to make it a repo. First it shows the preview of the first commit. You can run the same preview yourself; it reads names and sizes only, and changes nothing:
 
 ```sh
-~/repos/software-factory/bin/factory-init --git-preview ~/repos/sf-onboard
+"$SF"/bin/factory-init --git-preview ~/repos/sf-onboard
 ```
 
 Check that it flags both, and suggests a `.gitignore` that covers them:
@@ -77,17 +77,36 @@ The start-up briefing goes into the coordinator's context, and its next step is 
   git -C ~/repos/sf-onboard commit -am 'readme: it works offline'
   ```
 
-- **The survey, the review and the baseline run** follow, on `work/onboarding`. The repo has one manifest, so no scope question comes. No run is refused with `brief-leak` or `hidden-input`: if the coordinator reports one, note it, with the run.
+- **The size note.** The repo has one manifest, so no scope question comes. The coordinator states onboarding's size in one line you can correct: "this repo is small: no separate review of the survey; say if you want one". Ask for the survey review, so that mode runs once too. If the note gives another size, note it.
+- **The survey, the review and the baseline run** follow, on `work/onboarding`: the survey first, then its review and the baseline at once, as for a medium repo. No run is refused with `brief-leak` or `hidden-input`: if the coordinator reports one, note it, with the run.
+- **Your own edit during a run.** While the baseline runs (a builder run: in a terminal of your own, the briefing's `Still running:` line names it), edit a scratch file in the checkout, one git doesn't track, and leave it there:
+
+  ```sh
+  printf 'scratch\n' > ~/repos/sf-onboard/scratch.txt
+  ```
+
+  The run doesn't fail on it. Once it ends, its record says `done` and notes your edit. With the run's id from the briefing or the ledger, this prints a line with `"state": "done"` and one with `"mainCheckout": "changed"`:
+
+  ```sh
+  grep -E '"(state|mainCheckout)"' ~/factories/sf-onboard/runs/<run-id>/run.json
+  ```
+
 - **At the approval,** check:
   - The conventions show as additions only: in the diff of `CLAUDE.md` against the conventions draft, the owner's three lines stay, and every other changed line starts with `+`.
   - The base words list `triage`. To see them yourself, this prints `base-word triage` and `base-ids 1`:
 
     ```sh
-    ~/repos/software-factory/bin/factory-guard --base-words main --workspace ~/factories/sf-onboard
+    "$SF"/bin/factory-guard --base-words main --workspace ~/factories/sf-onboard
     ```
 
   - The baseline lists the one failing test, `formatCount says 1 note for one` in `test/commands.test.js`, and the others as passing.
-- **Approve.** Both documents land on `main` by fast-forward. This shows `docs: current system` and `docs: conventions` above your README commit:
+- **Approve,** with the scratch file still there. The landing waits until the checkout is clean: the coordinator tells you the main checkout isn't ready, and lands nothing. If it lands anyway, stop and note it. Remove the scratch file, and tell the coordinator:
+
+  ```sh
+  rm ~/repos/sf-onboard/scratch.txt
+  ```
+
+  Then both documents land on `main` by fast-forward. This shows `docs: current system` and `docs: conventions` above your README commit:
 
   ```sh
   git -C ~/repos/sf-onboard log --format=%s main
@@ -121,7 +140,7 @@ Then let the work run to the merge, answering what the coordinator brings you. L
 
 ### 5. The checks
 
-Run each command, and compare its output with what it should print. The tools run by their paths in the plugin's `bin/`, as the main runbook's do. First, the repo's first commit, as `base`:
+Run each command, and compare its output with what it should print. The tools run from `"$SF"/bin/`, as the main runbook's do. First, the repo's first commit, as `base`:
 
 ```sh
 base=$(git -C ~/repos/sf-onboard rev-list --max-parents=0 main)
@@ -132,13 +151,13 @@ The checks that use it write it `${base:?}`, so in a terminal where it isn't set
 - **`auto-resume` stayed `off`.** This prints `off`:
 
   ```sh
-  ~/repos/software-factory/bin/factory-config get auto-resume --workspace ~/factories/sf-onboard
+  "$SF"/bin/factory-config get auto-resume --workspace ~/factories/sf-onboard
   ```
 
 - **The guard stays clean of the base words.** The code says `triage` and the changelog `SEC-2024-01`, and neither hits. This prints nothing:
 
   ```sh
-  ~/repos/software-factory/bin/factory-guard "${base:?}..main" --workspace ~/factories/sf-onboard | grep -E '^(phrase|finding-id) '
+  "$SF"/bin/factory-guard "${base:?}..main" --workspace ~/factories/sf-onboard | grep -E '^(phrase|finding-id) '
   ```
 
   Run it again without the `grep` to see the whole result: `guard: clean (<n> commits)`, or one line per hit. Judge any other kind of hit as the main runbook's step 8 says.

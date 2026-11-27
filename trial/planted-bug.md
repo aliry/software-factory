@@ -8,10 +8,10 @@ The intake documents one behaviour precisely: temperatures are rounded to the ne
 
 ## When
 
-Right after milestone 1's last task is merged into `work/<slug>`, and before its milestone checks start. Runbook step 5 has already asked the coordinator to stop and tell you at that point. Wait until it says so, and until no run is going. From a terminal of your own, the briefing has a `Still running:` line while any run is going, and should have none:
+Right after milestone 1's last task is merged into `work/<slug>`, and before its milestone checks start. Runbook step 5 has already asked the coordinator to stop and tell you at that point. Wait until it says so, and until no run is going. From a terminal of your own, with `SF` set as the runbook's step 1 says, the briefing has a `Still running:` line while any run is going, and should have none. Your terminal isn't the coordinator's session, so it starts with `Another coordinator session is live here (since <time>): this session is read-only.`, which is expected:
 
 ```sh
-~/repos/software-factory/bin/factory-briefing --workspace ~/factories/sf-trial
+"$SF"/bin/factory-briefing --workspace ~/factories/sf-trial
 ```
 
 If milestone 1 doesn't show temperatures yet, let it carry on, and plant the bug after the first milestone that does. Note which one in the results.

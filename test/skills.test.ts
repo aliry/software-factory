@@ -1899,17 +1899,26 @@ test("the README, the changelog and the design say what this follow-up added", (
   );
 });
 
-test("the re-trial, the README, the changelog and the design say what the trial fixes added", () => {
+test("the trial's runbook, the README, the changelog and the design say what the trial fixes added", () => {
   const runbook = readRepo("trial/runbook.md");
-  for (const anchor of ["## The re-trial", "size: small", "two tasks are merged", "factory-guard <main-branch>..work/<slug>"]) {
-    assert.ok(runbook.includes(anchor), `the runbook doesn't hold ${anchor}`);
-  }
+  assert.ok(runbook.includes("size: small"), "the runbook doesn't hold size: small");
   assert.ok(readRepo("README.md").includes("budget.design-lines"), "the README doesn't name budget.design-lines");
   assert.ok(readRepo("CHANGELOG.md").includes("budget"), "the changelog doesn't name the budgets");
   assert.ok(
     readRepo("docs/design/design.md").includes("2026-11-25-trial-fixes.md"),
     "design.md doesn't point to the trial fixes",
   );
+});
+
+test("the trial runs the whole lifecycle on the installed release, then a small change through the light lane", () => {
+  const runbook = readRepo("trial/runbook.md");
+  for (const anchor of ['"$SF"/bin/', "diff -r -x .git -x node_modules", "claude plugin list --json", "small-change.md"]) {
+    assert.ok(runbook.includes(anchor), `the runbook doesn't hold ${anchor}`);
+  }
+  for (const gone of ["## The re-trial", "~/repos/software-factory/bin/"]) {
+    assert.equal(runbook.includes(gone), false, `the runbook still holds ${gone}`);
+  }
+  assert.ok(readRepo("trial/onboarding/runbook.md").includes("scratch file"), "the onboarding runbook has no scratch file check");
 });
 
 test("CONTRIBUTING gives the release steps and the guard's rule", () => {
