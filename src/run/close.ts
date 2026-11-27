@@ -4,11 +4,10 @@ import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { CloseArgs } from "./args.ts";
-import { runProcesses } from "./clone.ts";
+import { whyRunMayLive } from "./control.ts";
 import { withLock } from "./lock.ts";
-import { runMarker } from "./profile.ts";
 import type { RunIo } from "./setup.ts";
-import { readRun, runnerLiveness, writeStatus } from "./status.ts";
+import { readRun, writeStatus } from "./status.ts";
 import type { RunRecord } from "./status.ts";
 
 /*
@@ -21,34 +20,12 @@ function refuse(code: string, message: string): FactoryError {
 }
 
 /**
- * Refuses (`run-live`) a run that may still live: a `running` record whose runner isn't shown
- * gone (`runnerLiveness`, the briefing's rule), or any record with a process that carries the
- * run's marker. A `ps` that fails refuses too: the run can't be shown gone.
- */
-function checkGone(r: RunRecord, project: string): void {
-  if (r.state === "running") {
-    const liveness = runnerLiveness(r.pid, r.startedAt);
-    if (liveness === "alive") throw refuse("run-live", `run ${r.id}'s runner, pid ${r.pid}, is alive`);
-    if (liveness === "unverified") {
-      throw refuse("run-live", `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be another process`);
-    }
-  }
-  let left: number[];
-  try {
-    left = runProcesses(runMarker(project, r.id));
-  } catch (e) {
-    throw refuse("run-live", `run ${r.id} can't be shown gone: ${toFactoryError(e).code}`);
-  }
-  if (left.length > 0) throw refuse("run-live", `${left.length} process(es) carry the run's marker`);
-}
-
-/**
  * Closes run `args.close`, under the runs' lock, and returns the exit code: 0 when it is closed (or
  * already closed the same way), and a refusal (65) otherwise:
  * - `unknown-run`: no such run folder, or no folder for the replacing run
  * - `bad-run-record`: its `run.json` can't be read, or names another run
  * - `run-done`: it ended `done`, and needs no closing
- * - `run-live`: it may still live (`checkGone`)
+ * - `run-live`: it may still live (`runMayLive`)
  * - `already-handled`: it was closed another way
  * A dead `running` record becomes `failed`, with reason `runner-gone`. Every closed record gets
  * `handled`: `replaced-by <run-id>` or `abandoned`.
@@ -78,7 +55,8 @@ export function closeRun(args: CloseArgs, io: RunIo): number {
       if (r.handled === handled) return r;
       throw refuse("already-handled", `run ${r.id} is already closed as ${r.handled}`);
     }
-    checkGone(r, project);
+    const live = whyRunMayLive(r, project);
+    if (live !== undefined) throw refuse("run-live", live);
     const next: RunRecord = r.state === "running" ? { ...r, state: "failed", reason: "runner-gone" } : { ...r };
     next.handled = handled;
     writeStatus(runDir, next);

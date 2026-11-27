@@ -8,6 +8,8 @@ export const USAGE = [
   "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
   "            [--milestone <id>] [--work <slug>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
+  "usage: factory-run --stop <run-id> [--workspace <dir>]",
+  "usage: factory-run --leftovers [--workspace <dir>]",
 ].join("\n");
 
 export interface RunArgs {
@@ -40,6 +42,21 @@ export interface CloseArgs {
   /** The run that takes over its work; absent with `abandoned`. */
   replacedBy?: string;
   abandoned: boolean;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --stop`: the one documented way to stop a live run. */
+export interface StopArgs {
+  /** The run to stop. */
+  stop: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --leftovers`: lists what runs left behind, and removes nothing. */
+export interface LeftoversArgs {
+  leftovers: true;
   /** Absolute; the current folder when not given. */
   workspace: string;
 }
@@ -175,8 +192,61 @@ export function parseCloseArgs(argv: string[], cwd: string): CloseArgs {
   };
 }
 
-/** `factory-run`'s arguments: a close (`--close` given) or a run. Throws `usage` (exit 64). */
-export function parseFactoryRunArgs(argv: string[], cwd: string): RunArgs | CloseArgs {
-  const closing = argv.some((a) => a === "--close" || a.startsWith("--close="));
-  return closing ? parseCloseArgs(argv, cwd) : parseRunArgs(argv, cwd);
+/**
+ * Parses `factory-run --stop <run-id> [--workspace <dir>]`, with the workspace made absolute
+ * against `cwd`. Throws `usage` (exit 64).
+ */
+export function parseStopArgs(argv: string[], cwd: string): StopArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { stop: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.stop === undefined || !RUN_ID_FORM.test(v.stop)) throw usage(`--stop must name a run, as r0001: ${v.stop}`);
+  return { stop: v.stop, workspace: resolve(cwd, v.workspace ?? ".") };
+}
+
+/**
+ * Parses `factory-run --leftovers [--workspace <dir>]`, with the workspace made absolute against
+ * `cwd`. Throws `usage` (exit 64).
+ */
+export function parseLeftoversArgs(argv: string[], cwd: string): LeftoversArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { leftovers: { type: "boolean" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (parsed.values.leftovers !== true) throw usage("--leftovers is required");
+  return { leftovers: true, workspace: resolve(cwd, parsed.values.workspace ?? ".") };
+}
+
+/** True when `argv` holds the option `--<name>`, alone or as `--<name>=…`. */
+const hasOption = (argv: string[], name: string): boolean =>
+  argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+
+/**
+ * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), the leftovers
+ * (`--leftovers`) or a run. Each of the first three stands alone, with only `--workspace`.
+ * Throws `usage` (exit 64).
+ */
+export function parseFactoryRunArgs(argv: string[], cwd: string): RunArgs | CloseArgs | StopArgs | LeftoversArgs {
+  if (hasOption(argv, "close")) return parseCloseArgs(argv, cwd);
+  if (hasOption(argv, "stop")) return parseStopArgs(argv, cwd);
+  if (hasOption(argv, "leftovers")) return parseLeftoversArgs(argv, cwd);
+  return parseRunArgs(argv, cwd);
 }

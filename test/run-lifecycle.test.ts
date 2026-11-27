@@ -10,13 +10,14 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { compare, mainCheckoutChanged, snapshot, WORKER_CONFIG_LIMIT } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
+import { factoryRun } from "../src/run/main.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
-import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, until } from "./helpers/factory.ts";
-import type { Factory } from "./helpers/factory.ts";
+import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
+import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
-import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+import { gitEnv, listing, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 /** A custom role of kind builder, whose name isn't one of the plugin's builders. */
 const IOS_BUILDER_ROLE =
@@ -228,7 +229,7 @@ describe("factory-run when interrupted", { skip: process.platform !== "darwin" }
 describe("factory-run's time cap", { skip: process.platform !== "darwin" }, () => {
   test("a worker that hangs ends stopped, with reason timeout, exit 4, and its branch back", async (t) => {
     const { f } = gated(t, {}, ["roles.builder.timeout-minutes: 1"]);
-    const r = await runIn(f, "builder", [], { minuteMs: 300 });
+    const r = await runIn(f, "builder", [], { minuteMs: 1500 });
     assert.equal(r.code, 4, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["stopped", "timeout", 4]);
@@ -245,6 +246,84 @@ describe("factory-run's time cap", { skip: process.platform !== "darwin" }, () =
     const rec = record(f, "r0001");
     assert.equal(rec.state, "done");
     assert.equal(rec.timeoutMinutes, 1);
+  });
+});
+
+/** `factory-run <argv>` in this process, from the workspace, with no role: `--stop` or `--leftovers`. */
+async function control(f: Factory, argv: string[]): Promise<Ran> {
+  const out = sink();
+  const err = sink();
+  const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream });
+  return { code, stdout: out.text(), stderr: err.text() };
+}
+
+describe("factory-run --stop and --leftovers", { skip: process.platform !== "darwin" }, () => {
+  test("--stop ends a live run as stopped, with its branch back", async (t) => {
+    const { f } = gated(t);
+    const runner = startBin(f, "builder");
+    const fake = await fakeStarted(f, "r0001");
+    killGroupAfter(t, fake.pid);
+    const sent = await control(f, ["--stop", "r0001"]);
+    assert.equal(sent.code, 0, sent.stderr);
+    assert.equal(sent.stdout, "run r0001: stop sent\n");
+    const r = await runner.done;
+    assert.equal(r.code, 4, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode], ["stopped", "SIGTERM", 4]);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+    assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
+    assert.equal(alive(fake.pid), false, "the worker is gone");
+  });
+
+  test("--stop refuses a run that isn't running", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    assert.equal((await runIn(f, "builder")).code, 0);
+    const done = await control(f, ["--stop", "r0001"]);
+    assert.equal(done.code, 65, done.stderr);
+    assert.match(done.stderr, /^factory-run: run-not-live: /);
+    assert.equal(done.stdout, "");
+    const unknown = await control(f, ["--stop", "r0099"]);
+    assert.equal(unknown.code, 65, unknown.stderr);
+    assert.match(unknown.stderr, /^factory-run: unknown-run: /);
+    const usage = await control(f, ["--stop", "r0001", "--abandoned"]);
+    assert.equal(usage.code, 64, usage.stderr);
+    assert.match(usage.stderr, /usage: factory-run --stop <run-id>/);
+    assert.equal(record(f, "r0001").state, "done");
+  });
+
+  test("--leftovers lists kept clones and the factory and spike branches, and removes nothing", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const none = await control(f, ["--leftovers"]);
+    assert.equal(none.code, 0, none.stderr);
+    assert.equal(none.stdout, "leftovers: none\n");
+    assert.equal((await runIn(f, "builder", ["--keep"])).code, 0);
+    assert.equal((await runIn(f, "builder", ["--keep", "--spike"])).code, 0);
+    const before = listing(f.worktreesRoot);
+    const branches = f.git("for-each-ref", "--format=%(refname) %(objectname)");
+    const r = await control(f, ["--leftovers"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(
+      r.stdout,
+      "clone r0001 done\nclone r0002 done\nbranch factory/r0001 unmerged\nbranch spike/r0002 unmerged\n",
+    );
+    assert.deepEqual(listing(f.worktreesRoot), before, "nothing in the worktrees changed");
+    assert.equal(f.git("for-each-ref", "--format=%(refname) %(objectname)"), branches, "no branch changed");
+  });
+
+  test("--leftovers marks a merged branch, a closed run's handling, and a clone with no record", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    assert.equal((await runIn(f, "builder")).code, 0);
+    // Another commit for the second run, which the same commit would make the first's, sha and all.
+    const other = installFakeClaude(t, { commit: { path: "other.txt", content: "o\n" } });
+    f.env.PATH = `${other}:${process.env.PATH ?? ""}`;
+    assert.equal((await runIn(f, "builder", ["--keep"])).code, 0);
+    f.git("merge", "--ff-only", "factory/r0001");
+    writeStatus(runDir(f, "r0002"), { ...record(f, "r0002"), state: "failed", handled: "abandoned" });
+    mkdirSync(f.clone("r0007"), { recursive: true });
+    const r = await control(f, ["--leftovers"]);
+    assert.equal(r.code, 0, r.stderr);
+    const lines = ["clone r0002 failed abandoned", "clone r0007 no-record", "branch factory/r0001 merged"];
+    assert.equal(r.stdout, `${[...lines, "branch factory/r0002 unmerged"].join("\n")}\n`);
   });
 });
 

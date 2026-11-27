@@ -1,0 +1,163 @@
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
+import type { Effective } from "../config/resolve.ts";
+import { FactoryError, toFactoryError } from "../lib/errors.ts";
+import { layout } from "../lib/paths.ts";
+import { run, runOk } from "../lib/proc.ts";
+import type { LeftoversArgs, StopArgs } from "./args.ts";
+import { ownerGitEnv, runProcesses } from "./clone.ts";
+import { runMarker } from "./profile.ts";
+import type { RunIo } from "./setup.ts";
+import { readRun, runnerLiveness } from "./status.ts";
+import type { RunRecord } from "./status.ts";
+
+/*
+ * What the coordinator does to runs that aren't its current one: the rule for a run that may
+ * still live (`runMayLive`, shared by `--close` and `factory-upgrade`), `factory-run --stop`, and
+ * `factory-run --leftovers`.
+ */
+
+function refuse(code: string, message: string): FactoryError {
+  return new FactoryError(code, message, 65);
+}
+
+/**
+ * Why run `r` may still live, or undefined when it is shown gone: a `running` record whose runner
+ * isn't shown gone (`runnerLiveness`, the briefing's rule), or any record with a process that
+ * carries the run's marker. A `ps` that fails counts too: the run can't be shown gone.
+ */
+export function whyRunMayLive(r: RunRecord, project: string): string | undefined {
+  if (r.state === "running") {
+    const liveness = runnerLiveness(r.pid, r.startedAt);
+    if (liveness === "alive") return `run ${r.id}'s runner, pid ${r.pid}, is alive`;
+    if (liveness === "unverified") {
+      return `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be another process`;
+    }
+  }
+  let left: number[];
+  try {
+    left = runProcesses(runMarker(project, r.id));
+  } catch (e) {
+    return `run ${r.id} can't be shown gone: ${toFactoryError(e).code}`;
+  }
+  if (left.length > 0) return `${left.length} process(es) carry the run's marker`;
+  return undefined;
+}
+
+/** True unless run `r` is shown gone (`whyRunMayLive`). */
+export function runMayLive(r: RunRecord, project: string): boolean {
+  return whyRunMayLive(r, project) !== undefined;
+}
+
+/** A setting's value; one that isn't set is refused `bad-config`. */
+function setting(c: Effective, key: string): string {
+  const value = c.values.get(key)?.value;
+  if (value === undefined || value === "") throw refuse("bad-config", `${key} is not set`);
+  return value;
+}
+
+/**
+ * Stops run `args.stop` (R66): sends its runner SIGTERM, which ends the run as `stopped` (exit 4)
+ * with its branch brought back, as on any signal, and returns 0. Only a runner `runnerLiveness`
+ * shows `alive` is signalled, so a pid that may be another process's never is. Refusals (65):
+ * - `unknown-run`: no such run folder
+ * - `bad-run-record`: its `run.json` can't be read, or names another run
+ * - `run-not-live`: the record isn't `running`, or its runner is gone or can't be shown to be the
+ *   run's (`unverified`), which the owner stops by hand
+ */
+export function stopRun(args: StopArgs, io: RunIo): number {
+  const c = loadConfig(args.workspace, layout(io.env));
+  const runDir = join(c.workspace, "runs", args.stop);
+  if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${args.stop} in runs/`);
+  let r: RunRecord;
+  try {
+    r = readRun(runDir);
+  } catch (e) {
+    throw refuse("bad-run-record", toFactoryError(e).message);
+  }
+  if (r.id !== args.stop) throw refuse("bad-run-record", `runs/${args.stop}/run.json names another run`);
+  if (r.state !== "running") throw refuse("run-not-live", `run ${r.id} is ${r.state}, not running`);
+  const liveness = runnerLiveness(r.pid, r.startedAt);
+  if (liveness === "gone") throw refuse("run-not-live", `run ${r.id}'s runner, pid ${r.pid}, is gone`);
+  if (liveness === "unverified") {
+    const why = `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be its runner: stop it by hand`;
+    throw refuse("run-not-live", why);
+  }
+  try {
+    process.kill(r.pid, "SIGTERM");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    throw refuse("run-not-live", `run ${r.id}'s runner, pid ${r.pid}, can't be signalled (${code})`);
+  }
+  io.stdout.write(`run ${r.id}: stop sent\n`);
+  return 0;
+}
+
+/** `clone <id> <state>[ <handled>]` for a kept clone, from its run's record, or `clone <id> no-record`. */
+function cloneLine(runsDir: string, id: string): string {
+  let r: RunRecord;
+  try {
+    r = readRun(join(runsDir, id));
+  } catch {
+    return `clone ${id} no-record`;
+  }
+  if (r.id !== id) return `clone ${id} no-record`;
+  return `clone ${id} ${r.state}${r.handled !== undefined ? ` ${r.handled}` : ""}`;
+}
+
+/** A run's place in the worktrees: its clone folder, `<id>`, its runner-only folder, `<id>.runner`, or `<id>.tmp`. */
+const RUN_PLACE = /^(r\d{4,})(?:\.runner|\.tmp)?$/;
+
+/** The runs with a place in `dir` (what a kept clone leaves), once each, by number; none when there is no `dir`. */
+function keptClones(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+  const ids = new Set(names.flatMap((name) => RUN_PLACE.exec(name)?.[1] ?? []));
+  return [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+}
+
+/**
+ * Prints what runs left behind (R67), one per line, and removes nothing: `clone <run-id>
+ * <state>[ <handled>]` for each run with a folder in `~/.factory-worktrees/<project>/` (`<id>`,
+ * `<id>.runner` or `<id>.tmp`; `no-record` when its run has no readable record), then `branch
+ * <name> merged|unmerged` for each `factory/*` and `spike/*` branch, against `main-branch`;
+ * `leftovers: none` when there are neither. Returns 0.
+ * Refuses (65) `bad-config` for a project or `main-branch` that isn't set, or a `main-branch` the
+ * repo lacks, and `bad-repo` for a repo that isn't one.
+ */
+export function leftovers(args: LeftoversArgs, io: RunIo): number {
+  const l = layout(io.env);
+  const c = loadConfig(args.workspace, l);
+  const project = setting(c, "project");
+  if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
+  const repo = setting(c, "repo");
+  const main = setting(c, "main-branch");
+  const env = ownerGitEnv(io.env);
+  if (run("git", ["-C", repo, "rev-parse", "--git-dir"], { env }).status !== 0) {
+    throw refuse("bad-repo", `not a git repository: ${repo}`);
+  }
+  const mainRef = `refs/heads/${main}`;
+  if (run("git", ["-C", repo, "rev-parse", "--verify", "--quiet", mainRef], { env }).status !== 0) {
+    throw refuse("bad-config", `main-branch ${main} is not a branch of the repo`);
+  }
+
+  const runsDir = join(c.workspace, "runs");
+  const lines = keptClones(join(l.worktreesRoot, project)).map((id) => cloneLine(runsDir, id));
+  const refs = (...filter: string[]): string[] => {
+    const patterns = ["refs/heads/factory", "refs/heads/spike"];
+    const listed = runOk("git", ["-C", repo, "for-each-ref", "--format=%(refname)", ...filter, ...patterns], { env });
+    return listed.stdout.split("\n").filter((ref) => ref !== "");
+  };
+  const merged = new Set(refs(`--merged=${mainRef}`));
+  for (const ref of refs()) {
+    lines.push(`branch ${ref.slice("refs/heads/".length)} ${merged.has(ref) ? "merged" : "unmerged"}`);
+  }
+  io.stdout.write(lines.length === 0 ? "leftovers: none\n" : `${lines.join("\n")}\n`);
+  return 0;
+}

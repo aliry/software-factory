@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
-import type { CloseArgs, RunArgs } from "./args.ts";
+import type { CloseArgs, LeftoversArgs, RunArgs, StopArgs } from "./args.ts";
 import { closeRun } from "./close.ts";
+import { leftovers, stopRun } from "./control.ts";
 import { noWorkerStarted, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
@@ -261,11 +262,13 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal,
  * or the time cap), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
- * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. It never throws: an
+ * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
+ * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--leftovers`, it
+ * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. It never throws: an
  * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let parsed: RunArgs | CloseArgs;
+  let parsed: RunArgs | CloseArgs | StopArgs | LeftoversArgs;
   try {
     parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
@@ -273,9 +276,10 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
     io.stderr.write(`factory-run: ${err.message}\n${USAGE}\n`);
     return err.exitCode;
   }
-  if ("close" in parsed) {
+  if (!("role" in parsed)) {
     try {
-      return closeRun(parsed, io);
+      if ("close" in parsed) return closeRun(parsed, io);
+      return "stop" in parsed ? stopRun(parsed, io) : leftovers(parsed, io);
     } catch (e) {
       const err = toFactoryError(e);
       io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);

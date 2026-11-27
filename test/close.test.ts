@@ -4,7 +4,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { factoryRun } from "../src/run/main.ts";
-import { parseCloseArgs, parseFactoryRunArgs } from "../src/run/args.ts";
+import { parseCloseArgs, parseFactoryRunArgs, parseLeftoversArgs, parseStopArgs } from "../src/run/args.ts";
+import { runMayLive } from "../src/run/control.ts";
 import { liveRuns, readRun, runnerLiveness, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { alive, factory, PROJECT, record, runDir, runIn, sink } from "./helpers/factory.ts";
@@ -54,9 +55,14 @@ function put(runsDir: string, r: RunRecord): void {
 
 /** `factory-run --close <id> <extra>` in this process, from the workspace. */
 async function close(f: Factory, id: string, extra: string[]): Promise<Ran> {
+  return runArgv(f, ["--close", id, ...extra]);
+}
+
+/** `factory-run <argv>` in this process, from the workspace. */
+async function runArgv(f: Factory, argv: string[]): Promise<Ran> {
   const out = sink();
   const err = sink();
-  const code = await factoryRun(["--close", id, ...extra], {
+  const code = await factoryRun(argv, {
     env: f.env,
     cwd: f.workspace,
     stdout: out.stream,
@@ -209,4 +215,65 @@ test("--close refuses a done run, an unknown run and an unknown replacement", as
   const usage = await close(f, "r0002", []);
   assert.equal(usage.code, 64);
   assert.match(usage.stderr, /usage: factory-run/);
+});
+
+test("parseStopArgs and parseLeftoversArgs: each stands alone, with only --workspace", () => {
+  assert.deepEqual(parseStopArgs(["--stop", "r0003"], "/ws"), { stop: "r0003", workspace: "/ws" });
+  assert.deepEqual(parseStopArgs(["--stop=r0003", "--workspace", "w"], "/ws"), { stop: "r0003", workspace: "/ws/w" });
+  assert.deepEqual(parseLeftoversArgs(["--leftovers"], "/ws"), { leftovers: true, workspace: "/ws" });
+  for (const argv of [
+    ["--stop"],
+    ["--stop", "3"],
+    ["--stop", "r0003", "--abandoned"],
+    ["--stop", "r0003", "--leftovers"],
+    ["--stop", "r0003", "builder"],
+    ["--stop", "r0003", "--keep"],
+  ]) {
+    throwsCode(() => parseStopArgs(argv, "/ws"), "usage", 64);
+  }
+  for (const argv of [["--leftovers", "r0003"], ["--leftovers", "--keep"], ["--leftovers=yes"]]) {
+    throwsCode(() => parseLeftoversArgs(argv, "/ws"), "usage", 64);
+  }
+  assert.deepEqual(parseFactoryRunArgs(["--stop", "r0003"], "/ws"), { stop: "r0003", workspace: "/ws" });
+  assert.deepEqual(parseFactoryRunArgs(["--leftovers"], "/ws"), { leftovers: true, workspace: "/ws" });
+  throwsCode(() => parseFactoryRunArgs(["--close", "r0003", "--abandoned", "--stop", "r0003"], "/ws"), "usage", 64);
+});
+
+test("runMayLive: a running record whose runner isn't shown gone, or a process with the run's marker", async (t) => {
+  assert.equal(runMayLive(rec("r0001"), PROJECT), true);
+  assert.equal(runMayLive(rec("r0001", { startedAt: "not a time" }), PROJECT), true);
+  assert.equal(runMayLive(rec("r0001", { pid: deadPid() }), PROJECT), false);
+  assert.equal(runMayLive(rec("r0001", { startedAt: beforeThisProcess() }), PROJECT), false);
+  assert.equal(runMayLive(rec("r0002", { state: "failed", pid: deadPid() }), PROJECT), false);
+  const stray = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    env: { PATH: "/usr/bin:/bin", FACTORY_RUN: `${PROJECT}.r0002` },
+    stdio: "ignore",
+  });
+  t.after(() => stray.kill("SIGKILL"));
+  await new Promise((resolve) => stray.once("spawn", resolve));
+  assert.equal(runMayLive(rec("r0002", { state: "failed", pid: deadPid() }), PROJECT), true);
+});
+
+test("--stop never signals a pid that may be another process's: unverified and gone refuse run-not-live", async (t) => {
+  const f = factory(t);
+  const runsDir = join(f.workspace, "runs");
+  // A process the runner's pid could now name: it must outlive every refusal below.
+  const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  t.after(() => other.kill("SIGKILL"));
+  await new Promise((resolve) => other.once("spawn", resolve));
+  assert.ok(other.pid !== undefined);
+  put(runsDir, rec("r0001", { pid: other.pid, startedAt: "not a time" }));
+  put(runsDir, rec("r0002", { pid: other.pid, startedAt: beforeThisProcess() }));
+  put(runsDir, rec("r0003", { pid: deadPid() }));
+  const unverified = await runArgv(f, ["--stop", "r0001"]);
+  assert.equal(unverified.code, 65, unverified.stderr);
+  assert.match(unverified.stderr, /^factory-run: run-not-live: .*can't be shown to be its runner/);
+  for (const id of ["r0002", "r0003"]) {
+    const gone = await runArgv(f, ["--stop", id]);
+    assert.equal(gone.code, 65, gone.stderr);
+    assert.match(gone.stderr, /^factory-run: run-not-live: .*is gone/);
+    assert.equal(gone.stdout, "");
+  }
+  assert.equal(alive(other.pid), true, "no signal was sent");
+  assert.equal(record(f, "r0001").state, "running", "a refusal changes no record");
 });
