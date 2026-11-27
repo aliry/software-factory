@@ -527,6 +527,20 @@ test("readWindow reads R77's four lines, and names the first line that is wrong"
   rmSync(join(ws, WINDOW_FILE));
   mkdirSync(join(ws, WINDOW_FILE));
   assert.deepEqual(readWindow(ws, now), { inForce: false, problem: "autonomy-window:1" });
+
+  // A FIFO is not a plain file: malformed, at once. Read in a child, so a reader that waits for a
+  // writer fails here instead of hanging the suite.
+  rmSync(join(ws, WINDOW_FILE), { recursive: true });
+  const fifo = spawnSync("/usr/bin/mkfifo", [join(ws, WINDOW_FILE)]);
+  assert.equal(fifo.status, 0);
+  const read = `import { readWindow } from ${JSON.stringify(join(root, "src/config/window.ts"))};
+process.stdout.write(JSON.stringify(readWindow(process.argv[1], new Date())));`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", read, ws], {
+    timeout: 10_000,
+    encoding: "utf8",
+  });
+  assert.equal(child.signal, null, "readWindow waited on a FIFO");
+  assert.deepEqual(JSON.parse(child.stdout), { inForce: false, problem: "autonomy-window:1" }, child.stderr);
 });
 
 test("fable-implements, in check", (t) => {

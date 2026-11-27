@@ -1186,4 +1186,9 @@ test("the briefing's window line agrees with readWindow, and a malformed window 
   rmSync(join(ws, WINDOW_FILE));
   mkdirSync(join(ws, WINDOW_FILE));
   assert.equal(windowOf(), undefined);
+  rmSync(join(ws, WINDOW_FILE), { recursive: true });
+  assert.equal(spawnSync("/usr/bin/mkfifo", [join(ws, WINDOW_FILE)]).status, 0);
+  const r = spawnSync(script, [], { cwd: ws, env: ENV, encoding: "utf8", timeout: 10_000 });
+  assert.equal(r.signal, null, "the briefing waited on a FIFO");
+  assert.equal(r.stdout.split("\n").find((l) => l.startsWith("Autonomy")), undefined);
 });

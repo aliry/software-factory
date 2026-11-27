@@ -42,11 +42,14 @@ function localTime(s: string): Date | undefined {
   return `${date} ${two(d.getHours())}:${two(d.getMinutes())}` === s ? d : undefined;
 }
 
-/** The file's first LIMIT + 1 bytes; undefined when there is none; null when it isn't a plain file. */
+/**
+ * The file's first LIMIT + 1 bytes; undefined when there is none; null when it isn't a plain file.
+ * `O_NONBLOCK`, since opening a FIFO for reading waits for a writer: every `loadConfig` would hang.
+ */
 function readCapped(file: string): string | undefined | null {
   let fd: number;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
   }
