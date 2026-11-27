@@ -502,6 +502,11 @@ test("no open role file and no hidden role file share a 10-word run of prose", (
   const pairs = open.flatMap((o) => hidden.map((h) => `${o}/${h}`));
   for (const key of Object.keys(SHARED_BASELINE)) assert.ok(pairs.includes(key), `the baseline's ${key} is no pair`);
   assert.equal(SHARED_BASELINE["architect/design-reviewer"], undefined);
+  // The baseline can only shrink: 65 runs when the cap was set (Task 19's review).
+  const total = Object.values(SHARED_BASELINE)
+    .map((phrases) => new Set(phrases.flatMap((p) => [...shingles(tokens(p))])).size)
+    .reduce((a, b) => a + b, 0);
+  assert.ok(total <= 65, `the baseline holds ${total} runs, more than 65`);
   for (const pair of pairs) {
     const [o = "", h = ""] = pair.split("/");
     const theirs = proseRuns(h);
@@ -525,7 +530,7 @@ test("the architect writes change notes, numbers tasks once, and gives a new rep
       "## Host-only checks",
       "at most",
     ],
-    "design-reviewer": ["numbered once", "CLAUDE.md"],
+    "design-reviewer": ["numbered once", "CLAUDE.md", "Host-only checks"],
     builder: [
       "## Toolchain check",
       "check the toolchain",
@@ -533,7 +538,7 @@ test("the architect writes change notes, numbers tasks once, and gives a new rep
       "--disable-sandbox",
       "-derivedDataPath",
     ],
-    _common: ["in the foreground", "never ends", "Flaky", "Host-only", "nested sandbox"],
+    _common: ["in the foreground", "never ends", "Flaky", "Host-only", "nested sandbox", "own nested sandbox"],
   };
   for (const [name, says] of Object.entries(anchors)) {
     const text = readFileSync(join(root, "roles", `${name}.md`), "utf8");

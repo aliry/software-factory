@@ -2,7 +2,7 @@
 
 `factory-guard` checks a range of the product repo for hidden material. Run it from this folder, where the range is read in the product repo: `HEAD` there is the owner's main checkout, so every range names its branches. It runs at three places, and what a hit means depends on where:
 
-- **At a promotion:** `factory-guard <base>..work/<slug>`, on the one commit that promotes a design, a plan or onboarding's documents ([design-phase.md](design-phase.md), Promotion; [onboarding.md](onboarding.md)).
+- **At a promotion:** `factory-guard <base>..work/<slug>`, on the one commit that promotes a design or a plan ([design-phase.md](design-phase.md), Promotion), or on the two commits that promote onboarding's documents ([onboarding.md](onboarding.md)).
 - **At a scenario check:** `factory-guard <main-branch>..work/<slug>`, on the whole work branch, as soon as a milestone's scenarios are copied in ([design-phase.md](design-phase.md), Scenarios).
 - **At a task's merge:** `factory-guard work/<slug>..factory/<run-id>`, on the task's latest branch, before it is merged ([milestones.md](milestones.md), step 5). The final review's fix wave ([final-and-merge.md](final-and-merge.md)) and small work's task ([small-work.md](small-work.md)) are merged the same way.
 
@@ -35,9 +35,10 @@ The product's own word that only looks hidden: every `guard.allow` entry is the 
 
 ## At a promotion
 
-The range holds the promotion's commit alone, so every hit but `scenario-in-base` is in the copied text.
+The range holds the promotion's commit alone, so every hit but `scenario-in-base` is in the copied text. Onboarding's promotion makes two commits, `docs: current system` and then `docs: conventions`, and its range holds both.
 
 - **Hidden material in the copy:** take it out of the copy, `git -C <integration> -c core.hooksPath=<hooks> commit -q --amend --no-edit`, and run the guard again until it is clean. Make the same change in the proposal, so the two stay the same, and record it as a ruling. A change to what the document says is a revision instead: back to the architect, then amend the commit with the approved revision.
+- **A hit in `docs: current system`,** the first of onboarding's two commits: an amend reaches only the last, and a fix on top can't clear it, so both commits are made again on the work branch. Put `work/onboarding` back at the onboarding base, `git -C <integration> -c core.hooksPath=<hooks> reset -q --hard <base>`, which no rule covers, so the owner is asked; then, with the copy and its proposal mended as above, steps 1 and 2 of onboarding's promotion again, and the guard on the same range.
 - **`scenario-in-base`,** at `scenarios/<m>.md <SC-id>`: not the commit's, but a scenario whose id or guard value the base already holds. Deal with it as below, with the promotion's `<base>`, and as for an earlier milestone's file.
 - **Exit 65,** `scenario-format`: as at a scenario check.
 

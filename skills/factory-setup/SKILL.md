@@ -175,9 +175,9 @@ When init printed `profile: created <path>`, this was the first project. Ask the
 When init printed `repo: uncommitted: <n> changed, <m> untracked`, the adopted repo's checkout holds changes that aren't committed. The line gives counts only. To show the owner which files, run `git -C <repo> status --short`, which only reads. Tell them, in plain words:
 
 - Workers, the survey included, see only committed work at the main branch's head. Their uncommitted changes are invisible to every worker.
-- Landing the onboarding documents, and every merge after them, fast-forwards the main branch in this checkout. That needs the checkout on the main branch with nothing uncommitted, and until it is, the coordinator stops and asks.
+- Onboarding starts only once the checkout is on the main branch with nothing uncommitted, since that decides what the survey sees. Landing the onboarding documents, and every merge after them, fast-forwards the main branch in this checkout, which needs the same; until it is, the coordinator stops and asks.
 - What to do with the changes is theirs: commit what the factory should build on, stash it, or finish it before the first landing. The coordinator never commits, stashes, cleans or switches branches, and setup doesn't either.
-- While runs go, they leave this checkout as it is and do their own work in another clone or worktree: every run checks the checkout, and stops when it changed (`main-checkout-changed`, exit 2).
+- Between those points the checkout is theirs, while runs go too: their edits, commits and branch switches there no longer fail a run. Only a landing or a merge waits for it to be ready again.
 
 ## 8. Start the coordinator
 
@@ -193,7 +193,7 @@ That session is the factory's coordinator. It holds the intake with the owner, t
 
 If init printed `repo: holds work`, add that the coordinator's first step is onboarding, before the first intake. It surveys the code as it is, records the test baseline (which tests pass, fail or can't run today), and brings the owner a document of the current system and the repo's `CLAUDE.md`, proposed as additions to any it has, to approve.
 
-If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no `CLAUDE.md` yet. Workers read the project's conventions from it, so the coordinator will come back to it: with `repo: holds work`, at onboarding.
+If init printed `repo: adopted, no CLAUDE.md`, add that the adopted repo has no `CLAUDE.md` yet. Workers read the project's conventions from it, so the coordinator comes back to it: at onboarding, with `repo: holds work`, or otherwise in the first plan, whose first task writes it.
 
 ## Common mistakes
 

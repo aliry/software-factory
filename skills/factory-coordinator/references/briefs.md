@@ -51,6 +51,7 @@ The role prompts switch mode on these words. Use them as written:
 | Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
 | Survey review | design reviewer | "this is a survey review", and `<doc>` `survey1` | both survey drafts |
 | Change note | architect | asks it to "write a change note", then what [The other roles](#the-other-roles) lists | none: the code at the main branch |
+| Toolchain check | builder | asks it to "check the toolchain", then what [The toolchain check](#the-toolchain-check) lists | none: `--base <main-branch>`, and it commits nothing |
 
 Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a builder run and a full task review.
 
@@ -106,13 +107,28 @@ The verifier runs the product. Its brief says nothing about how the product is b
 
 ## The other roles
 
-- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design's budget, `budget.design-lines`, when it is set.
-- **Architect, plan:** the approved design's path in the repo, and the decisions since. The plan's budget, `budget.plan-lines`, when it is set.
+- **Architect, design:** the intake's decisions in the owner's words, and the constraints ([design-phase.md](design-phase.md)). When the repo has a current-system document, its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design's budget, `budget.design-lines`, when it is set. When a toolchain check ran for this work, that its report is the toolchain report, passed as `--input runs/<run-id>/report.md`.
+- **Architect, plan:** the approved design's path in the repo, and the decisions since. The plan's budget, `budget.plan-lines`, when it is set. The toolchain report, as for the design.
 - **Architect, change note** (small work): the intake's decisions in the owner's words, and what must keep working. When the repo has a current-system document, its path in the repo, and the `scope` when `factory.md` sets one ([small-work.md](small-work.md)).
 - **Design checker:** the domain, and the draft's file name.
 - **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too. With a budget set, the document's: `budget.design-lines` for a design, `budget.plan-lines` for a plan.
 - **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
 - **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).
+
+## The toolchain check
+
+A builder run that builds no feature and commits nothing ([design-phase.md](design-phase.md), The toolchain probe), as `briefs/<slug>-toolchain.md`. In this order:
+
+1. **One line of context:** a new project before its first design, or a project whose toolchain changes.
+2. **The platform and the toolchain,** in your words, as the intake settled them: the language, the build tool and the test tool, and the platform the product runs on, as a command-line tool for macOS or an iPhone app.
+3. **The task:** "check the toolchain", in those words: make the smallest project of that toolchain in a fresh folder under `$TMPDIR`, build it, and run its tests, with the commands a project of that toolchain would use.
+4. **The report:** a `## Toolchain` section, which gives each command exactly as it ran, with one of four results:
+   - `worked`
+   - `worked with` the flags or environment it needed, given exactly
+   - `refused by the sandbox`, with the operation and the path the error names, and under it each way around the refusal that was tried, and what came of it
+   - `needs a service outside the sandbox`, naming the service
+
+No inputs, and no global constraints: there is no plan yet. An onboarded repo's check is its baseline, below, whose brief gives the same report items.
 
 ## Onboarding
 
@@ -127,10 +143,11 @@ The briefs of [onboarding.md](onboarding.md), each drafted in `briefs/` under th
 
   No inputs: the architect reads the code in its clone.
 - **The survey review** (design reviewer): "this is a survey review", the project's name, the scope, and `<doc>` `survey1`. Its inputs are both drafts, `current-system-v1.md` and `conventions-v1.md`.
-- **The survey's revision** (architect): it asks the architect to "revise" the survey, lists the decisions in your words, with no finding's id, reviewer or wording, and names the drafts. Its inputs are both drafts and the baseline's report, `runs/<run-id>/report.md`, whose results it writes into the current-system draft. The re-review after it is the design reviewer's scoped mode, as in the modes table, with both versions of both drafts as inputs.
-- **The baseline** (builder): in the merge check's form ([final-and-merge.md](final-and-merge.md)). One line of context; then the task: run the build and the full suite with the commands the survey's draft gives, written out in your words; change nothing; commit nothing. For each command, report:
+- **The survey's revision** (architect): it asks the architect to "revise" the survey, lists the decisions in your words, with no finding's id, reviewer or wording, and names the drafts. Its inputs are both drafts and the baseline's report, `runs/<run-id>/report.md`, whose results it writes into the current-system draft, and whose commands that worked, with their flags and environment, and whose host-only checks, under `## Host-only checks`, it writes into the conventions draft. The re-review after it is the design reviewer's scoped mode, as in the modes table, with both versions of both drafts as inputs.
+- **The baseline** (builder), which is also the repo's toolchain check: in the merge check's form ([final-and-merge.md](final-and-merge.md)). One line of context; then the task: "check the toolchain" in the repo as it is, and run the build and the full suite with the commands the survey's draft gives, written out in your words; change nothing; commit nothing. At small, where the baseline starts with the survey ([onboarding.md](onboarding.md)), there is no draft yet: say that the commands are to be found in the repo, its `CLAUDE.md`, README and manifests. For each command, report:
   - the counts passed, failed and skipped
   - each failing test's name, with its first error line
   - what couldn't run, and why: the sandbox, a missing service or a missing tool
+  - the toolchain check's report items, under `## Toolchain`, as [The toolchain check](#the-toolchain-check) lists them
 
   With a scope, it runs the folder's tests where the repo's tooling can select them, and the whole suite otherwise. No inputs: the commands are in the brief, in your words.

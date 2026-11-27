@@ -35,7 +35,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 
 **Undoing a change** is a new change: the old line back, and an entry in `factory-changes.md` that names the one it undoes. `git log -p -- factory.md roles/` shows every version.
 
-**A folder workers may write is never a `factory.md` line.** `sandbox.writable` counts only in the owner's profile, `~/.config/software-factory/profile.md`: in `factory.md` or a stage line, `factory-config check` reports it (`writable-outside-profile`) and every run is refused. When a toolchain check shows a cache that has to last between runs, propose the folder to the owner, with why. They add it to their profile, or approve the prompt when you edit the profile at their yes. Record it as any change, in `factory-changes.md` and the ledger, with the owner as its approver.
+**A folder workers may write is never a `factory.md` line.** `sandbox.writable` counts only in the owner's profile, `~/.config/software-factory/profile.md`: in `factory.md` or a stage line, `factory-config check` reports it (`writable-outside-profile`) and every run is refused. When a toolchain check shows a cache that has to last between runs, because fetching it again in every run is too slow, propose the folder to the owner as a `sandbox.writable` entry, with why, and say that it widens the sandbox and is shared by every later run, of every project. A per-run cache is preferred: a flag or an environment variable that keeps it in the clone or in `$TMPDIR`, which the check's `worked with` lines give and the repo's `CLAUDE.md` then records, widens nothing, so propose a folder only when no per-run cache will do. They add it to their profile, or approve the prompt when you edit the profile at their yes. Record it as any change, in `factory-changes.md` and the ledger, with the owner as its approver.
 
 ### Who approves
 
@@ -66,8 +66,9 @@ Every change to the factory, whoever asked for it, goes the same way:
 
 After the project's first intake, and before its first design ([design-phase.md](design-phase.md)), design its factory with the owner. It is a short conversation, not a form.
 
-1. **Gather what you know** from the intake, `preferences.md` and `factory-config show`:
+1. **Gather what you know** from the intake, the toolchain probe's report ([design-phase.md](design-phase.md)), `preferences.md` and `factory-config show`:
    - **what is being built:** its platform and technology, its size, and how much is at stake: what a bug or a leak would cost
+   - **what the toolchain can do in the sandbox:** what the probe found to work, what it found refused, and the caches it found must persist
    - **who it's for:** the owner alone, a family, or the public
    - **the owner's profile:** their autonomy, and any models and efforts they pinned, as `factory-config show` lists them with `(profile)`
 2. **Propose a shape and a size,** each with one line on why. The owner confirms both in one answer. The shape is the nearest of the four, and its lines are in the plugin's defaults:
@@ -90,6 +91,8 @@ After the project's first intake, and before its first design ([design-phase.md]
 3. **Adjust each line** from there, and say each change in a few words:
    - **roles:** one the shape turns off that this project needs, or a custom role (below)
    - **checks:** `scenarios.depth`, `security.review-designs`, an effort
+   - **scenarios for a product that runs only in a simulator** the sandbox can't drive, as the probe found: the verifier can't run it there. Either point the scenarios at what can run, the product's logic through a small command-line harness the plan builds, said in the prose of `factory.md` and in the design's brief; or turn them off with the owner, `scenarios.depth: none`, which removes a check and so is the owner's. The simulator's own tests are then host-only checks ([milestones.md](milestones.md))
+   - **a cache that must persist,** from the probe: a `sandbox.writable` proposal to the owner, as above
    - **gates:** `autonomy`, or one gate, as `gates.design: owner`
    - **parallelism:** `parallel.builders` and `parallel.checks`
    - **the stage:** `stage: building` as setup wrote it, or `stage: exploring` for a project that starts with spikes

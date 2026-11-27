@@ -65,11 +65,13 @@ git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> 
 
 A baseline test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
 
-**A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is a ruling of its own, at either value of the gate: merge with it, as a known flaky test, or a fix task first. At `owner`, it goes to them with the rest. The ruling names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
+**A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is decided on its own: merge with it, as a known flaky test, or a fix task first. At `coordinator`, you decide, as a ruling; at `owner`, the owner decides, with the rest, and you record their answer as theirs. A fix task is an ordinary task on the work branch, with its task review, then the guard and its merge ([milestones.md](milestones.md)), then a new suite run at the work branch's new head, as in step 3 of the steps below, whose report is the merge's evidence from then on. The decision names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
+
+**Host-only checks,** the checks the repo's `CLAUDE.md` lists under `## Host-only checks`, can't run in any worker's sandbox, so the merge's evidence reports them as `Host-only`. Before a merge, give the owner each command and the head being merged, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Their answer, ledgered with the commit, is that check's evidence at the gate: an answer at an earlier head, a milestone summary's included, counts only for that head, so ask again when the head has moved since. Never run product code yourself, these checks included.
 
 - **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
-- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, and its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there. The merge is a ruling.
-- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run), a main checkout that isn't ready (below), and anything but a fast-forward.
+- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, its test run at the head being merged passed in full, apart from the baseline's tests, each failing or not running as it did there, and the owner said each host-only check passed at that head. The merge is a ruling.
+- **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run), a host-only check that failed or has no answer at the head being merged, a main checkout that isn't ready (below), and anything but a fast-forward.
 
 ### The steps (R27)
 
@@ -107,7 +109,7 @@ Merge with no run going: the merge changes the main checkout, which every run ch
 
    The commit that lands is exactly the commit that was tested. If git refuses, the main branch moved again: back to step 1. Never another kind of merge here.
 
-   Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought. This, and the list made at onboarding or at the first design, are the only base words runs: no promotion or summary makes one.
+   Then list the hidden words the main branch now holds, since every later run's base holds what this merge brought. The base words are listed only at onboarding (or a re-survey), at the first design when there was no onboarding, and here, after each fast-forward: no promotion or summary makes a list.
 
    ```sh
    factory-guard --base-words <main-branch>

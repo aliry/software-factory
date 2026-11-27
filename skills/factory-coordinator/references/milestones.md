@@ -54,7 +54,6 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
      ```
 
    - **After each round,** ledger it (`M1 T3: fix round 2/5`, with how many findings are addressed and how many open). New Critical or Important breakage in the fix diff joins the open findings. Out-of-scope observations become deferred minors: they never extend the loop.
-   - **A test under `Flaky`** in a builder's report, one that failed and then passed when run again on its own, is never counted as passed silently. It is a deferred finding: a `- deferred minor:` line in the review's ledger entry, naming the test, for the final review. It doesn't hold the task's merge.
 4. **At the cap,** stop sending rounds and settle each open finding with superpowers' breaker rules, each as a ruling (context `M1 T3`):
    - the reviewer is wrong, or the point is contestable: park it, with why the code stands
    - real, but nothing downstream builds on it: park it, as real and deferred
@@ -81,6 +80,8 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
    - **After a guard hit,** it leaves out what the hit names: the file and line, or the commit whose message to write anew, in your words, never the matched text.
    - **Its branch** then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run and the rebuild's run ([ledger.md](ledger.md)), and list the old branch for the owner at the end of the work.
+
+**A test under `Flaky`** in a worker's report for the task, the builder's, a fix round's or the task reviewer's, one that failed and then passed when run again on its own, is never counted as passed silently. It is a deferred finding: a `- deferred minor:` line in the task's ledger entry, naming the test, for the final review. It doesn't hold the task's merge.
 
 ## Parallel tasks
 
@@ -165,11 +166,14 @@ Tell the owner, in a few lines:
 - what was fixed, deferred or ruled
 - the satisfaction score, and the metrics row
 - the baseline's gaps, when there is a baseline: each of the baseline's tests (the entries that the main branch's list also holds) still listed, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
+- the host-only checks, when the repo's `CLAUDE.md` at the milestone's head lists any under `## Host-only checks` (below)
 - the new rulings: every ruling since the last summary
 - the factory changes since the last summary (`factory-changes.md`)
 - any tentative preference to confirm ([learning.md](learning.md))
 
 It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.
+
+**Host-only checks.** A check that the sandbox can't run, such as tests that drive a device simulator, is listed with its exact command under `## Host-only checks` in the repo's `CLAUDE.md`, and workers report it as `Host-only`, never as a failure. At each summary, give the owner each command and the milestone's head, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Ledger their answer, the commit and each check's result, as a step without a run: it is that check's evidence at the merge gate ([final-and-merge.md](final-and-merge.md)). A check they say failed is a finding of the milestone, triaged and fixed as above. Never run product code yourself, these checks included: the owner's terminal runs them, outside every sandbox.
 
 ## The retrospective
 

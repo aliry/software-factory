@@ -413,13 +413,18 @@ test("the setup skill has its trigger, its commands and the namespaced command n
     "gitignore: absent",
     // Uncommitted changes, and onboarding first (spec 4.1, 4.3).
     "repo: uncommitted:",
-    "main-checkout-changed",
     "repo: holds work",
     "never commits, stashes, cleans or switches branches",
     // The workspace's allow rules apply only once the folder is trusted (Q18).
     "accept Claude Code's trust prompt",
+    // The owner's checkout is theirs while runs go, and CLAUDE.md comes from onboarding or the first plan (spec 7.1, 6.3).
+    "no longer fail a run",
+    "in the first plan",
   ]) {
     assert.ok(body.includes(anchor), `the setup skill doesn't say ${anchor}`);
+  }
+  for (const gone of ["main-checkout-changed", "leave this checkout as it is"]) {
+    assert.equal(body.includes(gone), false, `the setup skill still says ${gone}`);
   }
   // Every refusal code the skill names is one factory-init has.
   const source = ["plan.ts", "preview.ts", "apply.ts", "cli.ts"]
@@ -600,6 +605,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "a major decision's route",
       "with every open finding",
       "doesn't count toward `budget.review-rounds`",
+      // A new project's toolchain probe, before the first design (spec 10, R93).
+      "factory-run builder --brief briefs/<slug>-toolchain.md --base <main-branch> --work <slug>",
+      "briefs/<slug>-toolchain.md",
     ],
   ],
   [
@@ -628,6 +636,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "briefs/<milestone>-T<n>-builder.md",
       "`Flaky`",
       "a deferred finding",
+      // Host-only checks at each summary (spec 10), and a flaky test at the task's level (Task 21's review).
+      "Host-only checks",
+      "in a worker's report for the task",
     ],
   ],
   [
@@ -650,6 +661,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // Base words at each merge, and a flaky test at the merge gate (spec 12.1, 6.8).
       "`Flaky`",
       "one line of the end-of-work message",
+      // Host-only checks before a merge (spec 10); the flaky ruling's fix task and who decides it,
+      // and when the base words are listed (Task 21's review).
+      "Host-only checks",
+      "a new suite run",
+      "at `owner`, the owner decides",
+      "at onboarding (or a re-survey)",
     ],
   ],
   [
@@ -674,6 +691,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "[base words]",
       // Task 10's review: a report whose base can't be read keeps every quote of it, silently.
       "couldn't read the report's base",
+      // Onboarding's promotion is two commits (Task 21's review).
+      "two commits",
+      "an amend reaches only the last",
     ],
   ],
   [
@@ -699,6 +719,10 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "budget.review-rounds",
       // The intake's words, proposed in the factory's design (spec 4.2).
       "factory-guard --words",
+      // The toolchain probe's findings: a cache that persists, and a product only a simulator runs (spec 10).
+      "sandbox.writable",
+      "A per-run cache is preferred",
+      "command-line harness",
     ],
   ],
   [
@@ -722,6 +746,14 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "scope:",
       "whatever `gates.design` says",
       "whatever `size` says",
+      // Onboarding by the repo's size (spec 7.2, R74), a scope set at setup (spec 7.3), and the
+      // baseline as the toolchain probe (spec 10).
+      "this repo is small",
+      "200",
+      "1,999",
+      "factory-config get scope",
+      "check the toolchain",
+      "## Toolchain",
     ],
   ],
   [
@@ -792,6 +824,17 @@ test("the coordinator's lifecycle references exist, are linked from SKILL.md, an
     assert.ok(body.includes(`](references/${ref})`), `SKILL.md doesn't link references/${ref}`);
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${ref} doesn't say ${anchor}`);
   }
+});
+
+test("onboarding leaves the owner's checkout free while runs go, and a flaky test is a task's, not a fix round's", () => {
+  const onboarding = coordinatorFile("references/onboarding.md");
+  for (const gone of ["leave this checkout as it is", "main-checkout-changed"]) {
+    assert.equal(onboarding.includes(gone), false, `onboarding.md still says ${gone}`);
+  }
+  const milestones = coordinatorFile("references/milestones.md");
+  const fixRounds = milestones.slice(milestones.indexOf("3. **Fix rounds,**"), milestones.indexOf("4. **At the cap,**"));
+  assert.ok(fixRounds.length > 0, "milestones.md has no step 3 for fix rounds");
+  assert.equal(fixRounds.includes("`Flaky`"), false, "milestones.md still puts a flaky test under the fix rounds");
 });
 
 test("runs.md starts onboarding's runs and the verifier's re-run at a milestone's base", () => {
@@ -875,6 +918,7 @@ const MODE_WORDING: [role: string, phrase: string][] = [
   ["design-reviewer", "this is a survey review"],
   ["architect", "keep every decision, drop the rest"],
   ["architect", "write a change note"],
+  ["builder", "check the toolchain"],
 ];
 
 test("briefs.md says how a brief is made: factory-plan, the modes' wording, and what never goes in", () => {
@@ -882,6 +926,7 @@ test("briefs.md says how a brief is made: factory-plan, the modes' wording, and 
   const anchors = ["factory-plan check <integration>/", "factory-plan task <integration>/"];
   anchors.push("FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/");
   anchors.push("## Onboarding", "first error line", "current-system.md");
+  anchors.push("## The toolchain check", "refused by the sandbox", "needs a service outside the sandbox");
   for (const anchor of anchors) {
     assert.ok(text.includes(anchor), `briefs.md doesn't say ${anchor}`);
   }

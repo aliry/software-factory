@@ -37,9 +37,25 @@ A repo that already held work when the factory adopted it goes through [onboardi
   It prints `word <phrase>` for each such phrase the brief holds that `guard.allow` doesn't already let through, and nothing when there is none. A word that is yours, not the product's, you rephrase. The product's words are proposed to the owner as `guard.allow` entries, each with its ruling, all of them in one question: at the first intake, in the factory's design ([learning.md](learning.md)); at a later intake, at this intake. Every `guard.allow` entry is the owner's: at their yes, add the entries with no run going, as a factory change. A word they turn down is rephrased in the brief.
 - **New work you propose** yourself, rather than the owner asking for it, follows `gates.new-feature`: at `owner` (the `hardening` stage sets it) it waits for their yes; at `coordinator` it is a ruling.
 
+## The toolchain probe
+
+A new project's first check of its toolchain, once the intake has settled the platform and the toolchain, before the factory's design and the first design: a builder run whose brief asks it to "check the toolchain", in the smallest project of that toolchain that it makes in `$TMPDIR`, built and tested ([briefs.md](briefs.md), The toolchain check). An onboarded repo needs none: its baseline was the check ([onboarding.md](onboarding.md)). The probe runs again at an intake that changes the toolchain, which is a change of direction, and so the owner's, anyway.
+
+```sh
+factory-run builder --brief briefs/<slug>-toolchain.md --base <main-branch> --work <slug>
+```
+
+It commits nothing, so no branch comes back: the run ends `done`, with `fetched: false` in its `run.json`, as a merge check's does. Its report's `## Toolchain` section gives each build and test command as the builder ran it, with one of four results. What follows from it:
+
+- **Its report is an input** to the architect's design and plan, `--input runs/<run-id>/report.md` on each draft and revision, and the brief says it is the toolchain's report. The design's way of testing, and the plan's first task, which writes a new repo's `CLAUDE.md`, then start from what works.
+- **A command that worked only with flags or an environment** goes into `CLAUDE.md` through that first task, never from you: what reaches workers comes from workers.
+- **What can't run in the sandbox** becomes a host-only check, which that task lists under `## Host-only checks`, with its exact command; the owner runs it ([milestones.md](milestones.md), The summary).
+- **A cache that must persist between runs,** and a product that runs only in a simulator the sandbox can't drive, are settled in the factory's design ([learning.md](learning.md)).
+- **A build that can't run at all,** in any way the builder tried, goes to the owner before the design, with the report's refusals in your words: nothing could be built or checked.
+
 ## The first intake: the factory's design
 
-After a project's first intake, and before its first design, design this project's factory with the owner: its shape, roles, checks, gates and stage, as [learning.md](learning.md) says. Later pieces of work use that factory as it stands.
+After a project's first intake and its toolchain probe, and before its first design, design this project's factory with the owner: its shape, roles, checks, gates and stage, as [learning.md](learning.md) says. Later pieces of work use that factory as it stands.
 
 ## Design
 
@@ -51,7 +67,7 @@ factory-guard --base-words <main-branch>
 
 It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that ruling exists already, and the owner has seen it.
 
-1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
+1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. When a toolchain probe ran for this work, its report is an input, as above. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
    ```sh
    factory-run architect --brief briefs/<slug>-design.md --base <main-branch>
@@ -142,7 +158,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
 
 ## Plan
 
-1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo, the decisions since, and the plan's budget, from `factory-config get budget.plan-lines`, which every revision's brief gives too. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`, then count its length as for the design (step 1), with `plan-v<n>.md`: one cut at most, before the review reads it:
+1. **The draft.** An architect run in its plan mode, at `work/<slug>`, so the design is in its clone. It runs on the role's own model and effort, never lowered: a weak plan misleads every worker after it. Its brief gives the approved design's path in the repo, the decisions since, and the plan's budget, from `factory-config get budget.plan-lines`, which every revision's brief gives too. A toolchain probe's report is its input, as for the design. Copy its output to `proposals/<slug>/plan-v1.md`, with `plan-v1: under review`, then count its length as for the design (step 1), with `plan-v<n>.md`: one cut at most, before the review reads it:
 
    ```sh
    factory-run architect --brief <brief> --base work/<slug>

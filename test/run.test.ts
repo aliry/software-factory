@@ -284,6 +284,18 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(existsSync(f.clone("r0001")), false);
   });
 
+  test("a builder's toolchain check commits nothing: done, exit 0, no branch, fetched false", async (t) => {
+    const f = factory(t);
+    writeFileSync(f.brief, "# Toolchain\n\nThe product is a synthetic command-line tool. Check the toolchain.\n");
+    const r = await runIn(f, "builder", ["--work", "samplework"]);
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.workerStatus, rec.fetched, rec.head], ["done", "DONE", false, undefined]);
+    assert.equal(rec.work, "samplework");
+    assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
+    assert.equal(lastLine(r.stdout), "run r0001: done, worker DONE, report runs/r0001/report.md");
+  });
+
   test("missing report → done with workerStatus missing", async (t) => {
     const f = factory(t, { report: null });
     const r = await runIn(f, "builder");
