@@ -1936,7 +1936,7 @@ test("the README, the changelog and the design say what this follow-up added", (
   for (const anchor of ["--git-preview", "`scope`", "onboard"]) {
     assert.ok(readme.includes(anchor), `the README doesn't say ${anchor}`);
   }
-  assert.ok(readRepo("CHANGELOG.md").includes("## Unreleased"), "the changelog has no Unreleased section");
+  assert.ok(readRepo("CHANGELOG.md").includes("## 0.2.0 (2026-11-27)"), "the changelog has no 0.2.0 section");
   assert.ok(
     readRepo("docs/design/design.md").includes("2026-11-24-onboarding-and-auto-resume.md"),
     "design.md doesn't point to the onboarding and auto-resume design",
@@ -2014,8 +2014,8 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     assert.ok(coordinatorFile("references/decisions.md").includes(grep), `decisions.md doesn't read back with ${grep}`);
   }
 
-  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
-  assert.ok(unreleased.trimStart().startsWith("- **Upgrade**"), "the changelog's Unreleased doesn't start with its Upgrade line");
+  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## 0.2.0 (2026-11-27)");
+  assert.ok(unreleased.trimStart().startsWith("- **Upgrade**"), "the changelog's 0.2.0 section doesn't start with its Upgrade line");
   for (const anchor of [
     "fix-rounds.cap",
     "factory-upgrade",
@@ -2026,7 +2026,7 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     "repo-mismatch",
     "workspace-unregistered",
   ]) {
-    assert.ok(unreleased.includes(anchor), `the changelog's Unreleased doesn't hold ${anchor}`);
+    assert.ok(unreleased.includes(anchor), `the changelog's 0.2.0 section doesn't hold ${anchor}`);
   }
 
   assert.ok(

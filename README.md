@@ -11,7 +11,7 @@ You talk to one Claude Code session, the coordinator. It holds the intake with y
 
 ## Status
 
-Version 0.1.0. The plugin is built and reviewed, and its tests pass, but it has not yet been proven in a full real trial: a project run from intake to merge with real sessions. The trial kit is in [trial/](trial/runbook.md).
+Version 0.2.0. The plugin is built and reviewed, and its tests pass, but it has not yet been proven in a full real trial: a project run from intake to merge with real sessions. The first trial ran on 0.1.0 and stopped before the first builder; the re-trial and the onboarding trial are to run on 0.2.0. The trial kit is in [trial/](trial/runbook.md).
 
 ## Requirements
 
