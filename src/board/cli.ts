@@ -13,9 +13,11 @@ import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered } from "../config/repo-record.ts";
+import { loadConfig } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { readTally, resultLine, tally, withResults } from "./tally.ts";
+import type { TallyExpected } from "./tally.ts";
 
 export const USAGE = "usage: factory-tally <tally-file>";
 
@@ -56,19 +58,31 @@ function badFile(e: unknown): FactoryError {
 }
 
 /**
- * The tally file `file` names, confined as `factory-plan` confines `--out` (Task 16's rulings): the
- * current folder must hold `factory.md` and be a workspace `factory-init` made, as its real path
- * resolves now (`checkRegistered`, `workspace-unregistered`, rulings S13, S15), and the real path of
- * the file's folder must be a decision's folder, `reviews/decisions/D<NNNN>/`, with the file its
- * `tally.md`; no part of the path as given may be `.git` or `.claude`, in any case. Refuses
- * `tally-outside` (65) otherwise, and `bad-file` (65) for a folder that isn't there.
+ * The tally file `file` names, confined as `factory-plan` confines `--out` (Task 16's rulings), and
+ * what it must hold: its decision's id and the workspace's `board.size`. The current folder must
+ * hold `factory.md` and be a workspace `factory-init` made, as `loadConfig` resolves it
+ * (`checkRegistered`, `workspace-unregistered`, rulings S13, S15), and the real path of the file's
+ * folder must be a decision's folder, `reviews/decisions/D<NNNN>/`, with the file its `tally.md`; no
+ * part of the path as given may be `.git` or `.claude`, in any case. Refuses `tally-outside` (65)
+ * otherwise, `bad-file` (65) for a folder that isn't there, and `bad-config` (65) for a `board.size`
+ * that isn't 3 or 5, besides `loadConfig`'s own refusals.
  */
-export function confinedTally(file: string, env: NodeJS.ProcessEnv = process.env): string {
-  const here = realpathSync.native(process.cwd());
-  if (lstatSync(join(here, "factory.md"), { throwIfNoEntry: false })?.isFile() !== true) {
+export function confinedTally(
+  file: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; expected: Required<TallyExpected> } {
+  const cwd = realpathSync.native(process.cwd());
+  if (lstatSync(join(cwd, "factory.md"), { throwIfNoEntry: false })?.isFile() !== true) {
     throw outside("factory-tally runs only in a factory workspace, on a tally.md under its reviews/decisions/");
   }
-  checkRegistered(here, layout(env));
+  const l = layout(env);
+  const c = loadConfig(cwd, l);
+  checkRegistered(c.workspace, l);
+  const here = c.workspace;
+  const size = c.values.get("board.size")?.value;
+  if (size !== "3" && size !== "5") {
+    throw new FactoryError("bad-config", `board.size is 3 or 5, not ${size ?? "unset"}`, 65);
+  }
   if (file.split(/[\\/]/).some((part) => /^\.(git|claude)$/i.test(part))) {
     throw outside("the tally file must not be in a .git or .claude folder");
   }
@@ -85,7 +99,7 @@ export function confinedTally(file: string, env: NodeJS.ProcessEnv = process.env
   if (isAbsolute(inDecisions) || !DECISION_ID.test(id) || name !== TALLY || more.length > 0) {
     throw outside("the tally file is a decision's tally.md, as reviews/decisions/D0001/tally.md");
   }
-  return real;
+  return { file: real, expected: { id, size: Number(size) } };
 }
 
 const NOT_A_FILE = "the tally file must be a regular file with one link";
@@ -134,11 +148,13 @@ function rewrite(fd: number, text: string): void {
  * Counts the tally file's votes and returns the exit code. It prints one result line per question
  * (`resultLine`) and writes the same lines at the file's end, in place of the ones a previous count
  * wrote there (PF26), then exits 0, a paused decision included. Exits 64 on a usage error, and 65
- * on a refusal: `tally-format` for a file not in R79's form, or a round 1 that isn't unanimous
- * without every seat's round 2, `tally-outside` for a file anywhere but a decision's `tally.md` in
- * the workspace's `reviews/decisions/`, checked before it is opened, or a symlink, pipe or linked
- * file there, `workspace-unregistered` in a workspace `factory-init` didn't make, and `bad-file`
- * for a file that can't be read or written. Nothing is written on a refusal.
+ * on a refusal: `tally-format` for a file not in R79's form, one whose title names another decision
+ * than its folder, a board of other than `board.size` seats, or a round 1 that isn't unanimous
+ * without every seat's round 2; `bad-config` for a `board.size` that isn't 3 or 5; `tally-outside`
+ * for a file anywhere but a decision's `tally.md` in the workspace's `reviews/decisions/`, checked
+ * before it is opened, or a symlink, pipe or linked file there; `workspace-unregistered` in a
+ * workspace `factory-init` didn't make; and `bad-file` for a file that can't be read or written.
+ * Nothing is written on a refusal.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: TallyArgs;
@@ -150,7 +166,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     return e.exitCode;
   }
   try {
-    const fd = openTally(confinedTally(args.file, env));
+    const { file, expected } = confinedTally(args.file, env);
+    const fd = openTally(file);
     try {
       let text: string;
       try {
@@ -158,7 +175,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
       } catch (e) {
         throw badFile(e);
       }
-      const results = readTally(text).map((q) => resultLine(q, tally(q)));
+      const results = readTally(text, expected).map((q) => resultLine(q, tally(q)));
       const next = withResults(text, results);
       if (next !== text) {
         try {

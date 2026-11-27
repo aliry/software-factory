@@ -36,7 +36,7 @@ const ARCHITECTURE = "board-architecture";
 const ROLE_SOURCE = "board-(?:product|architecture|risk)";
 const FINDING_SOURCE = "[A-Za-z0-9][A-Za-z0-9-]*";
 
-const TITLE = /^# D\d{4,} tally$/;
+const TITLE = /^# (D\d{4,}) tally$/;
 const OPTIONS = /^options: (.*)$/;
 const LABEL = /^[A-Z]$/;
 const FINDING = new RegExp(`^## (${FINDING_SOURCE})$`);
@@ -108,8 +108,19 @@ function readSeat(line: string, options: string[], n: number): Seat {
   return s;
 }
 
-/** A board of 3 or 5 seats, each run once, with its size's roles (`BOARDS`). */
-function checkBoard(seats: Seat[], n: number): void {
+/** What the caller knows a tally must hold. */
+export interface TallyExpected {
+  /** The decision's id, `D<NNNN>`, as its folder names it: the title's must be the same. */
+  id?: string;
+  /** The board's size, `board.size`: every table holds that many seats. */
+  size?: number;
+}
+
+/** A board of 3 or 5 seats (`size` of them, when given), each run once, with its size's roles (`BOARDS`). */
+function checkBoard(seats: Seat[], n: number, size: number | undefined): void {
+  if (size !== undefined && seats.length !== size) {
+    throw format(`board.size is ${size}, but the table holds ${seats.length} seats`, n);
+  }
   const roles = BOARDS.get(seats.length);
   if (roles === undefined) throw format(`a board has 3 or 5 seats, not ${seats.length}`, n);
   if (new Set(seats.map((s) => s.run)).size !== seats.length) throw format("a run id is given twice", n);
@@ -120,6 +131,14 @@ function checkBoard(seats: Seat[], n: number): void {
   }
 }
 
+/** A table's seats, as one string of its sorted `<run> <role>` pairs. */
+function seatKeys(seats: Seat[]): string {
+  return seats
+    .map((s) => `${s.run} ${s.role}`)
+    .sort()
+    .join("\n");
+}
+
 /**
  * The questions of a `tally.md` (R79): a `# D<NNNN> tally` title, an `options: A, B, …` line, then
  * one table per finding, each under its `## <finding id>`, or one table under none for a single
@@ -128,16 +147,22 @@ function checkBoard(seats: Seat[], n: number): void {
  * `| <run-id> <role> | <label> | <label>|— | A1 B2 C3 |`. Throws `tally-format` (65) for anything
  * else: a label repeated on the options line (two added options would count as one), a board that
  * isn't 3 or 5 seats of its size's roles, a vote for no option, a seat that doesn't rank every
- * option from 1 to their number, each rank once, or any other line.
+ * option from 1 to their number, each rank once, a table whose seats aren't the first table's (one
+ * board takes every finding), or any other line. With `expected`, it refuses too a title whose id
+ * isn't `expected.id`, and a board of other than `expected.size` seats.
  */
-export function readTally(text: string): Question[] {
+export function readTally(text: string, expected: TallyExpected = {}): Question[] {
   const lines = body(text);
   let i = 0;
   const skipBlank = (): void => {
     while (i < lines.length && (lines[i] ?? "").trim() === "") i++;
   };
   skipBlank();
-  if (!TITLE.test(lines[i] ?? "")) throw format("the first line is the title, as # D0001 tally", i + 1);
+  const id = TITLE.exec(lines[i] ?? "")?.[1];
+  if (id === undefined) throw format("the first line is the title, as # D0001 tally", i + 1);
+  if (expected.id !== undefined && id !== expected.id) {
+    throw format(`the title names ${id}, but the file is in ${expected.id}'s folder`, i + 1);
+  }
   i++;
   skipBlank();
   const listed = OPTIONS.exec(lines[i] ?? "")?.[1];
@@ -176,7 +201,11 @@ export function readTally(text: string): Question[] {
     for (; i < lines.length && (lines[i] ?? "").startsWith("|"); i++) {
       seats.push(readSeat(lines[i] ?? "", options, i + 1));
     }
-    checkBoard(seats, start);
+    checkBoard(seats, start, expected.size);
+    const first = questions[0]?.seats;
+    if (first !== undefined && seatKeys(seats) !== seatKeys(first)) {
+      throw format("every table holds the same seats, the first table's", start);
+    }
     questions.push(finding === undefined ? { options, seats } : { finding, options, seats });
   }
   if (questions.length === 0) throw format("there is no table of votes");
@@ -200,7 +229,12 @@ export function tally(q: Question): Outcome {
   }
   if (withRound2 !== seats.length) {
     const which = q.finding === undefined ? "" : `${q.finding}: `;
-    throw format(`${which}round 1 isn't unanimous, so every seat needs its round 2 vote`);
+    // With none, round 1 can't be unanimous, or it would have decided.
+    const why =
+      withRound2 === 0
+        ? "round 1 isn't unanimous, so every seat needs its round 2 vote"
+        : "every seat needs its round 2 vote, since some have one";
+    throw format(`${which}${why}`);
   }
   const final = seats.map((s) => s.round2 ?? s.round1);
   const count = (label: string): number => final.filter((vote) => vote === label).length;

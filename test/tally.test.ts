@@ -82,10 +82,14 @@ function env(t: TestContext, registered?: string): NodeJS.ProcessEnv {
   return { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
 }
 
-/** A temp factory workspace holding `reviews/decisions/D0001/tally.md` with `text`. */
-function workspace(t: TestContext, text: string): { dir: string; file: string } {
+/**
+ * A temp factory workspace holding `reviews/decisions/D0001/tally.md` with `text`, whose
+ * `board.size` is `size` when given, else the default, 3.
+ */
+function workspace(t: TestContext, text: string, size?: number): { dir: string; file: string } {
   const dir = tempDir(t);
-  writeFileSync(join(dir, "factory.md"), "# sample\n");
+  const block = size === undefined ? "" : `\n\`\`\`factory\nboard.size: ${size}\n\`\`\`\n`;
+  writeFileSync(join(dir, "factory.md"), `# sample\n${block}`);
   mkdirSync(join(dir, "reviews/decisions/D0001"), { recursive: true });
   const file = join(dir, "reviews/decisions/D0001/tally.md");
   writeFileSync(file, text);
@@ -129,7 +133,7 @@ test(TIE_BREAK, (t) => {
     votes: [2, 2, 1],
     dissent: ["board-product", "board-risk", "board-risk"],
   });
-  const { dir } = workspace(t, tallyText("A, B, C", [{ rows: TIE_BROKEN }]));
+  const { dir } = workspace(t, tallyText("A, B, C", [{ rows: TIE_BROKEN }]), 5);
   const r = runBin("factory-tally", ["reviews/decisions/D0001/tally.md"], { cwd: dir, env: env(t, dir) });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "result: B — votes 2–2–1, dissent: board-product, board-risk, board-risk\n");
@@ -148,7 +152,7 @@ test("a tie there too pauses the decision", (t) => {
     votes: [1, 1, 1],
     dissent: ["board-product", "board-architecture"],
   });
-  const { dir } = workspace(t, tallyText("A, B, C", [{ rows: STILL_TIED }]));
+  const { dir } = workspace(t, tallyText("A, B, C", [{ rows: STILL_TIED }]), 5);
   const r = runBin("factory-tally", ["reviews/decisions/D0001/tally.md"], { cwd: dir, env: env(t, dir) });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "result: paused (tie)\n");
@@ -197,6 +201,14 @@ test("a malformed table is tally-format", () => {
     ],
     ["a finding twice", twoFindings.replace("## SEC-M1-2", "## ARCH-M1-1")],
     ["a heading with no table", `${one.replace("| seat |", "## ARCH-M1-1\n\n| seat |")}## SEC-M1-2\n`],
+    ["a second table of other seats", twoFindings.replace(/(## SEC-M1-2[^]*)r0013/, "$1r0014")],
+    [
+      "a second table of more seats",
+      tallyText("A, B, C", [
+        { finding: "ARCH-M1-1", rows: TIE_BROKEN },
+        { finding: "SEC-M1-2", rows: TIE_BROKEN.slice(0, 3) },
+      ]),
+    ],
     [
       "a result line before a table",
       twoFindings.replace("## SEC-M1-2", "ARCH-M1-1: result: A — votes 2–1, dissent: board-risk\n\n## SEC-M1-2"),
@@ -208,8 +220,16 @@ test("a malformed table is tally-format", () => {
 test("a round 1 that isn't unanimous needs every seat's round 2 vote", () => {
   const none = MAJORITY.map((row) => row.replace(/\| ([AB]) \| ([AB]) \|/, "| $1 | — |"));
   throwsFormat(() => tally(only(tallyText("A, B, C", [{ rows: none }]))), "no round 2");
+  assert.throws(() => tally(only(tallyText("A, B, C", [{ rows: none }]))), /round 1 isn't unanimous/);
   const some = [MAJORITY[0] ?? "", MAJORITY[1] ?? "", (MAJORITY[2] ?? "").replace("| B | B |", "| B | — |")];
   throwsFormat(() => tally(only(tallyText("A, B, C", [{ rows: some }]))), "a round 2 missing");
+  // A unanimous round 1 with some round 2 votes needs them all, and the refusal says why.
+  const partly = UNANIMOUS.map((row, i) => (i === 0 ? row.replace("| B | — |", "| B | A |") : row));
+  throwsFormat(() => tally(only(tallyText("A, B, C", [{ rows: partly }]))), "a unanimous round 1, partly revoted");
+  assert.throws(
+    () => tally(only(tallyText("A, B, C", [{ rows: partly }]))),
+    /: every seat needs its round 2 vote, since some have one$/,
+  );
   // A unanimous round 1 with a round 2 counts the round 2.
   const changed = UNANIMOUS.map((row, i) => row.replace("| B | — |", i === 0 ? "| B | A |" : "| B | B |"));
   assert.deepEqual(tally(only(tallyText("A, B, C", [{ rows: changed }]))), {
@@ -217,6 +237,47 @@ test("a round 1 that isn't unanimous needs every seat's round 2 vote", () => {
     votes: [2, 1],
     dissent: ["board-product"],
   });
+});
+
+test("readTally refuses a title naming another decision, and a board of other than board.size seats", () => {
+  const three = tallyText("A, B, C", [{ rows: MAJORITY }]);
+  const five = tallyText("A, B, C", [{ rows: TIE_BROKEN }]);
+  assert.equal(readTally(three, { id: "D0001", size: 3 }).length, 1);
+  assert.equal(readTally(five, { id: "D0001", size: 5 }).length, 1);
+  assert.throws(() => readTally(three, { id: "D0002" }), /the title names D0001, but the file is in D0002's folder/);
+  assert.throws(() => readTally(three, { size: 5 }), /board\.size is 5, but the table holds 3 seats/);
+  assert.throws(() => readTally(five, { size: 3 }), /board\.size is 3, but the table holds 5 seats/);
+  for (const [label, text, expected] of [
+    ["another id", three, { id: "D0002" }],
+    ["three seats at five", three, { size: 5 }],
+    ["five seats at three", five, { size: 3 }],
+  ] as const) {
+    throwsFormat(() => readTally(text, expected), label);
+  }
+});
+
+test("the tool holds the file to its folder's decision and the workspace's board.size", (t) => {
+  // The default board.size is 3: a five-seat table is refused, and counted once board.size is 5.
+  const five = tallyText("A, B, C", [{ rows: TIE_BROKEN }]);
+  const at3 = workspace(t, five);
+  const r = runBin("factory-tally", ["reviews/decisions/D0001/tally.md"], { cwd: at3.dir, env: env(t, at3.dir) });
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /^factory-tally: tally-format: line \d+: board\.size is 3, but the table holds 5 seats\n$/);
+  assert.equal(readFileSync(at3.file, "utf8"), five, "nothing was written");
+  const three = tallyText("A, B, C", [{ rows: MAJORITY }]);
+  const at5 = workspace(t, three, 5);
+  const small = runBin("factory-tally", ["reviews/decisions/D0001/tally.md"], { cwd: at5.dir, env: env(t, at5.dir) });
+  assert.equal(small.status, 65, small.stderr);
+  assert.match(small.stderr, /board\.size is 5, but the table holds 3 seats/);
+
+  // A title naming another decision than its folder is refused.
+  const other = workspace(t, three.replace("# D0001 tally", "# D0002 tally"));
+  const e = env(t, other.dir);
+  const wrong = runBin("factory-tally", ["reviews/decisions/D0001/tally.md"], { cwd: other.dir, env: e });
+  assert.equal(wrong.status, 65, wrong.stderr);
+  const refusal = "factory-tally: tally-format: line 1: the title names D0002, but the file is in D0001's folder\n";
+  assert.equal(wrong.stderr, refusal);
+  assert.equal(readFileSync(other.file, "utf8"), three.replace("# D0001 tally", "# D0002 tally"));
 });
 
 test("a board that takes several findings gives one result line each, by finding", (t) => {
