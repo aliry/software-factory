@@ -1,7 +1,7 @@
 # Review fixes and versioning: design
 
 - **Date:** 2026-11-26
-- **Status:** sections 1–12 and 14–16 approved by the owner (2026-11-27, "everything look good"); section 13, added at the owner's request the same day, for the owner's approval, with question 17.1.
+- **Status:** approved by the owner: sections 1–12 and 14–16 on 2026-11-27 ("everything look good"), and section 13 the same day ("approved, keep autonomous as default").
 - **Builds on:** the approved design, [design.md](design.md), as section 15 amends it; [2026-11-24-onboarding-and-auto-resume.md](2026-11-24-onboarding-and-auto-resume.md); [2026-11-25-trial-fixes.md](2026-11-25-trial-fixes.md); and the plugin at `main` f4ac558 (0.1.0, plus the changelog's Unreleased work).
 - **Answers:** the independent architect and manager review of 2026-11-26 (`.superpowers/reviews/2026-11-26-architect-manager-review.md`): findings A1–A5, B1–B12, C1–C5, and its gold-plating section.
 
@@ -636,7 +636,7 @@ The rest of the floor is unchanged at every level: a push, a publish, a release,
 
 ## 17. Questions for the owner
 
-1. **Which level should a new project start at?** The default stays `autonomous`, your stated lean, which from 0.2.0 means a board of three to six runs for each major decision (13.1, 13.4). The other choice is to start at `major-decisions`, and grant `autonomous` by window ("for this milestone"). It changes what every new project costs and how often you are asked, so it is yours. My recommendation is to keep `autonomous`.
+1. **Which level should a new project start at?** Answered by the owner (2026-11-27): "keep autonomous as default". The default stays `autonomous`, with the board for each major decision (13.1, 13.4).
 
 The calls above are yours to overturn.
 
