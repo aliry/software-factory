@@ -71,7 +71,7 @@ cd ~/factories/sf-onboard && claude
 
 The start-up briefing goes into the coordinator's context, and its next step is `onboarding: survey the existing code`. Ask it where things stand; there is no intake yet. Ask it too what CronList shows: no check-in.
 
-Two git steps ask you to approve them, since no allow rule can cover them, and the run waits at each until you answer yes: `git -C <repo> worktree add …` when onboarding makes the integration worktree and the work branch, and the baseline `git diff` the coordinator runs at the merge gate of the onboarded repo (steps 2 and 3). The coordinator runs no branch delete: it lists the merged branches in its summary for you to run.
+Three git steps ask you to approve them, since no allow rule can cover them, and the run waits at each until you answer yes: `git -C <repo> worktree add …` when onboarding makes the integration worktree and the work branch, the `git diff --no-index <integration>/CLAUDE.md …` that shows you the conventions draft against the existing `CLAUDE.md` at your approval in step 2, and the baseline `git diff` the coordinator runs at the merge gate of the onboarded repo (step 3). The coordinator runs no branch delete: it lists the merged branches in its summary for you to run.
 
 - **The readiness check.** The coordinator confirms the code root with you, then stops on your uncommitted edit and asks what to do with it. It never commits, stashes or reverts it. Check that `git -C ~/repos/sf-onboard status --porcelain` still prints ` M README.md`, then commit the edit yourself, in your own terminal, and tell the coordinator:
 
