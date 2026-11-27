@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config/resolve.ts";
@@ -6,30 +7,33 @@ import { layout } from "../lib/paths.ts";
 import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "./patterns.ts";
 import { baseText, resolveCommit } from "./repo.ts";
-import { baseWords, resolveRange, scanRange } from "./scan.ts";
+import { baseWords, resolveRange, scanRange, wordsIn } from "./scan.ts";
 
-export const USAGE = "usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]";
+export const USAGE = "usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]";
 
 /**
- * A range to scan, or (`--base-words`) a commit whose hidden words to list. `workspace` is
- * absolute; the current folder when not given.
+ * A range to scan, or (`--base-words`) a commit whose hidden words to list, or (`--words`) a file
+ * whose hidden words to list. `workspace` is absolute; the current folder when not given.
  */
-export type GuardArgs = { range: string; workspace: string } | { baseWords: string; workspace: string };
+export type GuardArgs =
+  | { range: string; workspace: string }
+  | { baseWords: string; workspace: string }
+  | { words: string; workspace: string };
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
 /**
- * One range (`A..B`, `A...B` or one revision), or `--base-words <commit>`, and an optional
- * workspace. Throws `usage` (exit 64).
+ * One range (`A..B`, `A...B` or one revision), `--base-words <commit>` or `--words <file>`, and an
+ * optional workspace. Throws `usage` (exit 64).
  */
 export function parseGuardArgs(argv: string[]): GuardArgs {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      options: { workspace: { type: "string" }, "base-words": { type: "string" } },
+      options: { workspace: { type: "string" }, "base-words": { type: "string" }, words: { type: "string" } },
       strict: true,
       allowPositionals: true,
     });
@@ -38,6 +42,13 @@ export function parseGuardArgs(argv: string[]): GuardArgs {
   }
   const workspace = resolve(parsed.values.workspace ?? ".");
   const baseWords = parsed.values["base-words"];
+  const words = parsed.values.words;
+  if (baseWords !== undefined && words !== undefined) throw usage("--base-words or --words, not both");
+  if (words !== undefined) {
+    if (words === "") throw usage("no file");
+    if (parsed.positionals.length > 0) throw usage("a range or --words, not both");
+    return { words, workspace };
+  }
   if (baseWords !== undefined) {
     if (baseWords === "") throw usage("no commit");
     if (parsed.positionals.length > 0) throw usage("a range or --base-words, not both");
@@ -62,11 +73,28 @@ function printBaseWords(repo: string, rev: string, c: Effective, env: NodeJS.Pro
 }
 
 /**
+ * `--words`: one `word <phrase>` line per hidden or brief-only phrase the file holds, less what
+ * `guard.allow` lets through (R70), with no id count. No text of the file is printed. A file that
+ * can't be read is `bad-file` (65).
+ */
+function printWords(file: string, c: Effective): void {
+  let text: string;
+  try {
+    text = readFileSync(resolve(file), "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "unreadable";
+    throw new FactoryError("bad-file", `can't read the file (${code})`, 65);
+  }
+  process.stdout.write(wordsIn(text, c).map((w) => `word ${w}\n`).join(""));
+}
+
+/**
  * Scans the range of the factory's product repo and returns the exit code: 0 and
  * `guard: clean (<n> commits)`, or 1 and one `<kind>  <where>` line per hit (never the text that
  * matched); 64 on a usage error, a bad or empty range or no `factory.md`; 65 on a scenario file
  * that doesn't parse; 70 when git or the guard itself fails. With `--base-words`, lists the hidden
- * words the commit holds and exits 0; 64 when it names no commit, 70 when git fails.
+ * words the commit holds and exits 0; 64 when it names no commit, 70 when git fails. With
+ * `--words`, lists the hidden words a file holds and exits 0; 65 when the file can't be read.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: GuardArgs;
@@ -79,6 +107,10 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   }
   try {
     const c = loadConfig(args.workspace, layout(env));
+    if ("words" in args) {
+      printWords(args.words, c);
+      return 0;
+    }
     const repo = c.values.get("repo")?.value;
     if (repo === undefined) throw new FactoryError("no-repo", "factory.md names no repo", 65);
     if ("baseWords" in args) {

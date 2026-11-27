@@ -129,8 +129,6 @@ export const HIDDEN_PHRASES: readonly string[] = [
  */
 export const BRIEF_PHRASES: readonly string[] = [
   "verifier",
-  "scenario",
-  "scenarios",
   "security review",
   "architecture review",
   "milestone review",

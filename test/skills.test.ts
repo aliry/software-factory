@@ -891,6 +891,15 @@ test("runs.md covers the run states, the exit codes and the refusals, each as th
   }
 });
 
+test("runs.md's brief-leak row no longer counts a scenario among the hidden checks' plainer names", () => {
+  const row = coordinatorFile("references/runs.md")
+    .split("\n")
+    .find((line) => line.startsWith("| `brief-leak` |"));
+  assert.ok(row !== undefined, "runs.md has no brief-leak row");
+  assert.ok(row.includes("a plainer name of a hidden check (the verifier, a security"), "the plainer names have moved");
+  assert.equal(row.includes("a scenario,"), false, "runs.md still names a scenario among the plainer names");
+});
+
 test("ledger.md gives every format the coordinator writes", () => {
   const text = coordinatorFile("references/ledger.md");
   for (const anchor of [

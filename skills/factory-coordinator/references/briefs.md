@@ -25,7 +25,7 @@ For every role:
 
 Some of this is for open roles only: a hidden reviewer's own re-review brief carries its own findings, with their ids.
 
-For an open role, the runner refuses a brief (`brief-leak`) that holds what the guard knows: the workspace's path, the hidden phrases and the hidden checks' plainer names (the verifier, a scenario, a security, architecture, milestone, final or design review), what is in `scenarios/`, and the finding ids and wording of the reports filed under `reviews/`. So a hidden role's report is filed under `reviews/` before you draft any brief that follows from it ([ledger.md](ledger.md)). A paraphrase still gets through: the check is a net, and the brief's content stays your job. On a refusal, rephrase; never route around the check.
+For an open role, the runner refuses a brief (`brief-leak`) that holds what the guard knows: the workspace's path, the hidden phrases and the hidden checks' plainer names (the verifier, a security, architecture, milestone, final or design review), what is in `scenarios/`, and the finding ids and wording of the reports filed under `reviews/`. So a hidden role's report is filed under `reviews/` before you draft any brief that follows from it ([ledger.md](ledger.md)). A paraphrase still gets through: the check is a net, and the brief's content stays your job. On a refusal, rephrase; never route around the check.
 
 **Fix tasks** state, in your own words:
 - what's wrong

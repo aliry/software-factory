@@ -69,9 +69,11 @@ export const REPORT_RUN = new RegExp(`^(${RUN_ID_FORM.source.replace(/^\^/, "").
 /**
  * Where the guard keeps, for each report filed under its run's id, the report's 10-word runs that its
  * run's base holds (R68): `<workspace>/.cache/guard/<sha256 of the report>-<base>.json`, a JSON list.
- * Neither key ever changes, so an entry never goes stale. Git ignores `.cache/`.
+ * Neither key ever changes, so an entry never goes stale. Git ignores `.cache/`. The folder's version
+ * changes whenever what an entry depends on changes (the tokenizer, `prosePieces`, the shingle
+ * length, the caps), so a release never reads an older release's entries, which would never match.
  */
-export const CACHE_DIR = ".cache/guard";
+export const CACHE_DIR = ".cache/guard/v1";
 
 /** An inline code span longer than this splits a report's prose; a shorter one is read as words. */
 const LONG_SPAN = 40;

@@ -260,6 +260,15 @@ export function baseWords(files: readonly string[], c: Effective): { words: stri
 }
 
 /**
+ * The phrases of `HIDDEN_PHRASES`, `BRIEF_PHRASES` and `guard.extra-phrases` that `text` (a draft,
+ * say) holds, as `baseWords` finds them, less those `guard.allow` already lets through (R70).
+ */
+export function wordsIn(text: string, c: Effective): string[] {
+  const allow = new Set(listSetting(c, "guard.allow").map((a) => tokens(a).join(" ")));
+  return baseWords([text], c).words.filter((w) => !allow.has(tokens(w).join(" ")));
+}
+
+/**
  * The promotion folders, `promote.design-dir` and `promote.plan-dir`, as `baseText`'s `paths`,
  * for a caller that reads only them (R38). One that names the repo's top (`.`, `./`) is left out:
  * as a path it would read the whole tree, more than was asked for, and base text only lets

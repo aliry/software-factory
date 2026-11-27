@@ -963,6 +963,36 @@ test("--base-words refuses what isn't a commit, exit 64, and a git failure exits
   assert.equal(r.stdout, "");
 });
 
+test("--words lists the hidden and brief-only phrases a file holds, less guard.allow", (t) => {
+  const g = setup(t, { lines: ["guard.extra-phrases: nightly bake", "guard.allow: triage"] });
+  const draft = join(g.home, "draft.md");
+  writeFileSync(draft, "We triage the queue.\nThe Verifier checks it.\nCI runs Nightly-Bake.\n");
+  const o = { env: g.env, cwd: g.workspace };
+  const r = runBin("factory-guard", ["--words", draft], o);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "word verifier\nword nightly bake\n");
+  const plain = join(g.home, "plain.md");
+  writeFileSync(plain, "Add the list command.\n");
+  const none = runBin("factory-guard", ["--words", plain], o);
+  assert.equal(none.status, 0, none.stderr);
+  assert.equal(none.stdout, "");
+  // A file that can't be read is refused, exit 65, and nothing is listed.
+  for (const bad of [join(g.home, "missing.md"), g.home]) {
+    const r2 = runBin("factory-guard", ["--words", bad], o);
+    assert.equal(r2.status, 65, r2.stderr);
+    assert.match(r2.stderr, /^factory-guard: bad-file: /);
+    assert.equal(r2.stdout, "");
+  }
+});
+
+test("parseGuardArgs takes --words <file>, alone", () => {
+  assert.deepEqual(parseGuardArgs(["--words", "f"]), { words: "f", workspace: resolve(".") });
+  assert.deepEqual(parseGuardArgs(["--words", "f", "--workspace", "/w"]), { words: "f", workspace: "/w" });
+  for (const argv of [["main..x", "--words", "f"], ["--words", "f", "--base-words", "HEAD"], ["--words", ""], ["--words"]]) {
+    assert.throws(() => parseGuardArgs(argv), { code: "usage", exitCode: 64 });
+  }
+});
+
 test("parseGuardArgs takes a range or --base-words, never both", () => {
   assert.deepEqual(parseGuardArgs(["--base-words", "HEAD"]), { baseWords: "HEAD", workspace: resolve(".") });
   const given = parseGuardArgs(["--base-words", "HEAD", "--workspace", "/w"]);
@@ -1121,6 +1151,8 @@ test("the base is read once per report: the next guard run reads the cache", (t)
   const g = setup(t);
   const design = designAtBase(g);
   fileReport(g, "r0002-design-reviewer.md", QUOTING_REPORT);
+  // The folder is versioned, so a release that reads entries differently never reads old ones.
+  assert.equal(CACHE_DIR, ".cache/guard/v1");
   const cacheDir = join(g.workspace, CACHE_DIR);
   assert.deepEqual(g.scan("main..work/x"), []);
   const files = readdirSync(cacheDir);

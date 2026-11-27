@@ -134,7 +134,7 @@ usage: factory-run --leftovers [--workspace <dir>]
 usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--accept-flagged]] [--dry-run]
        factory-init --check-login
        factory-init --git-preview <folder>
-usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]
+usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
@@ -142,7 +142,7 @@ usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 
 - `factory-run` starts one worker, in its sandbox and its private clone, and waits for it. `--dry-run` prints what it would do and makes nothing. `--simulate-limit-after` is for the trial only. `--close` records that the coordinator dealt with a run that didn't end `done`. Its exit codes are in [references/runs.md](skills/factory-coordinator/references/runs.md).
 - `factory-init` makes a project's workspace and repo; setup runs it. `--git-preview` lists what a first commit of a folder that isn't a git repo yet would hold, by name and size only, and flags likely secrets, build output, large files and nested repos. `--git-init` then makes that folder a repo in place, on `main`, with one commit of what the preview listed, made with your own git identity, and adopts it. It refuses while a flagged path would be committed, unless `--accept-flagged` is given, and on failure removes the `.git` it made and nothing else.
-- `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched. Text already in the tracked tree at the range's base is let through. `--base-words` lists, for a commit, the hidden words its tree holds and a count of its id-shaped strings: the ones that check lets through.
+- `factory-guard` is the leak check of a range of the product repo. It names each hit by its kind and place, never the text it matched. Text already in the tracked tree at the range's base is let through. `--base-words` lists, for a commit, the hidden words its tree holds and a count of its id-shaped strings: the ones that check lets through. `--words` lists the hidden words a file holds that `guard.allow` doesn't already let through, so the coordinator can propose your product's own words as entries at the intake.
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.
 - `factory-briefing` is the start-up briefing; the session-start hook and the coordinator's check-ins run it. The hook also takes the workspace's lease, so a second coordinator session there is told it is read-only; `--take-lease` takes the lease over once the other session is gone.

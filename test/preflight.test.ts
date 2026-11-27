@@ -199,8 +199,6 @@ describe("preflight: the brief-only phrases", () => {
     for (const words of [
       "the verifier",
       "two verifiers",
-      "a scenario",
-      "the scenarios",
       "a security review",
       "the security reviews",
       "an architecture review",
@@ -215,9 +213,17 @@ describe("preflight: the brief-only phrases", () => {
       refused(() => p.check(role, BRIEF), "prompt-leak", /phrase at line/);
     }
     // guard.allow lets one through, as it does the hidden phrases.
-    const allowed = { ...p.set, allow: new Set(["scenario"]) };
+    const allowed = { ...p.set, allow: new Set(["verifier"]) };
     const o = { role: p.roles.builder, prompt: promptOf(p.roles.builder), inputs: [], workspace: p.workspace };
-    preflight({ ...o, briefText: `${BRIEF}\nA scenario.\n`, repo: p.repo, pluginRoot: layout({ HOME: p.home }).pluginRoot, set: allowed });
+    preflight({ ...o, briefText: `${BRIEF}\nA verifier.\n`, repo: p.repo, pluginRoot: layout({ HOME: p.home }).pluginRoot, set: allowed });
+  });
+
+  test("the bare word scenario no longer refuses an open brief; acceptance scenario still does", (t) => {
+    const p = setup(t);
+    p.check(p.roles.builder, `${BRIEF}\nHandle the case: in the scenario where the service is down, retry.\n`);
+    p.check(p.roles.builder, `${BRIEF}\nCover both scenarios.\n`);
+    const brief = `${BRIEF}\nMake each acceptance scenario pass.\n`;
+    refused(() => p.check(p.roles.builder, brief), "brief-leak", /phrase at line 5/, ["acceptance"]);
   });
 
   test("the repo guard and an open role's inputs don't use them: a design proposal may speak of scenarios", (t) => {
