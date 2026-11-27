@@ -21,7 +21,7 @@ Every decision made for the project is one line in `ledger/rulings.md`, with an 
 - **Shown at once,** at `all-decisions`: as you make a minor decision, tell the owner in one line its id, what you chose and the main option you didn't, as "D0014: the export keeps each note's own timestamps, over stamping the export time; say if you'd rather the other." The work goes on.
 - **A reversed decision** is a new decision of the owner's, whose line says `replaces D<NNNN>` (Reopening, below). When work already builds on the old one, the reversal is a change of course ([changing-course.md](changing-course.md)).
 - **Waits for the owner:** ask it as a question to the owner, in the ledger's form ([ledger.md](ledger.md)), with the options and each one's cost if wrong. The work that doesn't depend on it goes on.
-- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and `preferences.md` answer. A major question goes to the board, and a question about direction waits for the owner.
+- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and `preferences.md` answer. The rest go by their class: a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner.
 - The old names `guided` and `balanced` still work until 1.0, with the same meaning.
 
 ## What makes a decision major

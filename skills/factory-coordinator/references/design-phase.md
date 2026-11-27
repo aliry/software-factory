@@ -35,7 +35,7 @@ A repo that already held work when the factory adopted it goes through [onboardi
   ```
 
   It prints `word <phrase>` for each such phrase the brief holds that `guard.allow` doesn't already let through, and nothing when there is none. A word that is yours, not the product's, you rephrase. The product's words are proposed to the owner as `guard.allow` entries, each with its ruling, all of them in one question: at the first intake, in the factory's design ([learning.md](learning.md)); at a later intake, at this intake. Every `guard.allow` entry is the owner's: at their yes, add the entries with no run going, as a factory change. A word they turn down is rephrased in the brief.
-- **New work you propose** yourself, rather than the owner asking for it, follows `gates.new-feature`: at `owner` (the `hardening` stage sets it) it waits for their yes; at `coordinator` it is a ruling.
+- **New work you propose** yourself, rather than the owner asking for it, follows `gates.new-feature`: at `owner` (the `hardening` stage sets it) it waits for their yes; at `coordinator` it is a decision of yours.
 
 ## The toolchain probe
 
@@ -67,7 +67,7 @@ After a project's first intake and its toolchain probe, and before its first des
 factory-guard --base-words <main-branch>
 ```
 
-It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one ruling whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that ruling exists already, and the owner has seen it.
+It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one decision whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that decision exists already, and the owner has seen it.
 
 1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. When a toolchain probe ran for this work, its report is an input, as above. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
@@ -97,10 +97,10 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    ```
 
    File each hidden report as soon as its run ends, as `reviews/design/<run-id>-<role>.md` ([ledger.md](ledger.md)), before you draft anything that follows from it.
-3. **Settle what you can, with rulings.** For each question and finding:
+3. **Settle what you can, with decisions.** For each question and finding:
    - answered by the intake, the repo, `preferences.md` or the settings: the answer is a decision for the revision
    - a finding you accept: a decision for the revision
-   - a finding you turn down: a ruling, with why
+   - a finding you turn down: a decision, with why
    - a question about the product's intent that none of those answer: step 4
    - a finding marked `decided`, which questions a decision the owner made: the owner's, always
 
@@ -122,12 +122,12 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - **At the last round,** what is still open, the security reviewer's included, follows the gate (step 5). At a `coordinator` gate, a Blocker goes to the owner, with both sides in your words, as the floor says. A Major isn't sent to the owner as a matter of course: overriding a reviewer is a major decision, so it takes a major decision's route at the factory's level ([decisions.md](decisions.md)). At `autonomous` the decision board decides it, never you alone; at the other levels it goes to the owner. List the decision in the next summary. At an `owner` gate, nothing changes: the document goes to the owner with every open finding.
 4. **Intent questions** follow `gates.intent`:
    - `ask`: every question about what the product is for goes to the owner, one at a time.
-   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a decision, and ask the owner the rest. At `autonomous`, a major question goes to the board instead, and a question about direction waits for the owner ([decisions.md](decisions.md)).
+   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a decision. At `autonomous`, the rest go by their class ([decisions.md](decisions.md)): a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner. At the other levels, ask the owner the rest.
 
    Whatever the gate, the floor decides what must go to the owner: a change of the platform, the main technology or the scope, or of a decision they made.
 5. **The `gates.design` gate:**
-   - `owner`: show the owner the current version (its path in this folder), the rulings made on it and the questions left. Their changes go back to the architect as a revision, in their words. Their yes approves it.
-   - `coordinator`: approve it once the design checker's questions are answered and no Blocker or Major of the reviewers is open. The approval is a ruling.
+   - `owner`: show the owner the current version (its path in this folder), the decisions made on it and the questions left. Their changes go back to the architect as a revision, in their words. Their yes approves it.
+   - `coordinator`: approve it once the design checker's questions are answered and no Blocker or Major of the reviewers is open. The approval is a decision.
 
    **A design that changes files outside the scope** goes to the owner, whatever `gates.design` says: the scope was theirs. With a `scope` set, the design's section on the current system and the change names every file outside that folder it changes. If it names any, show the owner the design as at `owner`, with those files, and wait for their yes.
 
@@ -221,6 +221,6 @@ The plan's milestones become the workspace's milestone ids ([milestones.md](mile
 - **The `gates.scenarios` gate:**
   - `owner`: the owner reads the file, and approves it or asks for changes, which go to the writer as a revision in their words.
   - `owner-skim`: show the owner each scenario's id, title and `Sees:` line, and go on at their yes, or revise.
-  - `coordinator`: read the file against the design, the plan and the owner's words: the main paths covered, the edge and failure cases a person would meet, nothing the design leaves out. Read an existing-behaviour file against the design's list of what must keep working, most at risk first. Approve it as a ruling, or revise.
+  - `coordinator`: read the file against the design, the plan and the owner's words: the main paths covered, the edge and failure cases a person would meet, nothing the design leaves out. Read an existing-behaviour file against the design's list of what must keep working, most at risk first. Approve it as a decision, or revise.
 
   Ledger the approval, and commit this folder.

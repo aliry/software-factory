@@ -156,7 +156,7 @@ Like `sandbox.writable`, the line counts only in the profile: in `factory.md` or
 - **A tentative preference stays tentative** until the owner's behaviour confirms it, or you ask about it in a milestone summary and they say yes ([milestones.md](milestones.md)). Meanwhile, act on it only where being wrong costs little.
 - **A newer entry replaces an older one,** and the older one is kept with its date. Confirming a tentative entry, changing one, or dropping one is a new entry whose `replaces:` names it. Never edit or delete an old entry: the history shows why the factory changed.
 - **The stage.** An entry for one stage applies only while the project is at that stage.
-- **Using them.** Read them when you answer a question, rule, settle a finding, or write a brief. One that changes how the factory runs, as "always check the iPhone layout in dark mode", becomes a change to the factory at the next retrospective, approved as above.
+- **Using them.** Read them when you answer a question, make a decision, settle a finding, or write a brief. One that changes how the factory runs, as "always check the iPhone layout in dark mode", becomes a change to the factory at the next retrospective, approved as above.
 
 ## The retrospective at each milestone's end
 

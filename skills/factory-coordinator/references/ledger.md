@@ -78,7 +78,7 @@ Before acting on a run the briefing lists, look it up: a `replaced by` or `aband
 grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md
 ```
 
-**A question to the owner** is an entry of its own, so that a compaction or a break loses nothing. Its heading is `<where>: question to the owner`, its result line is the question, in one line of your words, and its `next:` line starts `owner:` and says what waits on the answer. The answer is an entry `<where>: the owner answered`, whose result line gives their ruling or their preference:
+**A question to the owner** is an entry of its own, so that a compaction or a break loses nothing. Its heading is `<where>: question to the owner`, its result line is the question, in one line of your words, and its `next:` line starts `owner:` and says what waits on the answer. The answer is an entry `<where>: the owner answered`, whose result line gives their decision or their preference:
 
 ```text
 ## 2026-12-02 10:05 — intake: question to the owner

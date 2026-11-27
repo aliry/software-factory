@@ -154,6 +154,7 @@ The levels, what makes a decision major, windows, the board's steps, the log's i
 - The allowed models are `opus`, `fable`, `claude-opus-*` and `claude-fable-*`. Nothing smaller, ever, and no fallback model.
 - When a usage limit stops a worker, wait for the reset (at `auto-resume: off`, for the owner's go after it), or ask the owner about switching models. Never switch to a smaller one, and never on your own.
 - When a task needs more reasoning, raise the effort one step (`high` to `xhigh`). Fable reviews; it never implements.
+- Seats 4 and 5 of a five-seat decision board run on Opus at `xhigh` by design, so each of their angles hears both models: that adds a seat, and lowers no one's ([decisions.md](references/decisions.md)).
 
 ## The ledger is the truth
 

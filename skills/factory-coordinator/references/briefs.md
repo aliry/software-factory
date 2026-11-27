@@ -130,7 +130,7 @@ The inputs are the one current proposal file concerned, the filed reports concer
 
 **Round 2's brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each option added in round 1 under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo. Its inputs are round 1's, and every round-1 report as filed.
 
-The board's outcome reaches a builder only as a decision in your own words, like any other: never an option's words from a seat's report.
+The board's outcome reaches an open role (a builder, the architect) only as a decision in your own words, like any other: never an option's words from a seat's report.
 
 ## The toolchain check
 

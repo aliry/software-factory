@@ -711,6 +711,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // At autonomous, an intent question the sources don't answer goes by its class, and a slug is
       // never the name the metrics give runs with no work (Task 29; Task 24's review).
       "goes to the board",
+      "a minor one is yours, as a decision",
       "never `unrecorded`",
     ],
   ],
@@ -941,6 +942,8 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "all-decisions",
       "major-decisions",
       "When unsure, it is major",
+      // At autonomous, an intent question the sources don't answer goes by its class (Task 29's review).
+      "The rest go by their class: a minor one is yours, as a decision",
       "autonomy-window",
       "factory-config get board.size",
       "briefs/decision-<decision-id>.md",
@@ -1073,7 +1076,10 @@ test("the board's brief and runs, the new level names, and the digest in the end
   for (const gone of ["at `guided`", "at `balanced`", "`autonomy: balanced`"]) {
     assert.equal(learning.includes(gone), false, `learning.md still says ${gone}`);
   }
-  const always = learning.slice(learning.indexOf("**Always the owner"), learning.indexOf("**Small changes follow"));
+  const from = learning.indexOf("**Always the owner");
+  const to = learning.indexOf("**Small changes follow");
+  assert.ok(from >= 0 && to > from, "learning.md has no Always the owner list before its small changes");
+  const always = learning.slice(from, to);
   assert.match(
     always,
     /^- \*\*A change of `board\.size`/m,
