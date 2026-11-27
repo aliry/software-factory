@@ -1322,7 +1322,7 @@ When this milestone is done, the owner can open a window of another level for a 
 
 ## Milestone 9: Narrow tools for a branch and a landing (added 2026-11-27 at the owner's request)
 
-When this milestone is done, an unattended coordinator creates a work branch and lands it onto the main branch through two factory tools, each of which builds its one exact git command itself, so no git prefix rule (which git's options can widen) is needed. They are built after Task 27's fix and before Task 29, so Tasks 29–31 use them; the release stays Task 32, last.
+When this milestone is done, an unattended coordinator creates a work branch, lands it onto the main branch and, at `autonomous`, pushes the main branch to `push.remote`, through three factory tools, each of which builds its one exact git command itself, so no git prefix rule (which git's options can widen) is needed. They are built after Task 27's fix and before Task 29, so Tasks 29–31 use them; the release stays Task 32, last.
 
 Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <integration> switch -c` and `git -C <repo> merge --ff-only` prefixes, because `--no-create`, `-C`, `--no-ff`, `--autostash` or a free ref widen them (reproduced). The owner chose to restore unattended branch creation and landing by narrow tools ("Add to 0.2.0 now"). Branch deletes and `git log|diff|show` keep asking.
 
@@ -1367,6 +1367,29 @@ Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <
 - [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit.** `feat: factory-land fast-forwards the main branch to work/<slug>, after its own checks, as the one git command it builds`.
 
+
+### Task 35: `factory-push` (added 2026-11-27: "in autonomous pushing to main and remote should also happen without me")
+
+**Files:**
+- Create: `src/push/cli.ts` (or beside Task 34's module), `bin/factory-push`, `test/push.test.ts`
+- Modify: `src/init/permissions.ts` (`coordinatorRules` gains `factory-push`), final-and-merge.md's push step and learning.md's factory design (propose `push.remote` once), `test/skills.test.ts` (`PARSERS`; `OWNER_ASKS` keeps `git push`, which the coordinator no longer types), `README.md` (the autonomy paragraph and usage), `defaults/factory.md` (`push.remote`'s line)
+
+**Interfaces:**
+- `USAGE = "usage: factory-push [--workspace <dir>]"`. No positional and no other option: what it pushes is fixed.
+- It loads the config, `checkRegistered`, `useRecordedRepo`. It refuses (65), writing nothing:
+  - `no-push-remote` when `push.remote` is empty or absent (every push then goes to the owner, as today)
+  - `no-such-remote` when the recorded repo has no remote of that name (`git -C <R> config --get remote.<name>.url`, read only; the URL is never taken from `factory.md`, and is never printed)
+  - `not-on-main` / `checkout-dirty` as Task 34 checks them
+  - `run-live` as Task 34
+- It runs exactly `git -C <R> -c core.hooksPath=<repoHooks(repo)> -c core.fsmonitor=false push --no-force-with-lease --no-follow-tags <remote> refs/heads/<main-branch>:refs/heads/<main-branch>` (never `--force`, a `+` refspec, `--tags`, `--mirror`, `--delete` or another ref). A rejected non-fast-forward push is reported as `push-rejected` (65): the owner's, since resolving it would mean a force-push or a merge they didn't see. A transport failure is 70. On success it prints `<main-branch> pushed to <remote>: <sha7>`.
+- **When the coordinator runs it** (final-and-merge.md): after a landing, when `push.remote` names a remote and the merge gate is the coordinator's (the `autonomous` level, or a window at it) — without asking. At `all-decisions` and `major-decisions`, the push follows the merge gate: it goes to the owner with the landing. A force-push, another branch, a tag, a release or a publish stays the floor at every level.
+- **The factory design** (learning.md): when the repo has a remote, the coordinator proposes `push.remote: <that remote>` once, with one line on what it means, and the owner confirms it with the rest.
+
+- [ ] **Step 1: Write the failing tests:** with a bare repo as the remote, a landed main is pushed and the remote's main equals it; each refusal above with the remote unchanged; a diverged remote main gives `push-rejected` and the remote unchanged; any argument exits 64; a `push.remote` naming no configured remote refuses; the remote's URL never appears in stdout or stderr; a tracked hooks folder runs no `pre-push` hook from the work tree.
+- [ ] **Step 2: Run** `node --test test/push.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement**, with its shim in Task 17's form.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: factory-push pushes the main branch, and nothing else, to the one remote push.remote names`.
 
 ## Milestone 8: Trials, documents and the release
 
