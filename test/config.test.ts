@@ -608,7 +608,7 @@ test("floor", (t) => {
   }
   const fromProfile = load(t, VALID, ["roles.builder.model: haiku"]);
   assert.deepEqual(codes(problems(fromProfile)), ["model-below-floor"], "profile");
-  const fromProject = load(t, [...VALID, "roles.builder.model: claude-haiku-5-5"]);
+  const fromProject = load(t, [...VALID, "roles.task-reviewer.model: claude-haiku-5-5"]);
   assert.deepEqual(codes(problems(fromProject)), ["model-below-floor"], "project");
   const inStage = load(t, [...VALID, "stages.hardening.roles.builder.model: haiku"]);
   assert.deepEqual(codes(problems(inStage)), ["model-below-floor"]);

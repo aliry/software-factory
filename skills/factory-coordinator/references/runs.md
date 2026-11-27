@@ -333,7 +333,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. As the message says, pass `--run` with a free id: one with neither a `runs/` folder nor a clone there. Or ask the owner. |
 | `run-exists` | `--run` names an id that is taken. | Leave `--run` out. |
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
-| `model-below-floor` | The model is outside the allowed set. | Never change a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). |
+| `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise is allowed ([learning.md](learning.md), Raising a model or an effort). |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
 | `bad-config` | The settings have problems. | `factory-config check` lists them. |
 | `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |

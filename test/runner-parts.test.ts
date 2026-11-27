@@ -318,6 +318,9 @@ test("claudeArgs: the exact argv for opus/high, with no --fallback-model", () =>
 test("claudeArgs: refuses a model below the floor and an unknown effort", () => {
   throwsCode(() => claudeArgs({ model: "haiku", effort: "high", promptFile: "/p" }), "model-below-floor", 65);
   throwsCode(() => claudeArgs({ model: "claude-haiku-5-5", effort: "high", promptFile: "/p" }), "model-below-floor", 65);
+  for (const model of ["sonnet ", " sonnet", "sonnet\n", "opus\n", "claude-sonnet-5-5 "]) {
+    throwsCode(() => claudeArgs({ model, effort: "high", promptFile: "/p" }), "model-below-floor", 65);
+  }
   assert.equal(claudeArgs({ model: "sonnet", effort: "high", promptFile: "/p" })[2], "sonnet");
   assert.equal(claudeArgs({ model: "claude-sonnet-5-5", effort: "high", promptFile: "/p" })[2], "claude-sonnet-5-5");
   throwsCode(() => claudeArgs({ model: "opus", effort: "turbo", promptFile: "/p" }), "bad-effort", 65);

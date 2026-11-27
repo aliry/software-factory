@@ -1002,6 +1002,22 @@ test("learning.md lets raises follow autonomy, with no step limit, and gives hid
   }
 });
 
+test("the model rule says only the owner lowers a model, and a raise is a small change (Task 37 fix round 1)", () => {
+  const link = "[learning.md]";
+  const skill = coordinatorFile("SKILL.md");
+  for (const anchor of ["Only the owner lowers a model", "a raise is a small change", `${link}(references/learning.md)`]) {
+    assert.ok(skill.includes(anchor), `SKILL.md doesn't say ${anchor}`);
+  }
+  const runs = coordinatorFile("references/runs.md");
+  assert.ok(runs.includes("Never lower a model on your own"), "runs.md doesn't say to never lower a model");
+  assert.ok(runs.includes("A raise is allowed"), "runs.md doesn't say a raise is allowed");
+  const readme = readRepo("README.md");
+  for (const anchor of ["only you do, with a line in your profile", "A raise, as a hard task's builder moved to Opus, is a small change"]) {
+    assert.ok(readme.includes(anchor), `the README doesn't say ${anchor}`);
+  }
+  for (const text of [skill, runs, readme]) assert.equal(text.includes("Never change a model"), false);
+});
+
 test("runs.md caps builders by kind, and limits the shared-text rule to an open role and a hidden one", () => {
   const text = coordinatorFile("references/runs.md");
   for (const anchor of ["`kind: builder`", "an open role and a hidden role"]) {

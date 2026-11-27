@@ -694,7 +694,7 @@ The README lists them. `factory-push` and `factory-deploy` check `gate-owner`, w
 
 ### 18.5 The owner's model rule as the defaults (5.2 of the first design, 8.1)
 
-The owner's rule of 2026-11-27: "Implementers=Sonnet/high / code reviewers=Opus xhigh / design and plan=Opus xhigh / Review of technical design and security review = Fable high / testers = Opus medium". The defaults follow it, and the model floor widens to Sonnet, so the first design's "Opus is the floor" no longer holds.
+The owner's rule of 2026-11-27: "Implementers=Sonnet/high / code Rwviewers=Opus Xhigh / design and plan=Opus xhigh / Review of technical design and security review = Fable high / testers = Opus medium" (typos as written). The defaults follow it, and the model floor widens to Sonnet, so the first design's "Opus is the floor" no longer holds.
 
 | Role | Model | Effort |
 |---|---|---|

@@ -99,7 +99,7 @@ The product repo lives wherever the owner keeps code (for example `~/repos/<proj
 
 ### 5.2 Roles, models and effort
 
-Every role but the coordinator is a worker. Defaults come from the owner's rule, "use fable only for security reviews and revewing any complex work, but not for actual implementations / implementations should be Opus on high effort / Architect design also should be Opus on xhigh". The defaults live in the plugin's `defaults/factory.md`, and each project copies and can override them.
+Every role but the coordinator is a worker. Defaults come from the owner's rule, "use fable only for security reviews and revewing any complex work, but not for actual implementations / implementations should be Opus on high effort / Architect design also should be Opus on xhigh". The defaults live in the plugin's `defaults/factory.md`, and each project copies and can override them. The table below holds the first defaults; the current ones are in 18.5 of `2026-11-26-review-fixes-and-versioning.md`.
 
 | Role | Does | Default model, effort |
 |---|---|---|

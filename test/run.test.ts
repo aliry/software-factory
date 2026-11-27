@@ -222,7 +222,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
 
   test("--model and --effort override; --model haiku → 65 model-below-floor, nothing created; sonnet passes", async (t) => {
     const f = factory(t);
-    for (const model of ["haiku", "claude-haiku-5-5"]) {
+    for (const model of ["haiku", "claude-haiku-5-5", "sonnet ", "sonnet\n"]) {
       const low = await runIn(f, "builder", ["--model", model]);
       assert.equal(low.code, 65, model);
       assert.match(low.stderr, /model-below-floor/, model);
