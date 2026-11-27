@@ -708,6 +708,10 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "briefs/<slug>-toolchain.md",
       // The probe's run id, ledgered, so a later session's design and plan briefs find its report (Task 22's review).
       "toolchain: <run-id>",
+      // At autonomous, an intent question the sources don't answer goes by its class, and a slug is
+      // never the name the metrics give runs with no work (Task 29; Task 24's review).
+      "goes to the board",
+      "never `unrecorded`",
     ],
   ],
   [
@@ -742,6 +746,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // Worker time in the metrics row (spec 9.1), and every run names its piece of work.
       "worker time",
       "--work <slug>",
+      // The summary lists the decisions since the last one, and a scope window on the milestone ends there (Task 29).
+      "the decisions made since the last summary",
+      "A scope window on this milestone ends here, with its digest",
     ],
   ],
   [
@@ -788,6 +795,10 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "`no-local-deploy`",
       "`deploy-failed`",
       "A deploy to production or anything public goes to the owner, at every level",
+      // The end-of-work message's decisions, with the digest first (R76, Task 29).
+      "- **Decisions:**",
+      "The rest: grep -E ' D[0-9]{4} ' ledger/rulings.md",
+      "minor: <n> by the coordinator, <m> by the owner",
     ],
   ],
   [
@@ -853,6 +864,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // The local deploy block, approved by the owner in their profile, by its hash (Task 36).
       "deploy.local.approved",
       "## Local deploy",
+      // The new level names, and a window toward less involvement and a change of board.size are the owner's (R94).
+      "all-decisions",
+      "board.size",
+      "a window toward less involvement",
+      "a window toward more involvement",
+      "add the decision boards",
     ],
   ],
   [
@@ -930,7 +947,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "reviews/decisions/<decision-id>/",
       "factory-tally reviews/decisions/<decision-id>/tally.md",
       "replaces D<NNNN>",
-      "grep -E ' D[0-9]{4} major ' ledger/rulings.md",
+      // The finding's id after D<NNNN> on a board that took several, and the reads that allow it (Task 28's re-review).
+      "grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?major ' ledger/rulings.md",
+      "grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?[a-z]+ board: ' ledger/rulings.md",
+      "D0007 ARCH-M2-3 major board:",
+      // A board's brief is in git from its framing, while its folder is still empty (Task 28's re-review).
+      "ls briefs/ | grep -oE 'decision-D[0-9]{4}'",
       // The cost if wrong first, and the two gates that stay the coordinator's at autonomous (spec 13.2).
       "Write the cost if wrong first",
       "`gates.scenarios` and `gates.merge`",
@@ -1013,6 +1035,70 @@ test("a board's folder is made at its framing, so no later decision takes its id
   assert.ok(framing < made && made < round1, "the board's folder isn't made at its framing");
   assert.equal(text.split("mkdir -p reviews/decisions/<decision-id>").length, 2, "the folder is made more than once");
   assert.ok(text.includes("which each board makes at its framing"), "the id's reading doesn't count a board just framed");
+});
+
+test("the board's brief and runs, the new level names, and the digest in the end-of-work message (Task 29)", () => {
+  const briefs = coordinatorFile("references/briefs.md");
+  for (const anchor of [
+    "## The decision board",
+    "briefs/decision-<decision-id>.md",
+    // PF12: round 2's brief repeats round 1's words, so the guard drops a report's restatement of them.
+    "briefs/decision-<decision-id>-r2.md",
+    "repeats round 1's question and options word for word",
+    "`preferences.md`",
+  ]) {
+    assert.ok(briefs.includes(anchor), `briefs.md doesn't say ${anchor}`);
+  }
+  // Task 24's review: a later reviewer's brief names an amendment's commit, and the amended text rules.
+  for (const section of ["## The milestone checks", "## The verifier", "## The other roles"]) {
+    assert.ok(
+      sectionOf(briefs, section).includes("the amended text is the source of truth"),
+      `briefs.md's ${section} doesn't name an amendment`,
+    );
+  }
+
+  const runs = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --input preferences.md",
+    "factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh --input preferences.md",
+    "every seat's run adds `--milestone <milestone>`",
+    "  - decision board seats:",
+    // Task 24's review: after a timeout, the line goes into the brief whether the role commits or not.
+    "**After a timeout,** the brief also carries",
+  ]) {
+    assert.ok(runs.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+
+  const learning = coordinatorFile("references/learning.md");
+  for (const gone of ["at `guided`", "at `balanced`", "`autonomy: balanced`"]) {
+    assert.equal(learning.includes(gone), false, `learning.md still says ${gone}`);
+  }
+  const always = learning.slice(learning.indexOf("**Always the owner"), learning.indexOf("**Small changes follow"));
+  assert.match(
+    always,
+    /^- \*\*A change of `board\.size`/m,
+    "learning.md's Always the owner list has no board.size entry",
+  );
+  assert.ok(always.includes("a window toward less involvement"), "learning.md's Always the owner list has no window");
+
+  const end = sectionOf(coordinatorFile("references/final-and-merge.md"), "## The end-of-work message");
+  assert.equal(end.includes("Rulings I made"), false, "the end-of-work message still lists rulings");
+  const digest = end.indexOf("D<NNNN> major <who>: <what>");
+  assert.ok(
+    digest >= 0 && digest < end.indexOf("The rest: grep -E"),
+    "the end-of-work message's digest isn't R76's lines",
+  );
+
+  // A multi-finding board's line puts the finding's id after D<NNNN> (Task 28's re-review).
+  assert.ok(
+    coordinatorFile("references/ledger.md").includes("D0007 ARCH-M2-3 major board:"),
+    "ledger.md has no finding id after D<NNNN>",
+  );
+  // Task 22: a small repo's onboarding has no survey review.
+  assert.ok(
+    coordinatorFile("SKILL.md").includes("its review, at medium and large"),
+    "SKILL.md's onboarding row reviews every survey",
+  );
 });
 
 test("the coordinator's lifecycle references exist, are linked from SKILL.md, and say what the plan asks", () => {
@@ -1347,7 +1433,7 @@ test("ledger.md gives every format the coordinator writes", () => {
 });
 
 /** How the coordinator tells a handled run from one that still needs it: the ledger's fixed entries. */
-const LEDGER_LOOKUP = "grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md";
+const LEDGER_LOOKUP = "grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md";
 
 /** How the coordinator closes a run it dealt with, so the briefing stops listing it. */
 const CLOSES = ["factory-run --close <run-id> --replaced-by <new-run-id>", "factory-run --close <run-id> --abandoned"];

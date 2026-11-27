@@ -44,6 +44,10 @@ factory-run verifier --brief <brief> --base <base> --milestone <milestone> --wor
 # The final review, at the work branch's head
 factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input <path>
 
+# A decision board's seat, at the work branch's head; seats 4 and 5 take the second form (decisions.md)
+factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --input preferences.md
+factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh --input preferences.md
+
 # Small work: the change note at the main branch, then the task, its review and the suite run, with no --milestone
 factory-run architect --brief briefs/<slug>-change.md --base <main-branch> --work <slug>
 factory-run builder --brief <brief> --base work/<slug> --work <slug>
@@ -54,6 +58,7 @@ factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <sl
 factory-run builder --brief <brief> --base <base> --work <slug> --spike
 ```
 
+- **A decision board's seats** ([decisions.md](decisions.md)): each of `board-product`, `board-architecture` and `board-risk` runs the first form, on its role's own model and effort. Seats 4 and 5 of a five-seat board, a second `board-risk` and a second `board-architecture`, run the second form, with `--model opus --effort xhigh`. Within a milestone, every seat's run adds `--milestone <milestone>`. Each also takes the proposal file and the filed reports concerned, one `--input` each. Round 2's runs take `briefs/decision-<decision-id>-r2.md` and round 1's base, and each pairs with its round-1 seat, with that seat's model and effort.
 - **Inputs, by role:**
   - architect: none for a draft, a survey or a change note; the draft for a revision; for the survey's revision, both survey drafts and the baseline's report
   - design checker and design reviewer: the draft; for the reviewer's re-review, both versions; for the survey review, both survey drafts
@@ -63,6 +68,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
   - milestone reviewers: their kind's earlier findings, when there are any
   - verifier: every scenario file so far, each `<m>-existing.md` included; for a re-run, the files that hold its scenarios and the milestone's earlier verifier reports ([milestones.md](milestones.md))
   - final reviewer: the deferred findings ([final-and-merge.md](final-and-merge.md))
+  - decision board seats: the one current proposal file concerned, the filed reports concerned and `preferences.md`; in round 2, every round-1 report as filed as well ([briefs.md](briefs.md))
 - **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**
   - `--model` and `--effort` override the role's settings for one run. Use them only as [the coordinator skill](../SKILL.md) allows.
@@ -87,10 +93,11 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 The briefing lists every run that didn't end `done` until you close it. Before acting on a listed run, look its id up in the ledger:
 
 ```sh
-grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md
 ```
 
-- A match means the run is done with, but a session ended before it was closed: close it as the entry says ("Closing a run", below), and nothing more.
+- A `replaced by` or `abandoned` match means the run is done with, but a session ended before it was closed: close it as the entry says ("Closing a run", below), and nothing more.
+- A `stopped:` match alone means you sent it a stop ("Stopping a live run", below): handle it as that entry says ("stopped, and process gone", below).
 - No match means it still needs you. Act on it as below.
 
 Once you have dealt with a run that didn't end `done`, write one of the two fixed ledger entries ([ledger.md](ledger.md)), then close the run:
@@ -223,6 +230,7 @@ A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists i
   - **Exactly one report as input:** the stopped run's own `runs/<old-run-id>/report.md` if it wrote one. Otherwise, the report the stopped run was given, as a fix round's earlier report. Otherwise, none. One report, never two `report.md` files: the runner would refuse the second (`input-collision`).
 - **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief, base and inputs, unchanged.
 - **After NEEDS_CONTEXT,** the brief also carries the answers.
+- **After a timeout,** the brief also carries what the run waited on ("After a timeout", below), whichever of the two above applies: added to the continue run's brief for a role that commits, and to the stopped run's own brief, otherwise unchanged, for one that doesn't, as a reviewer.
 
 The run's `--work`, and its `--milestone` if it had one, go on the new run too, so the metrics count it.
 
@@ -256,7 +264,7 @@ A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer
 A run whose reason is `timeout` most likely waited on a command that never ended: a watch mode, a server in the foreground, a prompt for input.
 
 1. **Find the command.** Read the end of the run's `log.jsonl`, its last tool calls, for the command it was waiting on.
-2. **Start it again once,** as a continue run ("Starting a run again", above). Its brief adds, in your words, what the run waited on, and that a command that never ends isn't to be run that way: start a server in the background, with a time limit, and stop it afterwards.
+2. **Start it again once** ("Starting a run again", above): a continue run for a role that commits, and the same brief, base and inputs for one that doesn't. Either brief adds, in your words, what the run waited on, and that a command that never ends isn't to be run that way: start a server in the background, with a time limit, and stop it afterwards.
 3. **Then the owner:** a second timeout of the same task goes to them, with what each run waited on. Never raise `timeout.minutes` to get past it: a raise of the time cap is the owner's ([learning.md](learning.md)).
 
 ## Stopping a live run

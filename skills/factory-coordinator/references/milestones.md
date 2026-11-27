@@ -163,15 +163,17 @@ It prints the milestone's runs by role, its limit stops, its failed and stopped 
 Tell the owner, in a few lines:
 
 - the findings by severity, per reviewer
-- what was fixed, deferred or ruled
+- what was fixed, deferred or decided
 - the satisfaction score, and the metrics row
 - the baseline's gaps, when there is a baseline: each of the baseline's tests (the entries that the main branch's list also holds) still listed, at the milestone's head, as failing or unable to run, and why. They never send a merge to the owner, so every summary lists them
 - the host-only checks, when the repo's `CLAUDE.md` at the milestone's head lists any under `## Host-only checks` (below)
-- the new rulings: every ruling since the last summary
+- the decisions made since the last summary, each with its id, its class and who made it, a board's with its tally and dissent
 - the factory changes since the last summary (`factory-changes.md`)
 - any tentative preference to confirm ([learning.md](learning.md))
 
 It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.
+
+A scope window on this milestone ends here, with its digest: give the digest after the summary, then end the window as [decisions.md](decisions.md) says (Windows).
 
 **Host-only checks.** A check that the sandbox can't run, such as tests that drive a device simulator, is listed with its exact command under `## Host-only checks` in the repo's `CLAUDE.md`, and workers report it as `Host-only`, never as a failure. At each summary, give the owner each command and the milestone's head, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Ledger their answer, the commit and each check's result, as a step without a run: it is that check's evidence at the merge gate ([final-and-merge.md](final-and-merge.md)). A check they say failed is a finding of the milestone, triaged and fixed as above. Never run product code yourself, these checks included: the owner's terminal runs them, outside every sandbox.
 

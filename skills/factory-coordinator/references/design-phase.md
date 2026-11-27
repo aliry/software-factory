@@ -24,9 +24,9 @@ A repo that already held work when the factory adopted it goes through [onboardi
   ```
 
   Each commit it lists is the owner's. When it lists any, say how many in one line, and offer a re-survey, since the current-system document may no longer be true ([onboarding.md](onboarding.md), "A re-survey"). The owner decides.
-- **Name the work** with a slug: lowercase letters and digits only, as `notesexport`. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
+- **Name the work** with a slug: lowercase letters and digits only, at most 40, as `notesexport`, and never `unrecorded`, which `factory-metrics` uses for the runs that name no work, and `factory-run --work` refuses. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
 - **Record it:**
-  - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's rulings are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
+  - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's decisions are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
   - When it ends, draft the architect's brief (below) as `briefs/<slug>-design.md`. It holds the decisions in the owner's own words, so a later session resumes from it, not from memory.
 - **The owner's words.** The brief holds the owner's own words, and some may be ones the brief check refuses: a hidden or brief-only phrase that is the product's own, as `verifier` in an app that verifies documents. List them:
 
@@ -122,7 +122,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - **At the last round,** what is still open, the security reviewer's included, follows the gate (step 5). At a `coordinator` gate, a Blocker goes to the owner, with both sides in your words, as the floor says. A Major isn't sent to the owner as a matter of course: overriding a reviewer is a major decision, so it takes a major decision's route at the factory's level ([decisions.md](decisions.md)). At `autonomous` the decision board decides it, never you alone; at the other levels it goes to the owner. List the decision in the next summary. At an `owner` gate, nothing changes: the document goes to the owner with every open finding.
 4. **Intent questions** follow `gates.intent`:
    - `ask`: every question about what the product is for goes to the owner, one at a time.
-   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a ruling, and ask the owner the rest.
+   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a decision, and ask the owner the rest. At `autonomous`, a major question goes to the board instead, and a question about direction waits for the owner ([decisions.md](decisions.md)).
 
    Whatever the gate, the floor decides what must go to the owner: a change of the platform, the main technology or the scope, or of a decision they made.
 5. **The `gates.design` gate:**

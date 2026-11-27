@@ -94,12 +94,12 @@ The architecture reviewer and the security reviewer:
 
 1. **The milestone:** its id (as `--milestone` takes it, and as `M2` in finding ids) and its title.
 2. **BASE and HEAD:** the milestone's base, from the ledger, and its head on the work branch. `--base` is the head.
-3. **The design and the plan:** their paths in the repo.
+3. **The design and the plan:** their paths in the repo. When either was amended mid-build ([changing-course.md](changing-course.md)), the amendment's commit, its full sha, and that the amended text is the source of truth, so an agreed change isn't reported as a departure.
 4. **Earlier findings of the same kind,** with what was decided about each, when there are any. Gather their triage rows from every earlier `reviews/<m>/triage.md` into one file, `reviews/<milestone>/earlier-ARCH.md` or `earlier-SEC.md`, and pass it as the input. Give each row a one-line summary of the finding, in your own words, since a triage row alone doesn't say what was found. With no earlier findings, pass no such file, and the brief says there are none. Those summary lines are for that reviewer only: never reuse them in a brief to anyone else. The file is under `reviews/`, so the guard treats its words as report wording, and an open role's brief that repeats them is refused (`brief-leak`). The same holds for `reviews/final/deferred.md` ([final-and-merge.md](final-and-merge.md)).
 
 ## The verifier
 
-1. **The milestone:** its id. `--base` is the milestone's head.
+1. **The milestone:** its id. `--base` is the milestone's head. When the design or the plan was amended mid-build, the amendment's commit, its full sha, and that the amended text is the source of truth.
 2. **Every scenario so far:** each `scenarios/<m>.md` up to and including this milestone's, and each `scenarios/<m>-existing.md` of those milestones, the existing-behaviour scenarios, one `--input` each.
 3. **Earlier results:** on every later verifier run of the milestone (a re-run included), each of the milestone's verifier reports filed so far, `reviews/<m>/<run-id>-verifier.md`, one `--input` each. The verifier numbers new `VER-<m>-<n>` ids after the highest it is given, so no id of the milestone is used twice.
 
@@ -113,7 +113,24 @@ The verifier runs the product. Its brief says nothing about how the product is b
 - **Design checker:** the domain, and the draft's file name.
 - **Design reviewer:** the decisions in the owner's words, the constraints, `<doc>` (the document's short id, as `design2`), and for a plan, the approved design's path. With a `scope` set, the scope too. With a budget set, the document's: `budget.design-lines` for a design, `budget.plan-lines` for a plan.
 - **Scenario writer:** the milestone's id, and its title and goal in your own words; the approved design's path; when the repo has one, the current-system document's path; the owner's words; the depth (`scenarios.depth`). Never the plan's path or its text: the writer reads only the design, the current-system document and its inputs, so the scenarios stay on what the users expect, not on how the work was planned.
-- **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)).
+- **Final reviewer:** what was built, `<slug>`, the design and plan paths, BASE and HEAD ([final-and-merge.md](final-and-merge.md)). When the design or the plan was amended mid-build, the amendment's commit, its full sha, and that the amended text is the source of truth.
+
+## The decision board
+
+Every seat of one board gets the same brief, `briefs/decision-<decision-id>.md`, and the same inputs ([decisions.md](decisions.md)). The seats are hidden roles, so the brief may name the findings the decision is about, with their ids. In this order:
+
+1. **The decision's id,** as `D0007`.
+2. **The question,** in your own words. A board that takes several findings of one review asks one question per finding, each under its finding's id.
+3. **Two to four options,** labelled `A`, `B`, `C`, `D`, each with its cost if wrong.
+4. **The major criteria it meets:** what makes the decision major ([decisions.md](decisions.md)).
+5. **The context,** as paths in the repo: the design, the plan, and the files the decision touches.
+6. **Your leaning,** with its reason.
+
+The inputs are the one current proposal file concerned, the filed reports concerned, as `reviews/<m>/<run-id>-<role>.md`, and `preferences.md`. `--base` is the work branch's head ([runs.md](runs.md)).
+
+**Round 2's brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each option added in round 1 under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo. Its inputs are round 1's, and every round-1 report as filed.
+
+The board's outcome reaches a builder only as a decision in your own words, like any other: never an option's words from a seat's report.
 
 ## The toolchain check
 

@@ -7,7 +7,7 @@ Once the last milestone's summary and retrospective are done, the whole work bra
 1. **Gather the deferred findings** into one file, `reviews/final/deferred.md`. The triage files can't go as they are: they share one file name (`input-collision`). One row per finding, each with its id, where it is (file and line), a one-line summary in your own words, and what was decided:
    - every `- deferred minor:` line of the ledger's task reviews, with an id of your own, as `M1-T3-m1`
    - every triage row decided `deferred`
-   - every finding parked at a cap, with its ruling
+   - every finding parked at a cap, with its decision
 
    With none, pass no file, and the brief says there are none. Like `earlier-*.md`, its lines are for the reviewer only: never reuse them in a brief.
 2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> -c core.hooksPath=<hooks> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes `--work <slug>` and no `--milestone`.
@@ -24,10 +24,10 @@ When this factory has no final reviewer, there is no review and no fix wave. The
 
 Into `reviews/final/triage.md`, with the same table as a milestone's ([ledger.md](ledger.md)):
 
-- **Critical and Important issues:** fix now, unless one is wrong (`won't fix`, as a ruling) or needs the owner.
-- **Minor issues:** fix now, unless you park one with a ruling.
+- **Critical and Important issues:** fix now, unless one is wrong (`won't fix`, as a decision) or needs the owner.
+- **Minor issues:** fix now, unless you park one with a decision.
 - **Deferred findings it marked "must fix before merge":** fix now. Those it marked "can wait" stay deferred, with where they will be picked up.
-- **Its "Declined to Judge" lines:** rule on each, one ruling each, or take it to the owner.
+- **Its "Declined to Judge" lines:** decide each, one decision each, or take it to the owner.
 - **A test run that failed or didn't finish:** fix now, with the cause in your words, apart from the baseline's tests, each failing or not running as it did there (below). A failure the sandbox caused goes to the owner.
 
 ## The fix wave
@@ -48,7 +48,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    ```
 
 4. **There is no second wave.** For each finding left open, and each new problem in the fixes, use superpowers' breaker rules:
-   - wrong or contestable, or real but nothing builds on it: park it, with a ruling
+   - wrong or contestable, or real but nothing builds on it: park it, with a decision
    - real and load-bearing: take it to the owner, with what it is, what leaving it costs, and what fixing it would take
 
    A test run that fails, apart from the baseline's tests as above: no merge, and the owner decides.
@@ -65,12 +65,12 @@ git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> 
 
 A baseline test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
 
-**A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is decided on its own: merge with it, as a known flaky test, or a fix task first. At `coordinator`, you decide, as a ruling; at `owner`, the owner decides, with the rest, and you record their answer as theirs. A fix task is an ordinary task on the work branch, with its task review, then the guard and its merge ([milestones.md](milestones.md)), then a new suite run at the work branch's new head, as in step 3 of the steps below, whose report is the merge's evidence from then on. The decision names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
+**A flaky test,** one the merge's evidence reports under `Flaky` (it failed, then passed when run again on its own), is never counted as passed silently. At the merge gate it is decided on its own: merge with it, as a known flaky test, or a fix task first. At `coordinator`, you decide, and log it as a decision; at `owner`, the owner decides, with the rest, and you record their answer as theirs. A fix task is an ordinary task on the work branch, with its task review, then the guard and its merge ([milestones.md](milestones.md)), then a new suite run at the work branch's new head, as in step 3 of the steps below, whose report is the merge's evidence from then on. The decision names the test, and it is one line of the end-of-work message. A test that failed both times is a failure, as above.
 
 **Host-only checks,** the ones the repo's `CLAUDE.md` lists at the head being merged, under `## Host-only checks`, can't run in any worker's sandbox, so the merge's evidence reports them as `Host-only`. Before a merge, give the owner each command and the head being merged, its full sha, and ask them to run them at that commit, in a terminal and a checkout of their own, and to say how each went. Their answer, ledgered with the commit, is that check's evidence at the gate: an answer at an earlier head, a milestone summary's included, counts only for that head, so ask again when the head has moved since. Never run product code yourself, these checks included.
 
-- **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the rulings. Wait for their yes.
-- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with rulings, its test run at the head being merged passed in full, apart from the baseline's tests and the host-only checks, each baseline test failing or not running as it did there, and the owner said each host-only check passed at that head. The merge is a ruling.
+- **`owner`:** bring the owner what was built, the final review's verdict and its last test run, what is parked, and the decisions. Wait for their yes.
+- **`coordinator`:** merge only after a clean final review and passing tests: the re-review (or, with nothing to fix, the review itself) says ready to merge, nothing is open but findings parked with decisions, its test run at the head being merged passed in full, apart from the baseline's tests and the host-only checks, each baseline test failing or not running as it did there, and the owner said each host-only check passed at that head. The merge is a minor decision ([decisions.md](decisions.md)).
 - **Anything the gate doesn't cover goes to the owner,** at every autonomy level (the floor): a review that isn't clean, a new failure, or a test that ran at the baseline and now can't (or any other test outside the baseline that didn't run, other than a host-only check the owner said passed at that head), a host-only check that failed or has no answer at the head being merged, a main checkout that isn't ready (below), and anything but a fast-forward.
 
 ### The steps (R27)
@@ -122,7 +122,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    factory-guard --base-words <main-branch>
    ```
 
-   Compare its `base-word` lines with the `[base words]` rulings in `ledger/rulings.md`. The words that none of them lists are new since the last one: record them as one `[base words]` ruling, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently. It is one line of the end-of-work message. A word a task's merge brought onto the work branch loosened the brief check for the rest of that work, unrecorded until now: that is the accepted cost of listing the words only here.
+   Compare its `base-word` lines with the `[base words]` decisions in `ledger/rulings.md`. The words that none of them lists are new since the last one: record them as one `[base words]` decision, with only what is new ([ledger.md](ledger.md)), so nothing loosens silently. It is one line of the end-of-work message. A word a task's merge brought onto the work branch loosened the brief check for the rest of that work, unrecorded until now: that is the accepted cost of listing the words only here.
 5. **Ledger it:** `merge: work/<slug> fast-forwarded`, with the main branch's new head in the result line. Commit this folder.
 
 ### A push
@@ -198,8 +198,17 @@ Then tell the owner:
 - what was built, and where it landed: the main branch's new head, and whether it was pushed and deployed
 - **What it took:** the work's total runs, the sum of the `runs by role` line of `factory-metrics --work <slug>`, and its worker time, its `worker time:` line
 - what is parked, and what waits on them: the kept clones, and the `factory/*` and `spike/*` branches, each marked merged or unmerged, that `factory-run --leftovers` lists; each is theirs to keep or remove
-- **New base words:** this merge's `[base words]` ruling, when there is one, in one line: the words, and that the net no longer catches them
-- **Flaky tests:** one line each for a test the merge's evidence reported under `Flaky`, with its ruling
-- **Rulings I made:** every ruling of this piece of work, in the order made, each with its cost if wrong. They are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The list is complete: if the ledger holds a ruling of this work, the message lists it.
+- **New base words:** this merge's `[base words]` decision, when there is one, in one line: the words, and that the net no longer catches them
+- **Flaky tests:** one line each for a test the merge's evidence reported under `Flaky`, with its decision
+- **Decisions:** the decisions of this piece of work are the lines of `ledger/rulings.md` after the count the intake recorded (`tail -n +<count + 1> ledger/rulings.md`). The digest comes first ([decisions.md](decisions.md)): each major decision in one line, a board's with its tally and dissent, then the minor ones counted by who made them, then the board's runs and their worker time, then how to see the rest:
+
+  ```text
+  D<NNNN> major <who>: <what>[ — votes …, dissent: …]
+  minor: <n> by the coordinator, <m> by the owner
+  board: <r> runs, <h>h<mm>m worker time
+  The rest: grep -E ' D[0-9]{4} ' ledger/rulings.md
+  ```
+
+  Then every decision of this piece of work, in the order made, each with its cost if wrong. The list is complete: if the ledger holds a decision of this work, the message lists it.
 
 Ledger the message, and commit this folder.

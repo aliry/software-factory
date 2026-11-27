@@ -72,10 +72,10 @@ factory-run --close <run-id> --replaced-by <new-run-id>
 factory-run --close <run-id> --abandoned
 ```
 
-Before acting on a run the briefing lists, look it up: a match was dealt with, and only needs its close.
+Before acting on a run the briefing lists, look it up: a `replaced by` or `abandoned` match was dealt with, and only needs its close; a `stopped:` match alone is a stop you sent, still waiting for one of the two.
 
 ```sh
-grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md
 ```
 
 **A question to the owner** is an entry of its own, so that a compaction or a break loses nothing. Its heading is `<where>: question to the owner`, its result line is the question, in one line of your words, and its `next:` line starts `owner:` and says what waits on the answer. The answer is an entry `<where>: the owner answered`, whose result line gives their ruling or their preference:
@@ -108,6 +108,12 @@ One line per decision, yours, the owner's or the decision board's ([decisions.md
 
   ```text
   - 2026-12-04 [triage M2] D0007 major board: the import keeps its own retry queue — two seats weigh the lost-write case above the extra code — one task to fold it into the shared queue — votes 2–1, dissent: board-risk
+  ```
+
+- **A board that took several findings** has one line per finding, each with the decision's id, then the finding's id, then that finding's tally:
+
+  ```text
+  - 2026-12-04 [triage M2] D0007 ARCH-M2-3 major board: <what> — <why> — <cost if wrong> — votes 3, dissent: none
   ```
 
 - **A reopened decision** is a new line, with its own id, whose what says `replaces D<NNNN>`, or `replaces D<NNNN> <finding id>` for one finding of a board that took several. The old line stays.

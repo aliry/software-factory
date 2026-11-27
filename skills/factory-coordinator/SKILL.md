@@ -52,10 +52,10 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    factory-run --close <run-id> --abandoned
    ```
 
-   A session can end between the entry and the close, so look a listed run up in the ledger first. A run with a match is done with: close it as its entry says, and nothing more.
+   A session can end between the entry and the close, so look a listed run up in the ledger first. A run with a `replaced by` or `abandoned` match is done with: close it as its entry says, and nothing more. A `stopped:` match alone is a stop you sent, handled as that entry says ([runs.md](references/runs.md)).
 
    ```sh
-   grep -nE '<run-id> (replaced by|abandoned)' ledger/progress.md
+   grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md
    ```
 4. Read whether the factory may spend the owner's usage pool while they are away:
 
@@ -141,7 +141,7 @@ Every decision made for the project, yours, the owner's or the decision board's,
 For example: `- 2026-11-22 [M1 T3] D0004 minor coordinator: the export keeps the file's own timestamps, over stamping the export time — the design says nothing, and the plan's tests read them back — one task to change if the owner wants the export time.`
 
 - **The class** is `minor`, `major` or `floor`. Write the cost if wrong first, then class the decision by the one definition of major, in [decisions.md](references/decisions.md): hard to undo, or a change to the approved design, the scope, an interface or a data format, among others. When unsure, it is major. A decision on a floor item is `floor`.
-- **Who decides** goes by `autonomy`, read before every decision and every gate. A minor decision is yours at every level, and at `all-decisions` you show it to the owner at once. A major one waits for the owner at `all-decisions` and `major-decisions`, and goes to the decision board at `autonomous`. A floor one is always the owner's. `<who>` is `owner`, `coordinator` or `board`, and a board's line ends with its tally, as `— votes 2–1, dissent: board-risk`.
+- **Who decides** goes by `autonomy`, read before every decision and every gate. A minor decision is yours at every level, and at `all-decisions` you show it to the owner at once. A major one waits for the owner at `all-decisions` and `major-decisions`, and goes to the decision board at `autonomous`. A floor one is always the owner's. `<who>` is `owner`, `coordinator` or `board`, and a board's line ends with its tally, as `— votes 2–1, dissent: board-risk`. A board that took several findings has one line per finding, with the finding's id after `D<NNNN>`.
 - A decision with no line is a silent decision. Silent decisions are not allowed.
 - Every milestone summary lists the decisions made since the last summary. The end of each piece of work lists all of its decisions, with the digest.
 - No decision of yours or the board's crosses the floor: that is the owner's to decide.
@@ -177,7 +177,7 @@ Never put factory matters into the product repo's memory or files: not the works
 | Step | What happens | Reference |
 |---|---|---|
 | Setup | `/software-factory:factory-setup` made this workspace and the repo | |
-| Onboarding | when the ledger's next step is `onboarding: survey the existing code`, before the first intake: the survey of the existing code, its review and the test baseline, the owner's approval, then the landing of `current-system.md` and `CLAUDE.md` | [onboarding.md](references/onboarding.md) |
+| Onboarding | when the ledger's next step is `onboarding: survey the existing code`, before the first intake: the survey of the existing code, its review, at medium and large, and the test baseline, the owner's approval, then the landing of `current-system.md` and `CLAUDE.md` | [onboarding.md](references/onboarding.md) |
 | Intake | superpowers' brainstorming, with the owner, in this session only, and the size of the piece of work. When there was no onboarding, confirm with the owner that `sandbox.code-root` is the folder holding their other repos: workers can't read it, except the product repo | [design-phase.md](references/design-phase.md) |
 | Small work | after the project's first merge, a piece of work sized `small`: a short intake, an architect's change note, one task with its review, one suite run, then the merge | [small-work.md](references/small-work.md) |
 | The factory's design | after the first intake: a shape, the roles, the checks, the gates, the stage | [learning.md](references/learning.md) |

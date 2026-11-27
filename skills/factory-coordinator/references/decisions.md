@@ -147,7 +147,7 @@ It prints one result line per question, as `result: A — votes 2–1, dissent: 
 
 ### 5. Filing the decision
 
-Write the decision's line in `ledger/rulings.md`, with `board` as who, the winning option in your own words, and the tally's ending, as `- 2026-12-04 [triage M2] D0007 major board: <what> — <why> — <cost if wrong> — votes 2–1, dissent: board-risk`. A board that took several findings gets one line per finding, each with the decision's id and that finding's tally. Ledger the board's end with the id, commit the workspace, and act on the decision as on one of your own: a fix is an ordinary task, in your words.
+Write the decision's line in `ledger/rulings.md`, with `board` as who, the winning option in your own words, and the tally's ending, as `- 2026-12-04 [triage M2] D0007 major board: <what> — <why> — <cost if wrong> — votes 2–1, dissent: board-risk`. A board that took several findings gets one line per finding, each with the decision's id, then that finding's id, and that finding's tally, as `- 2026-12-04 [triage M2] D0007 ARCH-M2-3 major board: <what> — <why> — <cost if wrong> — votes 3, dissent: none`. Ledger the board's end with the id, commit the workspace, and act on the decision as on one of your own: a fix is an ordinary task, in your words.
 
 **A board that can't decide goes to the owner:** a paused tie, or a seat that failed or was stopped and still can't finish once it is started again as [runs.md](runs.md) says. Ask it as a question to the owner, with the options and the seats' votes. The decision keeps its id, and the owner's answer is its line, with `owner` as who. The work that doesn't depend on it goes on.
 
@@ -157,11 +157,12 @@ Write the decision's line in `ledger/rulings.md`, with `board` as who, the winni
 
 `ledger/rulings.md` holds one line per decision, in the form [ledger.md](ledger.md) gives.
 
-- **The id** is `D` and four digits, one more than the highest yet. A board's id is taken when its brief is written, and its line written when it ends, after the lines of the decisions made meanwhile, so the highest id isn't always on the last line. Read every id, and the boards' folders, which each board makes at its framing, so one still open is counted before any seat has reported:
+- **The id** is `D` and four digits, one more than the highest yet. A board's id is taken when its brief is written, and its line written when it ends, after the lines of the decisions made meanwhile, so the highest id isn't always on the last line. Read every id, and the boards' folders, which each board makes at its framing, so one still open is counted before any seat has reported, and the boards' briefs, which git keeps while a board's folder is still empty:
 
   ```sh
   grep -oE '\] D[0-9]{4} ' ledger/rulings.md
   ls reviews/decisions/
+  ls briefs/ | grep -oE 'decision-D[0-9]{4}'
   ```
 
 - **The class** is `minor`, `major` or `floor`, and **who** is `owner`, `coordinator` or `board`.
@@ -170,11 +171,11 @@ Write the decision's line in `ledger/rulings.md`, with `board` as who, the winni
 - **The owner's own decisions are logged too:** their answers to questions, the windows they open, and their yes on a floor item. Each gets an id and a line with `owner` as who, classed as any other, and a yes on a floor item as `floor`.
 - **Older `Ruling:` lines** stay as they are, as history, read as unclassified.
 
-**Reading it back** needs no command: the lines are made for `grep`. The major decisions, and the board's:
+**Reading it back** needs no command: the lines are made for `grep`. The major decisions, and the board's, a finding's id after the decision's included:
 
 ```sh
-grep -E ' D[0-9]{4} major ' ledger/rulings.md
-grep -E ' D[0-9]{4} [a-z]+ board: ' ledger/rulings.md
+grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?major ' ledger/rulings.md
+grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?[a-z]+ board: ' ledger/rulings.md
 ```
 
 "Show me M2's decisions" is the same, with the lines whose context names M2.
@@ -194,7 +195,7 @@ board: <r> runs, <h>h<mm>m worker time
 The rest: grep -E ' D[0-9]{4} ' ledger/rulings.md
 ```
 
-- **Each major decision** in one line, a board's with its tally and dissent; a board that took several findings has one line per finding, each with its finding's id and tally. A board that finished as its window closed comes first.
+- **Each major decision** in one line, a board's with its tally and dissent; a board that took several findings has one line per finding, each with its finding's id and tally, as `D0007 ARCH-M2-3 major board: <what> — votes 3, dissent: none`. A board that finished as its window closed comes first.
 - **The minor decisions** as a count, by who made them.
 - **The board's runs** are its seats' runs, and their worker time the sum of their `durationMs` in `runs/<run-id>/run.json`.
 - **It ends with how to see the rest:** the `grep` line, which lists every decision with an id.

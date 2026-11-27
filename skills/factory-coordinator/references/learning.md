@@ -25,9 +25,9 @@ Every change to the factory, whoever asked for it, goes the same way:
 
 4. **Record it:**
    - an entry in `factory-changes.md`: what, why, the evidence, and who approved it
-   - a ruling in `ledger/rulings.md` when you approved it
+   - a decision in `ledger/rulings.md` when you approved it ([decisions.md](decisions.md))
    - a ledger entry, as any step
-5. **Commit the workspace.** Commit any pending work first (the ledger, a ruling, a brief), then the change, so the change is a commit of its own and `git show` of it is the whole change:
+5. **Commit the workspace.** Commit any pending work first (the ledger, a decision, a brief), then the change, so the change is a commit of its own and `git show` of it is the whole change:
 
    ```sh
    git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks add -A && git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks commit -q -m "factory: builder effort raised to xhigh"
@@ -43,9 +43,10 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Removing a check:** a role turned off, a shallower `scenarios.depth`, `security.review-designs: false`, a lower `fix-rounds.cap`, or a role file that checks less.
 - **Lowering a model or an effort,** whatever the role.
 - **Adding a role:** a library role this factory doesn't have (its `.enabled` line from `false` to `true`), or a custom role.
-- **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, `push.remote` set, or a local deploy block approved (`deploy.local.approved`, below).
+- **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, a window toward less involvement ([decisions.md](decisions.md), Windows), `push.remote` set, or a local deploy block approved (`deploy.local.approved`, below).
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **A change of `board.size`,** from `3` to `5` or back: a smaller decision board checks less, and a larger one spends more of the owner's usage ([decisions.md](decisions.md)).
 - **A raise of `timeout.minutes`,** or of a role's `roles.<role>.timeout-minutes`: a longer cap lets a run that hangs spend more of the owner's usage before it is stopped.
 - **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
 - **A change of `size`,** or of a `budget.*` line, as `budget.review-rounds: 3`: they set the factory's proportion, how long a design or a plan may run and how many full reviews each gets.
@@ -53,11 +54,11 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **A change of `auto-resume`,** from `off` to `on` or back: it decides when the owner's usage pool is spent. A change made mid-session also makes or deletes the check-in ([the coordinator skill](../SKILL.md), step 3).
 - **Anything you aren't sure is small.**
 
-**Small changes follow `autonomy`** (`factory-config get autonomy`): at `guided`, propose each to the owner and make it at their yes; at `balanced` or `autonomous`, make it as a ruling, and the next milestone summary names it. Small means the factory checks more, or asks the owner more:
+**Small changes follow `autonomy`** (`factory-config get autonomy`): at `all-decisions`, propose each to the owner and make it at their yes; at `major-decisions` or `autonomous`, make it as a decision of yours, and the next milestone summary names it. Small means the factory checks more, or asks the owner more:
 - **Raising a model or an effort,** by any number of steps, as `roles.builder.effort: xhigh` or `roles.task-reviewer.model: fable`. A raise never puts `fable` on a role of `kind: builder` (the builder, the stand-in builder, a project's own builder): Fable reviews; it never implements (the plugin's defaults).
 - deeper scenarios, as `scenarios.depth: deep`, while this factory has the scenario writer and the verifier
 - `security.review-designs: true`, while it has the security reviewer
-- a gate moved toward the owner
+- a gate moved toward the owner, or a window toward more involvement, which follows the level as such a gate does
 - a phrase added to `guard.extra-phrases`
 - a role file that adds a rule, with nothing taken out
 
@@ -164,7 +165,7 @@ After the milestone's summary ([milestones.md](milestones.md)), and with no run 
 **The signals,** from `metrics.md`, the milestone's `triage.md`, the ledger and `preferences.md`:
 - **Wasted effort:** fix rounds that kept going, tasks parked at the cap, limit stops, or a reviewer whose findings are always deferred or never matter.
 - **Escaped bugs:** a kind of problem that got past every check ([final-and-merge.md](final-and-merge.md) says how one is counted).
-- **Too many or too few questions:** the owner asked often about what they always approve; or rulings they overturned, and surprises.
+- **Too many or too few questions:** the owner asked often about what they always approve; or decisions they reversed, and surprises.
 
 **The changes** are to `factory.md`, and to `roles/` for a role's wording. Some that fit those signals:
 
@@ -175,14 +176,14 @@ After the milestone's summary ([milestones.md](milestones.md)), and with no run 
 | an escaped bug no check covers | a role turned on, or a custom role | the owner |
 | a reviewer whose findings never matter | narrowed: a lower effort, or less in its role file | the owner |
 | the owner always approves at a gate | that gate toward you | the owner |
-| rulings the owner overturned | that gate toward the owner | autonomy |
+| decisions the owner reversed | that gate toward the owner | autonomy |
 
-- **Small changes** follow the autonomy setting, as rulings ("Who approves", above).
+- **Small changes** follow the autonomy setting, as decisions ("Who approves", above).
 - **Bigger changes always go to the owner:** removing a check, adding a role, less owner involvement, or a new stage.
 - **Recording:** every change is an entry in `factory-changes.md`, and the workspace is committed, so it can be undone with git. The next milestone summary names the changes.
 - **Ledger the retrospective,** even with no change: `M2: retrospective`, with what changed and what went to the owner in the result line. Then the next milestone, or after the last one, the final review.
 
-A raised effort never replaces a split task or a corrected plan: when a task fails for its size or the plan's defect, that is a ruling on the work ([runs.md](runs.md)), not a change to the factory.
+A raised effort never replaces a split task or a corrected plan: when a task fails for its size or the plan's defect, that is a decision on the work ([runs.md](runs.md)), not a change to the factory.
 
 ## Stages
 
@@ -305,7 +306,7 @@ Edit that gate in `factory.md` and confirm in one line. Their words are the appr
 - **The confirmation** is one line, as: "Done: designs now wait for your yes (`gates.design: owner`)." With a run going, the edit waits for the runs to end, but you act on it at once.
 - **X isn't a gate** (as "security"): it is a check, as `security.review-designs: true` or an effort up. Ask one question if more than one fits.
 - **The other way** ("stop asking me about plans") is less owner involvement, which the owner may always choose: make it, and confirm the same way. Where the floor covers what they asked, the floor holds: say so in that line.
-- **`autonomy` itself** ("be more careful in general", as `autonomy: balanced`) fills only the gates no line sets: a gate the project set stays. Say which ones, from `factory-config show`.
+- **`autonomy` itself** ("be more careful in general", as `autonomy: major-decisions`) fills only the gates no line sets: a gate the project set stays. Say which ones, from `factory-config show`.
 
 ## The floor is not learnable
 
