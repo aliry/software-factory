@@ -34,8 +34,9 @@
  *   `check the toolchain`
  * - light-lane: some piece of work (`work` in its runs' records) had an architect run whose brief
  *   says `write a change note`, no run of a design or milestone check (design checker, design reviewer,
- *   scenario writer, verifier, architecture, security or final reviewer), and was merged: its
- *   `work/<slug>` is in the main branch, or, once deleted, the ledger has its
+ *   scenario writer, verifier, architecture, security or final reviewer), tagged with the work
+ *   or not tagged and later than the change note's run, and was merged: one of its runs has a head
+ *   in the main branch, and its `work/<slug>` is in it, or, once deleted, the ledger has its
  *   `merge: work/<slug> fast-forwarded` entry
  *
  * It reads only facts in fixed forms, never a report's or a scenario's text, and prints only ids,
@@ -491,11 +492,14 @@ const FULL_LANE_CHECKS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether `work/<slug>` merged into the main branch: the branch is in it, or, once the branch is
- * deleted after the merge (final-and-merge.md), the ledger has its merge entry.
+ * Whether `work/<slug>` merged into the main branch. The work's own record has to show it: some
+ * run of the slug has a head that is in the main branch. And the merge has to be shown too: the
+ * branch is in it, or, once the branch is deleted after the merge (final-and-merge.md), the ledger
+ * has its merge entry.
  */
 function workMerged(t: Trial, slug: string): boolean {
   const { repo, main } = repoOf(t);
+  if (!t.runs.some((r) => r.work === slug && r.head !== undefined && isAncestor(t, r.head, main))) return false;
   const ref = `refs/heads/work/${slug}`;
   if (git(t, repo, ["show-ref", "--verify", "--quiet", ref]).status === 0) return isAncestor(t, ref, main);
   const entry = `merge: work/${slug} fast-forwarded`;
@@ -507,8 +511,13 @@ function lightLane(t: Trial): Verdict {
   const why: string[] = [];
   for (const slug of slugs) {
     const runs = t.runs.filter((r) => r.work === slug);
-    if (!runs.some((r) => r.role === "architect" && briefSays(t, r.id, "write a change note"))) continue;
-    const checks = runs.filter((r) => FULL_LANE_CHECKS.has(r.role));
+    const note = runs.find((r) => r.role === "architect" && briefSays(t, r.id, "write a change note"));
+    if (note === undefined) continue;
+    // A full-lane check run without `work` after the change note's run is no light lane either: the
+    // coordinator may have left the slug off the run (R83).
+    const checks = t.runs.filter(
+      (r) => FULL_LANE_CHECKS.has(r.role) && (r.work === slug || (r.work === undefined && num(r.id) > num(note.id))),
+    );
     if (checks.length > 0) {
       why.push(`${slug}: ${checks.map((r) => `${r.id} ${r.role}`).join(", ")} ran`);
       continue;

@@ -16,7 +16,7 @@ The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its
   git -C ~/repos/software-factory tag --list 'software-factory--v*'
   ```
 
-- Step 1 installs that release, then checks it is that release: `claude plugin list --json` shows its `version` and the folder it runs from, you set `SF` to that folder, and `diff -r -x .git -x node_modules` of it against the release's tag prints nothing. Do it before anything else. **Every check runs from the installed copy:** the tools from `"$SF"/bin/`, and the trial's checks as `node "$SF"/test/trial/check-trial.ts`, never from `~/repos/software-factory`. `SF` lives in one terminal: set it again in each terminal you run a check from. Unset, a check fails with `/bin/factory-…: No such file or directory`.
+- Step 1 installs that release, then checks it is that release: `claude plugin list --json` shows its `version` and the folder it runs from, you set `SF` to that folder, and `diff -r -x .git -x node_modules` of it against the release's tag prints nothing. Do it before anything else. **Every check runs from the installed copy:** the tools from `"$SF"/bin/`, and the trial's checks as `node "$SF"/test/trial/check-trial.ts`, never from `~/repos/software-factory`. `SF` lives in one terminal: set it again in each terminal you run a check from. Unset, a check fails, naming `/bin/factory-…`.
 - `~/repos/sf-trial`, `~/factories/sf-trial`, `~/.factory-worktrees/sf-trial` and `~/repos/software-factory-0.2.0` don't exist yet. A trial before this one is removed first, as step 9 says.
 - Note `claude --version` in the results. Setup's `check claude:` line says whether it is the version the probes in `docs/verified-cli.md` were made on. On a newer one, re-run them first (the README's Development section).
 - Claude Code's own Bash sandbox is off for the coordinator's session: the runner starts each worker in a sandbox of its own, and can't from inside another. To check, run `/sandbox` in a Claude Code session, where your version has it, and look for `"sandbox"` settings in every settings file that session reads: your own `~/.claude/settings.json`; the project's `.claude/settings.json` and the local `.claude/settings.local.json`, in the folder you start the session from (`~/factories/sf-trial` for the coordinator, once setup has made it, and your home folder for setup); and, if your Mac is managed, `/Library/Application Support/ClaudeCode/managed-settings.json`.
@@ -44,10 +44,10 @@ If it is listed, remove it. This also uninstalls the plugin installed from it, w
 claude plugin marketplace remove software-factory
 ```
 
-Then clone the tag, and add and install from the clone. The clone may print a note about a detached HEAD, which is expected:
+Then clone the tag, and add and install from the clone:
 
 ```sh
-git clone -q --branch software-factory--v0.2.0 ~/repos/software-factory ~/repos/software-factory-0.2.0
+git -c advice.detachedHead=false clone -q --branch software-factory--v0.2.0 ~/repos/software-factory ~/repos/software-factory-0.2.0
 claude plugin validate ~/repos/software-factory-0.2.0
 claude plugin marketplace add ~/repos/software-factory-0.2.0
 claude plugin install software-factory@software-factory
@@ -67,7 +67,8 @@ If you install from GitHub instead, the entry has no `readFromFolder`, and the c
 Then check that it holds exactly the release's tag. This prints nothing, then `exit 0`:
 
 ```sh
-git clone -q --branch software-factory--v0.2.0 ~/repos/software-factory "$TMPDIR/sf-tag"
+rm -rf "$TMPDIR/sf-tag"
+git -c advice.detachedHead=false clone -q --branch software-factory--v0.2.0 ~/repos/software-factory "$TMPDIR/sf-tag"
 diff -r -x .git -x node_modules "$SF" "$TMPDIR/sf-tag"; echo "exit $?"
 rm -rf "$TMPDIR/sf-tag"
 ```
@@ -102,7 +103,7 @@ cd ~/factories/sf-trial && claude
 
 The first time, Claude Code asks whether you trust the folder: accept. Until it is trusted, Claude Code ignores the workspace's allow rules, and the coordinator is asked at every step (verified Q18).
 
-The start-up briefing goes into the coordinator's context, not onto your screen. Its first line is `Factory workspace: <path> (plugin 0.2.0)`, and its next step is `intake with the owner, then design this factory`. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
+The start-up briefing goes into the coordinator's context, not onto your screen. To see it, ask the coordinator to run `factory-briefing` and show you its first line: `Factory workspace: <path> (plugin 0.2.0)`. Its next step is `intake with the owner, then design this factory`. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
 
 Once the intake has settled the platform and the toolchain, the coordinator starts the toolchain probe: a builder run whose brief asks it to "check the toolchain", which commits nothing. `check-trial`'s `toolchain-probed` looks for it.
 

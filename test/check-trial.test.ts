@@ -494,6 +494,14 @@ test("plugin-recorded is met when every run names this copy's version, and names
   assert.ok(r.stdout.includes(`unmet plugin-recorded: ${why}\n`), r.stdout);
 });
 
+test("plugin-recorded is unmet when there are no runs", (t) => {
+  const tr = finishedTrial(t);
+  rmSync(join(tr.workspace, "runs"), { recursive: true });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /^unmet plugin-recorded: no runs$/m);
+});
+
 test("toolchain-probed needs a builder run whose brief says check the toolchain", (t) => {
   const tr = finishedTrial(t);
   rmSync(join(tr.workspace, "runs/r0020/brief.md"));
@@ -523,6 +531,34 @@ test("light-lane is met by a merged slug whose runs hold a change-note architect
   r = check(tr);
   assert.deepEqual(unmet(r.stdout), ["light-lane"]);
   assert.match(r.stdout, /^unmet light-lane: no architect run's brief says write a change note$/m);
+});
+
+test("light-lane is unmet by a full-lane check run without work after the change note, and not by an earlier one", (t) => {
+  const tr = finishedTrial(t);
+  // r0013 to r0015 are untagged full-lane runs from before the change note (r0016): no harm.
+  assert.equal(check(tr).status, 0);
+  // An untagged design reviewer after it: the coordinator left the slug off the run.
+  runRecord(tr, "r0021", { role: "design-reviewer", base: tr.weather });
+  const r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: r0021 design-reviewer ran$/m);
+});
+
+test("light-lane is unmet when no run of the work has a head in the main branch", (t) => {
+  const tr = finishedTrial(t);
+  // The builder's record has no head: the ledger's merge line alone shows nothing merged.
+  runRecord(tr, "r0017", { role: "builder", base: tr.weather, work: "units" });
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: work\/units isn't merged into main$/m);
+  // A head that main doesn't hold.
+  const elsewhere = tr.git("rev-parse", "factory/r0009");
+  runRecord(tr, "r0017", { role: "builder", base: tr.weather, work: "units", head: elsewhere });
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["light-lane"]);
+  assert.match(r.stdout, /^unmet light-lane: units: work\/units isn't merged into main$/m);
 });
 
 test("light-lane is unmet when work/<slug> isn't merged into the main branch", (t) => {
