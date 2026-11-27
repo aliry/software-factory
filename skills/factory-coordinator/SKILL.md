@@ -55,7 +55,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
      - Its prompt is exactly this, with the workspace's absolute path in place of `<workspace>`:
 
        ```text
-       Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
+       Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", restarting limit-stopped runs whose reset has passed; continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.
        ```
 
      - Making it writes `0` into `check-in-idle`, a one-line file in the workspace, so a count an earlier check-in left doesn't carry over.

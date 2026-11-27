@@ -1,8 +1,9 @@
 #!/bin/bash
 # factory-briefing [--hook] [--workspace <dir>]
 #
-# The start-up briefing of a factory's coordinator (design section 11, R9, R18): the ledger's last
-# three entries, the runs that need attention or still run, and the next step. The plugin's
+# The start-up briefing of a factory's coordinator (design section 11, R9, R18): the plugin's
+# version, the ledger's last three entries, the runs that need attention or still run (with each
+# live run's age and time cap), and the next step. The plugin's
 # SessionStart hook runs it with --hook, which wraps the text as Claude Code's hook JSON; the
 # check-ins run it plain.
 #
@@ -21,7 +22,9 @@
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
-# role, state, pid, startedAt, resetsAt and handled. A run the coordinator closed (`factory-run
+# role, state, pid, startedAt, resetsAt, timeoutMinutes and handled. A live run more than 15
+# minutes past its cap (timeoutMinutes) is stuck, and needs attention; one with no cap recorded
+# shows its age only. A run the coordinator closed (`factory-run
 # --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
 # stopped-limit is skipped. A run is named by its folder; a record whose id is
 # another is an "id mismatch", and the other fields are printed only in their expected shapes,
@@ -30,7 +33,9 @@
 # own, so its headings and next step are printed as they are, but as data: under a label that
 # says they are quoted from the ledger, each line indented and prefixed with "| ", cut at 200
 # characters, and cleaned (`clean`). The briefing's own lines (the workspace's path, the runs
-# still running) are not cut.
+# still running) are not cut. The plugin's version is `"version": "<x.y.z>"` in the first 4 KB of
+# <plugin root>/.claude-plugin/plugin.json, the plugin root found from this script's own path, or
+# "?" when it isn't there.
 
 usage='usage: factory-briefing [--hook] [--workspace <dir>]'
 hook=0
@@ -66,6 +71,11 @@ fi
 
 exec 2>/dev/null
 unset CDPATH
+# The plugin's root, from this script's own path (<root>/bin/factory-briefing), made absolute
+# before the briefing changes folder.
+plugin_root=${BASH_SOURCE[0]}
+case $plugin_root in /*) ;; *) plugin_root=$PWD/$plugin_root ;; esac
+plugin_root=${plugin_root%/bin/*}
 # Byte-wise matching and sorting, whatever the caller's locale.
 LC_ALL=C
 nl=$'\n'
@@ -88,6 +98,10 @@ re_started='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?
 re_count='^[0-9]{1,12}$'
 re_handled='^"(replaced-by r[0-9]{4,18}|abandoned)"$'
 re_mode='^[0-7]{3,4}$'
+re_cap='^[1-9][0-9]{0,2}$'
+re_version='"version": "([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"'
+# A live run this many minutes past its cap is stuck.
+GRACE=15
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
 byte() {
@@ -178,12 +192,12 @@ quote() {
   text+="  | $line$nl"
 }
 
-# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started and r_handled (each the raw JSON
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout and r_handled (each the raw JSON
 # value, or empty when absent). Returns 1 when the file can't be read or is not JSON as the runner
 # writes it (JSON.stringify with an indent of 2): an object of scalars and arrays of scalars.
 read_record() {
   local file=$1 content rest line v stage=object open=1 comma=0
-  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_handled=''
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
@@ -226,6 +240,7 @@ read_record() {
             pid) r_pid=$v ;;
             resetsAt) r_reset=$v ;;
             startedAt) r_started=$v ;;
+            timeoutMinutes) r_timeout=$v ;;
             handled) r_handled=$v ;;
           esac
         else
@@ -261,7 +276,8 @@ read_record() {
 # pidAlive judges it (a process the owner can't signal counts). The runner's, when the process
 # with that pid did not start after the run did ($2, the record's startedAt); one that started
 # later has the pid of a runner that is gone. When startedAt is malformed, or ps or date fail, it
-# is 2: a live runner is never shown as gone, and no other process is taken for one.
+# is 2: a live runner is never shown as gone, and no other process is taken for one. When it is
+# 0, it sets `run_secs` (the caller's) to the run's age in seconds, at least 0.
 runner_alive() {
   local pid=$1 started=$2 msg start now etime days=0 secs v
   [ -n "$pid" ] || return 1
@@ -290,6 +306,8 @@ runner_alive() {
   secs=$((10#$days * 86400 + 10#$1 * 3600 + 10#$2 * 60 + 10#$3))
   # ps and date count whole seconds: a margin, so a live runner is never taken for another process.
   [ $((now - secs)) -le $((start + 2)) ] || return 1
+  run_secs=$((now - start))
+  [ $run_secs -ge 0 ] || run_secs=0
   return 0
 }
 
@@ -331,6 +349,17 @@ run_role() {
   if [[ $r_role =~ $re_role ]] && [ ${#BASH_REMATCH[1]} -le 40 ]; then role=${BASH_REMATCH[1]}; fi
 }
 
+# Sets `version` to the plugin's version, `"version": "<x.y.z>"` in the first 4 KB of its manifest,
+# or "?" when the manifest can't be read or names none in that shape.
+plugin_version() {
+  local file=$plugin_root/.claude-plugin/plugin.json content=''
+  version='?'
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  IFS= read -r -d '' -n 4096 content <"$file"
+  if [[ $content =~ $re_version ]]; then version=${BASH_REMATCH[1]}; fi
+  return 0
+}
+
 # True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init
 # made, exactly. A list that isn't the user's, or that its group or others can write, counts for nothing.
 registered() {
@@ -349,7 +378,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state
-  local attention='' running=''
+  local attention='' running='' run_secs age version
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
   # As the file system spells it (getcwd), as factory-init registered it. The sentinel keeps a
@@ -361,6 +390,7 @@ briefing() {
   clean "$workspace" 0
   [ $pure = 1 ] || return 0
   registered "$workspace" || return 0
+  plugin_version
 
   [ -r ledger/progress.md ] || return 1
   ledger=$(/usr/bin/tail -c $((LIMIT + 1)) ledger/progress.md && printf .) || return 1
@@ -408,7 +438,18 @@ briefing() {
       running)
         runner_alive "$r_pid" "$r_started"
         case $? in
-          0) running+=", $f $role" ;;
+          0)
+            age=$((run_secs / 60))
+            if [ -z "$r_timeout" ]; then
+              running+=", $f $role ($age min)"
+            elif ! [[ $r_timeout =~ $re_cap ]]; then
+              running+=", $f $role ($age of ? min)"
+            elif [ $run_secs -gt $(((r_timeout + GRACE) * 60)) ]; then
+              attention+="  $f $role: running past its time limit$nl"
+            else
+              running+=", $f $role ($age of $r_timeout min)"
+            fi
+            ;;
           2) attention+="  $f $role: running, pid unverified$nl" ;;
           *) attention+="  $f $role: running, process gone$nl" ;;
         esac
@@ -428,7 +469,7 @@ briefing() {
   set +f
 
   text=''
-  emit "Factory workspace: $workspace"
+  emit "Factory workspace: $workspace (plugin $version)"
   if [ $ledger_n -gt 0 ]; then
     emit 'Last steps, quoted from the workspace ledger:'
     [ $ledger_n -lt 3 ] || quote "$h1"

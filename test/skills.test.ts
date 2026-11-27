@@ -445,10 +445,11 @@ const STANDING_RULES = [
   "use they/them for people",
 ];
 
-/** The check-in's prompt, word for word as section 5.3 of the onboarding and auto-resume design has it. */
+/** The check-in's prompt, word for word as the plan's ruling R85 has it (review fixes and versioning, spec 5.1). */
 const CHECK_IN_PROMPT =
-  "Factory check-in for <workspace>: run factory-briefing; restart stalled or limit-stopped runs whose reset has passed; " +
-  "continue if nothing waits on the owner. If no run is live or limit-stopped, or this is the third check-in in a row " +
+  'Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", ' +
+  "restarting limit-stopped runs whose reset has passed; continue if nothing waits on the owner. " +
+  "If no run is live or limit-stopped, or this is the third check-in in a row " +
   "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
 const RULING_FORMAT = "- <date> [<context>] Ruling: <what> — <why> — <cost if wrong>";
@@ -502,14 +503,6 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
   }
-});
-
-test("the design's 5.3 text block holds the check-in prompt byte for byte", () => {
-  const design = readFileSync(join(root, "docs/design/2026-11-24-onboarding-and-auto-resume.md"), "utf8");
-  const start = design.indexOf("### 5.3 ");
-  const end = design.indexOf("### 5.4 ", start);
-  assert.ok(start >= 0 && end > start, "the design has no section 5.3 followed by 5.4");
-  assert.deepEqual(blocksOf(design.slice(start, end), "text"), [`${CHECK_IN_PROMPT}\n`]);
 });
 
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {

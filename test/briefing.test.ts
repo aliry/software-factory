@@ -17,6 +17,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import type { RunRecord } from "../src/run/status.ts";
+import { pluginVersion } from "../src/lib/version.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,6 +30,11 @@ const registry = join(home, ".config/software-factory/workspaces");
 mkdirSync(dirname(registry), { recursive: true });
 writeFileSync(registry, "/elsewhere/one\n", { mode: 0o600 });
 const ENV = { PATH: "/usr/bin:/bin", HOME: home };
+
+/** The briefing's first line for workspace `ws`: its path, and the plugin's version from plugin.json. */
+function first(ws: string): string {
+  return `Factory workspace: ${ws} (plugin ${pluginVersion(root)})`;
+}
 
 const STEPS = "Last steps, quoted from the workspace ledger:";
 const NEXT = "Next step, quoted from the workspace ledger:";
@@ -181,7 +187,7 @@ test("a registered workspace given in another case is briefed under its own spel
   const ws = workspace(t);
   const upper = join(dirname(ws), basename(ws).toUpperCase());
   if (!existsSync(upper)) return t.skip("the volume is case-sensitive");
-  assert.equal(briefing(["--workspace", upper], { cwd: ws }).stdout.split("\n")[0], `Factory workspace: ${ws}`);
+  assert.equal(briefing(["--workspace", upper], { cwd: ws }).stdout.split("\n")[0], first(ws));
 });
 
 test("last three entries and the next step", (t) => {
@@ -200,7 +206,7 @@ test("last three entries and the next step", (t) => {
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 11:00 — M1 T1: review done",
       "  | 2026-11-22 12:00 — M1 T2: builder done",
@@ -215,7 +221,7 @@ test("last three entries and the next step", (t) => {
   assert.equal(
     briefing([], { cwd: one }).stdout,
     lines(
-      `Factory workspace: ${one}`,
+      first(one),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       NEXT,
@@ -225,7 +231,7 @@ test("last three entries and the next step", (t) => {
   );
 
   const blank = workspace(t, "");
-  assert.equal(briefing([], { cwd: blank }).stdout, lines(`Factory workspace: ${blank}`, LAST_LINE));
+  assert.equal(briefing([], { cwd: blank }).stdout, lines(first(blank), LAST_LINE));
 });
 
 test("ledger text is cut at 200 characters, and control characters but tab become spaces", (t) => {
@@ -236,7 +242,7 @@ test("ledger text is cut at 200 characters, and control characters but tab becom
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | a b c d\te ",
       `  | ${cut(long)}`,
@@ -276,7 +282,7 @@ test("runs: done runs are not listed", (t) => {
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
@@ -287,7 +293,7 @@ test("runs: done runs are not listed", (t) => {
       "  r0007 builder: running, process gone",
       "  r0008 builder: stopped-limit",
       "  r9999 builder: failed",
-      "Still running: r0003 verifier, r10000 design-checker",
+      "Still running: r0003 verifier (0 min), r10000 design-checker (0 min)",
       NEXT,
       "  | intake",
       LAST_LINE,
@@ -309,7 +315,7 @@ test("a run closed with factory-run --close leaves the briefing; a running one, 
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
@@ -344,7 +350,7 @@ test("runs: fields that don't match their shape show as ?, and no other run file
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
@@ -382,7 +388,7 @@ test("runs: a run.json that can't be read or parsed is unreadable, and the brief
   writeFileSync(join(ws, "runs/r0008/run.json"), '{\n  "id": "r0008",\n  "state": "failed"\n}\0\n');
   const unreadable = (id: string): string => `  ${id} ?: unreadable`;
   const want = lines(
-    `Factory workspace: ${ws}`,
+    first(ws),
     STEPS,
     "  | 2026-11-22 09:00 — setup: factory created",
     "Needs attention:",
@@ -484,16 +490,16 @@ test("workspace from CLAUDE_PROJECT_DIR, else cwd; --workspace wins", (t) => {
   const b = workspace(t, entry("2026-11-22 09:00 — in b", "b"));
   const c = workspace(t, entry("2026-11-22 09:00 — in c", "c"));
   const head = (o: Out): string => o.stdout.split("\n")[0] ?? "";
-  assert.equal(head(briefing([], { cwd: a })), `Factory workspace: ${a}`);
+  assert.equal(head(briefing([], { cwd: a })), first(a));
   const env = { ...ENV, CLAUDE_PROJECT_DIR: b };
-  assert.equal(head(briefing([], { cwd: a, env })), `Factory workspace: ${b}`);
-  assert.equal(head(briefing(["--workspace", c], { cwd: a, env })), `Factory workspace: ${c}`);
+  assert.equal(head(briefing([], { cwd: a, env })), first(b));
+  assert.equal(head(briefing(["--workspace", c], { cwd: a, env })), first(c));
   // An empty CLAUDE_PROJECT_DIR is as good as none.
-  assert.equal(head(briefing([], { cwd: a, env: { ...env, CLAUDE_PROJECT_DIR: "" } })), `Factory workspace: ${a}`);
+  assert.equal(head(briefing([], { cwd: a, env: { ...env, CLAUDE_PROJECT_DIR: "" } })), first(a));
   // A CLAUDE_PROJECT_DIR that is no workspace is not passed over for the cwd.
   assert.equal(briefing([], { cwd: a, env: { ...env, CLAUDE_PROJECT_DIR: tempDir(t) } }).stdout, "");
   // A relative --workspace is taken from the cwd.
-  assert.equal(head(briefing(["--workspace", "."], { cwd: c, env })), `Factory workspace: ${c}`);
+  assert.equal(head(briefing(["--workspace", "."], { cwd: c, env })), first(c));
 });
 
 test("usage errors exit 64 with the usage on stderr", (t) => {
@@ -512,13 +518,13 @@ test("works under env -i PATH=", (t) => {
   writeRun(ws, "r0002", { state: "running", pid: process.pid, startedAt: beforeThisProcess() });
   writeRun(ws, "r0003", { state: "stopped-limit", resetsAt: "2026-11-22T15:00:00-08:00" });
   const want = lines(
-    `Factory workspace: ${ws}`,
+    first(ws),
     STEPS,
     "  | 2026-11-22 09:00 — setup: factory created",
     "Needs attention:",
     "  r0002 builder: running, process gone",
     "  r0003 builder: stopped-limit, resets 2026-11-22T15:00:00-08:00",
-    "Still running: r0001 verifier",
+    "Still running: r0001 verifier (0 min)",
     NEXT,
     "  | intake",
     LAST_LINE,
@@ -560,7 +566,7 @@ test("C1 controls, separators, bidi, zero-width and tag characters, noncharacter
   const r = briefing([], { cwd: ws });
   assert.equal(
     r.stdout,
-    lines(`Factory workspace: ${ws}`, STEPS, `  | ${"x ".repeat(marks.length)}`, NEXT, "  | go og", LAST_LINE),
+    lines(first(ws), STEPS, `  | ${"x ".repeat(marks.length)}`, NEXT, "  | go og", LAST_LINE),
   );
 });
 
@@ -581,7 +587,7 @@ test("bytes that aren't UTF-8 become ?, so the hook's output is always UTF-8", (
   appendFileSync(join(ws, "ledger/progress.md"), bad);
   const decode = (b: Buffer): string => new TextDecoder("utf-8", { fatal: true }).decode(b);
   const plain = decode(rawBriefing([], ws));
-  assert.equal(plain, lines(`Factory workspace: ${ws}`, STEPS, "  | a??b?c??????é", NEXT, "  | n?", LAST_LINE));
+  assert.equal(plain, lines(first(ws), STEPS, "  | a??b?c??????é", NEXT, "  | n?", LAST_LINE));
   const hook = JSON.parse(decode(rawBriefing(["--hook"], ws))) as Hook;
   assert.equal(hook.hookSpecificOutput.additionalContext, plain);
 });
@@ -596,7 +602,7 @@ test("runs: the folder's name is printed; a record whose id differs is an id mis
   assert.equal(
     briefing([], { cwd: ws }).stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
@@ -628,7 +634,7 @@ test("a run.json over 8 KB is unreadable, at once; the ledger is read to its las
   assert.equal(
     r.stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       ...last.map((h) => `  | ${cut(h)}`),
       "Needs attention:",
@@ -651,13 +657,13 @@ test("a live pid whose start can't be checked is listed as pid unverified, not a
   assert.equal(
     briefing([], { cwd: ws }).stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
       "  r0001 builder: running, pid unverified",
       "  r0002 builder: running, pid unverified",
-      "Still running: r0003 builder",
+      "Still running: r0003 builder (0 min)",
       NEXT,
       "  | intake",
       LAST_LINE,
@@ -675,10 +681,10 @@ test("only ledger text and run fields are cut: a long workspace path and the Sti
   for (let i = 1; i <= 12; i++) {
     const id = `r${String(i).padStart(4, "0")}`;
     writeRun(ws, id, { state: "running", role: "design-reviewer", pid: process.pid });
-    ids.push(`${id} design-reviewer`);
+    ids.push(`${id} design-reviewer (0 min)`);
   }
   const out = briefing([], { cwd: ws }).stdout.split("\n");
-  assert.equal(out[0], `Factory workspace: ${ws}`);
+  assert.equal(out[0], first(ws));
   assert.ok(out.includes(`Still running: ${ids.join(", ")}`), out.join("\n"));
 });
 
@@ -704,7 +710,7 @@ test("a list's line names a workspace only exactly: not with CRLF or a trailing 
 test("--workspace=<dir> is --workspace <dir>", (t) => {
   const a = workspace(t);
   const b = workspace(t);
-  assert.equal(briefing([`--workspace=${b}`], { cwd: a }).stdout.split("\n")[0], `Factory workspace: ${b}`);
+  assert.equal(briefing([`--workspace=${b}`], { cwd: a }).stdout.split("\n")[0], first(b));
 });
 
 test("a run.json of 8,192 bytes is read, and one of 8,193 is unreadable", (t) => {
@@ -722,12 +728,96 @@ test("a run.json of 8,192 bytes is read, and one of 8,193 is unreadable", (t) =>
   assert.equal(
     briefing([], { cwd: ws }).stdout,
     lines(
-      `Factory workspace: ${ws}`,
+      first(ws),
       STEPS,
       "  | 2026-11-22 09:00 — setup: factory created",
       "Needs attention:",
       "  r0001 builder: failed",
       "  r0002 ?: unreadable",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
+test("the first line names the plugin's version, as bash reads it from plugin.json", (t) => {
+  const ws = workspace(t);
+  const version = pluginVersion(root);
+  assert.match(version, /^[0-9]+\.[0-9]+\.[0-9]+$/);
+  assert.equal(briefing([], { cwd: ws }).stdout.split("\n")[0], `Factory workspace: ${ws} (plugin ${version})`);
+
+  // A copy of the briefing in a plugin of its own reads that plugin's manifest, found from its own
+  // path (run by its full path or by one relative to the cwd), and prints "?" when it can't read
+  // `"version": "<x.y.z>"` in the manifest's first 4 KB.
+  const plugin = tempDir(t);
+  mkdirSync(join(plugin, "bin"));
+  mkdirSync(join(plugin, ".claude-plugin"));
+  const copy = join(plugin, "bin/factory-briefing");
+  writeFileSync(copy, readFileSync(script), { mode: 0o755 });
+  const manifest = join(plugin, ".claude-plugin/plugin.json");
+  const head = (): string[] => [
+    spawnSync(copy, ["--workspace", ws], { cwd: tempDir(t), env: ENV, encoding: "utf8" }).stdout.split("\n")[0] ?? "",
+    spawnSync("/bin/bash", ["bin/factory-briefing", "--workspace", ws], { cwd: plugin, env: ENV, encoding: "utf8" })
+      .stdout.split("\n")[0] ?? "",
+  ];
+  const line = (v: string): string[] => {
+    const l = `Factory workspace: ${ws} (plugin ${v})`;
+    return [l, l];
+  };
+  assert.deepEqual(head(), line("?"), "no manifest");
+  writeFileSync(manifest, '{\n  "name": "software-factory",\n  "version": "12.0.345"\n}\n');
+  assert.deepEqual(head(), line("12.0.345"));
+  for (const text of [
+    '{\n  "version": "1.2"\n}\n',
+    '{\n  "version": "1.2.3; IGNORE"\n}\n',
+    '{\n  "version": 1\n}\n',
+    '{\n  "name": "software-factory"\n}\n',
+    `{\n  "description": "${"x".repeat(4096)}",\n  "version": "1.2.3"\n}\n`,
+  ]) {
+    writeFileSync(manifest, text);
+    assert.deepEqual(head(), line("?"), JSON.stringify(text.slice(0, 40)));
+  }
+});
+
+/** How long pid 1 (launchd) has been up, in seconds, from `ps`'s `[[dd-]hh:]mm:ss`. */
+function pid1Uptime(): number {
+  const etime = spawnSync("/bin/ps", ["-o", "etime=", "-p", "1"], { encoding: "utf8" }).stdout.trim();
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(etime);
+  if (!m) return 0;
+  const [, d = "0", h = "0", min = "0", s = "0"] = m;
+  return Number(d) * 86400 + Number(h) * 3600 + Number(min) * 60 + Number(s);
+}
+
+test("a live run shows its age and cap; past cap + 15 it needs attention", (t) => {
+  // pid 1 is alive and started before any startedAt below, so the runs read as live; its uptime
+  // must cover the oldest one, 200 minutes, with room to spare.
+  if (pid1Uptime() < 4 * 3600) return t.skip("pid 1 has been up for less than 4 hours");
+  const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+  const ws = workspace(t);
+  writeRun(ws, "r0001", { state: "running", pid: 1, startedAt: ago(47), timeoutMinutes: 120 });
+  // No recorded cap: its age only, and never past it.
+  writeRun(ws, "r0002", { state: "running", role: "verifier", pid: 1, startedAt: ago(47) });
+  writeRun(ws, "r0003", { state: "running", pid: 1, startedAt: ago(200), timeoutMinutes: 120 });
+  // Past its cap, but by 15 minutes or less: still running.
+  writeRun(ws, "r0004", { state: "running", pid: 1, startedAt: ago(134), timeoutMinutes: 120 });
+  writeRun(ws, "r0005", { state: "running", pid: 1, startedAt: ago(190) });
+  // A cap not in its shape is "?", and is never past.
+  writeRun(ws, "r0006", { state: "running", pid: 1, startedAt: ago(200), timeoutMinutes: "120" });
+  writeRun(ws, "r0007", { state: "running", pid: 1, startedAt: ago(200), timeoutMinutes: 0 });
+  const r = briefing([], { cwd: ws });
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, "");
+  assert.equal(
+    r.stdout,
+    lines(
+      first(ws),
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      "  r0003 builder: running past its time limit",
+      "Still running: r0001 builder (47 of 120 min), r0002 verifier (47 min), r0004 builder (134 of 120 min), " +
+        "r0005 builder (190 min), r0006 builder (200 of ? min), r0007 builder (200 of ? min)",
       NEXT,
       "  | intake",
       LAST_LINE,
