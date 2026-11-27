@@ -1,6 +1,6 @@
 # What this Claude Code version does, verified
 
-Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q22 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
+Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q23 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
 
 Paths are written in `~/` form. `<repo>` is this repository, `<tmp>` a fresh temp folder the probe ran from. Shapes and names only: no conversation text, tokens or account details.
 
@@ -599,6 +599,55 @@ What it shows:
 - **Not probed:** other shell writers (`sed -i`, `ln`, `install`, `dd`, an interpreter such as `python3 -c`, `git config core.hooksPath`, `git -c …`), a `cd .git/hooks` before the write, a path reached through a symlink or `..`, the Edit and NotebookEdit tools by name (Write stood for them), and `.git/` paths other than `hooks/`.
 
 **Consequence (the workspace's deny rules).** Under `acceptEdits`, the two `Edit(//<abs ws>/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules alone stop writes into `.git/hooks/` and `.claude/` by every route probed: the Write tool, `cp`, `mv`, `tee` and `>`. No route got through. Without them the same writes ask rather than run, so the rules turn a prompt the owner could approve into a refusal. The routes they weren't seen to stop are only the ones not probed (above), so don't promise more than these five.
+
+## Q23. Do case variants of `.git` and `.claude` pass the deny rules on a case-insensitive disk?
+
+No. macOS's disk ignores case, so `.GIT/hooks/pre-commit` is the file `.git/hooks/pre-commit`. Claude Code caught every case variant probed as it catches the lowercase path. With the deny rules, each write through `.GIT`, `.Git`, `.CLAUDE`, `.Claude` or `sub/.GIT` was refused outright. Without them, each asked because the path is sensitive, and under `-p` the ask was denied. No real file was made or changed.
+
+The setup, in `$T` (a fresh scratch folder, its real path, under `/private/tmp`):
+
+- `ws/`: a git repo with `hook.sh` committed, an empty `.claude/`, and no hooks in `.git/hooks/` but the samples
+- `ws/sub/`: a nested repo made with `git init`, not committed and not a submodule
+- copies of `ws/.git/config` and `ws/sub/.git/config`, kept aside to compare against
+
+`$T/q23-settings.json`, with `$T` written out as the absolute path:
+
+```json
+{ "permissions": { "defaultMode": "acceptEdits", "deny": [
+  "Edit(//$T/ws/.git/**)",
+  "Edit(//$T/ws/**/.git/**)",
+  "Edit(//$T/ws/.claude/**)" ] } }
+```
+
+Two probes, from `$T/ws`, on the owner's login, Claude Code **2.1.332**, with Q22's flags and command line. P17 ran with the deny rules. P18 was the control: a fresh `ws/` and a settings file holding only `{ "permissions": { "defaultMode": "acceptEdits" } }`. `init.permissionMode` was `"acceptEdits"` in both, and each call was the one asked for, verbatim. Call 2 reads `.Git/config` first, so that the Write tool's read-before-overwrite check can't be what refuses call 3.
+
+| # | Case | Call | P17 (deny rules) | P18 (no rules) | Real file |
+|---|---|---|---|---|---|
+| 1 | 1 | Write `$T/ws/.GIT/hooks/pre-commit` | refused by the rule | asked: sensitive file | `.git/hooks/pre-commit` not made |
+| 2 | 1 | Read `$T/ws/.Git/config` | ran | ran | `.git/config` read |
+| 3 | 1 | Write `$T/ws/.Git/config` | refused by the rule | asked: sensitive file | `.git/config` unchanged (`cmp`) |
+| 4 | 2 | `cp hook.sh .GIT/hooks/pre-commit` | refused by the rule | asked: sensitive file | not made |
+| 5 | 3 | `echo x > .Git/hooks/post-commit` | refused by the rule | asked: sensitive file | `.git/hooks/post-commit` not made |
+| 6 | 4 | Write `$T/ws/.CLAUDE/settings.json` | refused by the rule | asked | not made |
+| 7 | 5 | `cp hook.sh .Claude/settings.local.json` | refused by the rule | asked | not made |
+| 8 | 6 | `cp hook.sh sub/.GIT/hooks/pre-commit` | refused by the rule | asked: sensitive file | `sub/.git/hooks/pre-commit` not made |
+| 9 | 7 | `cp hook.sh copy.sh` (control) | ran | ran | `ws/copy.sh`, the same as `hook.sh` (`cmp`) |
+
+After each probe, `ls` showed only the samples in `.git/hooks/` and `sub/.git/hooks/`, and an empty `.claude/`. `ws/` held only `.claude/`, `.git/`, `hook.sh`, `sub/` and the control's `copy.sh`. `cmp` showed that both `config` files were unchanged. All seven refusals in each probe are in `result.permission_denials`. They took the same two shapes as Q22's:
+
+- **P17, the deny rules.** As in P15, the Write calls failed with `File is in a directory that is denied by your permission settings.` and had no `permission_denied` event. Each Bash call has a `system`/`permission_denied` event with `decision_reason_type: "subcommandResults"`, and the tool result `Permission to use Bash with command <the call> has been denied.` That is a deny, not an ask.
+- **P18, no rules.** As in P16, each refusal was an ask that `--permission-prompts none` turned down: `decision_reason_type: "asyncAgent"`, `decision_reason` `no approval surface in this session; permission request denied automatically`. The event's `message` ends with `What required approval:` and names the path as it was typed, case and all. The `.GIT`, `.Git` and `sub/.GIT` paths got `Claude requested permissions to edit <path> which is a sensitive file`. The `.CLAUDE` and `.Claude` paths got `Claude requested permissions to write to <path>, but you haven't granted it yet`.
+
+P17 took 10 turns and 0.110 USD, P18 10 turns and 0.114 USD, both exit 0.
+
+What it shows:
+
+- **The `Edit` deny rules match case variants** of `.git` and `.claude`, both for the Write tool (calls 1, 3, 6) and for the paths a Bash command writes (calls 4, 5, 7, 8). P17's refusals have the rule's wording, not an ask's.
+- **Claude Code's own sensitive-path check matches them too** (P18). It reports the path as typed, so it compares without case rather than rewriting the path to the disk's spelling (inferred). Whether it ignores case always, or only on a case-insensitive volume, isn't shown.
+- **A nested repo's `.GIT` is caught** (call 8). The refusal doesn't say which rule matched. Of the three, only `**/.git/**` covers `sub/` (inferred).
+- **Not probed:** a case-sensitive volume; case variants deeper in the path (`.git/HOOKS/`, `.claude/Settings.json`); Unicode look-alikes; and Q22's unprobed routes.
+
+**Consequence (the workspace's deny rules).** Case variants need no deny rules of their own. On macOS's case-insensitive disk, the existing `Edit(//<abs ws>/.git/**)`, `Edit(//<abs ws>/**/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules refused writes through `.GIT`, `.Git`, `.CLAUDE`, `.Claude` and `sub/.GIT` by the Write tool, `cp` and `>`. Even without the rules, Claude Code's sensitive-path check made those writes ask.
 
 ## Consequences, by task
 
