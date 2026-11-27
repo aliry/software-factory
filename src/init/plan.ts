@@ -14,7 +14,13 @@ import { pluginVersion } from "../lib/version.ts";
 import { checkRepo, ownerGitEnv } from "../run/clone.ts";
 import { builderRoles } from "../run/roles.ts";
 import { FACTORY_VERSION, currentFactoryVersion, formatFactoryVersion } from "../upgrade/state.ts";
-import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks } from "./permissions.ts";
+import {
+  checkIntegrationSlot,
+  coordinatorDeny,
+  coordinatorRules,
+  mergeSettings,
+  repoCommonDir,
+} from "./permissions.ts";
 import { flaggedPaths, gitPlace, previewFolder, shown } from "./preview.ts";
 import type { Preview } from "./preview.ts";
 
@@ -213,7 +219,8 @@ const SETTINGS = ".claude/settings.json";
  * The workspace's `.claude/settings.json`: the template's, with the coordinator's allow rules,
  * `acceptEdits`, the integration worktree, `<worktreesRoot>/<project>/integration`, as an additional
  * directory, and the coordinator's deny rules merged in, its integration commits and merges pinned to
- * the product repo's own hooks folder (spec 8.2, rulings S4, S5, S7).
+ * the product repo's own hooks folder and to that worktree's own git folder (spec 8.2, rulings S4, S5,
+ * S7, S18). Refuses `integration-taken` (65) when another worktree already holds the git folder's name.
  */
 function settingsJson(
   template: string,
@@ -224,7 +231,10 @@ function settingsJson(
   env: NodeJS.ProcessEnv,
 ): string {
   const integration = join(l.worktreesRoot, project, "integration");
-  const paths = { workspace, repo, integration, hooks: repoHooks(repo, env) };
+  const common = repoCommonDir(repo, env);
+  const paths = { workspace, repo, integration, common, hooks: join(common, "hooks") };
+  // The rules name the integration worktree's git folder, so no other worktree may hold its name.
+  checkIntegrationSlot(paths);
   const { settings } = mergeSettings(template, coordinatorRules(paths), [integration], coordinatorDeny(paths));
   return `${JSON.stringify(settings, null, 2)}\n`;
 }

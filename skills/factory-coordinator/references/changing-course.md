@@ -1,6 +1,6 @@
 # Changing course: stopping, amending, dropping and pausing
 
-The owner may change their mind while the work goes on. Each change below is theirs, at every autonomy level: it changes what they approved, which is a change of direction (the floor, in [the coordinator skill](../SKILL.md)). Only stopping a run whose work no longer matters is yours too. Bring the change to the owner with what it changes, what it costs in runs and redone work, and how it would be undone, and wait for their yes. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `-c core.hooksPath=<hooks>` ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+The owner may change their mind while the work goes on. Each change below is theirs, at every autonomy level: it changes what they approved, which is a change of direction (the floor, in [the coordinator skill](../SKILL.md)). Only stopping a run whose work no longer matters is yours too. Bring the change to the owner with what it changes, what it costs in runs and redone work, and how it would be undone, and wait for their yes. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## A live run
 
@@ -33,7 +33,7 @@ When the design must change after its promotion, whether the owner asks or a fin
 4. **The promotion,** as in design-phase.md's Promotion, steps 2 to 4, on the work branch as it stands: note its head as `<base>`, copy the approved version byte for byte over `<promote.design-dir>/<slug>.md`, and commit it alone, as a new commit with the message `docs: <slug> design, amended`. Then the guard, and the version's own line in `STATUS.md`, `design-v3: promoted <sha7>`. Ledger it, and commit this folder.
 
    ```sh
-   git -C <integration> -c core.hooksPath=<hooks> add docs/design/<slug>.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design, amended"
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> add docs/design/<slug>.md && git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design, amended"
    factory-guard <base>..work/<slug>
    ```
 

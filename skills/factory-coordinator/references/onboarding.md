@@ -2,7 +2,7 @@
 
 A repo that already holds work is surveyed before anything is designed for it. The architect describes the system as it stands, the design reviewer checks the description against the code, a builder records which tests pass, fail or can't run today, and the owner approves the result. It lands on the main branch as two documents: `current-system.md` in the promotion folder, and the repo's `CLAUDE.md`. Onboarding is a piece of work whose slug is `onboarding`, on the branch `work/onboarding`: each of its runs passes `--work onboarding`.
 
-Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## When
 
@@ -30,7 +30,7 @@ Your integration worktree, `~/.factory-worktrees/<project>/integration`, is writ
 
    ```sh
    git -C <repo> worktree add -b work/onboarding ~/.factory-worktrees/<project>/integration <main-branch>
-   git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> rev-parse HEAD
    ```
 
    The second command prints the **onboarding base**. Ledger it in full: an entry `onboarding: started`, whose result line gives the base and how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). Onboarding's rulings are the lines after that, for the owner's approval.
@@ -155,20 +155,20 @@ In the integration worktree, as design-phase.md's Promotion, with the approved v
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/onboarding/current-system-v2.md <integration>/docs/design/current-system.md
-   git -C <integration> -c core.hooksPath=<hooks> add docs/design/current-system.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: current system"
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> add docs/design/current-system.md && git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> commit -q -m "docs: current system"
    ```
 
 2. **The conventions.** First check that each `CLAUDE.md` the drafts change is byte for byte the one at the base. This exits 0 when it is:
 
    ```sh
-   git -C <integration> -c core.hooksPath=<hooks> diff --quiet <base> HEAD -- CLAUDE.md
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> diff --quiet <base> HEAD -- CLAUDE.md
    ```
 
    If it isn't, the draft is stale: a revision against the file as it is, and the owner again, never an overwrite. Otherwise copy it into place, and commit it alone:
 
    ```sh
    cp proposals/onboarding/conventions-v2.md <integration>/CLAUDE.md
-   git -C <integration> -c core.hooksPath=<hooks> add CLAUDE.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: conventions"
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> add CLAUDE.md && git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> commit -q -m "docs: conventions"
    ```
 
 3. **The guard,** on both commits, with a hit handled as at a promotion ([guard-hits.md](guard-hits.md)), which says what a hit in the first of the two takes:
@@ -193,7 +193,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
      ```
 
      Then the conventions draft is stale: a revision against the new file, at `--base <main-branch>`, and the owner again, never a merge over it. When the main branch is merged in below, `CLAUDE.md` becomes that approved revision, copied byte for byte: as the resolution of a conflict in it, or else as a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again. A conflict in any other file goes to the owner.
-   - **Bring it in,** on the work branch: `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
+   - **Bring it in,** on the work branch: `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh
@@ -213,7 +213,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, and delete it with `-d`:
 
    ```sh
-   git -C <integration> -c core.hooksPath=<hooks> switch --detach
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> switch --detach
    git -C <repo> branch -d work/onboarding
    ```
 

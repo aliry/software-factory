@@ -1,6 +1,6 @@
 # The final review and the merge
 
-Once the last milestone's summary and retrospective are done, the whole work branch is reviewed, fixed in one wave, and merged into the main branch. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Once the last milestone's summary and retrospective are done, the whole work branch is reviewed, fixed in one wave, and merged into the main branch. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and `<repo>` is the `repo` line of `factory.md`: the owner's main checkout. Every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## The final review
 
@@ -10,7 +10,7 @@ Once the last milestone's summary and retrospective are done, the whole work bra
    - every finding parked at a cap, with its decision
 
    With none, pass no file, and the brief says there are none. Like `earlier-*.md`, its lines are for the reviewer only: never reuse them in a brief.
-2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> -c core.hooksPath=<hooks> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes `--work <slug>` and no `--milestone`.
+2. **A final-reviewer run** on the work branch, with the brief [briefs.md](briefs.md) gives: what was built, `<slug>`, the design and plan paths, and BASE and HEAD in full. BASE is where the work left the main branch, `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge-base <main-branch> work/<slug>`, and HEAD is the work branch's head. The final review has no milestone, so the run takes `--work <slug>` and no `--milestone`.
 
    ```sh
    factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input reviews/final/deferred.md
@@ -40,7 +40,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug> --work <slug>
    ```
 
-2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
+2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, then `branch -d`. A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
@@ -60,7 +60,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
 **The baseline's tests** are the entries of the "Test baseline" section of `<promote.design-dir>/current-system.md`, at the head being merged, that the main branch's list also holds, word for word: the tests that failed, or couldn't run, before the work began. The work can only shrink that list: a task that fixes a listed test removes its entry. An entry the work added or reworded isn't baseline, since a builder edits that file too: it is a new failure, and goes to the owner. This shows what the work changed in the file, `-` lines being entries it removed and `+` lines entries it added or reworded:
 
 ```sh
-git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md
+git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md
 ```
 
 A baseline test that still fails the same way, or still can't run for the same reason, is no new breakage: it never sends a merge to the owner, and every milestone summary lists it ([milestones.md](milestones.md)). With no baseline (the repo had no onboarding), there are none, and every test counts.
@@ -92,8 +92,8 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    ```
 
    Exit 0: the work branch already holds it, so go to step 4. Exit 1: it moved, so step 3. Anything else: read the error, and decide nothing.
-3. **Bring it in,** on the work branch: `git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
-   - **On a conflict,** `git -C <integration> -c core.hooksPath=<hooks> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
+3. **Bring it in,** on the work branch: `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
+   - **On a conflict,** `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
    - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
 
      ```sh
@@ -176,7 +176,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
 - **The work branch.** Move the integration worktree off it, then delete it with `-d`, which refuses a branch that holds unmerged work:
 
   ```sh
-  git -C <integration> -c core.hooksPath=<hooks> switch --detach
+  git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> switch --detach
   git -C <repo> branch -d work/<slug>
   ```
 

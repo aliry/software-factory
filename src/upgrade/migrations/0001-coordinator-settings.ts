@@ -4,7 +4,13 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseFactoryBlock } from "../../config/parse.ts";
 import { checkRecordedRepo, checkRegistered, recordedRepo, recordRepo } from "../../config/repo-record.ts";
 import { LEVEL_ALIASES } from "../../config/resolve.ts";
-import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks } from "../../init/permissions.ts";
+import {
+  checkIntegrationSlot,
+  coordinatorDeny,
+  coordinatorRules,
+  mergeSettings,
+  repoCommonDir,
+} from "../../init/permissions.ts";
 import { render, tooWide, widthOf } from "../../init/plan.ts";
 import { FactoryError } from "../../lib/errors.ts";
 import { canonicalLoose, repoPlacement } from "../../lib/paths.ts";
@@ -133,7 +139,9 @@ function isWorkTree(repo: string): boolean {
 /** The workspace's settings with the coordinator's rules merged in (R63), as `factory-init` merges them. */
 function mergedSettings(u: UpgradeContext, repo: string): { text: string; changed: boolean } {
   const integration = join(u.l.worktreesRoot, setting(u, "project"), "integration");
-  const p = { workspace: u.workspace, repo, integration, hooks: repoHooks(repo, u.env) };
+  const common = repoCommonDir(repo, u.env);
+  const p = { workspace: u.workspace, repo, integration, common, hooks: join(common, "hooks") };
+  checkIntegrationSlot(p);
   const existing = textOf(join(u.workspace, SETTINGS)) ?? "{}";
   const { settings, changed } = mergeSettings(existing, coordinatorRules(p), [p.integration], coordinatorDeny(p));
   return { text: `${JSON.stringify(settings, null, 2)}\n`, changed };

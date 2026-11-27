@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { shellWord } from "../lib/shell.ts";
 import { ownerGitEnv } from "../run/clone.ts";
@@ -30,18 +30,60 @@ const GIT_REPO = ["status --porcelain", "merge-base", "ls-files"];
 const READS = ["wc", "grep", "tail", "cat", "diff", "ls"];
 
 /**
- * The paths the coordinator's rules name, all absolute and real. `hooks` is the product repo's own
- * hooks folder (`repoHooks`), `<repo>/.git/hooks` when left out.
+ * The paths the coordinator's rules name, all absolute and real. `common` is the product repo's
+ * common git folder (`repoCommonDir`), `<repo>/.git` when left out; `hooks` its own hooks folder
+ * (`repoHooks`), `<common>/hooks` when left out.
  */
 export interface CoordinatorPaths {
   workspace: string;
   repo: string;
   integration: string;
+  common?: string;
   hooks?: string;
 }
 
+function commonOf(p: CoordinatorPaths): string {
+  return p.common ?? join(p.repo, ".git");
+}
+
 function hooksOf(p: CoordinatorPaths): string {
-  return p.hooks ?? join(p.repo, ".git", "hooks");
+  return p.hooks ?? join(commonOf(p), "hooks");
+}
+
+/**
+ * The git folder of the integration worktree, which git names after the worktree's folder:
+ * `<common git folder>/worktrees/integration`. The integration rules name it themselves
+ * (`--git-dir`), so git never looks for a repo in the integration folder, which the coordinator can
+ * write (ruling S18).
+ */
+export function integrationGitDir(common: string): string {
+  return join(common, "worktrees", "integration");
+}
+
+/**
+ * Refuses (`integration-taken`, 65) a repo whose `<common>/worktrees/integration` is there and isn't
+ * the git folder of `p.integration`'s worktree (its `gitdir` file names another folder's `.git`): the
+ * integration rules would name another worktree's git folder, and git would name this one's
+ * `integration1`. Nothing there, or this folder's own, is fine.
+ */
+export function checkIntegrationSlot(p: CoordinatorPaths): void {
+  const dir = integrationGitDir(commonOf(p));
+  if (lstatSync(dir, { throwIfNoEntry: false }) === undefined) return;
+  let back = "";
+  try {
+    back = readFileSync(join(dir, "gitdir"), "utf8").trim();
+  } catch {
+    // No back-pointer: not a worktree's git folder git made for this folder.
+  }
+  if (back === "" || resolve(dir, back) !== join(p.integration, ".git")) {
+    throw new FactoryError(
+      "integration-taken",
+      `${dir} is already the git folder of another worktree of ${p.repo}: the integration worktree's rules ` +
+        "name it, so it must be this project's own; the owner removes that worktree (git worktree remove) or " +
+        "uses another repo",
+      65,
+    );
+  }
 }
 
 /** `git -C <repo> -c core.hooksPath=<hooks>`, each path written by `shellWord`, the pin as one word. */
@@ -50,19 +92,37 @@ function pinnedGit(repo: string, hooks: string): string {
 }
 
 /**
- * The product repo's own hooks folder, as git finds it for every worktree: `<repo>/.git/hooks`
- * while `.git` is a folder, or isn't there yet; else `hooks` in the real path of its common git
- * folder (`git rev-parse --git-common-dir`), so the owner's hooks still run. Throws `git-failed` (70)
- * when git can't say.
+ * `git -C <integration> --git-dir=<its git folder> --work-tree=<integration> -c core.hooksPath=<hooks>`:
+ * the integration worktree's own git folder and work tree named outright, so git reads no `.git` in
+ * the folder, which the coordinator can write, whether it is a file, a folder, planted files of a
+ * bare repo, or gone (ruling S18). Each path and the pin are written by `shellWord`, an option and
+ * its value as one word.
  */
-export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): string {
+function pinnedIntegrationGit(p: CoordinatorPaths): string {
+  const gitDir = shellWord(`--git-dir=${integrationGitDir(commonOf(p))}`);
+  const workTree = shellWord(`--work-tree=${p.integration}`);
+  const pin = shellWord(`core.hooksPath=${hooksOf(p)}`);
+  return `git -C ${shellWord(p.integration)} ${gitDir} ${workTree} -c ${pin}`;
+}
+
+/**
+ * The product repo's common git folder, as git finds it for every worktree: `<repo>/.git` while
+ * `.git` is a folder, or isn't there yet; else the real path of `git rev-parse --git-common-dir`.
+ * Throws `git-failed` (70) when git can't say.
+ */
+export function repoCommonDir(repo: string, env: NodeJS.ProcessEnv = process.env): string {
   const dotGit = lstatSync(join(repo, ".git"), { throwIfNoEntry: false });
-  if (dotGit === undefined || dotGit.isDirectory()) return join(repo, ".git", "hooks");
+  if (dotGit === undefined || dotGit.isDirectory()) return join(repo, ".git");
   const args = ["--no-optional-locks", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"];
   const r = spawnSync("git", args, { env: ownerGitEnv(env), encoding: "utf8" });
   const common = r.status === 0 ? r.stdout.trim() : "";
   if (common === "") throw new FactoryError("git-failed", `git can't name ${repo}'s common git folder`, 70);
-  return join(realpathSync(common), "hooks");
+  return realpathSync(common);
+}
+
+/** The product repo's own hooks folder: `hooks` in its common git folder (`repoCommonDir`), so the owner's hooks still run. */
+export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): string {
+  return join(repoCommonDir(repo, env), "hooks");
 }
 
 /**
@@ -78,7 +138,12 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * current one, or move the owner's HEAD. Every git rule names its repo by an absolute `-C` (S9, S10),
  * so none follows the session's folder: after a `cd`, or with a nested repo or a bare repo's files
  * in the workspace, git still reads only the workspace's, the integration worktree's or the main
- * checkout's own config. Every workspace and integration rule carries `-c core.hooksPath=<hooks>`,
+ * checkout's own config. The integration rules also name that worktree's git folder and its work tree
+ * (`--git-dir=<common>/worktrees/integration --work-tree=<integration>`, ruling S18, as `factory-branch`
+ * does after its check, S17), because the folder is the coordinator's to write and may not exist yet:
+ * git then never looks for a repo in it, so no file planted there, a bare repo's layout included,
+ * and no `.git` removed from it, makes its `config` a repo's, whose `core.fsmonitor` or `core.editor`
+ * would run a program. Every workspace and integration rule carries `-c core.hooksPath=<hooks>`,
  * that repo's own hooks folder, which the edit tools are denied (`coordinatorDeny`): a hooks path that
  * a config points into the work tree (the repo's, or a relative one in the owner's global config)
  * never runs there, and git passes the pin on to the git it starts in a nested repo (`status`,
@@ -124,7 +189,7 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  */
 export function coordinatorRules(p: CoordinatorPaths): string[] {
   const w = pinnedGit(p.workspace, join(p.workspace, ".git", "hooks"));
-  const i = pinnedGit(p.integration, hooksOf(p));
+  const i = pinnedIntegrationGit(p);
   const r = `git -C ${shellWord(p.repo)}`;
   const prefixes = [
     ...TOOLS,
@@ -144,32 +209,42 @@ export function coordinatorRules(p: CoordinatorPaths): string[] {
 
 /**
  * The deny rules that keep the coordinator's edit tools off what would let an allowed git command
- * run a program, or widen its own rules (rulings S5, S8, S11): the workspace's `.git/`, whose config
- * also records the product repo every tool checks (`checkRecordedRepo`), its `.claude/`, and its
+ * run a program, or widen its own rules (rulings S5, S8, S11, S19): the workspace's `.git/`, whose
+ * config also records the product repo every tool checks (`checkRecordedRepo`), its `.claude/`, its
  * `runs/`, the runner's records, which the coordinator only reads, and closes and stops through
- * `factory-run` (a pid there is one `--stop` signals); the integration worktree's `.git`, a file or a
- * folder; in either, any `.git` file or folder nested deeper, since a nested repo in the index makes
- * `status`, `add -A` and `commit -a` run git in it, with its own config's programs; the product
- * repo's `.git/`, which holds that worktree's gitdir, the shared config and the hooks; and the hooks
- * folder itself when it lies elsewhere. Deny comes before `acceptEdits` and every allow rule. Each
- * is an `Edit` rule, which covers every tool that edits files, Write included (Claude Code reads no
- * `Write(<path>)` rule), and `cp`, `mv`, `tee` and `>` into it (verified Q22), with the path
- * absolute, as `//<path>`.
+ * `factory-run` (a pid there is one `--stop` signals), its `factory-version`, the record of the
+ * migrations applied (a line removed would make `factory-upgrade` run 0001 again, which writes these
+ * very rules), and its `.mcp.json`, which would start a program of the coordinator's; the integration
+ * worktree's `.git`, a file or a folder; in either, any `.git` file or folder nested deeper, since a
+ * nested repo in the index makes `status`, `add -A` and `commit -a` run git in it, with its own
+ * config's programs; the product repo's `.git/`, which holds that worktree's git folder, the shared
+ * config and the hooks; and the common git folder and the hooks folder themselves when they lie
+ * elsewhere. The integration rules read none of the integration folder's own `.git` (they name the
+ * git folder, `integrationGitDir`), so these are the second line for it, and the folder's other
+ * files, which the coordinator writes, hold nothing git reads. Deny comes before `acceptEdits` and
+ * every allow rule. Each is an `Edit` rule, which covers every tool that edits files, Write included
+ * (Claude Code reads no `Write(<path>)` rule), and `cp`, `mv`, `tee` and `>` into it (verified
+ * Q22), with the path absolute, as `//<path>`.
  */
 export function coordinatorDeny(p: CoordinatorPaths): string[] {
   const hooks = hooksOf(p);
+  const common = commonOf(p);
+  const inRepoGit = (path: string): boolean => path.startsWith(`${p.repo}/.git/`);
   const paths = [
     `${p.workspace}/.git/**`,
     `${p.workspace}/**/.git`,
     `${p.workspace}/**/.git/**`,
     `${p.workspace}/.claude/**`,
     `${p.workspace}/runs/**`,
+    `${p.workspace}/factory-version`,
+    `${p.workspace}/.mcp.json`,
     `${p.integration}/.git`,
     `${p.integration}/.git/**`,
     `${p.integration}/**/.git`,
     `${p.integration}/**/.git/**`,
     `${p.repo}/.git/**`,
-    ...(hooks.startsWith(`${p.repo}/.git/`) ? [] : [`${hooks}/**`]),
+    ...(common === join(p.repo, ".git") ? [] : [`${common}/**`]),
+    ...(inRepoGit(hooks) || hooks.startsWith(`${common}/`) ? [] : [`${hooks}/**`]),
   ];
   return paths.map((path) => `Edit(/${path})`);
 }

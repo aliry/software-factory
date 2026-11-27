@@ -375,6 +375,24 @@ function adoptedRepo(e: Env, name: string, paths: readonly string[]): string {
   return repo;
 }
 
+test("factory-init refuses a repo where another worktree already holds the integration worktree's git folder's name (ruling S18)", (t) => {
+  const e = setup(t);
+  const repo = adoptedRepo(e, "taken", ["a.txt"]);
+  // Another project's integration worktree of the same repo: git names its folder `integration` too.
+  const other = join(e.home, "other-project/integration");
+  e.git(repo, "worktree", "add", "-q", "--detach", other);
+  const r = init(e, ["taken", "--repo", repo]);
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /integration-taken/);
+  assert.equal(existsSync(join(e.home, "factories/taken")), false, "nothing was made");
+  // Its own worktree there is fine: the folder named is the one the rules name.
+  const own = adoptedRepo(e, "own", ["a.txt"]);
+  const l = layout({ HOME: e.home });
+  e.git(own, "worktree", "add", "-q", "--detach", join(l.worktreesRoot, "own/integration"));
+  const ok = init(e, ["own", "--repo", own]);
+  assert.equal(ok.status, 0, ok.stderr);
+});
+
 /** The first `- next:` line of a workspace's ledger. */
 function firstNext(e: Env, project: string): string | undefined {
   const progress = readFileSync(join(e.home, "factories", project, "ledger/progress.md"), "utf8");

@@ -26,7 +26,7 @@ function throwsUnreadable(fn: () => unknown): void {
 test("coordinatorRules gives the kept prefixes in order, then the exact rules, with the paths absolute", () => {
   const { workspace: W, repo: R, integration: I } = PATHS;
   const w = `git -C ${W} -c core.hooksPath=${W}/.git/hooks`;
-  const i = `git -C ${I} -c core.hooksPath=${R}/.git/hooks`;
+  const i = `git -C ${I} --git-dir=${R}/.git/worktrees/integration --work-tree=${I} -c core.hooksPath=${R}/.git/hooks`;
   assert.deepEqual(coordinatorRules(PATHS), [
     "Bash(factory-run:*)",
     "Bash(factory-config:*)",
@@ -69,6 +69,9 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
   }
 });
 
+/** The integration rules' git, as `coordinatorRules` writes it for `PATHS` (ruling S18). */
+const IGIT = `git -C ${PATHS.integration} --git-dir=${PATHS.repo}/.git/worktrees/integration --work-tree=${PATHS.integration} -c core.hooksPath=${PATHS.repo}/.git/hooks`;
+
 /**
  * The prefixes the rules no longer hold (rulings S1, S3, S4), each with a command that stretches it
  * and why: a prefix whose trailing arguments can write a file outside the workspace, run a program,
@@ -88,6 +91,12 @@ const REMOVED: [prefix: string, stretched: string, why: string][] = [
   [`git -C ${PATHS.repo} show`, `git -C ${PATHS.repo} show --output=/x`, "--output writes any file"],
   [`git -C ${PATHS.repo} grep`, `git -C ${PATHS.repo} grep -Osh x`, "-O runs the program it names"],
   [`git -C ${PATHS.integration} branch -d`, `git -C ${PATHS.integration} branch -d -f x`, "-f makes it a force delete"],
+  // The integration rules' own form (ruling S18): its subcommands are the five and the exact switch, no more.
+  [`${IGIT} log`, `${IGIT} log --output=/x`, "--output writes any file"],
+  [`${IGIT} diff`, `${IGIT} diff --out=/x`, "--output writes any file"],
+  [`${IGIT} branch -d`, `${IGIT} branch -d -f x`, "-f makes it a force delete"],
+  [`${IGIT} switch -c`, `${IGIT} switch -c x --no-create main`, "--no-create undoes -c"],
+  [`${IGIT} worktree add`, `${IGIT} worktree add -f -B main /x HEAD~9`, "-B resets a branch, and its path is anywhere"],
   [`git -C ${PATHS.repo} branch -d`, `git -C ${PATHS.repo} branch -d --force x`, "--force makes it a force delete"],
   [
     `git -C ${PATHS.repo} worktree add`,
@@ -187,13 +196,20 @@ test("an exact rule covers nothing with an option added (Q21), and factory-plan'
   const rules = coordinatorRules(PATHS);
   const { repo: R, integration: I } = PATHS;
   const pin = `-c core.hooksPath=${R}/.git/hooks`;
+  const gd = `--git-dir=${R}/.git/worktrees/integration --work-tree=${I}`;
   for (const command of [
     `git -C ${R} branch --list 'factory/*' 'spike/*' --no-list -D x`,
     `git -C ${R} symbolic-ref --short HEAD refs/heads/x`,
-    `git -C ${I} ${pin} switch --detach main`,
-    `git -C ${I} ${pin} switch --detach --ignore-other-worktrees main`,
+    `git -C ${I} ${gd} ${pin} switch --detach main`,
+    `git -C ${I} ${gd} ${pin} switch --detach --ignore-other-worktrees main`,
     // Unpinned, it runs post-checkout and reference-transaction from a tracked hooks folder.
-    `git -C ${I} switch --detach`,
+    `git -C ${I} ${gd} switch --detach`,
+    // Without its git folder named, git reads the `.git` of the folder, which the coordinator writes.
+    `git -C ${I} ${pin} switch --detach`,
+    `git -C ${I} ${pin} add -A`,
+    `git -C ${I} ${pin} commit -q -m x`,
+    `git -C ${I} --git-dir=/elsewhere --work-tree=${I} ${pin} add -A`,
+    `git -C ${I} --git-dir=${R}/.git/worktrees/integration --work-tree=/elsewhere ${pin} add -A`,
   ]) {
     assert.deepEqual(rules.filter((r) => ruleCovers(r, command)), [], command);
   }
@@ -208,6 +224,8 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
     `Edit(/${PATHS.workspace}/**/.git/**)`,
     `Edit(/${PATHS.workspace}/.claude/**)`,
     `Edit(/${PATHS.workspace}/runs/**)`,
+    `Edit(/${PATHS.workspace}/factory-version)`,
+    `Edit(/${PATHS.workspace}/.mcp.json)`,
     `Edit(/${PATHS.integration}/.git)`,
     `Edit(/${PATHS.integration}/.git/**)`,
     `Edit(/${PATHS.integration}/**/.git)`,
@@ -219,8 +237,16 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
   // through factory-run.
   assert.ok(coordinatorDeny(PATHS).includes(`Edit(/${PATHS.workspace}/runs/**)`));
   // A hooks folder outside the repo's .git/ is denied too.
-  const elsewhere = coordinatorDeny({ ...PATHS, hooks: "/tmp/x/common.git/hooks" });
-  assert.equal(elsewhere.at(-1), "Edit(//tmp/x/common.git/hooks/**)");
+  const elsewhere = coordinatorDeny({ ...PATHS, hooks: "/tmp/x/hooks-elsewhere" });
+  assert.equal(elsewhere.at(-1), "Edit(//tmp/x/hooks-elsewhere/**)");
+  // The record of the migrations applied is the coordinator's to read only (ruling S19): replaying 0001
+  // would write rules for whatever its `factory.md` then names. So is the workspace's `.mcp.json`.
+  assert.ok(coordinatorDeny(PATHS).includes(`Edit(/${PATHS.workspace}/factory-version)`));
+  assert.ok(coordinatorDeny(PATHS).includes(`Edit(/${PATHS.workspace}/.mcp.json)`));
+  // A common git folder outside the repo's .git/ (a repo that is a linked worktree) is denied, hooks with it.
+  const linkedRepo = coordinatorDeny({ ...PATHS, common: "/tmp/x/main/.git", hooks: "/tmp/x/main/.git/hooks" });
+  assert.equal(linkedRepo.at(-1), "Edit(//tmp/x/main/.git/**)");
+  assert.equal(linkedRepo.includes("Edit(//tmp/x/main/.git/hooks/**)"), false, "the common folder covers its hooks");
   for (const rule of coordinatorDeny(PATHS)) assert.match(rule, /^Edit\(\/\/[^/]/, `${rule} is absolute, as //<path>`);
 });
 
@@ -317,7 +343,7 @@ test("each integration rule, as typed, runs no hook its repo's config points int
   const env = gitEnv(home);
   const log = join(home, "hooks.log");
   const main = join(home, "main");
-  const linked = join(home, "linked");
+  const linked = join(home, "wt/integration");
   const git = (...args: string[]): string => runOk("git", args, { env }).stdout.trim();
   git("init", "-q", "-b", "main", main);
   writeFileSync(join(main, "readme"), "one\n");
@@ -386,6 +412,82 @@ test("each integration rule, as typed, runs no hook its repo's config points int
   utimesSync(join(main, "readme"), new Date(2001, 0, 1), new Date(2001, 0, 1));
   assert.equal(sh(typed(rules, main, "status --porcelain"), env), 0);
   assert.deepEqual(ran(log), [], "the main checkout's status ran the integration worktree's hook");
+});
+
+/**
+ * A bare repo's layout in `dir`, plain files: a `config` whose `core.fsmonitor` is a command that
+ * leaves `marker`, which git runs as a program whenever it takes the folder for a repo of its own.
+ */
+function plantBareRepo(dir: string, marker: string): void {
+  mkdirSync(join(dir, "objects"), { recursive: true });
+  mkdirSync(join(dir, "refs"), { recursive: true });
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(
+    join(dir, "config"),
+    `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = src\n\tfsmonitor = touch '${marker}'\n` +
+      `\teditor = touch '${marker}'\n`,
+  );
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src/a.txt"), "a\n");
+}
+
+/** Every integration rule's command, as typed, with an argument or two that makes it do its work. */
+const INTEGRATION_COMMANDS: [sub: string, args: string][] = [
+  ["add", "-A"],
+  ["commit", "-q --allow-empty -m x"],
+  ["merge", "--no-ff --no-edit main"],
+  ["rev-parse", "HEAD"],
+  ["merge-base", "HEAD main"],
+  ["switch --detach", ""],
+];
+
+test("no integration rule runs a program from files planted in the integration folder, before or after the worktree exists (ruling S18)", (t) => {
+  const home = tempHome(t);
+  const env = gitEnv(home);
+  const marker = join(home, "planted-ran");
+  const main = join(home, "main");
+  const integration = join(home, "wt/integration");
+  const git = (...args: string[]): string => runOk("git", args, { env }).stdout.trim();
+  git("init", "-q", "-b", "main", main);
+  writeFileSync(join(main, "readme"), "one\n");
+  git("-C", main, "add", "readme");
+  git("-C", main, "commit", "-q", "-m", "one");
+  const rules = coordinatorRules({ workspace: join(home, "ws"), repo: main, integration });
+  const runAll = (what: string): void => {
+    for (const [sub, args] of INTEGRATION_COMMANDS) {
+      sh(`${typed(rules, integration, sub)} ${args}`, env);
+      assert.equal(existsSync(marker), false, `${what}: ${sub} ran the planted program`);
+    }
+  };
+
+  // The folder isn't there yet, as factory-init leaves it: the coordinator writes plain files, and no
+  // path in them holds a `.git` part, so no deny rule matches. Git must not take the folder for a repo.
+  plantBareRepo(integration, marker);
+  runAll("before the worktree");
+
+  // After it exists: its `.git` file removed and a repo's layout written in its place.
+  rmSync(integration, { recursive: true });
+  git("-C", main, "worktree", "add", "-q", "--detach", integration, "main");
+  assert.equal(sh(`${typed(rules, integration, "rev-parse")} HEAD`, env), 0, "the real worktree answers");
+  rmSync(join(integration, ".git"));
+  plantBareRepo(integration, marker);
+  runAll("after .git was removed");
+  // The rules still act on the real worktree's git folder: a commit lands there.
+  writeFileSync(join(integration, "f"), "f\n");
+  assert.equal(sh(`${typed(rules, integration, "add")} f`, env), 0);
+  assert.equal(sh(`${typed(rules, integration, "commit")} -q -m f`, env), 0);
+  assert.equal(git(`--git-dir=${join(main, ".git/worktrees/integration")}`, "log", "-1", "--format=%s"), "f");
+});
+
+test("git runs a program from a bare layout planted in a folder it takes for a repo (what ruling S18 closes)", (t) => {
+  const home = tempHome(t);
+  const env = gitEnv(home);
+  const marker = join(home, "planted-ran");
+  const integration = join(home, "wt/integration");
+  plantBareRepo(integration, marker);
+  const hooks = join(home, "main/.git/hooks");
+  sh(`git -C ${integration} -c core.hooksPath=${hooks} add -A`, env);
+  assert.equal(existsSync(marker), true, "git no longer reads a bare layout's config in a folder: the test is moot");
 });
 
 test("each workspace rule, as typed, runs no hook from the work tree or a nested repo; unpinned, they run", (t) => {
@@ -547,7 +649,9 @@ test("a path with a space or a quote is quoted in its rules", () => {
   });
   assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' status --porcelain:*)"));
   // The hooks pin is one word, quoted whole, as SKILL.md shows it.
-  const integration = "git -C /tmp/x/.factory-worktrees/app/integration -c 'core.hooksPath=/tmp/x/My Code/app/.git/hooks'";
+  const integration =
+    "git -C /tmp/x/.factory-worktrees/app/integration '--git-dir=/tmp/x/My Code/app/.git/worktrees/integration' " +
+    "--work-tree=/tmp/x/.factory-worktrees/app/integration -c 'core.hooksPath=/tmp/x/My Code/app/.git/hooks'";
   assert.ok(rules.includes(`Bash(${integration} rev-parse:*)`));
   assert.ok(rules.includes("Bash(git -C '/tmp/x/it'\\''s/ws' -c 'core.hooksPath=/tmp/x/it'\\''s/ws/.git/hooks' add:*)"));
   assert.ok(rules.includes("Bash(git -C '/tmp/x/My Code/app' symbolic-ref --short HEAD)"));

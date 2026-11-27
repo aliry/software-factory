@@ -178,6 +178,28 @@ test("it merges the allow rules, keeping the owner's entries, and sets defaultMo
   assert.deepEqual(s.enabledPlugins, template.enabledPlugins);
 });
 
+test("0001 names the integration worktree's git folder in its rules, and refuses a repo where another worktree holds that name (ruling S18)", async (t) => {
+  const w = workspace010(t);
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  const p = paths(w);
+  const gitDir = `--git-dir=${join(w.repo, ".git/worktrees/integration")} --work-tree=${p.integration}`;
+  const allow = settingsOf(w).permissions.allow as string[];
+  const integration = allow.filter((a) => a.includes(p.integration) && a.startsWith("Bash(git "));
+  assert.equal(integration.length, 6, integration.join("\n"));
+  for (const rule of integration) assert.ok(rule.includes(gitDir), rule);
+
+  const taken = workspace010(t);
+  runOk("git", ["-C", taken.repo, "worktree", "add", "-q", "--detach", join(taken.home, "elsewhere/integration")], {
+    env: taken.env,
+  });
+  const dry = await taken.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 65);
+  assert.match(dry.stderr, /integration-taken/);
+  assert.equal((await taken.upgrade([])).code, 65);
+  assert.equal(recordedRepo(taken.ws, taken.env), undefined, "nothing was recorded");
+});
+
 test("metrics.md: an unchanged copy becomes the new template; a used one keeps its rows, with — under worker time", async (t) => {
   const old = readFileSync(join(FIXTURE, "metrics.md"), "utf8");
   const separator = `|${"---|".repeat(9)}`;

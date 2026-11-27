@@ -79,6 +79,7 @@ const SAMPLES: Record<string, string> = {
   "main-branch": "main",
   integration: "/samples/worktrees/sample-app/integration",
   hooks: "/samples/repo/.git/hooks",
+  "integration-gitdir": "/samples/repo/.git/worktrees/integration",
   n: "3",
   size: "small",
   scope: "services/api",
@@ -767,7 +768,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "ran at the baseline and now can't",
       "factory-guard --base-words <main-branch>",
       "the main branch's list also holds",
-      "git -C <integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
+      "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> diff <main-branch>...work/<slug> -- <promote.design-dir>/current-system.md",
       "An entry the work added or reworded isn't baseline",
       // Base words at each merge, and a flaky test at the merge gate (spec 12.1, 6.8).
       "`Flaky`",
@@ -1576,10 +1577,10 @@ const OWNER_ASKS: readonly (
   // Forms with no rule (rulings S1, S3): their arguments can write files or run programs. The
   // integration worktree's carry the hooks pin too, so the owner's yes runs no tracked hook.
   { starts: "git diff", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> -c core.hooksPath=<hooks> diff", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> -c core.hooksPath=<hooks> show", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> -c core.hooksPath=<hooks> grep", why: WRITES_OR_RUNS },
-  { starts: "git -C <integration> -c core.hooksPath=<hooks> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> diff", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> show", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> grep", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
@@ -1626,15 +1627,18 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
     "type `<workspace>`, `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character",
     "Every git command names its repo with `-C`",
     "`git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …`",
-    "`git -C <integration> -c core.hooksPath=<hooks> …`",
+    "`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> …`",
     // The pin is one word: a spaced path quotes all of it, as `shellWord` writes the rule.
     "`-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks'`",
+    "`'--git-dir=/Users/me/My Code/app/.git/worktrees/integration'`",
+    "`<integration-gitdir>` the integration worktree's own git folder, `<repo>/.git/worktrees/integration`",
   ]) {
     assert.ok(skill.includes(says), `SKILL.md doesn't say ${says}`);
   }
   assert.ok(
     coordinatorRules({ workspace: "/w", repo: "/Users/me/My Code/app", integration: "/i" }).includes(
-      "Bash(git -C /i -c 'core.hooksPath=/Users/me/My Code/app/.git/hooks' add:*)",
+      "Bash(git -C /i '--git-dir=/Users/me/My Code/app/.git/worktrees/integration' --work-tree=/i " +
+        "-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks' add:*)",
     ),
     "SKILL.md's quoted pin isn't the rule's",
   );

@@ -133,20 +133,20 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
 ## Promotion
 
-The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
+The approved text goes into the repo as it is (R13, R25), in your own linked worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` below. The owner's main checkout is untouched until the final merge. Every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)).
 
-1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it; after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `factory-branch`, never `git worktree add`. `factory-branch` makes `work/<slug>` from the main branch and switches the integration worktree to it; it refuses while that worktree has changes or the branch exists:
+1. **The work branch.** At the work's first promotion, create `work/<slug>` from the main branch in the integration worktree. For the project's first piece of work, the worktree doesn't exist yet, and the first command makes it (git names its git folder after the worktree's folder, `integration`, which is the `<integration-gitdir>` the rules name; setup refuses a repo where another worktree already holds that name); after that, the second. After an onboarding, the worktree exists already, since onboarding was the project's first piece of work: use the second, `factory-branch`, never `git worktree add`. `factory-branch` makes `work/<slug>` from the main branch and switches the integration worktree to it; it refuses while that worktree has changes or the branch exists:
 
    ```sh
    git -C <repo> worktree add -b work/<slug> ~/.factory-worktrees/<project>/integration <main-branch>
    factory-branch <slug>
    ```
 
-2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:
+2. **The copy.** Note the branch's head, `<base>`, with `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> rev-parse HEAD`. Copy the approved version (here `design-v2.md`) byte for byte to `<promote.design-dir>/<slug>.md` (`docs/design/<slug>.md` by default; `factory-config get promote.design-dir`), and commit it alone, with the message `docs: <slug> design`:
 
    ```sh
    mkdir -p <integration>/docs/design && cp proposals/<slug>/design-v2.md <integration>/docs/design/<slug>.md
-   git -C <integration> -c core.hooksPath=<hooks> add docs/design/<slug>.md && git -C <integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design"
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> add docs/design/<slug>.md && git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> commit -q -m "docs: <slug> design"
    ```
 
 3. **The guard,** from this folder. The range is read in the product repo, where `HEAD` is the owner's main checkout, so name the branch:
@@ -156,7 +156,7 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    ```
 
    On exit 0, `guard: clean (<n> commits)`, go on. A hit blocks the promotion: deal with it as [guard-hits.md](guard-hits.md) says, at a promotion, then run the guard again.
-4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> -c core.hooksPath=<hooks> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
+4. **The mark.** In `STATUS.md`, `design-v2: promoted <sha7>`, with the commit as it now stands (`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> rev-parse --short=7 HEAD`). Ledger the promotion with its sha, and commit this folder.
 
 ## Plan
 

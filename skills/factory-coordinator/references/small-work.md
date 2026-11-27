@@ -1,6 +1,6 @@
 # Small work: the light lane
 
-A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `-c core.hooksPath=<hooks>` ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## When
 
@@ -88,7 +88,7 @@ factory-run builder --brief <brief> --base work/<slug> --work <slug>
 factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
 factory-run builder --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
 factory-guard work/<slug>..factory/<run-id>
-git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
+git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
 ```
 
 ## 5. One suite run

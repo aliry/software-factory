@@ -1,6 +1,6 @@
 # Milestones: tasks, checks, fixes and the summary
 
-Each milestone of the promoted plan runs as below, on the work branch `work/<slug>` in your integration worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` here. Every git command there carries `-c core.hooksPath=<hooks>`, the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+Each milestone of the promoted plan runs as below, on the work branch `work/<slug>` in your integration worktree, `~/.factory-worktrees/<project>/integration`, written `<integration>` here. Every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## Milestone ids
 
@@ -13,7 +13,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 1. **Record its base,** the work branch's head as the milestone starts, in full, in the ledger. Its checks' briefs give it as BASE.
 
    ```sh
-   git -C <integration> -c core.hooksPath=<hooks> rev-parse HEAD
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> rev-parse HEAD
    ```
 
    ```text
@@ -70,12 +70,12 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 6. **The merge,** in the integration worktree, then the task's branches, the latest one and its earlier rounds', each deleted with `-d`:
 
    ```sh
-   git -C <integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
-   git -C <integration> -c core.hooksPath=<hooks> branch -d factory/<run-id>
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
+   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> branch -d factory/<run-id>
    ```
 
    `-d` refuses a branch that isn't merged: leave that one, and never use `-D`. Ledger the merge with its commit.
-7. **Rebuilding a branch,** after a merge conflict (`git -C <integration> -c core.hooksPath=<hooks> merge --abort` first) or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
+7. **Rebuilding a branch,** after a merge conflict (`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --abort` first) or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
    - **Its brief** is the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) one at a time with `git cherry-pick -n`, and commit each again; then run the full suite.
    - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
    - **After a guard hit,** it leaves out what the hit names: the file and line, or the commit whose message to write anew, in your words, never the matched text.
