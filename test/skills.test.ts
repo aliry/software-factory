@@ -18,6 +18,7 @@ import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, pa
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
 import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
 import { USAGE as LAND_USAGE, parseLandArgs } from "../src/land/cli.ts";
+import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
@@ -97,6 +98,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
   "factory-land": (argv) => parseLandArgs(argv, "/samples/workspace"),
+  "factory-push": (argv) => parsePushArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
@@ -313,7 +315,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, PUSH_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
@@ -620,6 +622,24 @@ test("SKILL.md's tools line names factory-land, and the skill lands work with it
   }
 });
 
+test("SKILL.md's tools line names factory-push, and the skill pushes with it, never a raw git push", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-push`"), "the tools line doesn't name factory-push");
+  const blocks = fencedBlocks(coordinatorFile("references/final-and-merge.md"), "sh").map((b) => b.body);
+  assert.ok(
+    blocks.some((b) => b.split("\n").some((l) => l.trim() === "factory-push")),
+    "final-and-merge.md has no sh line factory-push",
+  );
+  const references = readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`);
+  for (const rel of ["SKILL.md", ...references]) {
+    for (const block of fencedBlocks(coordinatorFile(rel), "sh")) {
+      assert.ok(!/\bgit\b[^\n]*\bpush\b/.test(block.body), `${rel} still pushes with git push`);
+    }
+  }
+});
+
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
   const body = coordinatorFile("SKILL.md");
   for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
@@ -742,6 +762,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // A host-only check never runs in the sandbox, so the gate and the floor exempt it (Task 22's review).
       "the ones the repo's `CLAUDE.md` lists at the head being merged",
       "apart from the baseline's tests and the host-only checks",
+      // The push: factory-push, without asking only at the coordinator's merge gate (Task 35).
+      "factory-push",
+      "`public-remote`",
+      "`visibility-unknown`",
+      "`push-rejected`",
+      "`no-such-remote`",
     ],
   ],
   [
@@ -801,6 +827,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // A raise of the time cap is the owner's (R94), and the factory's design states a rough cost (spec 9.1, R75).
       "timeout.minutes",
       "4 runs, plus 2 per fix round",
+      // The remote proposed once, at the factory's design, and the owner's list of private ones (Task 35).
+      "push.private-remotes",
+      "gh repo view",
     ],
   ],
   [

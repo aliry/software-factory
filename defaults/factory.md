@@ -31,7 +31,7 @@ Only the project's `factory.md` may set these:
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
 - `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
 - `size`: how big the project is, `small`, `medium` or `large`, which sets the budgets and `fix-rounds.cap` below from the sizes table. It has no default: it is absent until the factory's design, and while it is absent no budget is set and the cap is the defaults' 5.
-- `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
+- `push.remote`: the one remote the coordinator may push the main branch to without asking, with `factory-push`, when the merge gate is its own, and only while each of the remote's URLs is on the owner's `push.private-remotes`. Empty or absent means every push goes to the owner.
 - `scope`: the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it.
 
 Any layer may set these:
@@ -56,6 +56,7 @@ Any layer may set these:
 - `security.review-designs`: `true` sends every design to the security reviewer too.
 - `sandbox.code-root`: the folder where the owner keeps their repos, set at setup. Workers can't read it, except the product repo itself. It can't be the home folder or a folder above it: `factory-config check` refuses that, since workers couldn't then read Claude Code or their tools.
 - `sandbox.writable`, `sandbox.deny-read`: extra paths, separated by `,`, that workers may write, or may not read. The defaults set neither: the installed plugin's own folder, which holds the role prompts workers mustn't see, is always denied, whatever these say. `sandbox.writable` is honoured only from the owner's profile, never from a project's `factory.md` or a stage line (`factory-config check` reports one there as `writable-outside-profile`, and `factory-run` refuses it): a folder workers may write is the owner's to grant. A `sandbox.deny-read` path that is the product repo or above it still denies everything else there, but never the repo itself; one inside the repo denies that part.
+- `push.private-remotes`: the URLs, separated by `,`, of the remotes the owner confirmed private, each as the repo's config gives it. The defaults set none. `factory-push` pushes only to a remote whose every URL is on it, and, when `gh` is installed, only while GitHub says a GitHub one is `PRIVATE`. Like `sandbox.writable`, it is honoured only from the owner's profile, never from a project's `factory.md` or a stage line (`factory-config check` reports one there as `remotes-outside-profile`, and `factory-push` refuses it): a remote the factory pushes to without asking is the owner's to grant.
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
 

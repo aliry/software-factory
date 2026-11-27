@@ -128,7 +128,22 @@ Merge with no run going: the merge changes the main checkout, which a run going 
 ### A push
 
 - Only as the floor allows. With `push.remote` empty or absent (`factory-config get push.remote`), every push goes to the owner: tell them the main branch is merged and ready, and push only at their yes.
-- When `push.remote` names a remote, push the main branch to it, and nothing else: `git -C <repo> push <remote> <main-branch>`. A force-push, another branch, a tag or a release goes to the owner.
+- When `push.remote` names a remote, push with `factory-push`. It pushes the main branch, and nothing else, to that one remote, with no force of any kind, and builds its one git command itself. It pushes only to a remote the owner confirmed private: each of its URLs on `push.private-remotes` in their profile and, where GitHub can say, a repo GitHub still calls private. Run it from this folder, with no argument:
+
+  ```sh
+  factory-push
+  ```
+
+  - **When `gates.merge` is yours** (`coordinator`: the `autonomous` level, or a window at it), run it right after the fast-forward, without asking.
+  - **When it is the owner's** (`all-decisions`, `major-decisions`), the push follows the merge gate: ask for it with the landing, and run it at their yes.
+
+  It prints `<main-branch> pushed to <remote>: <sha7>`. Ledger it, `push: <main-branch> to <remote>`, with that sha in the result line, and commit this folder. When it refuses:
+  - `public-remote` or `visibility-unknown`: the remote isn't one the owner confirmed private, or GitHub calls it public or can't say. Tell the owner: they push, or approve the push, themselves.
+  - `push-rejected`: the remote's main branch holds commits the main checkout doesn't. That is the owner's: resolving it would take a force-push or a merge they didn't see.
+  - `no-such-remote`: the repo has no remote of that name. Tell the owner.
+  - `not-on-main`, `checkout-dirty` or `run-live`: as at the landing above, then run it again.
+  - Anything else, a git failure included: read the error, and decide nothing.
+- A force-push, another branch, a tag, a release or a publish goes to the owner, at every level.
 
 ## After the merge
 

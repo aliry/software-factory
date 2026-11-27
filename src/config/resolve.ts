@@ -84,6 +84,16 @@ const DEFINITION_KINDS = new Map<string, readonly string[]>([
 ]);
 const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
+/**
+ * Keys honoured only from the owner's profile itself, never its stage lines, a project's
+ * `factory.md` or theirs, each with the code `validate` reports for one set elsewhere: the coordinator
+ * edits `factory.md`, and the project picks the stage. A folder workers may write is the owner's to
+ * grant (S14), and so is a remote the factory may push to without asking (Task 35).
+ */
+export const PROFILE_ONLY: ReadonlyMap<string, string> = new Map([
+  ["sandbox.writable", "writable-outside-profile"],
+  ["push.private-remotes", "remotes-outside-profile"],
+]);
 
 function member<T extends string>(list: readonly T[], s: string): s is T {
   return list.some((x) => x === s);
@@ -102,6 +112,14 @@ const pathList = (v: string): string[] =>
     .split(",")
     .map((p) => p.trim())
     .filter((p) => p !== "");
+
+/**
+ * `push.private-remotes`' URLs, separated by `,`, each trimmed. Empty means none; an empty entry
+ * or one with a space in it is `bad-value`.
+ */
+export const remoteList = (v: string): string[] => pathList(v);
+const isRemoteList = (v: string): boolean =>
+  v.trim() === "" || v.split(",").every((u) => u.trim() !== "" && !/\s/.test(u.trim()));
 
 /** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
 const PLAIN = new Map<string, (v: string) => boolean>([
@@ -133,6 +151,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["sandbox.code-root", isHomeOrAbsolute],
   ["sandbox.writable", (v) => pathList(v).every(isHomeOrAbsolute)],
   ["sandbox.deny-read", (v) => pathList(v).every(isHomeOrAbsolute)],
+  ["push.private-remotes", isRemoteList],
   ["guard.extra-phrases", () => true],
   ["guard.allow", () => true],
   ["promote.design-dir", isRepoRelative],
@@ -423,13 +442,10 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
   }
   // A folder workers may write is the owner's to grant: `factory.md` and its stage lines are the
   // coordinator's to edit, and a worker could plant a program there for the coordinator to run (S14).
-  const writable = c.values.get("sandbox.writable");
-  if (writable && writable.value.trim() !== "" && writable.source !== "profile") {
-    problems.push(
-      `writable-outside-profile: sandbox.writable = ${writable.value}  (${writable.source}) — it is honoured ` +
-        "only from the owner's profile, ~/.config/software-factory/profile.md, never a stage line: the owner " +
-        "adds it there",
-    );
+  // So is a remote pushed to without asking (Task 35).
+  for (const key of PROFILE_ONLY.keys()) {
+    const problem = profileOnlyProblem(c, key);
+    if (problem !== undefined) problems.push(problem);
   }
   const repo = c.values.get("repo");
   const root = codeRoot && isAbsolute(codeRoot.value) ? { codeRoot: codeRoot.value } : {};
@@ -444,6 +460,22 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
   for (const role of rolesNamed(c)) required.push(`roles.${role}.model`, `roles.${role}.effort`);
   for (const key of required) if (!c.values.has(key)) problems.push(`missing-key: ${key}`);
   return problems;
+}
+
+/**
+ * For a `PROFILE_ONLY` key set anywhere but the profile itself, to a value that isn't empty, the
+ * problem line `validate` reports, as `<code>: <key> = <value>  (<source>) — <why>`; else undefined.
+ */
+export function profileOnlyProblem(c: Effective, key: string): string | undefined {
+  const code = PROFILE_ONLY.get(key);
+  const entry = c.values.get(key);
+  if (code === undefined || entry === undefined || entry.value.trim() === "" || entry.source === "profile") {
+    return undefined;
+  }
+  return (
+    `${code}: ${key} = ${entry.value}  (${entry.source}) — it is honoured only from the owner's profile, ` +
+    "~/.config/software-factory/profile.md, never a stage line: the owner adds it there"
+  );
 }
 
 /** The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files). */

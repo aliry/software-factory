@@ -1009,3 +1009,29 @@ test("sandbox.writable counts only from the owner's profile: from factory.md or 
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /writable-outside-profile: sandbox\.writable = \/tmp\/cache {2}\(project\)/);
 });
+
+test("push.private-remotes counts only from the owner's profile, and holds URLs separated by `,` (Task 35)", (t) => {
+  const url = "git@github.com:sample-owner/sample-app.git";
+  const outside = (lines: string[], profile?: string[]): string[] =>
+    problems(load(t, lines, profile)).filter((p) => p.startsWith("remotes-outside-profile: "));
+  const project = outside([...VALID, `push.private-remotes: ${url}`]);
+  assert.equal(project.length, 1, project.join("\n"));
+  assert.match(project[0] ?? "", /^remotes-outside-profile: push\.private-remotes = \S+ {2}\(project\) — /);
+  assert.match(outside([...VALID, `stages.building.push.private-remotes: ${url}`])[0] ?? "", /\(stage:building@project\) — /);
+  assert.match(outside(VALID, [`stages.building.push.private-remotes: ${url}`])[0] ?? "", /\(stage:building@profile\) — /);
+  assert.deepEqual(outside(VALID, [`push.private-remotes: ${url}`]), []);
+  // An empty line elsewhere grants nothing, so nothing is reported.
+  assert.deepEqual(outside([...VALID, "push.private-remotes: "]), []);
+
+  const value = (v: string): string[] => codes(problems(load(t, VALID, [`push.private-remotes: ${v}`])));
+  assert.deepEqual(value(`${url}, https://github.com/sample-owner/b.git ,/samples/c.git`), []);
+  assert.deepEqual(value(""), []);
+  for (const bad of [`${url},,/samples/c.git`, `${url},`, "/samples/my repo.git"]) {
+    assert.deepEqual(value(bad), ["bad-value"], bad);
+  }
+
+  const s = setup(t, [...VALID, `push.private-remotes: ${url}`]);
+  const r = run(["check"], s.home, s.workspace);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /remotes-outside-profile: push\.private-remotes = \S+ {2}\(project\)/);
+});

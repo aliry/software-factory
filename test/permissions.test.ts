@@ -37,6 +37,7 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(factory-tally:*)",
     "Bash(factory-branch:*)",
     "Bash(factory-land:*)",
+    "Bash(factory-push:*)",
     "Bash(factory-upgrade --dry-run:*)",
     `Bash(${w} add:*)`,
     `Bash(${w} commit:*)`,
