@@ -16,6 +16,7 @@ import {
   loadConfig,
   resolveLayers,
   roleConfig,
+  roleTimeout,
   validate,
 } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
@@ -557,6 +558,119 @@ test("size is the project's alone, and the budgets take only their forms", (t) =
   }
 });
 
+test("size fills fix-rounds.cap beneath the size, and the defaults' line is the fallback", (t) => {
+  for (const [size, cap] of [["small", "3"], ["medium", "5"], ["large", "5"]] as const) {
+    const c = load(t, [...VALID, `size: ${size}`]);
+    assert.deepEqual(problems(c), [], size);
+    assert.deepEqual(entry(c, "fix-rounds.cap"), { value: cap, source: `size:${size}@project` }, size);
+  }
+  assert.deepEqual(entry(load(t, VALID), "fix-rounds.cap"), { value: "5", source: "defaults" });
+
+  // A line above the defaults wins over the size: the profile's, a stage line of the project's.
+  const profile = load(t, [...VALID, "size: small"], ["fix-rounds.cap: 4"]);
+  assert.deepEqual(entry(profile, "fix-rounds.cap"), { value: "4", source: "profile" });
+  const stage = load(t, [...VALID, "size: small", "stages.building.fix-rounds.cap: 6"]);
+  assert.deepEqual(entry(stage, "fix-rounds.cap"), { value: "6", source: "stage:building@project" });
+
+  // The size fills over the defaults' own stage lines too (R82).
+  const s = setup(t, VALID);
+  const defaults = parseFactoryBlock(readFileSync(join(root, "defaults/factory.md"), "utf8"), "defaults");
+  const entries = new Map([...defaults.entries, ["stages.building.fix-rounds.cap", "7"]]);
+  const withStage = { source: "defaults", entries };
+  const small = parseFactoryBlock(block([...VALID, "size: small"]), "project");
+  const c = resolveLayers({ defaults: withStage, profile: undefined, project: small }, s.workspace, s.l);
+  assert.deepEqual(entry(c, "fix-rounds.cap"), { value: "3", source: "size:small@project" });
+  const none = parseFactoryBlock(block(VALID), "project");
+  const unsized = resolveLayers({ defaults: withStage, profile: undefined, project: none }, s.workspace, s.l);
+  assert.deepEqual(entry(unsized, "fix-rounds.cap"), { value: "7", source: "stage:building@defaults" });
+});
+
+test("--size fills the budgets and the cap from that size's row", (t) => {
+  const s = setup(t, [...VALID, "size: small"]);
+  const get = run(["get", "budget.design-lines", "--size", "medium"], s.home, s.workspace);
+  assert.deepEqual([get.status, get.stdout], [0, "800\n"]);
+  const cap = run(["get", "fix-rounds.cap", "--size", "medium"], s.home, s.workspace);
+  assert.deepEqual([cap.status, cap.stdout], [0, "5\n"]);
+  const own = run(["get", "fix-rounds.cap"], s.home, s.workspace);
+  assert.deepEqual([own.status, own.stdout], [0, "3\n"]);
+
+  const show = run(["show", "--size", "large"], s.home, s.workspace);
+  assert.equal(show.status, 0, show.stderr);
+  const lines = show.stdout.split("\n");
+  assert.ok(lines.includes("budget.plan-lines = 2500  (size:large@--size)"), show.stdout);
+  assert.ok(lines.includes("fix-rounds.cap = 5  (size:large@--size)"), show.stdout);
+  assert.ok(lines.includes("size = small  (project)"), show.stdout);
+
+  const c = loadConfig(s.workspace, s.l, { size: "large" });
+  assert.deepEqual(entry(c, "budget.review-rounds"), { value: "3", source: "size:large@--size" });
+  // A line still wins over the size given, and a project with no size takes it too.
+  const unsized = setup(t, VALID, ["budget.plan-lines: 900"]);
+  const filled = loadConfig(unsized.workspace, unsized.l, { size: "small" });
+  assert.deepEqual(entry(filled, "budget.plan-lines"), { value: "900", source: "profile" });
+  assert.deepEqual(entry(filled, "budget.design-lines"), { value: "300", source: "size:small@--size" });
+
+  const tiny = run(["get", "budget.design-lines", "--size", "tiny"], s.home, s.workspace);
+  assert.equal(tiny.status, 64);
+  assert.match(tiny.stderr, /usage: factory-config/);
+});
+
+test("intake.default-size is project, and small at maintaining", (t) => {
+  assert.deepEqual(entry(load(t, VALID), "intake.default-size"), { value: "project", source: "defaults" });
+  const maintaining = load(t, ["project: demo", "repo: ~/code/demo", "stage: maintaining"]);
+  assert.deepEqual(problems(maintaining), []);
+  assert.deepEqual(entry(maintaining, "intake.default-size"), { value: "small", source: "stage:maintaining@defaults" });
+  for (const value of ["project", "small", "medium", "large"]) {
+    assert.deepEqual(problems(load(t, VALID, [`intake.default-size: ${value}`])), [], value);
+  }
+  assert.deepEqual(problems(load(t, [...VALID, "intake.default-size: tiny"])), [
+    "bad-value: intake.default-size = tiny  (project)",
+  ]);
+});
+
+test("the time caps", (t) => {
+  const c = load(t, VALID);
+  assert.deepEqual(entry(c, "timeout.minutes"), { value: "120", source: "defaults" });
+  for (const role of ["builder", "task-reviewer", "architect", "privacy-reviewer"]) {
+    assert.equal(roleTimeout(c, role), 120, role);
+  }
+
+  const builder = load(t, [...VALID, "roles.builder.timeout-minutes: 30"]);
+  assert.deepEqual(problems(builder), []);
+  assert.equal(roleTimeout(builder, "builder"), 30);
+  assert.equal(roleTimeout(builder, "task-reviewer"), 120);
+
+  const both = load(t, [...VALID, "roles.builder.timeout-minutes: 30"], ["timeout.minutes: 999"]);
+  assert.deepEqual(problems(both), []);
+  assert.equal(roleTimeout(both, "builder"), 30);
+  assert.equal(roleTimeout(both, "task-reviewer"), 999);
+
+  // With no line at all, the cap is 120.
+  c.values.delete("timeout.minutes");
+  assert.equal(roleTimeout(c, "builder"), 120);
+
+  for (const line of ["timeout.minutes: 0", "timeout.minutes: 1000", "roles.builder.timeout-minutes: x"]) {
+    const key = line.slice(0, line.indexOf(":"));
+    const found = problems(load(t, [...VALID, line]));
+    assert.deepEqual(found, [`bad-value: ${key} = ${line.slice(key.length + 2)}  (project)`], line);
+  }
+});
+
+test("a sizes line holds a budget or fix-rounds.cap, and nothing else", (t) => {
+  const s = setup(t, VALID);
+  const defaults = parseFactoryBlock(readFileSync(join(root, "defaults/factory.md"), "utf8"), "defaults");
+  const project = parseFactoryBlock(block(VALID), "project");
+  for (const [key, value, code] of [
+    ["sizes.small.parallel.checks", "2", "unknown-key"],
+    ["sizes.small.timeout.minutes", "30", "unknown-key"],
+    ["sizes.small.fix-rounds.cap", "0", "bad-value"],
+  ] as const) {
+    const withLine = { source: "defaults", entries: new Map([...defaults.entries, [key, value]]) };
+    const c = resolveLayers({ defaults: withLine, profile: undefined, project }, s.workspace, s.l);
+    const found = problems(c).filter((p) => p.includes(` ${key} = `));
+    assert.deepEqual(codes(found), [code], key);
+  }
+});
+
 test("unknown key", (t) => {
   const c = load(t, [...VALID, "rolse.builder.model: opus", "roles.builder.colour: red", "gates.lunch: owner"]);
   const found = problems(c);
@@ -672,7 +786,13 @@ test("parseConfigArgs", () => {
     workspace: "/w",
   });
   assert.equal(parseConfigArgs(["check"]).workspace, process.cwd());
-  for (const argv of [[], ["get"], ["show", "extra"], ["frobnicate"], ["check", "--bogus"]]) {
+  assert.deepEqual(parseConfigArgs(["show", "--size", "medium", "--workspace", "/w"]), {
+    command: "show",
+    size: "medium",
+    workspace: "/w",
+  });
+  const bad = [[], ["get"], ["show", "extra"], ["frobnicate"], ["check", "--bogus"], ["show", "--size", "tiny"]];
+  for (const argv of bad) {
     assert.throws(
       () => parseConfigArgs(argv),
       (e: unknown) => e instanceof FactoryError && e.code === "usage" && e.exitCode === 64,

@@ -133,7 +133,7 @@ usage: factory-init <project> --repo <path> [--workspace <dir>] [--git-init [--a
        factory-init --check-login
        factory-init --git-preview <folder>
 usage: factory-guard <range>|--base-words <commit> [--workspace <dir>]
-usage: factory-config show|get <key>|check [--workspace <dir>]
+usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-briefing [--hook] [--workspace <dir>]
 ```

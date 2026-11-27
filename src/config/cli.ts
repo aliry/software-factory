@@ -3,13 +3,15 @@ import { parseArgs } from "node:util";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { builderRoles } from "../run/roles.ts";
-import { knownRoles, loadConfig, validate } from "./resolve.ts";
+import { SIZES, knownRoles, loadConfig, validate } from "./resolve.ts";
 
-export const USAGE = "usage: factory-config show|get <key>|check [--workspace <dir>]";
+export const USAGE = "usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]";
 
 export interface ConfigArgs {
   command: "show" | "get" | "check";
   key?: string;
+  /** A piece of work's size, which fills the budgets and the fix-round cap in place of the project's. */
+  size?: string;
   workspace: string;
 }
 
@@ -17,13 +19,16 @@ function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** The workspace defaults to the current folder. Throws `usage` (exit 64) on anything else. */
+/**
+ * The workspace defaults to the current folder. `--size` is `small`, `medium` or `large`. Throws `usage`
+ * (exit 64) on anything else.
+ */
 export function parseConfigArgs(argv: string[]): ConfigArgs {
   let parsed;
   try {
     parsed = parseArgs({
       args: argv,
-      options: { workspace: { type: "string" } },
+      options: { workspace: { type: "string" }, size: { type: "string" } },
       strict: true,
       allowPositionals: true,
     });
@@ -31,9 +36,12 @@ export function parseConfigArgs(argv: string[]): ConfigArgs {
     throw usage(e instanceof Error ? e.message : String(e));
   }
   const workspace = resolve(parsed.values.workspace ?? ".");
+  const { size } = parsed.values;
+  if (size !== undefined && !SIZES.includes(size)) throw usage(`--size is small, medium or large, not ${size}`);
+  const sized = size === undefined ? {} : { size };
   const [command, ...rest] = parsed.positionals;
-  if ((command === "show" || command === "check") && rest.length === 0) return { command, workspace };
-  if (command === "get" && rest.length === 1 && rest[0]) return { command, key: rest[0], workspace };
+  if ((command === "show" || command === "check") && rest.length === 0) return { command, ...sized, workspace };
+  if (command === "get" && rest.length === 1 && rest[0]) return { command, key: rest[0], ...sized, workspace };
   throw usage(command === undefined ? "no command" : `bad arguments for ${command}`);
 }
 
@@ -57,7 +65,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   }
   try {
     const l = layout(env);
-    const c = loadConfig(args.workspace, l);
+    const c = loadConfig(args.workspace, l, args.size === undefined ? {} : { size: args.size });
     if (args.command === "show") {
       const keys = [...c.values.keys()].sort(byKey);
       const lines = keys.map((key) => {

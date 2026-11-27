@@ -78,7 +78,7 @@ const DEFINITION_KINDS = new Map<string, readonly string[]>([
   ["stages", STAGES],
   ["sizes", SIZES],
 ]);
-const ROLE_ATTRS = new Set(["enabled", "model", "effort"]);
+const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
 
 function member<T extends string>(list: readonly T[], s: string): s is T {
@@ -87,6 +87,8 @@ function member<T extends string>(list: readonly T[], s: string): s is T {
 
 const isBool = (v: string): boolean => v === "true" || v === "false";
 const isDigit = (v: string): boolean => /^[1-9]$/.test(v);
+/** A time cap in minutes, 1 to 999 (R65). */
+const isMinutes = (v: string): boolean => /^[1-9]\d{0,2}$/.test(v);
 const isHomeOrAbsolute = (v: string): boolean => isAbsolute(v) || v.startsWith("~/");
 const isRepoRelative = (v: string): boolean =>
   v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
@@ -116,6 +118,8 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
   ["fix-rounds.cap", isDigit],
+  ["intake.default-size", (v) => v === "project" || member(SIZES, v)],
+  ["timeout.minutes", isMinutes],
   ["budget.design-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
   ["budget.plan-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
   ["budget.review-rounds", isDigit],
@@ -229,16 +233,25 @@ function withoutFable(values: Values): void {
   }
 }
 
+/** A value set by the defaults, by a plain line or one of their stage lines. */
+const fromDefaults = (source: string): boolean => source === "defaults" || source.endsWith("@defaults");
+
 /**
- * The project's `size` fills the budgets the same way (R49): each `budget.<key>` that no line sets takes
- * the defaults' `sizes.<size>.budget.<key>`. With no `size`, nothing is filled.
+ * A size fills its row of the defaults' sizes table (R49, R82): each `budget.<key>` that no line sets,
+ * and `fix-rounds.cap` unless a line above the defaults sets it (the defaults' own line, stage lines
+ * included, is only the fallback). The size is `size`, the `--size` given, else the project's `size`;
+ * with neither, nothing is filled. Each filled key's source is `size:<size>@<where the size came from>`.
  */
-function fillBudgets(values: Values, sizes: Table): void {
-  const size = values.get("size");
-  const budgets = size === undefined ? undefined : sizes.get(size.value);
-  if (!size || !budgets) return;
-  const source = `size:${size.value}@${size.source}`;
-  for (const [key, value] of budgets) if (!values.has(`budget.${key}`)) values.set(`budget.${key}`, { value, source });
+function fillSizes(values: Values, sizes: Table, size?: { value: string; source: string }): void {
+  const chosen = size ?? values.get("size");
+  const row = chosen === undefined ? undefined : sizes.get(chosen.value);
+  if (!chosen || !row) return;
+  const source = `size:${chosen.value}@${chosen.source}`;
+  for (const [key, value] of row) {
+    const current = values.get(key);
+    const filled = key === "fix-rounds.cap" ? current === undefined || fromDefaults(current.source) : !current;
+    if (filled) values.set(key, { value, source });
+  }
 }
 
 function readLayer(file: string, source: string): Layer {
@@ -249,34 +262,38 @@ function readLayer(file: string, source: string): Layer {
  * Resolves a workspace's settings (R15): defaults, their stage lines, the profile, its stage lines,
  * the project's shape, the project, its stage lines; later wins, for gates and plain keys alike. Then
  * an old level name becomes its new one (`renameLevels`), the effective `autonomy`'s preset fills only
- * the gates no line has set (`fillGates`), the project's `size` only the budgets no line has set
- * (`fillBudgets`), and `models.fable: none` turns Fable roles to Opus (`withoutFable`). The definition
- * lines (`presets.*`, `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and
- * `show` see them. `repo` and the sandbox paths come back with `~/` expanded.
+ * the gates no line has set (`fillGates`), the size (`o.size`, else the project's `size`) the budgets no
+ * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), and
+ * `models.fable: none` turns Fable roles to Opus (`withoutFable`). The definition lines (`presets.*`,
+ * `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo`
+ * and the sandbox paths come back with `~/` expanded. `o.size` is a size the caller has checked, as
+ * `factory-config --size` does. `o.now` is the time an autonomy window is read at; nothing reads it yet.
  */
-export function loadConfig(workspace: string, l: Layout): Effective {
+export function loadConfig(workspace: string, l: Layout, o: { size?: string; now?: Date } = {}): Effective {
   const file = join(workspace, "factory.md");
   if (!existsSync(file)) throw new FactoryError("no-factory-md", `no factory.md in ${workspace}`, 64);
   const defaults = readLayer(join(l.pluginRoot, "defaults/factory.md"), "defaults");
   const profile = existsSync(l.profileFile) ? readLayer(l.profileFile, "profile") : undefined;
   const project = readLayer(file, "project");
-  return resolveLayers({ defaults, profile, project }, realpathSync(workspace), l);
+  return resolveLayers({ defaults, profile, project }, realpathSync(workspace), l, o.size);
 }
 
 /**
  * `loadConfig`'s resolution, of layers already read, for a workspace (realpathed by the caller)
- * that need not exist yet: `factory-init` checks the settings it is about to write this way.
+ * that need not exist yet: `factory-init` checks the settings it is about to write this way. `size`, when
+ * given, fills in place of the project's (`--size`).
  */
 export function resolveLayers(
   layers: { defaults: Layer; profile: Layer | undefined; project: Layer },
   workspace: string,
   l: Layout,
+  size?: string,
 ): Effective {
   const { defaults, profile, project } = layers;
   for (const layer of [defaults, profile, project]) if (layer) checkPlacement(layer);
 
   const presets = table(defaults, "presets", "gates.");
-  const sizes = table(defaults, "sizes", "budget.");
+  const sizes = table(defaults, "sizes", "");
 
   const stage = project.entries.get("stage");
   const shape = project.entries.get("shape");
@@ -297,7 +314,7 @@ export function resolveLayers(
   withStage(project);
   const renamed = renameLevels(values);
   fillGates(values, presets);
-  fillBudgets(values, sizes);
+  fillSizes(values, sizes, size === undefined ? undefined : { value: size, source: "--size" });
   withoutFable(values);
 
   for (const key of ["repo", "sandbox.code-root"]) {
@@ -337,6 +354,7 @@ function settingProblem(
     if (attr === "enabled") return isBool(value) ? undefined : "bad-value";
     if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
     if (attr === "model") return builders.includes(role) && FABLE_MODEL.test(value) ? "fable-implements" : undefined;
+    if (attr === "timeout-minutes") return isMinutes(value) ? undefined : "bad-value";
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
   return "unknown-key";
@@ -348,7 +366,7 @@ function problemOf(key: string, value: string, knownRoles: string[], builders: r
   const names = DEFINITION_KINDS.get(def.kind) ?? [];
   if (!member(names, def.name) || definition(def.inner)) return "unknown-key";
   if (def.kind === "presets" && !def.inner.startsWith("gates.")) return "unknown-key";
-  if (def.kind === "sizes" && !def.inner.startsWith("budget.")) return "unknown-key";
+  if (def.kind === "sizes" && !def.inner.startsWith("budget.") && def.inner !== "fix-rounds.cap") return "unknown-key";
   if (PROJECT_ONLY.has(def.inner)) return "project-only-key";
   return settingProblem(def.inner, value, knownRoles, builders);
 }
@@ -427,6 +445,20 @@ export function roleConfig(
   if (!member(EFFORTS, effort)) throw new FactoryError("bad-value", `roles.${role}.effort is ${effort}`, 65);
   if (!isBool(enabled)) throw new FactoryError("bad-value", `roles.${role}.enabled is ${enabled}`, 65);
   return { name: role, enabled: enabled === "true", model, effort };
+}
+
+/**
+ * A role's time cap in minutes (spec 5.1): its own `roles.<role>.timeout-minutes`, else
+ * `timeout.minutes`, else 120. Throws (exit 65) when the line that applies isn't 1 to 999.
+ */
+export function roleTimeout(c: Effective, role: string): number {
+  for (const key of [`roles.${role}.timeout-minutes`, "timeout.minutes"]) {
+    const value = c.values.get(key)?.value;
+    if (value === undefined) continue;
+    if (!isMinutes(value)) throw new FactoryError("bad-value", `${key} is ${value}`, 65);
+    return Number(value);
+  }
+  return 120;
 }
 
 /** Every gate's value. Throws (exit 65) when one is unset or not one of its values. */

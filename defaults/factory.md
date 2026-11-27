@@ -9,7 +9,7 @@ Settings are layered in this order, and a later line wins:
 3. the project's shape, from the `shapes.<shape>.*` lines below
 4. the project's `factory.md`, then its stage lines
 
-Gates layer the same way as every other key. The preset of the `autonomy` that results from the layers is the lowest layer of the gates: it fills only the gates that no line sets, stage lines included. So the hardening stage's `gates.new-feature: owner` holds whatever the `autonomy`, unless the profile or the project sets that gate itself. The project's `size` fills the budgets the same way: its row of the sizes table below fills only the `budget.*` keys that no line sets, stage lines included, and with no `size` nothing fills them. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
+Gates layer the same way as every other key. The preset of the `autonomy` that results from the layers is the lowest layer of the gates: it fills only the gates that no line sets, stage lines included. So the hardening stage's `gates.new-feature: owner` holds whatever the `autonomy`, unless the profile or the project sets that gate itself. The project's `size` fills the budgets the same way: its row of the sizes table below fills only the `budget.*` keys that no line sets, stage lines included, and with no `size` nothing fills them. Its row fills `fix-rounds.cap` too, beneath any line above these defaults: the defaults' own `fix-rounds.cap` line, and their stage lines, are only the fallback for a project with no `size`. `factory-config get` and `show` take `--size <size>`, which fills from that size's row instead of the project's, for a piece of work of another size. `factory-config show` prints every value with the layer it came from, and `factory-config check` reports what is wrong.
 
 ## The owner's standing rules
 
@@ -30,7 +30,7 @@ Only the project's `factory.md` may set these:
 - `repo`: where the product repo is, an absolute path or one starting with `~/`. It can't be the home folder or a folder above it, or be or hold the workspace or the factory's folders: workers read the repo, and `factory-config check` refuses those.
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
 - `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
-- `size`: how big the project is, `small`, `medium` or `large`, which sets the budgets below from the sizes table. It has no default: it is absent until the factory's design, and while it is absent no budget is set.
+- `size`: how big the project is, `small`, `medium` or `large`, which sets the budgets and `fix-rounds.cap` below from the sizes table. It has no default: it is absent until the factory's design, and while it is absent no budget is set and the cap is the defaults' 5.
 - `push.remote`: the one remote the coordinator may push to without asking. Empty or absent means every push goes to the owner.
 - `scope`: the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it.
 
@@ -45,7 +45,10 @@ Any layer may set these:
 - `board.size`: how many seats the decision board has, `3` or `5`. The `critical` shape sets `5`. A smaller board checks less, and a larger one spends more, so a change is the owner's.
 - `parallel.builders`: how many runs of roles of kind `builder` run at once (the builder, the stand-in builder, a project's own builder), 1 to 9.
 - `parallel.checks`: how many runs of every other role run at once (the reviewers, the verifier, the architect, the design checker, the scenario writer), 1 to 9.
-- `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9).
+- `fix-rounds.cap`: how many fix rounds a task gets before it goes to the owner (1 to 9). The size fills it from the sizes table, unless a line above these defaults sets it.
+- `intake.default-size`: the size the coordinator proposes for a new piece of work at its intake, with one line on why: `project`, the project's own `size`, or `small`, `medium` or `large`. The owner confirms or corrects it, and the piece of work's size sets its budgets and its fix-round cap. The `maintaining` stage sets `small`.
+- `timeout.minutes`: how long a run may take, in minutes, before the runner stops it as `stopped`, with reason `timeout` (1 to 999). A raise is the owner's, since it spends their usage.
+- `roles.<role>.timeout-minutes`: the same cap for one role's runs, over `timeout.minutes` (1 to 999).
 - `budget.design-lines`: the most lines a design should have (1 to 99999).
 - `budget.plan-lines`: the most lines a plan should have (1 to 99999).
 - `budget.review-rounds`: the most full review rounds each document gets, the design and the plan each counted on its own (1 to 9).
@@ -56,7 +59,7 @@ Any layer may set these:
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
 
-Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<key>` and `sizes.<size>.budget.<key>`.
+Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<key>`, `sizes.<size>.budget.<key>` and `sizes.<size>.fix-rounds.cap`.
 
 ## The gates
 
@@ -94,20 +97,21 @@ A project starts from the nearest shape, and its own lines adjust from there.
 
 ## The sizes
 
-The project's `size` fills each budget that no line sets, and any layer may set a budget itself.
+The project's `size`, or a piece of work's, fills each budget that no line sets, and any layer may set a budget itself. It fills `fix-rounds.cap` beneath any line above these defaults: the plain `fix-rounds.cap: 5` below is only the fallback, for a project with no `size`.
 
-| Budget key | `small` | `medium` | `large` |
+| Key | `small` | `medium` | `large` |
 |---|---|---|---|
 | `budget.design-lines` | 300 | 800 | 2000 |
 | `budget.plan-lines` | 400 | 1200 | 2500 |
 | `budget.review-rounds` | 1 | 2 | 3 |
+| `fix-rounds.cap` | 3 | 5 | 5 |
 
 ## The stages
 
 - `exploring`: no scenarios and no architecture reviews, for spikes.
 - `building`: the defaults as they are.
 - `hardening`: deeper security and scenario checks, and no new features without the owner.
-- `maintaining`: small changes with a lighter process.
+- `maintaining`: small changes with a lighter process: the coordinator proposes `small` for each new piece of work (`intake.default-size: small`), which sends it through small work's light lane.
 
 ```factory
 # Roles (design §5.2). Fable reviews; it never implements.
@@ -154,6 +158,8 @@ main-branch: main
 parallel.builders: 1
 parallel.checks: 3
 fix-rounds.cap: 5
+intake.default-size: project
+timeout.minutes: 120
 scenarios.depth: standard
 security.review-designs: false
 sandbox.code-root: ~/repos
@@ -211,6 +217,9 @@ sizes.medium.budget.review-rounds: 2
 sizes.large.budget.design-lines: 2000
 sizes.large.budget.plan-lines: 2500
 sizes.large.budget.review-rounds: 3
+sizes.small.fix-rounds.cap: 3
+sizes.medium.fix-rounds.cap: 5
+sizes.large.fix-rounds.cap: 5
 
 # Stages (design §8a)
 stages.exploring.scenarios.depth: none
@@ -219,4 +228,5 @@ stages.hardening.roles.security-reviewer.effort: xhigh
 stages.hardening.scenarios.depth: deep
 stages.hardening.gates.new-feature: owner
 stages.maintaining.scenarios.depth: standard
+stages.maintaining.intake.default-size: small
 ```
