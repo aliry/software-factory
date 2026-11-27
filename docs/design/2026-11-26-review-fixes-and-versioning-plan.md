@@ -1414,6 +1414,34 @@ Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <
 - [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit.** `feat: factory-deploy runs the local deploy commands the owner approved, after a landing, and nothing else`.
 
+### Task 37: The owner's model rule as the factory's defaults (added 2026-11-27: "also make these as default for the software factory plugin")
+
+The owner's rule (2026-11-27): "Implementers=Sonnet/high / code Rwviewers=Opus Xhigh / design and plan=Opus xhigh / Review of technical design and security review = Fable high / testers = Opus medium".
+
+**Files:**
+- Modify: `defaults/factory.md` (the role lines and the keys' prose, which says "nothing smaller, ever"), `src/config/resolve.ts` (the model floor), `src/run/setup.ts` or wherever `--model` is checked, `templates/profile.md` (its commented examples), `README.md` (the models paragraph and the requirements), `docs/verified-cli.md` only if a probed fact changes (none expected)
+- Test: `test/config.test.ts`, `test/run.test.ts`, `test/dry-run.test.ts` (`TABLE`), `test/init.test.ts` if it pins a default
+
+**The defaults, by role:**
+
+| Role | Model | Effort |
+|---|---|---|
+| `builder`, `stand-in-builder` | `sonnet` | `high` |
+| `architect` | `opus` | `xhigh` |
+| `task-reviewer`, `final-reviewer` | `opus` | `xhigh` |
+| `design-reviewer`, `design-checker`, `architecture-reviewer` | `fable` | `high` |
+| `security-reviewer` | `fable` | `high` |
+| `verifier`, `scenario-writer` | `opus` | `medium` |
+| `board-product` / `board-architecture`, `board-risk` | unchanged (13.4): `opus` / `fable`, `xhigh` |
+
+**The floor:** a model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name. Anything else (Haiku included) is `bad-value` from any layer and refused for `--model`. Fable still never implements (`fable-implements`). `models.fable: none` still turns every Fable role into `opus` at the same effort. Nothing lowers a model on its own: a layer's line or `--model` is the only way, as today.
+
+- [ ] **Step 1: Write the failing tests:** `factory-config get roles.<r>.model` and `.effort` give the table's values from `defaults` for every role; `roles.builder.model: sonnet` and `claude-sonnet-5-5` pass `check`; `roles.builder.model: haiku` and `claude-haiku-5-5` are `bad-value`; `factory-run builder --model sonnet --dry-run` exits 0 and `--model haiku` exits 64 or 65 as the floor refuses today; `models.fable: none` turns `design-reviewer` into `opus` at `high`; the dry-run `TABLE` holds the new models and efforts.
+- [ ] **Step 2: Run** `node --test test/config.test.ts test/run.test.ts test/dry-run.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** The defaults' prose names the owner's rule in a line, and that any layer may change a role's model within the floor.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: the factory's default models follow the owner's rule — Sonnet builds, Opus writes designs and reviews code, Fable reviews designs and security, Opus tests`.
+
 ## Milestone 8: Trials, documents and the release
 
 When this milestone is done, the trial kit checks the whole lifecycle on an installed release, the README and the changelog describe 0.2.0, and 0.2.0 is released locally.
