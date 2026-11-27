@@ -1,0 +1,2 @@
+#!/bin/sh
+here=$(cd "$(dirname "$0")" && pwd -P); exec node "$here/../src/upgrade/cli.ts" "$@"

@@ -14,6 +14,7 @@ import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
+import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { layout } from "../src/lib/paths.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
@@ -84,6 +85,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-config": parseConfigArgs,
   "factory-metrics": parseMetricsArgs,
   "factory-plan": parsePlanArgs,
+  "factory-upgrade": parseUpgradeArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
     const { values } = parseArgs({
@@ -299,7 +301,8 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, BRIEFING_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, UPGRADE_USAGE];
+  usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
   }
@@ -518,6 +521,18 @@ test("a second coordinator session is read-only, and takes the lease when the ow
   }
   // The step comes before the start-up's reading of where things stand.
   assert.ok(body.indexOf("this session is read-only") < body.indexOf("Read where things stand"));
+});
+
+test("the coordinator stops at the briefing's upgrade line: a dry run at pending, the owner's install or revert at newer", () => {
+  const body = coordinatorFile("SKILL.md");
+  const tools = body.split("\n").find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-upgrade`"), "the tools line doesn't name factory-upgrade");
+  for (const anchor of ["factory-upgrade --dry-run", "install that version or a newer one", "git revert"]) {
+    assert.ok(body.includes(anchor), `the coordinator skill doesn't say ${anchor}`);
+  }
+  // At start-up: after the briefing is read, before the runs it lists are handled.
+  const at = body.indexOf("factory-upgrade --dry-run");
+  assert.ok(body.indexOf("Read where things stand") < at && at < body.indexOf("Handle every run the briefing lists"));
 });
 
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {

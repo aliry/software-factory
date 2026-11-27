@@ -17,7 +17,7 @@ This folder is the factory's workspace, and it is yours alone. The product repo'
 - Never ask for, read or print a secret: a token, a key, a password, a login's output.
 - Anything irreversible or costly to revert, and any major change of direction, goes to them first, even at `autonomous` (the floor, below).
 
-The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
+The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-metrics`, `factory-briefing`, `factory-upgrade`) are on the Bash tool's `PATH`. Run them as bare commands from this folder.
 
 ## At the start of every session
 
@@ -35,6 +35,14 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    ```
 
    Read `ledger/rulings.md` too, back to the last milestone summary.
+
+   **An `upgrade:` line** under "Needs attention" means the workspace and the installed plugin disagree. Stop there, and start nothing until it is settled:
+   - `upgrade: <n> migration(s) pending (workspace last upgraded by <v>)`: run the dry run, and show the owner its plan and its notes, the repo notes included. At their yes, run `factory-upgrade`, which asks for permission (their yes, made concrete), then run the briefing again. It refuses while a run is live (`run-live`): let the run end, or handle it as step 3 says, then upgrade. A repo note changes nothing in the repo: what it proposes goes to the owner like any other change.
+
+     ```sh
+     factory-upgrade --dry-run
+     ```
+   - `upgrade: this workspace was upgraded by <v>, newer than this plugin`: tell the owner to install that version or a newer one, or to go back: `git revert` of the upgrade commit in the workspace, then the older version installed (the README).
 3. Handle every run the briefing lists under "Needs attention", as [runs.md](references/runs.md) says. Every run you start again or give up gets one of two ledger entries, `<run-id> replaced by <run-id>` or `<run-id> abandoned`, and is then closed, which takes it off the briefing:
 
    ```sh

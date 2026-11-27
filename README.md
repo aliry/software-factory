@@ -138,6 +138,7 @@ usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --milestone <id> [--workspace <dir>]
 usage: factory-plan check <plan> | task <plan> <n> --out <file>
+usage: factory-upgrade [--dry-run] [--workspace <dir>]
 usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 ```
 
@@ -147,6 +148,7 @@ usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]
 - `factory-config` shows, gets and checks the layered settings.
 - `factory-metrics` counts a milestone's runs, by role and state.
 - `factory-plan` reads a plan. `check` prints its outline, each milestone with its tasks, and refuses a plan whose task numbers repeat, with a task outside every milestone or a code fence that never closes. `task` writes one task's text to a file, for its builder's brief.
+- `factory-upgrade` brings a workspace up to date with the installed plugin: it runs the workspace's pending migrations, by their ids, in order, and records each in the workspace's `factory-version`. It refuses while a run is live, holds the runs' lock throughout, commits the workspace before and after, and adds a ledger entry. It never writes into the product repo: what it finds there it only reports, as a repo note. `--dry-run` prints each pending migration, the files it would change and how, and its notes, and changes nothing.
 - `factory-briefing` is the start-up briefing; the session-start hook and the coordinator's check-ins run it. The hook also takes the workspace's lease, so a second coordinator session there is told it is read-only; `--take-lease` takes the lease over once the other session is gone.
 
 ## Configuration

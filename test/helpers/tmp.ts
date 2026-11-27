@@ -17,10 +17,15 @@ export function tempDir(t: TestContext): string {
   return dir;
 }
 
-/** A temp HOME whose .gitconfig names a test identity. */
+/**
+ * A temp HOME whose .gitconfig names a test identity, and turns off git's automatic maintenance:
+ * a commit or merge would otherwise start a detached `git maintenance run --auto`, which can still
+ * be repacking when the test removes its folder.
+ */
 export function tempHome(t: TestContext): string {
   const home = tempDir(t);
-  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.invalid\n");
+  const config = "[user]\n\tname = Test\n\temail = test@example.invalid\n[maintenance]\n\tauto = false\n";
+  writeFileSync(join(home, ".gitconfig"), config);
   return home;
 }
 
