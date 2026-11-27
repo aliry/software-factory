@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { checkRecordedRepo } from "../config/repo-record.ts";
 import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
@@ -129,7 +130,8 @@ function keptClones(dir: string): string[] {
  * <name> merged|unmerged` for each `factory/*` and `spike/*` branch, against `main-branch`;
  * `leftovers: none` when there are neither. Returns 0.
  * Refuses (65) `bad-config` for a project or `main-branch` that isn't set, or a `main-branch` the
- * repo lacks, and `bad-repo` for a repo that isn't one.
+ * repo lacks, `bad-repo` for a repo that isn't one, and `repo-unrecorded` or `repo-mismatch` for one
+ * that isn't the repo the workspace recorded, before git runs in it.
  */
 export function leftovers(args: LeftoversArgs, io: RunIo): number {
   const l = layout(io.env);
@@ -139,6 +141,7 @@ export function leftovers(args: LeftoversArgs, io: RunIo): number {
   const repo = setting(c, "repo");
   const main = setting(c, "main-branch");
   const env = ownerGitEnv(io.env);
+  checkRecordedRepo(c.workspace, repo, io.env);
   if (run("git", ["-C", repo, "rev-parse", "--git-dir"], { env }).status !== 0) {
     throw refuse("bad-repo", `not a git repository: ${repo}`);
   }

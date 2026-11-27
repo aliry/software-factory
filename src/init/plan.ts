@@ -28,6 +28,11 @@ export interface Action {
   path: string;
   /** A write's text; a git-init's branch; a git-commit's message; the workspace a register adds. */
   detail?: string;
+  /**
+   * The workspace's git-init only: the product repo, recorded in the new repo's `.git/config` as
+   * `factory.repo` (ruling S11, `checkRecordedRepo`), in its real path's on-disk case.
+   */
+  repo?: string;
 }
 
 export interface InitOptions {
@@ -494,7 +499,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   // The templates are current, so every migration the plugin has counts as applied (spec 3.4).
   const version = formatFactoryVersion(currentFactoryVersion(l.pluginRoot));
   actions.push({ kind: "write", path: join(workspace, FACTORY_VERSION), detail: version });
-  actions.push({ kind: "git-init", path: workspace, detail: MAIN_BRANCH });
+  actions.push({ kind: "git-init", path: workspace, detail: MAIN_BRANCH, repo: canonicalLoose(repo) });
   actions.push({ kind: "git-commit", path: workspace, detail: WORKSPACE_COMMIT });
 
   if (info.mode === "create") {

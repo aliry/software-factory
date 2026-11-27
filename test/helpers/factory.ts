@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { factoryRun } from "../../src/run/main.ts";
 import type { RunIo } from "../../src/run/main.ts";
 import { readRun } from "../../src/run/status.ts";
 import type { RunRecord } from "../../src/run/status.ts";
+import { recordRepo } from "../../src/config/repo-record.ts";
 import { currentFactoryVersion, writeFactoryVersion } from "../../src/upgrade/state.ts";
 import { installFakeClaude } from "./fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./fake-claude.ts";
@@ -25,6 +26,41 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
  */
 export function writeCurrentVersion(workspace: string): void {
   writeFactoryVersion(workspace, currentFactoryVersion(root));
+}
+
+/**
+ * Makes the workspace a git repo of its own that records `repo` as its product repo
+ * (`factory.repo` in its `.git/config`), as `factory-init` does: every tool that runs git in the repo
+ * refuses a workspace that doesn't (ruling S11).
+ */
+export function recordWorkspaceRepo(workspace: string, repo: string, env: NodeJS.ProcessEnv): void {
+  runOk("git", ["init", "-q", "-b", "main", workspace], { env });
+  recordRepo(workspace, repo, env);
+}
+
+/**
+ * A bare repo's files planted in `dir`, as plain files the coordinator could write in its
+ * workspace: `repo`'s objects (by alternates), its `main` as `main`, a work tree beside them, and a
+ * `core.fsmonitor` that touches `marker`, which git runs at its first read of the index there. Returns
+ * a check that git, run there directly, does run it, and leaves no marker behind.
+ */
+export function plantRepo(dir: string, repo: string, marker: string, env: NodeJS.ProcessEnv): () => void {
+  const head = runOk("git", ["-C", repo, "rev-parse", "main"], { env }).stdout.trim();
+  mkdirSync(join(dir, "objects/info"), { recursive: true });
+  mkdirSync(join(dir, "refs/heads"), { recursive: true });
+  mkdirSync(join(dir, "work"));
+  writeFileSync(join(dir, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dir, "refs/heads/main"), `${head}\n`);
+  writeFileSync(join(dir, "objects/info/alternates"), `${join(repo, ".git/objects")}\n`);
+  const monitor = join(dir, "monitor.sh");
+  writeFileSync(monitor, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+  const core = [`worktree = ${join(dir, "work")}`, `fsmonitor = ${monitor}`];
+  writeFileSync(join(dir, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\t${core.join("\n\t")}\n`);
+  return () => {
+    run("git", ["-C", dir, "status", "--porcelain"], { env });
+    assert.equal(existsSync(marker), true, "the planted repo's fsmonitor didn't run under git status");
+    rmSync(marker);
+  };
 }
 
 /** The test factory's project, named after this process so its run markers are no other process's. */
@@ -65,6 +101,7 @@ export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: strin
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   writeFileSync(join(workspace, "ledger/progress.md"), "# Progress\n");
   writeCurrentVersion(workspace);
+  recordWorkspaceRepo(workspace, repo, gitEnv(home));
   writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
   writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
   const brief = join(workspace, "briefs/t1.md");

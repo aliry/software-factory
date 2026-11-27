@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
+import { REPO_KEY } from "../config/repo-record.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 import type { Action } from "./plan.ts";
@@ -93,7 +94,9 @@ function undo(made: Made[]): string[] {
  * Carries out `planInit`'s actions in order, as the owner, with git's location variables dropped
  * (`ownerGitEnv`).
  * - Each folder a `git-init` names (the workspace, a new repo) is built in a temp folder beside
- *   it and renamed into place only once its commit is made, so it never exists half made.
+ *   it and renamed into place only once its commit is made, so it never exists half made. The
+ *   workspace's git-init also records the product repo (the action's `repo`) in its `.git/config`,
+ *   as `factory.repo`.
  * - That commit adds exactly the files written there, with `git add -f`, so the owner's global
  *   excludes can't drop one.
  * - A write never replaces a file (`wx`).
@@ -217,6 +220,11 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
         await git(a.path, "commit", ["-C", a.path, "commit", "-q", "-m", a.detail]);
       } else if (a.kind === "git-init") {
         await git(a.path, "init", ["init", "-q", "-b", a.detail ?? "main", "--", stageOf(a.path)]);
+        // The workspace's: the product repo it was made for, recorded where its coordinator can't edit it.
+        if (a.repo !== undefined) {
+          const config = join(stageOf(a.path), ".git", "config");
+          await git(a.path, "config", ["config", "--file", config, REPO_KEY, a.repo]);
+        }
       } else {
         if (root === undefined || a.detail === undefined) {
           throw new FactoryError("internal-error", `no git-init or no message for the commit in ${a.path}`);

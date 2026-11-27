@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import { checkRecordedRepo } from "../config/repo-record.ts";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
@@ -175,7 +176,8 @@ function readText(path: string, code: string, what: string): string {
 
 /**
  * Steps 1-5: the workspace at the plugin's migrations (`checkUpgradeState`, R57), the settings,
- * the role, the repo and the base, the folders above the clones, the brief and the inputs, and
+ * the repo the workspace recorded (`checkRecordedRepo`, before any git runs in it), the role, the
+ * repo and the base, the folders above the clones, the brief and the inputs, and
  * what an open role never gets (`preflight`). Every refusal here comes before anything is made.
  */
 export function prepare(args: RunArgs, io: RunIo): Plan {
@@ -190,6 +192,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   }
   const project = setting(c, "project");
   const repo = setting(c, "repo");
+  // Before any git runs in it: the repo the workspace recorded, never another (ruling S11).
+  checkRecordedRepo(c.workspace, repo, io.env);
 
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
   const rc = roleConfig(c, args.role);

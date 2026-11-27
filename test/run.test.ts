@@ -17,7 +17,7 @@ import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
 import { factoryRun } from "../src/run/main.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
-import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef } from "./helpers/factory.ts";
+import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
 import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
@@ -382,6 +382,35 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(config.code, 65);
     assert.match(config.stderr, /bad-value: gates\.merge = maybe/);
     assertNothingCreated(broken);
+  });
+
+  test("a repo that isn't the one the workspace recorded: repo-mismatch, and no git runs in it (ruling S11)", async (t) => {
+    const f = factory(t);
+    // A bare repo's files the coordinator could plant in its workspace, then name in factory.md.
+    const plant = join(f.workspace, "notes");
+    const marker = join(f.home, "fsmonitor-ran");
+    plantRepo(plant, f.repo, marker, gitEnv(f.home))();
+    const factoryMd = join(f.workspace, "factory.md");
+    const own = readFileSync(factoryMd, "utf8");
+    writeFileSync(factoryMd, own.replace(`repo: ${f.repo}\n`, `repo: ${plant}\n`));
+    const dry = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(dry.code, 65, dry.stderr);
+    assert.match(dry.stderr, /^factory-run: repo-mismatch: /m);
+    const out = sink();
+    const err = sink();
+    const io = { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream };
+    assert.equal(await factoryRun(["--leftovers"], io), 65);
+    assert.match(err.text(), /^factory-run: repo-mismatch: /);
+    assert.equal(existsSync(marker), false, "git ran in the planted repo");
+    assertNothingCreated(f);
+
+    // A workspace that records no repo (one an older plugin made) is refused too, naming the upgrade.
+    writeFileSync(factoryMd, own);
+    runOk("git", ["-C", f.workspace, "config", "--unset", "factory.repo"], { env: gitEnv(f.home) });
+    const unrecorded = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(unrecorded.code, 65, unrecorded.stderr);
+    assert.match(unrecorded.stderr, /^factory-run: repo-unrecorded: .*factory-upgrade/m);
+    assertNothingCreated(f);
   });
 
   test("repo in an unusual state (Review Focus 3)", async (t) => {

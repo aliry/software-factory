@@ -20,7 +20,7 @@ import { parseGuardArgs } from "../src/guard/cli.ts";
 import { parsePatch } from "../src/guard/patch.ts";
 import { BASE_TEXT_CAP, BLOB_CAP, baseText } from "../src/guard/repo.ts";
 import { runBin } from "./helpers/cli.ts";
-import { writeCurrentVersion } from "./helpers/factory.ts";
+import { plantRepo, recordWorkspaceRepo, writeCurrentVersion } from "./helpers/factory.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -70,6 +70,7 @@ function setup(t: TestContext, o: { lines?: string[]; base?: (g: G) => void; sce
   const block = ["project: demo", `repo: ${repo}`, ...(o.lines ?? [])].join("\n");
   writeFileSync(join(workspace, "factory.md"), `# Demo\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   writeCurrentVersion(workspace);
+  recordWorkspaceRepo(workspace, repo, gitEnv(home));
   if (o.scenarios === undefined) copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
   else writeFileSync(join(workspace, "scenarios/M1.md"), o.scenarios);
   writeFileSync(join(workspace, "reviews/M1/security.md"), SECURITY_REPORT);
@@ -910,6 +911,36 @@ test("CLI: exit 0 clean, exit 1 with hits and no matched text, exit 64 on a bad 
   assert.equal(runBin("factory-guard", [], o).status, 64);
   rmSync(join(g.workspace, "factory.md"));
   assert.equal(runBin("factory-guard", ["main..work"], o).status, 64);
+});
+
+test("CLI: a repo that isn't the one the workspace recorded is repo-mismatch, and no git runs in it (ruling S11)", (t) => {
+  const g = setup(t);
+  // A bare repo's files the coordinator could plant in its workspace, then name in factory.md.
+  const plant = join(g.workspace, "notes");
+  const marker = join(g.home, "fsmonitor-ran");
+  plantRepo(plant, g.repo, marker, g.env)();
+  const factoryMd = join(g.workspace, "factory.md");
+  const own = readFileSync(factoryMd, "utf8");
+  writeFileSync(factoryMd, own.replace(`repo: ${g.repo}\n`, `repo: ${plant}\n`));
+  const o = { env: g.env, cwd: g.workspace };
+  // `:a` reads the index, which runs the planted fsmonitor (the reproduced route), when git runs.
+  for (const args of [["main..work"], [":a"], ["--base-words", "main"]]) {
+    const r = runBin("factory-guard", args, o);
+    assert.equal(r.status, 65, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-guard: repo-mismatch: /, args.join(" "));
+  }
+  assert.equal(existsSync(marker), false, "git ran in the planted repo");
+  // --words reads a file and runs no git, so it still works.
+  assert.equal(runBin("factory-guard", ["--words", factoryMd], o).status, 0);
+
+  // A workspace that records no repo (one an older plugin made) is refused, naming the upgrade.
+  writeFileSync(factoryMd, own);
+  runOk("git", ["-C", g.workspace, "config", "--unset", "factory.repo"], { env: g.env });
+  for (const args of [["main..work"], ["--base-words", "main"]]) {
+    const r = runBin("factory-guard", args, o);
+    assert.equal(r.status, 65, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-guard: repo-unrecorded: .*factory-upgrade/, args.join(" "));
+  }
 });
 
 test("a workspace upgraded by a newer plugin: a range scan refuses workspace-newer, and --base-words and --words still work", (t) => {

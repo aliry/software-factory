@@ -83,7 +83,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * nested repo's, reached through a path named `.git`, which they are denied too. The main checkout's
  * rules only read, and its work tree and config are the owner's, outside the folders the coordinator
  * edits. `factory-plan` writes only into the workspace's `briefs/`, never a `.git` or `.claude`
- * folder, a link or a pipe.
+ * folder, a link or a pipe. The tools that run git in the product repo (`factory-run`,
+ * `factory-guard`) run it only in the repo the workspace recorded in its `.git/config`, never one
+ * that `factory.md`, the coordinator's to edit, names instead (`checkRecordedRepo`, ruling S11).
  *
  * git takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,
@@ -115,14 +117,17 @@ export function coordinatorRules(p: CoordinatorPaths): string[] {
 
 /**
  * The deny rules that keep the coordinator's edit tools off what would let an allowed git command
- * run a program, or widen its own rules (rulings S5, S8): the workspace's `.git/`, and its
- * `.claude/`; the integration worktree's `.git`, a file or a folder; in either, any `.git` file or
- * folder nested deeper, since a nested repo in the index makes `status`, `add -A` and `commit -a` run
- * git in it, with its own config's programs; the product repo's `.git/`, which holds that worktree's
- * gitdir, the shared config and the hooks; and the hooks folder itself when it lies elsewhere. Deny
- * comes before `acceptEdits` and every allow rule. Each is an `Edit` rule, which covers every tool
- * that edits files, Write included (Claude Code reads no `Write(<path>)` rule), and `cp`, `mv`, `tee`
- * and `>` into it (verified Q22), with the path absolute, as `//<path>`.
+ * run a program, or widen its own rules (rulings S5, S8, S11): the workspace's `.git/`, whose config
+ * also records the product repo every tool checks (`checkRecordedRepo`), its `.claude/`, and its
+ * `runs/`, the runner's records, which the coordinator only reads, and closes and stops through
+ * `factory-run` (a pid there is one `--stop` signals); the integration worktree's `.git`, a file or a
+ * folder; in either, any `.git` file or folder nested deeper, since a nested repo in the index makes
+ * `status`, `add -A` and `commit -a` run git in it, with its own config's programs; the product
+ * repo's `.git/`, which holds that worktree's gitdir, the shared config and the hooks; and the hooks
+ * folder itself when it lies elsewhere. Deny comes before `acceptEdits` and every allow rule. Each
+ * is an `Edit` rule, which covers every tool that edits files, Write included (Claude Code reads no
+ * `Write(<path>)` rule), and `cp`, `mv`, `tee` and `>` into it (verified Q22), with the path
+ * absolute, as `//<path>`.
  */
 export function coordinatorDeny(p: CoordinatorPaths): string[] {
   const hooks = hooksOf(p);
@@ -131,6 +136,7 @@ export function coordinatorDeny(p: CoordinatorPaths): string[] {
     `${p.workspace}/**/.git`,
     `${p.workspace}/**/.git/**`,
     `${p.workspace}/.claude/**`,
+    `${p.workspace}/runs/**`,
     `${p.integration}/.git`,
     `${p.integration}/.git/**`,
     `${p.integration}/**/.git`,

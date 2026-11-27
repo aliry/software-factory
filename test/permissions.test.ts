@@ -202,12 +202,17 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
     `Edit(/${PATHS.workspace}/**/.git)`,
     `Edit(/${PATHS.workspace}/**/.git/**)`,
     `Edit(/${PATHS.workspace}/.claude/**)`,
+    `Edit(/${PATHS.workspace}/runs/**)`,
     `Edit(/${PATHS.integration}/.git)`,
     `Edit(/${PATHS.integration}/.git/**)`,
     `Edit(/${PATHS.integration}/**/.git)`,
     `Edit(/${PATHS.integration}/**/.git/**)`,
     `Edit(/${PATHS.repo}/.git/**)`,
   ]);
+  // Ruling S11: run records are the runner's. A forged pid there is one `factory-run --stop` would
+  // signal, so the coordinator's edit tools are kept off them; it reads them, and closes and stops runs
+  // through factory-run.
+  assert.ok(coordinatorDeny(PATHS).includes(`Edit(/${PATHS.workspace}/runs/**)`));
   // A hooks folder outside the repo's .git/ is denied too.
   const elsewhere = coordinatorDeny({ ...PATHS, hooks: "/tmp/x/common.git/hooks" });
   assert.equal(elsewhere.at(-1), "Edit(//tmp/x/common.git/hooks/**)");
