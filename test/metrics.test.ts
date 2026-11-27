@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
-import { formatCost, formatDuration, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { USAGE, formatCost, formatDuration, parseMetricsArgs } from "../src/metrics/cli.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -21,6 +21,7 @@ interface Run {
   role: string;
   state: string;
   milestone?: string;
+  work?: string;
   durationMs?: number;
   costUsd?: number;
 }
@@ -35,6 +36,7 @@ function addRun(ws: string, id: string, r: Run): void {
     model: "opus",
     effort: "high",
     ...(r.milestone === undefined ? {} : { milestone: r.milestone }),
+    ...(r.work === undefined ? {} : { work: r.work }),
     base: "0".repeat(40),
     branch: `factory/${id}`,
     clone: "/nowhere",
@@ -93,7 +95,7 @@ test("counts only the milestone's runs", (t) => {
       "limit stops: 2",
       "failed: 1",
       "stopped: 1",
-      "total duration: 0h00m",
+      "worker time: 0h00m",
       "reported cost: $0.00",
       "unreadable records (all milestones): 4",
       "",
@@ -121,7 +123,7 @@ test("durations and costs sum and format", (t) => {
 
   const r = metrics(t, ["--milestone", "M1", "--workspace", ws]);
   assert.equal(r.status, 0);
-  assert.match(r.stdout, /^total duration: 1h05m$/m);
+  assert.match(r.stdout, /^worker time: 1h05m$/m);
   assert.match(r.stdout, /^reported cost: \$1\.31$/m);
 
   assert.equal(formatDuration(0), "0h00m");
@@ -178,9 +180,11 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   usage(["--milestone", "M1", "extra"]);
   usage(["--milestone", "M1", "--verbose"]);
   usage(["--milestone", "M1", "--workspace", ""]);
-  // `reviews/design/` and `reviews/final/` hold reviews with no milestone.
-  for (const reserved of ["design", "final", "Design", "FINAL"]) usage(["--milestone", reserved]);
-  assert.equal(parseMetricsArgs(["--milestone", "design1"]).milestone, "design1");
+  // `reviews/design/` and `reviews/final/` hold reviews with no milestone, and `reviews/decisions/` the board's.
+  for (const reserved of ["design", "final", "decisions", "Design", "FINAL", "Decisions"]) {
+    usage(["--milestone", reserved]);
+  }
+  assert.deepEqual(parseMetricsArgs(["--milestone", "design1"]), { milestone: "design1", workspace: undefined });
   assert.deepEqual(parseMetricsArgs(["--milestone", "v12rc"]), { milestone: "v12rc", workspace: undefined });
   assert.deepEqual(parseMetricsArgs(["--milestone", "M1"]), { milestone: "M1", workspace: undefined });
   usage(["--milestone", "v1.2-rc"]);
@@ -192,7 +196,8 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   const bad = metrics(t, ["--milestone=-x"]);
   assert.equal(bad.status, 64);
   assert.equal(bad.stdout, "");
-  assert.match(bad.stderr, /^factory-metrics: not a milestone id: -x\nusage: factory-metrics --milestone <id>/);
+  assert.equal(bad.stderr, `factory-metrics: not a milestone id: -x\n${USAGE}\n`);
+  assert.equal(USAGE, "usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]");
 
   const nowhere = tempDir(t);
   const r = metrics(t, ["--milestone", "M1", "--workspace", nowhere]);
@@ -219,4 +224,152 @@ test("the workspace is --workspace, else $CLAUDE_PROJECT_DIR, else the current f
   // A relative --workspace is read against the current folder.
   const relative = metrics(t, ["--milestone", "M1", "--workspace", "."], { cwd: b });
   assert.match(relative.stdout, /^runs by role: verifier 1\n/);
+});
+
+test("--work counts a piece of work's runs by role, with a line per milestone and one for the rest", (t) => {
+  const ws = workspace(t);
+  const min = 60_000;
+  // alpha: its design and plan (no milestone), then M1, M2 and M10, given out of order.
+  addRun(ws, "r0001", { role: "architect", state: "done", work: "alpha", durationMs: 20 * min, costUsd: 0.5 });
+  addRun(ws, "r0002", { role: "design-reviewer", state: "done", work: "alpha", durationMs: 10 * min, costUsd: 0.25 });
+  addRun(ws, "r0003", { role: "builder", state: "done", work: "alpha", milestone: "M10", durationMs: 30 * min });
+  addRun(ws, "r0004", {
+    role: "builder",
+    state: "done",
+    work: "alpha",
+    milestone: "M1",
+    durationMs: 60 * min,
+    costUsd: 1,
+  });
+  addRun(ws, "r0005", { role: "builder", state: "stopped-limit", work: "alpha", milestone: "M1", durationMs: 5 * min });
+  addRun(ws, "r0006", { role: "task-reviewer", state: "failed", work: "alpha", milestone: "M2", durationMs: 4 * min });
+  // A running run counts, adds no time, and its cost counts.
+  addRun(ws, "r0007", { role: "verifier", state: "running", work: "alpha", milestone: "M2", costUsd: 0.1 });
+  addRun(ws, "r0008", { role: "builder", state: "stopped", work: "alpha", durationMs: 1 * min });
+  // beta's runs, and a run that names no piece of work, are not alpha's.
+  addRun(ws, "r0009", { role: "architect", state: "done", work: "beta", durationMs: 99 * min, costUsd: 9 });
+  addRun(ws, "r0010", { role: "builder", state: "done", work: "beta", milestone: "M1", durationMs: 99 * min });
+  addRun(ws, "r0011", { role: "builder", state: "done", milestone: "M1", durationMs: 99 * min });
+
+  const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    [
+      "runs by role: architect 1, design-reviewer 1, builder 4, task-reviewer 1, verifier 1",
+      "limit stops: 1",
+      "failed: 1",
+      "stopped: 1",
+      "worker time: 2h10m",
+      "reported cost: $1.85",
+      "milestone M1: 2 runs, 1h05m",
+      "milestone M2: 2 runs, 0h04m",
+      "milestone M10: 1 runs, 0h30m",
+      "no milestone: 3 runs, 0h31m",
+      "",
+    ].join("\n"),
+  );
+
+  const b = metrics(t, ["--work", "beta", "--workspace", ws]);
+  assert.equal(
+    b.stdout,
+    [
+      "runs by role: architect 1, builder 1",
+      "limit stops: 0",
+      "failed: 0",
+      "stopped: 0",
+      "worker time: 3h18m",
+      "reported cost: $9.00",
+      "milestone M1: 1 runs, 1h39m",
+      "no milestone: 1 runs, 1h39m",
+      "",
+    ].join("\n"),
+  );
+
+  // --milestone still counts every piece of work's runs of that milestone.
+  assert.match(metrics(t, ["--milestone", "M1", "--workspace", ws]).stdout, /^runs by role: builder 4\n/);
+
+  // A piece of work with no runs, and an unreadable record, said as for a milestone.
+  mkdirSync(join(ws, "runs/r0012"));
+  assert.deepEqual(metrics(t, ["--work", "gamma", "--workspace", ws]), {
+    status: 0,
+    stdout: "no runs for gamma\nunreadable records (all milestones): 1\n",
+    stderr: "",
+  });
+});
+
+test("--all gives a line per piece of work, and counts older records as unrecorded", (t) => {
+  const ws = workspace(t);
+  const min = 60_000;
+  addRun(ws, "r0001", { role: "architect", state: "done", work: "work2", durationMs: 15 * min, costUsd: 0.4 });
+  addRun(ws, "r0002", { role: "builder", state: "done", work: "work2", milestone: "M1", durationMs: 45 * min });
+  addRun(ws, "r0003", { role: "builder", state: "running", work: "work10", milestone: "M1", costUsd: 0.006 });
+  addRun(ws, "r0004", { role: "architect", state: "failed", work: "alpha", durationMs: 125 * min, costUsd: 2 });
+  // Records from before 0.2.0: no work, no plugin, no timeoutMinutes.
+  addRun(ws, "r0005", { role: "builder", state: "done", milestone: "M1", durationMs: 30 * min, costUsd: 1.25 });
+  addRun(ws, "r0006", { role: "verifier", state: "stopped-limit", durationMs: 1 * min });
+  // A work that isn't a slug is an unreadable record, and never printed.
+  addRun(ws, "r0007", { role: "builder", state: "done", work: "Bad\nsecret", durationMs: 5 * min });
+
+  const r = metrics(t, ["--all", "--workspace", ws]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    [
+      "alpha: 1 runs, 2h05m, $2.00",
+      "work2: 2 runs, 1h00m, $0.40",
+      "work10: 1 runs, 0h00m, $0.01",
+      "unrecorded: 2 runs, 0h31m, $1.25",
+      "unreadable records (all milestones): 1",
+      "",
+    ].join("\n"),
+  );
+
+  // Only older records: the unrecorded line alone.
+  const old = workspace(t);
+  addRun(old, "r0001", { role: "builder", state: "done", milestone: "M1", durationMs: 2 * min });
+  assert.equal(metrics(t, ["--all", "--workspace", old]).stdout, "unrecorded: 1 runs, 0h02m, $0.00\n");
+
+  // No runs at all.
+  assert.deepEqual(metrics(t, ["--all", "--workspace", workspace(t)]), { status: 0, stdout: "no runs\n", stderr: "" });
+});
+
+test("exactly one of --work, --milestone and --all", (t) => {
+  const usage = (argv: string[]): void => {
+    assert.throws(
+      () => parseMetricsArgs(argv),
+      (e: unknown) => e instanceof FactoryError && e.code === "usage" && e.exitCode === 64,
+      argv.join(" "),
+    );
+  };
+  usage([]);
+  usage(["--workspace", "w"]);
+  usage(["--work", "alpha", "--milestone", "M1"]);
+  usage(["--work", "alpha", "--all"]);
+  usage(["--milestone", "M1", "--all"]);
+  usage(["--work", "alpha", "--milestone", "M1", "--all"]);
+  usage(["--all=yes"]);
+  usage(["--all", "extra"]);
+  // R72: a slug is lowercase letters and digits, 1 to 40 of them.
+  for (const bad of ["Bad-1", "", "Alpha", "a-b", "a_b", "a.b", "..", "-x", "a".repeat(41)]) usage(["--work", bad]);
+  usage(["--work"]);
+  usage(["--milestone", "decisions"]);
+
+  assert.deepEqual(parseMetricsArgs(["--work", "alpha2"]), { work: "alpha2", workspace: undefined });
+  assert.deepEqual(parseMetricsArgs(["--work", "a".repeat(40), "--workspace", "w"]), {
+    work: "a".repeat(40),
+    workspace: "w",
+  });
+  assert.deepEqual(parseMetricsArgs(["--all"]), { all: true, workspace: undefined });
+  assert.deepEqual(parseMetricsArgs(["--workspace", "w", "--all"]), { all: true, workspace: "w" });
+
+  for (const argv of [[], ["--work", "alpha", "--all"], ["--work", "Bad-1"], ["--milestone", "decisions"]]) {
+    const r = metrics(t, argv);
+    assert.equal(r.status, 64, argv.join(" "));
+    assert.equal(r.stdout, "");
+    assert.ok(r.stderr.endsWith(`\n${USAGE}\n`), r.stderr);
+  }
+  assert.match(metrics(t, ["--work", "Bad-1"]).stderr, /^factory-metrics: not a piece of work's slug: Bad-1\n/);
 });
