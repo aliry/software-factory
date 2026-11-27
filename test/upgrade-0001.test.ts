@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
-import { recordedProject, recordedRepo } from "../src/config/repo-record.ts";
+import { recordedProject, recordedRepo, recordRepo } from "../src/config/repo-record.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import { coordinatorDeny, coordinatorRules, repoHooks } from "../src/init/permissions.ts";
 import { render } from "../src/init/plan.ts";
@@ -229,6 +229,28 @@ test("a replay of 0001 takes the repo and the project from what the workspace re
   await refused((text) => text.replace(`repo: ${w.repo}`, `repo: ${other}`), /repo-mismatch/);
   assert.equal(recordedRepo(w.ws, w.env), w.repo);
   assert.equal(recordedProject(w.ws, w.env), "sample-app", "the record is the project's own");
+});
+
+test("0001 trusts factory.md's project only when the workspace records neither key: a recorded repo with no project is project-unrecorded (ruling S19)", async (t) => {
+  const w = workspace010(t);
+  // factory.repo was recorded (by an earlier build or the owner); factory.md's project was edited since.
+  recordRepo(w.ws, w.repo, w.env);
+  const md = join(w.ws, "factory.md");
+  writeFileSync(md, readFileSync(md, "utf8").replace("project: sample-app", "project: other-project"));
+  w.git("commit", "-q", "-am", "the coordinator renamed the project");
+  const before = readFileSync(join(w.ws, ".claude/settings.json"), "utf8");
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /project-unrecorded/);
+    assert.match(r.stderr, /git -C \S+ config factory\.project other-project/);
+  }
+  assert.equal(readFileSync(join(w.ws, ".claude/settings.json"), "utf8"), before, "no rule was written");
+  assert.equal(recordedProject(w.ws, w.env), undefined, "nothing was recorded");
+  // The owner records the name; the upgrade then runs.
+  runOk("git", ["-C", w.ws, "config", "factory.project", "other-project"], { env: w.env });
+  assert.equal((await w.upgrade([])).code, 0);
+  assert.equal(recordedProject(w.ws, w.env), "other-project");
 });
 
 test("0001 refuses a project that isn't a project's name before it builds any path, on a workspace that recorded none", async (t) => {

@@ -134,12 +134,26 @@ function productRepo(u: UpgradeContext): { repo: string; recorded: boolean } {
  * The project's name 0001 builds the integration worktree's path and rules from, and whether the
  * workspace records it yet. `factory.md`, which the coordinator edits, must name a project's name
  * (`bad-config`), and the one the workspace recorded when it recorded one (`project-mismatch`,
- * ruling S19): a re-run of 0001 never writes rules for a folder `factory.md` names by then.
+ * ruling S19): a re-run of 0001 never writes rules for a folder `factory.md` names by then. A workspace
+ * that records its repo but not its project is refused (`project-unrecorded`): `factory.md`'s name is
+ * trusted only when neither is recorded yet.
  */
 function projectName(u: UpgradeContext): { project: string; recorded: boolean } {
   const project = setting(u, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `factory.md's project, ${project}, isn't a project name`);
-  return { project, recorded: checkRecordedProject(u.workspace, project, u.env) !== undefined };
+  const recorded = checkRecordedProject(u.workspace, project, u.env) !== undefined;
+  // `factory.md`'s name is taken as the project's only on a true first run, when the workspace records
+  // neither key. A recorded repo with no recorded project means `factory.md` could have been edited
+  // since the workspace was made, and nothing the coordinator can't edit says what it was.
+  if (!recorded && recordedRepo(u.workspace, u.env) !== undefined) {
+    throw refuse(
+      "project-unrecorded",
+      `the workspace records its repo but not its project (factory.project in its .git/config), and ` +
+        `factory.md, which the coordinator edits, says ${project}: if that is this project, the owner records it ` +
+        `with git -C ${u.workspace} config factory.project ${project}, then runs factory-upgrade again`,
+    );
+  }
+  return { project, recorded };
 }
 
 /**
