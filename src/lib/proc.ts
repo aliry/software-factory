@@ -60,6 +60,35 @@ export function runCapped(cmd: string, args: string[], o: { env: NodeJS.ProcessE
 }
 
 /**
+ * `runCapped`, in `cwd`, with the command's stdout and stderr both written to `fd`, an open file,
+ * instead of read back: spawnSync then waits for the command alone, never for a pipe something it
+ * started holds open. Whatever is left in its process group when it returns, by any path, is killed,
+ * as by `runCapped`.
+ */
+export function runCappedToFile(
+  cmd: string,
+  args: string[],
+  o: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number; fd: number },
+): { status: number | null; timedOut: boolean } {
+  const r = spawnSync("/usr/bin/perl", ["-e", NEW_GROUP, cmd, ...args], {
+    cwd: o.cwd,
+    env: o.env,
+    stdio: ["ignore", o.fd, o.fd],
+    timeout: o.timeoutMs,
+    killSignal: "SIGKILL",
+  });
+  if (r.pid !== undefined && r.pid > 1) {
+    try {
+      process.kill(-r.pid, "SIGKILL");
+    } catch {
+      // The group is gone already.
+    }
+  }
+  const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  return { status: r.error ? null : r.status, timedOut };
+}
+
+/**
  * A command line for a message, with a long or multi-line argument (a sandbox profile, say) cut to
  * its first line, at most 40 characters of it.
  */

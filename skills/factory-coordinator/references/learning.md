@@ -43,7 +43,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Removing a check:** a role turned off, a shallower `scenarios.depth`, `security.review-designs: false`, a lower `fix-rounds.cap`, or a role file that checks less.
 - **Lowering a model or an effort,** whatever the role.
 - **Adding a role:** a library role this factory doesn't have (its `.enabled` line from `false` to `true`), or a custom role.
-- **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, or `push.remote` set.
+- **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, `push.remote` set, or a local deploy block approved (`deploy.local.approved`, below).
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
 - **A raise of `timeout.minutes`,** or of a role's `roles.<role>.timeout-minutes`: a longer cap lets a run that hangs spend more of the owner's usage before it is stopped.
@@ -106,6 +106,7 @@ After the project's first intake, and before its first design ([design-phase.md]
    - **a cache that must persist,** from the probe: a `sandbox.writable` proposal to the owner, as above
    - **gates:** `autonomy`, or one gate, as `gates.design: owner`
    - **the remote,** when the repo has one: propose `push.remote: <remote>` once, with one line on what it means: after each landing at a merge gate that is yours, `factory-push` sends the main branch, and nothing else, to that remote without asking. Check its visibility first, with `gh repo view github.com/<owner>/<name> --json visibility` when `gh` is installed, and ask the owner to confirm it. For a private one, ask them to add its URL, as the repo's config holds it, to `push.private-remotes` in their profile, with any credential taken out of the URL first (a credential helper keeps it; a URL that holds one is refused), `~/.config/software-factory/profile.md`, URLs separated by `,`: propose the line, and their yes to the prompt when you edit the profile at their word is the approval. `factory-push` pushes only to a remote whose every URL is on that list, and, with `gh` installed, only while GitHub calls a GitHub one private: a repo that turned public goes to the owner again. Like `sandbox.writable`, the list counts only in the profile: in `factory.md` or a stage line, `factory-config check` reports it (`remotes-outside-profile`). For a public remote, say so: every push to it goes to the owner
+   - **the local deploy,** when the product runs on this Mac (a tool to install, a service to restart, containers to bring up): say that a plan task will write a `## Local deploy` section in the repo's `CLAUDE.md`, and that its block comes to the owner for approval once it is on the main branch (Approving a local deploy, below). A deploy to production or anything public never goes in it
    - **parallelism:** `parallel.builders` and `parallel.checks`
    - **the stage:** `stage: building` as setup wrote it, or `stage: exploring` for a project that starts with spikes
    - **in the prose of `factory.md`,** above the block, since no setting holds them: the test kinds and stand-ins the project needs, and its own rules
@@ -130,6 +131,16 @@ After the project's first intake, and before its first design ([design-phase.md]
    `guard.extra-phrases` and `guard.allow` each hold phrases separated by `;`. Add a phrase to the line that is there: a key set twice is refused (`config-duplicate`).
 
 6. **Check, record and commit,** as in "Making a change": `factory-config check`, then one entry in `factory-changes.md` (`factory designed: <shape>`, approved by the owner), a ledger entry (`intake: factory designed`), and the commit. Later pieces of work use the factory as it stands.
+
+## Approving a local deploy
+
+When the product runs on this Mac, the plan has a task write a `## Local deploy` section in the repo's `CLAUDE.md`, as it writes the build and test commands ([final-and-merge.md](final-and-merge.md)): one `sh` block, one command per line, a server started detached, and nothing that reaches production or anything public. Once that section is on the main branch, `factory-deploy` refuses it as `deploy-unapproved`, and prints the block and the approval it needs, `<project>:<sha256>`, the sha256 of the block's exact text. Bring the owner:
+
+- **the block in full,** exactly as `factory-deploy` printed it: what they approve is what runs, line for line
+- **what approving it means,** in one line: after each landing at a merge gate that is yours, `factory-deploy` runs exactly these lines on this machine, in the main checkout, without asking, each stopped at `deploy.timeout-minutes` (10 by default); a block that changes by one character is a new block, and comes back to them once
+- **the profile line:** `deploy.local.approved: <project>:<sha256>` in `~/.config/software-factory/profile.md`, entries separated by `,`, in place of this project's old entry. Propose it: their yes to the prompt when you edit the profile at their word is the approval
+
+Like `sandbox.writable`, the line counts only in the profile: in `factory.md` or a stage line, `factory-config check` reports it (`approval-outside-profile`), and `factory-deploy` refuses it. Never propose a block that deploys to production or anything public, runs sudo, or spends money: it goes back to a plan task, and that deploy stays the owner's.
 
 ## Preferences
 
@@ -298,4 +309,4 @@ Edit that gate in `factory.md` and confirm in one line. Their words are the appr
 
 ## The floor is not learnable
 
-No preference, retrospective, stage, gate, custom role or `factory.md` line removes the floor or the owner's standing rules ([the coordinator skill](../SKILL.md)), or the workers' isolation. What the owner wants can make the factory faster or more careful. It can never make it push, spend or act as root on its own. `push.remote`, the one pre-authorization there is, is the owner's to set, and only for pushes of the main branch to that remote, when the owner's own profile lists it as private (`push.private-remotes`).
+No preference, retrospective, stage, gate, custom role or `factory.md` line removes the floor or the owner's standing rules ([the coordinator skill](../SKILL.md)), or the workers' isolation. What the owner wants can make the factory faster or more careful. It can never make it push, spend or act as root on its own. There are two pre-authorizations, both the owner's to set: `push.remote`, only for pushes of the main branch to that remote, when the owner's own profile lists it as private (`push.private-remotes`); and `deploy.local.approved`, in the owner's profile alone, only for the exact local deploy block it names, run on this machine.

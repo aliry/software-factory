@@ -19,6 +19,7 @@ import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
 import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
 import { USAGE as LAND_USAGE, parseLandArgs } from "../src/land/cli.ts";
 import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
+import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
@@ -99,6 +100,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
   "factory-land": (argv) => parseLandArgs(argv, "/samples/workspace"),
   "factory-push": (argv) => parsePushArgs(argv, "/samples/workspace"),
+  "factory-deploy": (argv) => parseDeployArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
   // bash, with no parser to import: this mirrors BRIEFING_USAGE.
   "factory-briefing": (argv) => {
@@ -315,7 +317,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, PUSH_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
@@ -640,6 +642,18 @@ test("SKILL.md's tools line names factory-push, and the skill pushes with it, ne
   }
 });
 
+test("SKILL.md's tools line names factory-deploy, and final-and-merge.md deploys with it, with no argument", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  assert.ok(tools?.includes("`factory-deploy`"), "the tools line doesn't name factory-deploy");
+  const blocks = fencedBlocks(coordinatorFile("references/final-and-merge.md"), "sh").map((b) => b.body);
+  assert.ok(
+    blocks.some((b) => b.split("\n").some((l) => l.trim() === "factory-deploy")),
+    "final-and-merge.md has no sh line factory-deploy",
+  );
+});
+
 test("the coordinator's references for runs, briefs and the ledger exist and are linked from SKILL.md", () => {
   const body = coordinatorFile("SKILL.md");
   for (const ref of ["runs.md", "briefs.md", "ledger.md"]) {
@@ -768,6 +782,12 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "`visibility-unknown`",
       "`push-rejected`",
       "`no-such-remote`",
+      // The local deploy: factory-deploy after a landing, without asking only at the coordinator's merge gate (Task 36).
+      "factory-deploy",
+      "`deploy-unapproved`",
+      "`no-local-deploy`",
+      "`deploy-failed`",
+      "A deploy to production or anything public goes to the owner, at every level",
     ],
   ],
   [
@@ -830,6 +850,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       // The remote proposed once, at the factory's design, and the owner's list of private ones (Task 35).
       "push.private-remotes",
       "gh repo view",
+      // The local deploy block, approved by the owner in their profile, by its hash (Task 36).
+      "deploy.local.approved",
+      "## Local deploy",
     ],
   ],
   [

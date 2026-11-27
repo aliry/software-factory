@@ -11,3 +11,6 @@ coordinator.lease*
 
 # The runs' lock, which a run and factory-upgrade hold, and its temp files while a runner takes it.
 runs/.lock*
+
+# The local deploys' output (factory-deploy): what the product's own commands printed.
+runs/deploy-*.log

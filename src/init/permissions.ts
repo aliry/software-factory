@@ -17,6 +17,7 @@ const TOOLS = [
   "factory-branch",
   "factory-land",
   "factory-push",
+  "factory-deploy",
   "factory-upgrade --dry-run",
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
@@ -101,11 +102,16 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * while every URL git would push to (`remote get-url --push --all`, rewrite rules applied) is on the
  * owner's profile's `push.private-remotes`, holds no credential, and, with `gh` on the PATH, GitHub
  * says a GitHub one is private. The pins are written once, in `src/lib/pinned-git.ts`.
- * `factory-run`, `factory-guard`, `factory-branch`, `factory-land` and `factory-push`
- * act only in a workspace `factory-init` made, and run git only in the repo it recorded in its
- * `.git/config`, at that recorded path, never one `factory.md`, the coordinator's to edit, names
- * instead (`src/config/repo-record.ts`, rulings S11 to S13); `sandbox.writable` and
- * `push.private-remotes` count only from the owner's profile (S14).
+ * `factory-deploy` takes no argument but `--workspace` too, and, on the same conditions as
+ * `factory-push`, runs with `/bin/sh -c` each line of the first `sh` block under `## Local deploy`
+ * in the `CLAUDE.md` of the main branch's commit, read from git's objects, never the work tree, and
+ * only while `<project>:<sha256 of the block's text>` is on the owner's profile's
+ * `deploy.local.approved`: the owner approved exactly those lines, and nothing typed reaches them.
+ * `factory-run`, `factory-guard`, `factory-branch`, `factory-land`, `factory-push` and
+ * `factory-deploy` act only in a workspace `factory-init` made, and run git only in the repo it
+ * recorded in its `.git/config`, at that recorded path, never one `factory.md`, the coordinator's to
+ * edit, names instead (`src/config/repo-record.ts`, rulings S11 to S13); `sandbox.writable`,
+ * `push.private-remotes` and `deploy.local.approved` count only from the owner's profile (S14).
  *
  * git takes options anywhere, abbreviated, and negated (`--no-<option>`), so a prefix that names an
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,

@@ -635,6 +635,15 @@ test("the architect fits a length budget, and the design reviewer weighs a docum
   }
 });
 
+test("the architect keeps a local deploy section for this machine only, and the design reviewer checks it (Task 36)", () => {
+  const architect = role("architect").body;
+  for (const s of ["## Local deploy", "one command per line", "detached", "production"]) {
+    assert.ok(architect.includes(s), `architect.md lacks ${s}`);
+  }
+  const reviewer = role("design-reviewer").body;
+  for (const s of ["## Local deploy", "production"]) assert.ok(reviewer.includes(s), `design-reviewer.md lacks ${s}`);
+});
+
 test("_common.md says how a listed baseline failure is reported", () => {
   const section = new RegExp(`^## ${RUNNING}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m").exec(common())?.[1] ?? "";
   for (const s of ["test baseline", "not new breakage", "`Baseline`", "removes it from the list in the same commit"]) {

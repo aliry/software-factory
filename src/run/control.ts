@@ -48,8 +48,8 @@ export function whyRunMayLive(r: RunRecord, project: string): string | undefined
 
 /**
  * Refuses `run-live` (65) while any run of `workspace` may still live (`whyRunMayLive`): what
- * `factory-upgrade`, `factory-land` and `factory-push` check, under the runs' lock, before they
- * change the workspace or the main checkout. A folder whose record can't be read is passed over:
+ * `factory-upgrade`, `factory-land`, `factory-push` and `factory-deploy` check, under the runs' lock,
+ * before they change the workspace or the main checkout. A folder whose record can't be read is passed over:
  * under that lock, every run that starts has its record. `verb` says what waits, as `land`.
  */
 export function refuseLiveRuns(workspace: string, project: string, verb: string): void {

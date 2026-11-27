@@ -48,6 +48,10 @@ const IGNORED: readonly { line: string; comment: string }[] = [
     line: "runs/.lock*",
     comment: "# The runs' lock, which a run and factory-upgrade hold, and its temp files while a runner takes it.",
   },
+  {
+    line: "runs/deploy-*.log",
+    comment: "# The local deploys' output (factory-deploy): what the product's own commands printed.",
+  },
 ];
 
 const SETTINGS = ".claude/settings.json";

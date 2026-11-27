@@ -147,6 +147,29 @@ Merge with no run going: the merge changes the main checkout, which a run going 
   - Anything else, a git failure or a push stopped at its time limit (`push-timeout`) included: read the error, and decide nothing.
 - A force-push, another branch, a tag, a release or a publish goes to the owner, at every level.
 
+### A local deploy
+
+- The repo's `CLAUDE.md` may hold a `## Local deploy` section, which a plan task writes and keeps, as it does the build and test commands: one `sh` block, one command per line, that puts the product in place on this Mac (installs it, restarts its LaunchAgent, or brings its containers up with `docker compose up -d`). A command that must keep running starts itself detached: whatever a line leaves running in its own process group is stopped when the line ends. A deploy to production or anything public never goes in it: that leaves the machine, so it stays the owner's at every level.
+- The owner approves the block once, by its exact text ([learning.md](learning.md)): `deploy.local.approved` in their profile lists `<project>:<sha256>`. When `factory-config get deploy.local.approved` names this project, deploy with `factory-deploy`. It runs the block in the main branch's commit, as git holds it, never the checkout's copy or another branch's, and nothing else. Run it from this folder, with no argument:
+
+  ```sh
+  factory-deploy
+  ```
+
+  - **When `gates.merge` is yours** (`coordinator`: the `autonomous` level, or a window at it), run it after the fast-forward, and after the push when there is one, without asking.
+  - **When it is the owner's** (`all-decisions`, `major-decisions`), the deploy is theirs: tell them the landing is in, for them to deploy. `factory-deploy` refuses it (`gate-owner`).
+
+  It prints one line per command, `line <n>: exit 0, <s> s`, then `deployed <main-branch> at <sha7>: <k> line(s), output in runs/deploy-<stamp>.log`. Ledger it, `deploy: <main-branch> at <sha7>`, with the line numbers, exits and durations in the result line, and commit this folder. The commands' output stays in that log, which git ignores: never copy it into the ledger. When it refuses or fails:
+  - `deploy-unapproved`: the block changed since the owner approved it, or was never approved. It prints the block and the approval it needs: bring both to the owner, the block in full, as [learning.md](learning.md) says. Nothing runs until they approve.
+  - `no-local-deploy`: the main branch's `CLAUDE.md` has no block, or one with no command. Tell the owner: a plan task writes the section.
+  - `deploy-unreadable`: the block holds a control or invisible character, so it can't be shown as it would run. A fix task removes it.
+  - `deploy-failed` or `deploy-timeout`: a line failed, or passed its cap (`deploy.timeout-minutes`), and the lines after it didn't run. It names the line. Read the end of the log, `tail -n 40 <workspace>/runs/deploy-<stamp>.log`, to tell the owner which line failed and how, leaving out anything that looks like a secret; the fix is a task, or theirs. Never run a line yourself.
+  - `gate-owner`: the merge gate is the owner's, so the deploy is too.
+  - `bad-config`, with `approval-outside-profile`: an approval sits outside the owner's profile. Tell the owner: only their profile approves.
+  - `not-on-main`, `checkout-dirty` or `run-live`: as at the landing above, then run it again.
+  - Anything else, a git failure included: read the error, and decide nothing.
+- A deploy to production or anything public goes to the owner, at every level.
+
 ## After the merge
 
 - **The work branch.** Move the integration worktree off it, then delete it with `-d`, which refuses a branch that holds unmerged work:
@@ -172,7 +195,7 @@ factory-run --leftovers
 
 Then tell the owner:
 
-- what was built, and where it landed: the main branch's new head, and whether it was pushed
+- what was built, and where it landed: the main branch's new head, and whether it was pushed and deployed
 - **What it took:** the work's total runs, the sum of the `runs by role` line of `factory-metrics --work <slug>`, and its worker time, its `worker time:` line
 - what is parked, and what waits on them: the kept clones, and the `factory/*` and `spike/*` branches, each marked merged or unmerged, that `factory-run --leftovers` lists; each is theirs to keep or remove
 - **New base words:** this merge's `[base words]` ruling, when there is one, in one line: the words, and that the net no longer catches them

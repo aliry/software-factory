@@ -88,11 +88,13 @@ const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
  * Keys honoured only from the owner's profile itself, never its stage lines, a project's
  * `factory.md` or theirs, each with the code `validate` reports for one set elsewhere: the coordinator
  * edits `factory.md`, and the project picks the stage. A folder workers may write is the owner's to
- * grant (S14), and so is a remote the factory may push to without asking (Task 35).
+ * grant (S14), and so is a remote the factory may push to without asking (Task 35), and a block of
+ * local deploy commands it may run without asking (Task 36).
  */
 export const PROFILE_ONLY: ReadonlyMap<string, string> = new Map([
   ["sandbox.writable", "writable-outside-profile"],
   ["push.private-remotes", "remotes-outside-profile"],
+  ["deploy.local.approved", "approval-outside-profile"],
 ]);
 
 function member<T extends string>(list: readonly T[], s: string): s is T {
@@ -132,6 +134,17 @@ export const remoteList = (v: string): string[] => pathList(v);
 const isRemoteList = (v: string): boolean =>
   v.trim() === "" ||
   v.split(",").every((u) => u.trim() !== "" && !/\s/.test(u.trim()) && !carriesCredentials(u));
+
+/** One approval of a local deploy block: a project's name, `:`, and the block's sha256 in lowercase hex. */
+export const DEPLOY_APPROVAL = /^[a-z0-9][a-z0-9-]{0,40}:[0-9a-f]{64}$/;
+
+/**
+ * `deploy.local.approved`'s approvals, separated by `,`, each trimmed. Empty means none; an empty
+ * entry, or one not of `DEPLOY_APPROVAL`'s form, is `bad-value`.
+ */
+export const approvalList = (v: string): string[] => pathList(v);
+const isApprovalList = (v: string): boolean =>
+  v.trim() === "" || v.split(",").every((a) => DEPLOY_APPROVAL.test(a.trim()));
 
 /**
  * A setting's value as the factory's output shows it: `push.private-remotes` with a URL that
@@ -175,6 +188,8 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["sandbox.writable", (v) => pathList(v).every(isHomeOrAbsolute)],
   ["sandbox.deny-read", (v) => pathList(v).every(isHomeOrAbsolute)],
   ["push.private-remotes", isRemoteList],
+  ["deploy.local.approved", isApprovalList],
+  ["deploy.timeout-minutes", isMinutes],
   ["guard.extra-phrases", () => true],
   ["guard.allow", () => true],
   ["promote.design-dir", isRepoRelative],
@@ -465,7 +480,7 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
   }
   // A folder workers may write is the owner's to grant: `factory.md` and its stage lines are the
   // coordinator's to edit, and a worker could plant a program there for the coordinator to run (S14).
-  // So is a remote pushed to without asking (Task 35).
+  // So is a remote pushed to without asking (Task 35), and a local deploy block run without asking (Task 36).
   for (const key of PROFILE_ONLY.keys()) {
     const problem = profileOnlyProblem(c, key);
     if (problem !== undefined) problems.push(problem);

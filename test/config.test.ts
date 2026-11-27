@@ -1055,3 +1055,33 @@ test("push.private-remotes counts only from the owner's profile, and holds URLs 
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /remotes-outside-profile: push\.private-remotes = \S+ {2}\(project\)/);
 });
+
+test("deploy.local.approved counts only from the owner's profile, and holds <project>:<sha256> entries (Task 36)", (t) => {
+  const approval = `sample-app:${"a1".repeat(32)}`;
+  const outside = (lines: string[], profile?: string[]): string[] =>
+    problems(load(t, lines, profile)).filter((p) => p.startsWith("approval-outside-profile: "));
+  const project = outside([...VALID, `deploy.local.approved: ${approval}`]);
+  assert.equal(project.length, 1, project.join("\n"));
+  assert.match(project[0] ?? "", /^approval-outside-profile: deploy\.local\.approved = \S+ {2}\(project\) — /);
+  const stageLine = `stages.building.deploy.local.approved: ${approval}`;
+  assert.match(outside([...VALID, stageLine])[0] ?? "", /\(stage:building@project\) — /);
+  assert.match(outside(VALID, [stageLine])[0] ?? "", /\(stage:building@profile\) — /);
+  assert.deepEqual(outside(VALID, [`deploy.local.approved: ${approval}`]), []);
+  assert.deepEqual(outside([...VALID, "deploy.local.approved: "]), []);
+
+  const value = (v: string): string[] => codes(problems(load(t, VALID, [`deploy.local.approved: ${v}`])));
+  assert.deepEqual(value(`${approval}, other-app:${"0".repeat(64)}`), []);
+  assert.deepEqual(value(""), []);
+  const hex = "a1".repeat(32);
+  for (const bad of [`${approval},`, "sample-app", `sample-app:${hex.toUpperCase()}`, `Sample:${hex}`, `sample-app:${hex.slice(2)}`]) {
+    assert.deepEqual(value(bad), ["bad-value"], bad);
+  }
+  const cap = (v: string): string[] => codes(problems(load(t, [...VALID, `deploy.timeout-minutes: ${v}`])));
+  assert.deepEqual(cap("10"), []);
+  for (const bad of ["0", "1000", "ten"]) assert.deepEqual(cap(bad), ["bad-value"], bad);
+
+  const s = setup(t, [...VALID, `deploy.local.approved: ${approval}`]);
+  const r = run(["check"], s.home, s.workspace);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /approval-outside-profile: deploy\.local\.approved = \S+ {2}\(project\)/);
+});
