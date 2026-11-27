@@ -1322,7 +1322,7 @@ When this milestone is done, the owner can open a window of another level for a 
 
 ## Milestone 9: Narrow tools for a branch and a landing (added 2026-11-27 at the owner's request)
 
-When this milestone is done, an unattended coordinator creates a work branch, lands it onto the main branch and, at `autonomous`, pushes the main branch to `push.remote`, through three factory tools, each of which builds its one exact git command itself, so no git prefix rule (which git's options can widen) is needed. They are built after Task 27's fix and before Task 29, so Tasks 29–31 use them; the release stays Task 32, last.
+When this milestone is done, an unattended coordinator creates a work branch, lands it onto the main branch and, at `autonomous`, pushes the main branch to a private `push.remote` and deploys it locally with commands the owner approved, through four factory tools, each of which builds its one exact git command itself, so no git prefix rule (which git's options can widen) is needed. They are built after Task 27's fix and before Task 29, so Tasks 29–31 use them; the release stays Task 32, last.
 
 Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <integration> switch -c` and `git -C <repo> merge --ff-only` prefixes, because `--no-create`, `-C`, `--no-ff`, `--autostash` or a free ref widen them (reproduced). The owner chose to restore unattended branch creation and landing by narrow tools ("Add to 0.2.0 now"). Branch deletes and `git log|diff|show` keep asking.
 
@@ -1382,14 +1382,37 @@ Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <
   - `not-on-main` / `checkout-dirty` as Task 34 checks them
   - `run-live` as Task 34
 - It runs exactly `git -C <R> -c core.hooksPath=<repoHooks(repo)> -c core.fsmonitor=false push --no-force-with-lease --no-follow-tags <remote> refs/heads/<main-branch>:refs/heads/<main-branch>` (never `--force`, a `+` refspec, `--tags`, `--mirror`, `--delete` or another ref). A rejected non-fast-forward push is reported as `push-rejected` (65): the owner's, since resolving it would mean a force-push or a merge they didn't see. A transport failure is 70. On success it prints `<main-branch> pushed to <remote>: <sha7>`.
-- **When the coordinator runs it** (final-and-merge.md): after a landing, when `push.remote` names a remote and the merge gate is the coordinator's (the `autonomous` level, or a window at it) — without asking. At `all-decisions` and `major-decisions`, the push follows the merge gate: it goes to the owner with the landing. A force-push, another branch, a tag, a release or a publish stays the floor at every level.
-- **The factory design** (learning.md): when the repo has a remote, the coordinator proposes `push.remote: <that remote>` once, with one line on what it means, and the owner confirms it with the rest.
+- **Private remotes only, unprompted** (the owner, 2026-11-27: only "pushing to a public remote repo" needs permission; "Check + record"). The owner's profile holds `push.private-remotes`, a list of remote URLs the owner confirmed private (the profile is the owner's; the coordinator can't edit it without a prompt). `factory-push` reads the remote's URL from the recorded repo's config and refuses `public-remote` (65) unless the URL is on that list; when `gh` is on the `PATH` and the URL is a GitHub one, it also runs `gh repo view <owner/name> --json visibility` and refuses `public-remote` unless it says `PRIVATE` (a repo that turned public asks again). A `gh` failure refuses `visibility-unknown` (65). The URL is never printed or logged; refusals name the remote only.
+- **When the coordinator runs it** (final-and-merge.md): after a landing, when `push.remote` names a remote and the merge gate is the coordinator's (the `autonomous` level, or a window at it) — without asking. A `public-remote` or `visibility-unknown` refusal goes to the owner, who pushes or approves the push themselves. At `all-decisions` and `major-decisions`, the push follows the merge gate: it goes to the owner with the landing. A force-push, another branch, a tag, a release or a publish stays the floor at every level.
+- **The factory design** (learning.md): when the repo has a remote, the coordinator proposes `push.remote: <that remote>` once, with one line on what it means, checks its visibility (`gh repo view … --json visibility` when available), and asks the owner to confirm it and, for a private one, to add its URL to `push.private-remotes` in their profile (the coordinator proposes the line; the owner's yes to the prompt is the approval). `push.private-remotes` joins `PROFILE_ONLY` in resolve.ts, as `sandbox.writable` did (S14).
 
-- [ ] **Step 1: Write the failing tests:** with a bare repo as the remote, a landed main is pushed and the remote's main equals it; each refusal above with the remote unchanged; a diverged remote main gives `push-rejected` and the remote unchanged; any argument exits 64; a `push.remote` naming no configured remote refuses; the remote's URL never appears in stdout or stderr; a tracked hooks folder runs no `pre-push` hook from the work tree.
+- [ ] **Step 1: Write the failing tests:** with a bare repo as the remote and its URL on a test profile's `push.private-remotes`, a landed main is pushed and the remote's main equals it; a URL not on the list is `public-remote`; a stand-in `gh` on the PATH that prints `PUBLIC` is `public-remote`, and one that fails is `visibility-unknown`; each refusal above with the remote unchanged; a diverged remote main gives `push-rejected` and the remote unchanged; any argument exits 64; a `push.remote` naming no configured remote refuses; the remote's URL never appears in stdout or stderr; a tracked hooks folder runs no `pre-push` hook from the work tree.
 - [ ] **Step 2: Run** `node --test test/push.test.ts`. Expected: FAIL.
 - [ ] **Step 3: Implement**, with its shim in Task 17's form.
 - [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit.** `feat: factory-push pushes the main branch, and nothing else, to the one remote push.remote names`.
+
+### Task 36: `factory-deploy`, a local deploy of approved commands (added 2026-11-27: "autonomous should be able to … deploy it locally"; the owner chose "Approved commands")
+
+**Files:**
+- Create: `src/deploy/cli.ts`, `bin/factory-deploy`, `test/deploy.test.ts`
+- Modify: `src/init/permissions.ts` (`coordinatorRules` gains `factory-deploy`), `src/config/resolve.ts` (`deploy.local.approved`, profile-only), `roles/architect.md` (the repo's `CLAUDE.md` may hold `## Local deploy`), final-and-merge.md (a local deploy after a landing, at `autonomous`), learning.md (proposing approval), `README.md`, `defaults/factory.md`
+
+**Interfaces:**
+- **The commands** are the fenced `sh` block under `## Local deploy` in the repo's `CLAUDE.md` at the main branch's head (read with `git cat-file blob`, lazy fetch off, as 0001 reads it), one command per line. A plan task writes and keeps that section, as it does the build and test commands.
+- **The approval** is the owner's: the profile's `deploy.local.approved` lists `<project>:<sha256 of the block's exact text>`. The coordinator proposes the line with the block shown in full; the owner's yes to the profile edit's prompt is the approval. A changed block has a new hash and comes back to the owner once.
+- `USAGE = "usage: factory-deploy [--workspace <dir>]"`. It loads the config, `checkRegistered`, `useRecordedRepo`, and refuses (65), running nothing:
+  - `no-local-deploy` when the section or its block is missing or empty
+  - `deploy-unapproved` when the block's hash isn't approved for this project (it prints the block, so the owner sees exactly what would run)
+  - `not-on-main` / `checkout-dirty` / `run-live` as `factory-land` checks them
+- **Running:** each line runs in order through `/bin/sh -c`, in the main checkout, with the owner's environment minus the factory's own variables, each with a cap (`deploy.timeout-minutes`, default 10); a line that fails or passes its cap stops the deploy (exit 1, naming the line's number). A command that must keep running (a server) starts itself detached (`docker compose up -d`, a LaunchAgent); the section says so. Output goes to `<workspace>/runs/deploy-<YYYYMMDD-HHMM>.log` (git-ignored), never into the ledger; the ledger gets the line numbers, exits and durations only.
+- **When the coordinator runs it** (final-and-merge.md): after a landing, at `autonomous` (or a window at it), when the project has an approved block — without asking. A refusal goes to the owner. A deploy to production or anything public stays the floor at every level: the section is for this Mac only, and the architect's and design reviewer's prompts say a public or production target never goes in it.
+
+- [ ] **Step 1: Write the failing tests:** an approved block runs each line in the main checkout, in order, and logs to the run folder; a changed block is `deploy-unapproved` and runs nothing; a failing line stops the rest, exit 1; a line past its cap is stopped; each refusal above runs nothing; any argument exits 64; an approval in `factory.md` (not the profile) is `bad-config`.
+- [ ] **Step 2: Run** `node --test test/deploy.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement**, with its shim in Task 17's form.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: factory-deploy runs the local deploy commands the owner approved, after a landing, and nothing else`.
 
 ## Milestone 8: Trials, documents and the release
 
