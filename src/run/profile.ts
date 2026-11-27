@@ -114,8 +114,9 @@ export function claudeLogFolder(home: string, clone: string): string {
 
 /**
  * The worker's environment additions that go with the profile: the run's marker (`runId` is the
- * qualified id, `runMarker(project, id)`; anything else throws `bad-run-id`), every temp
- * folder and cache in the run's own temp folder (the profile allows no owner-wide one), npm kept
+ * qualified id, `runMarker(project, id)`; anything else throws `bad-run-id`), `CI=true` (most test
+ * runners then skip watch mode and prompts), every temp folder and cache in the run's own temp
+ * folder (the profile allows no owner-wide one: npm's, yarn's, pip's, Go's and Gradle's), npm kept
  * off the owner's `~/.npmrc`, and git reading none of the owner's config (a run-local global file,
  * no system file), with no credential helper, no prompt, and the neutral worker identity.
  */
@@ -124,6 +125,7 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
   const tmp = realpathLoose(p.runTmp);
   return {
     [RUN_MARKER]: runId,
+    CI: "true",
     TMPDIR: tmp,
     CLAUDE_CODE_TMPDIR: tmp,
     XDG_CACHE_HOME: join(tmp, "cache"),
@@ -131,6 +133,9 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
     npm_config_userconfig: join(tmp, "npmrc"),
     YARN_CACHE_FOLDER: join(tmp, "yarn-cache"),
     PIP_CACHE_DIR: join(tmp, "pip-cache"),
+    GOCACHE: join(tmp, "go-cache"),
+    GOMODCACHE: join(tmp, "go-mod"),
+    GRADLE_USER_HOME: join(tmp, "gradle"),
     GIT_CONFIG_GLOBAL: join(tmp, "gitconfig"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_COUNT: "1",

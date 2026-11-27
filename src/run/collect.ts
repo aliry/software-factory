@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { toFactoryError } from "../lib/errors.ts";
 import type { FactoryError } from "../lib/errors.ts";
 import { classify } from "./claude.ts";
 import type { Outcome } from "./claude.ts";
 import { bringBranchBack, collectOutputs, takeClone } from "./clone.ts";
 import type { TakenClone, WorkerGone } from "./clone.ts";
-import { SANDBOX_EXEC, sandboxFor } from "./setup.ts";
+import { SANDBOX_EXEC, sandboxFor, STEPS_PROFILE_FILE, writeProfile } from "./setup.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { workerStatusOf } from "./status.ts";
 import type { WorkerStatus } from "./status.ts";
@@ -47,6 +47,20 @@ export function outcomeOf(runDir: string, exit: number | null): Outcome {
   }
 }
 
+/**
+ * Writes the steps' profile to the run folder (`STEPS_PROFILE_FILE`) and returns its path. A run
+ * folder that can't take it (made read-only, say) must not keep the branch from coming back, so the
+ * file then goes into the runner-only folder beside the taken clone: under the worktrees root, which
+ * the steps' profile denies but for the taken clone and its temp folder, and removed with them.
+ */
+function stepsProfileFile(runDir: string, taken: TakenClone, profile: string): string {
+  try {
+    return writeProfile(runDir, STEPS_PROFILE_FILE, profile);
+  } catch {
+    return writeProfile(dirname(taken.path), STEPS_PROFILE_FILE, profile);
+  }
+}
+
 export interface Collected {
   /** The clone, moved into the runner-only folder; undefined when taking it failed. */
   taken?: TakenClone;
@@ -82,11 +96,12 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, step
     step(() => {
       got.sandboxedSteps = true;
       const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp);
+      const profileFile = stepsProfileFile(p.runDir, taken, sandbox.profile);
       const back = bringBranchBack(taken, {
         repo: plan.repo,
         branch: p.branch,
         base: plan.base,
-        sandboxPrefix: [SANDBOX_EXEC, "-p", sandbox.profile],
+        sandboxPrefix: [SANDBOX_EXEC, "-f", profileFile],
         env: sandbox.env,
         repoEnv: io.env,
         runId: p.marker,

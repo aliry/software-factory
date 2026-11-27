@@ -179,6 +179,26 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertDenied(probe(profile, home, 'ls "$1"', p.factoriesRoot), "listing the factories root");
   });
 
+  test("the profile by file, in the run folder: it holds the same, and the process can't change or move it", (t) => {
+    const { home, p, profile } = world(t);
+    const runDir = join(p.workspace, "runs/r0001");
+    const file = put(join(runDir, "profile.sb"), profile);
+    const byFile = (script: string, ...args: string[]): Probe => {
+      const r = spawnSync(SANDBOX_EXEC, ["-f", file, "/bin/sh", "-c", script, "sh", ...args], {
+        encoding: "utf8",
+        env: baseEnv(home),
+      });
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    };
+    assertAllowed(byFile('echo x > "$1"', join(p.clone, "a.txt")), "writing in the clone");
+    assertDenied(byFile('echo x > "$1"', join(home, "notes.txt")), "writing a file in HOME");
+    assertDenied(byFile('echo x > "$1"', file), "writing the profile's file");
+    assertDenied(byFile('cat "$1"', file), "reading the profile's file");
+    assertDenied(byFile('mv "$1" "$2"', file, join(p.clone, "moved.sb")), "moving the profile's file");
+    assertDenied(byFile('echo x > "$1"', join(runDir, "steps.sb")), "creating a file in the run folder");
+    assert.equal(readFileSync(file, "utf8"), profile);
+  });
+
   test("git, realpath and mkdir -p by absolute path work in the clone and the workers' folder", (t) => {
     // Both sit under denied folders (the worktrees root, ~/.config/software-factory). git, Node's
     // realpath and `cd` stat every folder above the one they resolve, so those stats must pass.

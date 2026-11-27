@@ -330,12 +330,25 @@ test("workerEnv: temp and caches in the run's temp folder, no git credential hel
     GIT_AUTHOR_EMAIL: WORKER_IDENTITY.email,
     GIT_COMMITTER_NAME: WORKER_IDENTITY.name,
     GIT_COMMITTER_EMAIL: WORKER_IDENTITY.email,
+    CI: "true",
+    GOCACHE: join(runTmp, "go-cache"),
+    GOMODCACHE: join(runTmp, "go-mod"),
+    GRADLE_USER_HOME: join(runTmp, "gradle"),
   });
   assert.deepEqual(WORKER_IDENTITY, { name: "factory worker", email: "worker@factory.invalid" });
   // The id is qualified by the project: a bare run id is every factory's.
   for (const bad of ["", "r1 x", "-r1", "r1\nFACTORY_RUN=r2", "r0001", "Demo.r0001", "demo.x0001", "demo.r1", ".r0001"]) {
     assert.throws(() => workerEnv({ runTmp }, bad), { name: "FactoryError", code: "bad-run-id" }, bad);
   }
+});
+
+test("workerEnv sets CI and the Go and Gradle caches in the run's temp folder", (t) => {
+  const runTmp = join(tempDir(t), ".factory-worktrees/demo/r0001.tmp");
+  const env = workerEnv({ runTmp }, "demo.r0001");
+  assert.equal(env.CI, "true");
+  assert.equal(env.GOCACHE, join(runTmp, "go-cache"));
+  assert.equal(env.GOMODCACHE, join(runTmp, "go-mod"));
+  assert.equal(env.GRADLE_USER_HOME, join(runTmp, "gradle"));
 });
 
 test("the exec deny: credential programs and gh wherever they are, not /usr/bin/security or git", (t) => {

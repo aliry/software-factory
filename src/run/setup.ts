@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
@@ -39,6 +39,25 @@ import type { RunRecord } from "./status.ts";
  */
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+
+/**
+ * The run folder's files that hold the sandbox profiles, passed to `sandbox-exec -f`: the worker's,
+ * and the steps' that bring its branch back. By file, the profile's paths stay off the process
+ * listing's command lines; the run folder is in the workspace, which every profile denies, so no
+ * sandboxed process can change one, and they stay there for a later look.
+ */
+export const PROFILE_FILE = "profile.sb";
+export const STEPS_PROFILE_FILE = "steps.sb";
+
+/**
+ * Writes `profile` to `name` in the run folder, as a new file (one already there is refused, a
+ * link included), and returns its path: what follows `sandbox-exec -f`.
+ */
+export function writeProfile(runDir: string, name: string, profile: string): string {
+  const file = join(runDir, name);
+  writeFileSync(file, profile, { flag: "wx" });
+  return file;
+}
 
 export interface RunIo {
   env: NodeJS.ProcessEnv;
@@ -314,7 +333,7 @@ export function workerArgv(plan: Plan, p: Placed): string[] {
 /** The dry run: what the run placed at `p` would do, printed, with nothing made. */
 export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
   const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
-  const argv = [SANDBOX_EXEC, "-p", "<profile>", "claude", ...workerArgv(plan, p)];
+  const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), "claude", ...workerArgv(plan, p)];
   const lines = [
     `would run ${p.id} ${plan.role.name}`,
     `id: ${p.id}`,

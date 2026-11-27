@@ -79,7 +79,9 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     ]) {
       assert.ok(out.includes(`${want}\n`), `missing ${want}`);
     }
-    assert.match(out, /^argv: \["\/usr\/bin\/sandbox-exec","-p","<profile>","claude","-p",/m);
+    const profileFile = join(runDir(f, "r0001"), "profile.sb");
+    const head = JSON.stringify(["/usr/bin/sandbox-exec", "-f", profileFile, "claude", "-p"]);
+    assert.ok(out.includes(`argv: ${head.slice(0, -1)},`), out);
     assert.ok(!out.includes("SECRET_TOKEN"));
     assertNothingCreated(f);
 
@@ -91,6 +93,27 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(bin.status, 0, bin.stderr);
     assert.equal(bin.stdout.split("\n")[0], "would run r0001 builder");
     assertNothingCreated(f);
+  });
+
+  test("the worker's sandbox takes its profile by file, kept in the run folder", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    const dry = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    const argvLine = dry.stdout.split("\n").find((line) => line.startsWith("argv: "));
+    assert.ok(argvLine, dry.stdout);
+    const argv = JSON.parse(argvLine.slice("argv: ".length)) as string[];
+    const dir = runDir(f, "r0001");
+    assert.deepEqual(argv.slice(0, 4), ["/usr/bin/sandbox-exec", "-f", join(dir, "profile.sb"), "claude"]);
+    assert.ok(!argv.slice(0, argv.indexOf("claude")).includes("-p"), "no profile inline before claude");
+    const profile = dry.stdout.slice(dry.stdout.indexOf("\nprofile:\n") + "\nprofile:\n".length);
+    assert.match(profile, /^\(version 1\)\n/);
+
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(join(dir, "profile.sb"), "utf8"), profile);
+    assert.equal(fakeRecord(f, "r0001").env.CI, "true");
+    // The steps that bring the branch back take theirs by file too, in the same folder.
+    assert.match(readFileSync(join(dir, "steps.sb"), "utf8"), /^\(version 1\)\n/);
   });
 
   test("usage errors exit 64, through the shim", (t) => {
@@ -832,6 +855,9 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(lastLine(r.stdout), "run r0001: failed, worker missing, report runs/r0001/report.md");
     assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "clone/work.txt")), "the clone is kept");
     assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back all the same");
+    // The steps' profile, which the run folder couldn't take, went beside the taken clone instead.
+    assert.equal(existsSync(join(dir, "steps.sb")), false);
+    assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "steps.sb")), "the steps' profile by the clone");
   });
   test("a clone step that fails on a worker-made base prints only its code", async (t) => {
     // Run 1's worker commits an entry whose name, too long to check out, starts with a sentence.
@@ -861,7 +887,9 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // 2 MB on stdout: far past a pipe's buffer, so a pipe nobody reads would stop the worker.
     const bin = installFakeClaude(t, { shell: "head -c 2000000 /dev/zero | tr '\\0' x" });
     const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: tempDir(t) };
-    const w = await runWorker([], { profile: "(version 1)\n(allow default)\n", env, cwd: tempDir(t), runDir: dir });
+    const profileFile = join(tempDir(t), "profile.sb");
+    writeFileSync(profileFile, "(version 1)\n(allow default)\n");
+    const w = await runWorker([], { profileFile, env, cwd: tempDir(t), runDir: dir });
     assert.equal(w.code, 0);
     assert.equal(await w.drain(), 0);
     assert.deepEqual(w.outputErrors, ["log.jsonl: EEXIST"]);

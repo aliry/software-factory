@@ -62,7 +62,8 @@ function carry(src: Readable, dst: WriteStream, name: string, errors: string[]):
 export async function runWorker(
   argv: string[],
   o: {
-    profile: string;
+    /** The sandbox profile's file (`writeProfile`), written before the worker starts. */
+    profileFile: string;
     env: Record<string, string>;
     cwd: string;
     runDir: string;
@@ -73,7 +74,7 @@ export async function runWorker(
 ): Promise<Worker> {
   const out = createWriteStream(join(o.runDir, "log.jsonl"), { flags: "wx" });
   const err = createWriteStream(join(o.runDir, "stderr.log"), { flags: "wx" });
-  const child = spawn(SANDBOX_EXEC, ["-p", o.profile, "claude", ...argv], {
+  const child = spawn(SANDBOX_EXEC, ["-f", o.profileFile, "claude", ...argv], {
     cwd: o.cwd,
     env: o.env,
     detached: true,

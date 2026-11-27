@@ -12,7 +12,7 @@ import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
-import { printPlan } from "./setup.ts";
+import { printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { sandboxFor, workerArgv } from "./setup.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
@@ -117,15 +117,17 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     writeFileSync(join(p.runDir, "brief.md"), plan.brief);
     writeFileSync(join(p.runDir, "prompt.md"), plan.prompt);
 
-    // 7. The run's places, then the clone, at the base, with the inputs staged.
-    let sandbox: { profile: string; env: Record<string, string> };
+    // 7. The run's places, then the clone, at the base, with the inputs staged, and the worker's
+    // sandbox profile in the run folder.
+    let sandbox: { profileFile: string; env: Record<string, string> };
     try {
       claimPlaces(plan, p, io);
       owned = true;
       // From here, a git error can name what a worker made (an entry of a base an earlier one committed).
       r.detailsToLog();
       makeClone(plan, p, io);
-      sandbox = sandboxFor(plan, io, p, p.clone, p.runTmp);
+      const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
+      sandbox = { profileFile: writeProfile(p.runDir, PROFILE_FILE, profile), env };
     } catch (e) {
       return refused(e);
     }
