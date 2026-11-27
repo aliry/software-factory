@@ -1,7 +1,7 @@
 # Review fixes and versioning: design
 
 - **Date:** 2026-11-26
-- **Status:** approved by the owner: sections 1–12 and 14–16 on 2026-11-27 ("everything look good"), and section 13 the same day ("approved, keep autonomous as default").
+- **Status:** approved by the owner: sections 1–12 and 14–16 on 2026-11-27 ("everything look good"), and section 13 the same day ("approved, keep autonomous as default"). Amended during the build: section 18.
 - **Builds on:** the approved design, [design.md](design.md), as section 15 amends it; [2026-11-24-onboarding-and-auto-resume.md](2026-11-24-onboarding-and-auto-resume.md); [2026-11-25-trial-fixes.md](2026-11-25-trial-fixes.md); and the plugin at `main` f4ac558 (0.1.0, plus the changelog's Unreleased work).
 - **Answers:** the independent architect and manager review of 2026-11-26 (`.superpowers/reviews/2026-11-26-architect-manager-review.md`): findings A1–A5, B1–B12, C1–C5, and its gold-plating section.
 
@@ -282,6 +282,8 @@ At the last review round, under a `coordinator` gate, an open Blocker goes to th
 
 The scenario writer runs at the design's promotion commit (the latest one, when the design was amended, 9.2), not at `work/<slug>` (`design-phase.md:161`). That commit holds the design and the current-system document, and nothing that came after them, so the writer's rule against reading the plan and the code becomes structural.
 
+**Amended during the build (section 18):** after a mid-build amendment, the latest design promotion is a commit on the work branch, which then holds the plan and code as well, so for amended work the isolation rests on the scenario writer's own rule again.
+
 ### 6.7 Questions to the owner (C5)
 
 `ledger.md` gets a form for them. A question is an entry `<where>: question to the owner`. Its result line holds the question, in one line of the coordinator's words, and its `next:` line starts with `owner:` and says what waits on the answer. The answer is an entry `<where>: the owner answered`, with its ruling or its preference. A compaction or a break then loses nothing.
@@ -347,6 +349,8 @@ Approaches:
 
 Not listed, so they still ask: any push, `reset`, `clean`, `stash`, `branch -D`, `rm`, and everything else. A check-in that fires while the owner is away meets no prompt for the commands its steps use. The skill writes paths in commands as the rules do. A test reads every command in the `sh` blocks of the skill and its references, and checks that each matches a rule or is on a short list of the owner's (a push). Whether Claude Code reads `defaultMode` and these prefixes as intended is a probe (planner) and a trial check.
 
+**Amended during the build (section 18):** the list above was narrowed by security rulings S1–S17. git takes options anywhere, abbreviated and negated, so a prefix that names an option narrows nothing: the git rules are exact or name their repo by an absolute `-C` with its hooks folder pinned, `git log`, `diff`, `show` and branch deletes still ask, deny rules keep the coordinator's edits off `.git`, `.claude` and `runs/`, and the tools that run git act only in a registered workspace and on the repo recorded at setup. Creating a work branch, landing, pushing to a private remote and a local deploy go through four narrow tools instead (Milestone 9).
+
 ### 8.3 Versions
 
 - `factory-init` prints a `check` line each for Node (26.3 or newer), git (2.40 or newer), `/usr/bin/sandbox-exec`, and the `claude` version against the verified one. `check claude: 2.1.334 (newer than the verified 2.1.330)` informs; it refuses nothing. Today it checks only superpowers, the login and the code root (`src/init/cli.ts:165-171`).
@@ -395,7 +399,7 @@ A new README section, "Stopping, pausing and removing", lists each thing a proje
 **Where the findings go:**
 
 1. **Commands that work with flags** go into the repo's `CLAUDE.md`, under building and testing, through the plan's first task or the survey's revision: what reaches workers comes from workers.
-2. **A cache that has to persist** between runs, because fetching it again in every run is too slow, becomes a `sandbox.writable` proposal. It is a factory change the owner approves, since it widens the sandbox and is a path that every later run shares. A cache kept per run is preferred.
+2. **A cache that has to persist** between runs, because fetching it again in every run is too slow, becomes a `sandbox.writable` proposal. It is a factory change the owner approves, since it widens the sandbox and is a path that every later run shares. A cache kept per run is preferred. **Amended during the build (section 18):** by ruling S14, `sandbox.writable` counts only from the owner's profile, so the approval is the owner's edit of their profile, which the coordinator can't make without a prompt; in `factory.md` or a stage line it is refused.
 3. **What can't run in the sandbox** becomes a **host-only check**: `CLAUDE.md` lists its exact command under a heading of its own. Workers report such a check as `Host-only`, not as a failure. At each milestone summary and before a merge, the coordinator asks the owner to run those checks at the head, in a terminal of their own, and to say how they went. The owner's answer, in the ledger, is that check's evidence at the merge gate. The coordinator still runs no product code.
 
 **Known workarounds**, in `_common.md`, for every worker: build flags that keep caches in the clone or in `$TMPDIR`, or that turn off a tool's own nested sandbox, are allowed, and are reported. The worker's environment (`src/run/profile.ts:121-141`) gains per-run caches for Go (`GOCACHE`, `GOMODCACHE`) and Gradle (`GRADLE_USER_HOME`), as it has for npm, yarn and pip.
@@ -559,7 +563,7 @@ A seat that fails, or is stopped by a usage limit, is restarted as any run is (r
 
 **Decided:** at every level, full autonomy included, a change of the platform, the main technology or the scope, or overriding a design decision the owner made, is the owner's. At `autonomous`, the factory pauses that item: it asks the owner in the form of 6.7, goes on with the work that doesn't depend on the item, and leaves the rest waiting until the owner answers. What depends on it is the coordinator's judgment, recorded as a decision; when unsure, the work waits.
 
-The rest of the floor is unchanged at every level: a push, a publish, a release, sudo, system settings, accounts, credentials, spending money, and deleting data or history. So are learning.md's "always the owner" changes to the factory (lines 40–51), every `guard.allow` entry among them. A board never decides any of them.
+The rest of the floor is unchanged at every level: a push, a publish, a release, sudo, system settings, accounts, credentials, spending money, and deleting data or history. **Amended during the build (section 18):** by the owner's decisions of 2026-11-27, at `autonomous` a push of the main branch to a remote the owner confirmed private, and a local deploy of commands the owner approved, are the coordinator's; a push to a public remote and a production or public deploy stay the floor. So are learning.md's "always the owner" changes to the factory (lines 40–51), every `guard.allow` entry among them. A board never decides any of them.
 
 ### 13.7 Where it lands
 
@@ -639,6 +643,54 @@ The rest of the floor is unchanged at every level: a push, a publish, a release,
 1. **Which level should a new project start at?** Answered by the owner (2026-11-27): "keep autonomous as default". The default stays `autonomous`, with the board for each major decision (13.1, 13.4).
 
 The calls above are yours to overturn.
+
+## 18. Amended during the build
+
+The build (`2026-11-26-review-fixes-and-versioning-plan.md`) changed this design in the places below, each from a review or a probe found while building, or from the owner. Where these differ from the text above, they replace it.
+
+### 18.1 The coordinator's permissions and the trust anchor (8.2, 10)
+
+A security review of 8.2's allow rules showed that git takes options anywhere, abbreviated and negated (`--no-<option>`), so a prefix rule that names an option narrows nothing, and options such as `--output` or `-O` make a reading command write a file or run a program. These rulings, made during the build, replace 8.2's list:
+
+- **S1.** No prefix rule whose further arguments could write a file outside the workspace or run a program: `git log`, `diff`, `show` and `grep`, branch deletes, and `cp` from `proposals/` and `runs/` lost their rules, so they ask.
+- **S2.** The read-only file commands, `wc`, `grep`, `tail`, `cat`, `diff` and `ls`, keep their rules: reading sends nothing out, Claude Code refuses their redirections outside the workspace (Q21), and every network command and push still asks.
+- **S3.** `symbolic-ref` is allowed only as its exact read form, `--short HEAD`, and `worktree add` asks, once, at onboarding.
+- **S4.** The integration worktree is an additional folder in the workspace's settings, so the coordinator's copies and edits there go through under `acceptEdits` without an any-destination `cp` rule.
+- **S5.** Deny rules keep the coordinator's edits off the workspace's `.git/` and `.claude/` and the integration worktree's `.git`, so it can't plant a hook or widen its own rules; they stop `cp`, `mv`, `tee` and redirections too (Q22), and case variants of those names (Q23).
+- **S6.** The git rules are exact rules, or prefixes only where no argument can do harm. `switch -c`, a `branch --list` prefix, `merge --ff-only` and `mkdir -p` lost their rules; `factory-plan --out` is confined by the tool itself.
+- **S7.** The integration worktree's commit and merge run with the product repo's own hooks folder pinned (`-c core.hooksPath=<hooks>`), so a hooks folder tracked in the work tree never runs there while the owner's own hooks still do; `factory-plan --out` writes only a new or plain file in the workspace's `briefs/`, never a `.git` or `.claude` path, a symlink, a pipe or a file with a second link.
+- **S8.** The deny rules cover nested `.git` files and folders in the workspace and the integration worktree, and a hooks folder that lies outside the repo's `.git`.
+- **S9.** Every workspace git rule names the workspace by `-C`, with its own hooks pinned, so no allowed git command follows the session into another folder.
+- **S10.** No git rule depends on the session's folder: each names its repo by an absolute `-C`, and every workspace and integration rule carries its hooks pin. What remains is `add`, `commit`, `status` and `rev-parse` in the workspace; `merge`, `add`, `commit`, `rev-parse`, `merge-base` and an exact `switch --detach` in the integration worktree; and, reading only, `status --porcelain`, `merge-base`, `ls-files` and the exact `symbolic-ref --short HEAD` and `branch --list 'factory/*' 'spike/*'` in the main checkout.
+- **S11.** Run records are the runner's: the coordinator's edits are denied `runs/`. `factory-init` records the product repo in the workspace's `.git/config` as `factory.repo`, and every tool that runs git in the repo refuses (`repo-mismatch`) when `factory.md`, which the coordinator edits, names another; 0001 records it for an older workspace. The README warns against a relative `PATH` entry.
+- **S12.** That check hands back the recorded repo's real path, and the tools use only that path afterwards, so a symlink swapped after the check can't redirect git.
+- **S13.** The tools that run git or signal a process act only in a workspace listed in `~/.config/software-factory/workspaces` (`workspace-unregistered`), so a workspace a worker makes in a folder it can write is never acted on.
+- **S14.** `sandbox.writable` counts only from the owner's profile; in a project's `factory.md` or a stage line, `factory-config check` reports it and `factory-run` refuses. Section 10's "`sandbox.writable` proposal" is the owner's edit of their profile, which the coordinator can't make without a prompt. The same rule later covered `push.private-remotes` and `deploy.local.approved` (18.2).
+- **S15.** The registration check compares the path the settings loader already resolved, never resolving it again, so a symlink flipped between the two can't pass a fake workspace; `factory-upgrade` and `factory-plan task` check registration too.
+- **S16.** 0001 records the repo only after the checks `factory-init` makes: an absolute path, not too wide a folder, outside the workspace and the factory's own folders, and a git work tree.
+- **S17.** Once `factory-branch` has checked the integration worktree, every later git call names the checked git folder and work tree itself, never reading the worktree's `.git` file again.
+
+What still asks the owner in an unattended run is `git log`, `diff` and `show`, and branch deletes: no prefix rule can be made safe for them. `factory-upgrade`'s real run asks as well, as 3.6 intends.
+
+### 18.2 Milestone 9: `autonomous` works on its own (13.2, 13.6)
+
+The owner's decisions of 2026-11-27, after the security rulings made a work branch's creation and every landing ask:
+
+- **"Add to 0.2.0 now":** two narrow tools that build their one git command themselves, so the coordinator runs them without a prompt. **`factory-branch <slug>`** makes `work/<slug>` from the main branch in the integration worktree. **`factory-land <slug>`** fast-forwards the main branch in the owner's checkout to the very commit of `work/<slug>` that the guard scanned, by its sha, once no run is live and the checkout is on the main branch and clean.
+- **"In autonomous pushing to main and remote should also happen without me … all of these actions are reversible":** **`factory-push`** pushes the main branch, and nothing else, with no force and no tags, to the remote that `push.remote` names, configured in the recorded repo.
+- **"Autonomous should be able to fully independently work and build an entire feature or software, test it and even deploy it locally; the only pieces that need permission are a public deployment to production or pushing to a public remote repo":** `factory-push` pushes only to a remote whose every push URL is on the profile's `push.private-remotes` and, when `gh` can tell, that GitHub calls `PRIVATE`, checked again before each push; and **`factory-deploy`** runs, on this machine, only the first `sh` block under `## Local deploy` in the repo `CLAUDE.md` on the main branch, and only when `<project>:<sha256>` of its text is on the profile's `deploy.local.approved`. Both act only while `gates.merge` resolves to `coordinator` (`gate-owner` otherwise). The rest of the floor stays the owner's: a push to a public remote, a production or public deploy, a force-push, another branch, tags and releases, sudo, credentials, spending money, deleting data or history, and a change of direction.
+- **The owner's approvals live in the profile.** `push.private-remotes`, `deploy.local.approved` and `sandbox.writable` count only there, and the profile is outside every folder the coordinator edits without a prompt.
+- **An intent question at `autonomous`** that the design, the intake and `preferences.md` don't answer goes by its class: a minor one is a decision the coordinator makes and records, a major one goes to the board, and one about direction to the owner. This completes 13.1's last bullet.
+
+Each of the four tools refuses in a workspace that needs an upgrade or was upgraded by a newer plugin, as `factory-run` does, since it changes the repo.
+
+### 18.3 The scenario writer's base after an amendment (6.6)
+
+After a mid-build amendment (9.2), the latest design promotion is a commit on the work branch, which then holds the plan and code as well. For amended work, the scenario writer's isolation from them rests on its own rule, as it did before 6.6, not on its base.
+
+### 18.4 Accepted as known limits
+
+The README lists them. The checks of `factory-land`, `factory-push` and `factory-deploy` read the level from `factory.md` and `autonomy-window`, which the coordinator edits, so a steered coordinator could raise its own level. `factory-run --brief` and `--input` can hand a worker any file the owner can read. `sandbox.code-root` and `sandbox.deny-read` can be set in `factory.md`. An owner's git-lfs `pre-push` hook may send LFS objects to the `lfs.url` of a tracked `.lfsconfig`.
 
 ## Coverage
 

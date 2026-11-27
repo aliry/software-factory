@@ -4,7 +4,7 @@ Every decision made for the project is one line in `ledger/rulings.md`, with an 
 
 ## The three levels
 
-`autonomy` names the level, by the decisions that wait for the owner. Its preset fills the gates no line sets ([learning.md](learning.md)): the gates are the lifecycle's fixed checkpoints, and each gate's value says who decides there. Everything else you decide, as settling a finding, a ruling at a cap, an answer to a builder's question or an ambiguity resolved, goes by its class:
+`autonomy` names the level, by the decisions that wait for the owner. Its preset fills the gates no line sets ([learning.md](learning.md)): the gates are the lifecycle's fixed checkpoints, and each gate's value says who decides there. Everything else you decide, as settling a finding, a decision at a cap, an answer to a builder's question or an ambiguity resolved, goes by its class:
 
 | Level | Was | A minor decision | A major decision | The floor |
 |---|---|---|---|---|

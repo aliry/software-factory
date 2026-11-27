@@ -1934,3 +1934,77 @@ test("CONTRIBUTING gives the release steps and the guard's rule", () => {
     assert.ok(contributing.includes(anchor), `CONTRIBUTING.md doesn't hold ${anchor}`);
   }
 });
+
+test("the README, the changelog and the design say what 0.2.0 adds", () => {
+  const readme = readRepo("README.md");
+  for (const anchor of [
+    "## Stopping, pausing and removing",
+    "models.fable: none",
+    "acceptEdits",
+    "factory-upgrade --dry-run",
+    "git revert",
+    "timeout.minutes",
+    "sandbox.writable",
+    "shared by every run",
+    "git -C <repo> worktree prune",
+    "factory-run --stop <run-id>",
+    "factory-run --leftovers",
+    "all-decisions",
+    "major-decisions",
+    "board.size",
+    "intake.default-size",
+    // The read-back greps are decisions.md's, a finding's id after the decision's included.
+    "grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?major ' ledger/rulings.md",
+    "grep -E ' D[0-9]{4} ([A-Z]+-[^ ]+ )?[a-z]+ board: ' ledger/rulings.md",
+  ]) {
+    assert.ok(readme.includes(anchor), `the README doesn't hold ${anchor}`);
+  }
+  for (const gone of ["`guided`, `balanced` or `autonomous`", "or after `/reload-plugins` in a running one"]) {
+    assert.equal(readme.includes(gone), false, `the README still holds ${gone}`);
+  }
+  for (const grep of readme.split("\n").filter((line) => line.startsWith("grep -E ' D[0-9]{4} "))) {
+    assert.ok(coordinatorFile("references/decisions.md").includes(grep), `decisions.md doesn't read back with ${grep}`);
+  }
+
+  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
+  assert.ok(unreleased.trimStart().startsWith("- **Upgrade**"), "the changelog's Unreleased doesn't start with its Upgrade line");
+  for (const anchor of [
+    "fix-rounds.cap",
+    "factory-upgrade",
+    "factory-branch",
+    "factory-land",
+    "factory-push",
+    "factory-deploy",
+    "repo-mismatch",
+    "workspace-unregistered",
+  ]) {
+    assert.ok(unreleased.includes(anchor), `the changelog's Unreleased doesn't hold ${anchor}`);
+  }
+
+  assert.ok(
+    sectionOf(readRepo("docs/design/design.md"), "## 15.").includes("2026-11-26-review-fixes-and-versioning.md"),
+    "design.md's section 15 doesn't point to the review fixes and versioning design",
+  );
+
+  const spec = readRepo("docs/design/2026-11-26-review-fixes-and-versioning.md");
+  const amended = sectionOf(spec, "## 18. Amended during the build");
+  for (let n = 1; n <= 17; n++) assert.ok(amended.includes(`**S${n}.**`), `the spec's amendment doesn't list S${n}`);
+  for (const tool of ["factory-branch", "factory-land", "factory-push", "factory-deploy"]) {
+    assert.ok(amended.includes(tool), `the spec's amendment doesn't name ${tool}`);
+  }
+  for (const section of ["### 6.6", "### 8.2", "## 10.", "### 13.6"]) {
+    assert.ok(sectionOf(spec, section).includes("(section 18)"), `the spec's ${section} doesn't point to its amendment`);
+  }
+
+  assert.equal(
+    coordinatorFile("references/decisions.md").includes("a ruling at a cap"),
+    false,
+    "decisions.md still says a ruling at a cap",
+  );
+  const cli = readRepo("docs/verified-cli.md");
+  assert.equal(cli.includes("every Task 16 form matched"), false, "verified-cli.md still says every Task 16 form matched");
+  assert.ok(
+    sectionOf(cli, "## Consequences, by task").includes("and for a folder install's changed manifest"),
+    "verified-cli.md's Task 31 consequence doesn't name a folder install's changed manifest",
+  );
+});

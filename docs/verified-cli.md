@@ -279,7 +279,7 @@ claude plugin marketplace update sf-probe-mkt && claude plugin update sf-probe@s
 
 For a plugin from a folder marketplace, `plugin list --json` also gives `readFromFolder` (`$T/mkt`) and `folderVersion`, and the text form of `plugin list` says `Read from: $T/mkt`. `$T/cfg/plugins/installed_plugins.json` records `version`, `installPath` and `gitCommitSha`.
 
-**A session loads a folder marketplace's plugin from the folder, not from `installPath`.** After the `0.0.2` update, a `-p` run under `$T/cfg` carried `init.plugins` `{"name":"sf-probe","path":"$T/mkt","version":"0.0.2"}`, and its SessionStart hook ran. That folder has no login, so the run ended `Not logged in` at no cost, but `init` comes before any model call. So the cache copy isn't what runs. An edit in the folder reaches the next session with no update at all, and `/reload-plugins` picks it up in a running one (Q17). A version bump changes only the bookkeeping.
+**A session loads a folder marketplace's plugin from the folder, not from `installPath`.** After the `0.0.2` update, a `-p` run under `$T/cfg` carried `init.plugins` `{"name":"sf-probe","path":"$T/mkt","version":"0.0.2"}`, and its SessionStart hook ran. That folder has no login, so the run ended `Not logged in` at no cost, but `init` comes before any model call. So the cache copy isn't what runs. An edit in the folder reaches the next session with no update at all. The update's own message says such an edit also takes effect at `/reload-plugins`; that is the CLI's word, not a probe: Q17 saw a reload pick up a changed manifest and `hooks.json`, while a `bin/` file or a hook script needs no reload, and a changed skill's reload wasn't probed. A version bump changes only the bookkeeping.
 
 **A GitHub marketplace wasn't probed.** `marketplace add` takes only `owner/repo`, an `https://` URL or a path:
 
@@ -294,7 +294,7 @@ The probing machine's `~/.claude` shows what a GitHub marketplace leaves. Three 
 - **Updating (README).** Spec 3.3's two commands are right. Expect `updated from <old> to <new> … Restart to apply changes.` At the same version `plugin update` changed nothing for a folder marketplace (seen), and most likely does the same for a GitHub one (inferred: the update is keyed by version), so every release bumps the version (3.1). The check is `claude plugin list --json`: `version` is the new one. For a GitHub install, `installPath` ends in `/<version>`, and the old version's folder stays in the cache, so a runner started from the old copy keeps its files (from the cache listing, inferred).
 - **The runbook's install.** `claude plugin marketplace add ~/repos/software-factory` makes a folder marketplace. The plugin then runs from that checkout:
   - `plugin list --json` shows `readFromFolder` (the checkout) and `folderVersion`. `installPath` names a cache copy that isn't used. The runbook's install check is `version` and `readFromFolder`.
-  - Whatever the checkout has checked out is what the next session, or a `/reload-plugins`, runs, update or not. A live run's tools are the checkout's files, so the checkout stays on the branch under trial for the whole trial.
+  - Whatever the checkout has checked out is what the next session runs, update or not. In a running session, a changed `bin/` file or hook script takes effect at its next run, and a changed manifest or `hooks.json` after `/reload-plugins` (Q17); a changed skill's reload wasn't probed. A live run's tools are the checkout's files, so the checkout stays on the branch under trial for the whole trial.
   - The README's path for running the tools from a terminal is `readFromFolder`'s `bin/` for a folder install, and `installPath`'s `bin/` for a GitHub one.
 
 ## Q17. Does `/reload-plugins` work, and what does it reload?
@@ -335,7 +335,7 @@ What it shows:
 
 ## Q18. Does the workspace's `defaultMode` hold, and which allow-rule forms match?
 
-`defaultMode` holds. The workspace's allow rules apply only once the folder is trusted, and then every Task 16 form matched. Under `acceptEdits`, `rm`, `cp` and edits inside the session's folder go through with no rule at all.
+`defaultMode` holds. The workspace's allow rules apply only once the folder is trusted, and then no Task 16 form failed. Under `acceptEdits`, `rm`, `cp` and edits inside the session's folder go through with no rule at all.
 
 The setup, all in `$T`:
 
@@ -672,6 +672,6 @@ What it shows:
 - **Task 30 (runbook).** A checkout install is a folder marketplace: check `version` and `readFromFolder`, and the checkout stays on the branch under trial (Q16).
 - **Task 31 (README).**
   - Updating: spec 3.3's commands, checked by `version` in `claude plugin list --json`. The old version's folder stays in the cache (Q16).
-  - Keep the restart after an update. `/reload-plugins` may be named for a changed `hooks.json`. `bin/` and hook-script edits need no reload. A skill change's reload wasn't probed. The line saying a new version loads after a reload is replaced (Q17).
+  - Keep the restart after an update. `/reload-plugins` may be named for a changed `hooks.json`, and for a folder install's changed manifest. `bin/` and hook-script edits need no reload. A skill change's reload wasn't probed. The line saying a new version loads after a reload is replaced (Q17).
   - Start `claude` in the workspace once and accept the trust dialog, or the allow rules are ignored. `defaultMode` is read. Don't promise that `rm` asks inside the workspace (Q18).
 - **Task 32 (release).** `claude plugin tag .` after the release commit, with a clean tree: the annotated tag `software-factory--v0.2.0`, nothing pushed (Q20).
