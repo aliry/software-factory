@@ -1,12 +1,15 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { closeSync, constants, openSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import { checkRegistered } from "../src/config/repo-record.ts";
+import { loadConfig } from "../src/config/resolve.ts";
 import { FactoryError } from "../src/lib/errors.ts";
+import { canonicalLoose, layout } from "../src/lib/paths.ts";
 import { compare, mainCheckoutChanged, snapshot, WORKER_CONFIG_LIMIT } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { withLock } from "../src/run/lock.ts";
@@ -14,7 +17,7 @@ import { factoryRun } from "../src/run/main.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
 import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
-import { plantRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { plantRepo, recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
@@ -258,6 +261,42 @@ async function control(f: Factory, argv: string[]): Promise<Ran> {
   return { code, stdout: out.text(), stderr: err.text() };
 }
 
+/**
+ * Runs `bin/<tool> argv` from the workspace, with the profile a named pipe: the tool's `loadConfig`
+ * resolves the workspace, then waits at the profile's read, and `swap` runs then, before the tool
+ * reads on and checks the workspace. The pipe is removed after.
+ */
+async function swappedMidLoad(f: Factory, tool: string, argv: string[], swap: () => void): Promise<Ran> {
+  const profile = layout({ HOME: f.home }).profileFile;
+  mkdirSync(dirname(profile), { recursive: true });
+  execFileSync("/usr/bin/mkfifo", [profile]);
+  try {
+    const child = spawn(join(root, "bin", tool), argv, { cwd: f.workspace, env: f.env, stdio: "pipe" });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+    const closed = new Promise<number>((done) => child.on("close", (code) => done(code ?? -1)));
+    // A writer's open that doesn't wait succeeds only once the tool has the pipe open to read.
+    let fd = -1;
+    await until(() => {
+      if (child.exitCode !== null) throw new Error(`${tool} ended before reading the profile: ${stderr}`);
+      try {
+        fd = openSync(profile, constants.O_WRONLY | constants.O_NONBLOCK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    swap();
+    closeSync(fd);
+    const code = await closed;
+    return { code, stdout, stderr };
+  } finally {
+    rmSync(profile, { force: true });
+  }
+}
+
 describe("factory-run --stop and --leftovers", { skip: process.platform !== "darwin" }, () => {
   test("--stop ends a live run as stopped, with its branch back", async (t) => {
     const { f } = gated(t);
@@ -358,6 +397,69 @@ describe("factory-run --stop and --leftovers", { skip: process.platform !== "dar
     const sent = await control(f, ["--stop", "r0001", "--workspace", fake]);
     assert.equal(sent.code, 0, sent.stderr);
     await until(() => victim.signalCode === "SIGTERM");
+  });
+
+  test("a name swapped to a listed workspace after loadConfig resolved it can't pass the check, and one swapped away leaves the listed path (ruling S15)", async (t) => {
+    const f = factory(t);
+    const l = layout({ HOME: f.home });
+    const victim = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    t.after(() => victim.kill("SIGKILL"));
+    const pid = victim.pid ?? 0;
+    // A whole workspace a worker could build in the workers' Claude folder: a forged run record that
+    // names one of the owner's processes, and a planted repo it records, whose fsmonitor git runs.
+    const fake = join(f.home, ".config/software-factory/claude/fake");
+    const marker = join(f.home, "fsmonitor-ran");
+    const forge = (): void => {
+      mkdirSync(join(fake, "runs/r0001"), { recursive: true });
+      const plant = join(fake, "plant");
+      plantRepo(plant, f.repo, marker, gitEnv(f.home))();
+      writeFileSync(join(fake, "factory.md"), `# Demo\n\n\`\`\`factory\nproject: ${PROJECT}\nrepo: ${plant}\n\`\`\`\n`);
+      writeCurrentVersion(fake);
+      recordWorkspaceRepo(fake, plant, gitEnv(f.home));
+      const forged = { id: "r0001", role: "builder", pid, state: "running", startedAt: new Date().toISOString() };
+      writeFileSync(join(fake, "runs/r0001/run.json"), JSON.stringify(forged));
+    };
+    // The worker's swap, made while the tool waits at the profile's read, after loadConfig resolved
+    // the name and before the check: the fake folder moves aside, and the name becomes a link to
+    // the listed workspace. The reproductions: --stop signalled the owner's process, and the guard
+    // ran the planted fsmonitor.
+    for (const [tool, argv] of [
+      ["factory-run", ["--stop", "r0001", "--workspace", fake]],
+      ["factory-guard", [":a", "--workspace", fake]],
+      ["factory-upgrade", ["--dry-run", "--workspace", fake]],
+    ] as const) {
+      forge();
+      const r = await swappedMidLoad(f, tool, [...argv], () => {
+        renameSync(fake, `${fake}.away`);
+        symlinkSync(f.workspace, fake);
+      });
+      assert.equal(r.code, 65, `${tool}: ${r.stderr}`);
+      assert.ok(r.stderr.startsWith(`${tool}: workspace-unregistered: ${fake} isn't`), `${tool}: ${r.stderr}`);
+      rmSync(fake);
+      rmSync(`${fake}.away`, { recursive: true });
+    }
+    assert.ok(alive(pid) && victim.signalCode === null, "the owner's process was signalled");
+    assert.equal(existsSync(marker), false, "git ran in the planted repo");
+
+    // The other way: a link to the listed workspace when loadConfig resolves it, swapped to the fake
+    // before the check, passes as the listed path, which is all a caller uses from then on.
+    forge();
+    const link = join(f.home, "ws-link");
+    symlinkSync(f.workspace, link);
+    const c = loadConfig(link, l);
+    rmSync(link);
+    symlinkSync(fake, link);
+    checkRegistered(c.workspace, l);
+    assert.equal(c.workspace, canonicalLoose(f.workspace));
+    assert.equal(c.values.get("repo")?.value, f.repo, "factory.md was read in the listed workspace");
+    // Named in another case, on a case-insensitive volume, loadConfig gives the on-disk case, as
+    // registration wrote it, so the check needs no resolving of its own.
+    const upper = join(dirname(f.workspace), basename(f.workspace).toUpperCase());
+    if (existsSync(upper)) {
+      const named = loadConfig(upper, l);
+      assert.equal(named.workspace, canonicalLoose(f.workspace));
+      checkRegistered(named.workspace, l);
+    }
   });
 
   test("a run uses the repo path it checked: a link factory.md names, swapped mid-run, reaches nothing (ruling S12)", async (t) => {

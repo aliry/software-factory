@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { parseArgs } from "node:util";
+import { checkRegistered } from "../config/repo-record.ts";
 import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -189,7 +190,7 @@ function workspaceGit(u: UpgradeContext): { dirty: () => boolean; commit: (messa
   const top = run("git", ["-C", u.workspace, "rev-parse", "--show-toplevel"], { env });
   let own = false;
   try {
-    own = top.status === 0 && realpathSync(top.stdout.trim()) === u.workspace;
+    own = top.status === 0 && realpathSync.native(top.stdout.trim()) === u.workspace;
   } catch {
     // A top folder that can't be resolved is no repo of the workspace's own.
   }
@@ -275,7 +276,8 @@ export interface UpgradeOptions {
 
 /**
  * Runs `factory-upgrade` and returns its exit code: 0; 1 when a migration (or the commit after
- * it) fails, with `applied: <ids>|none` (R61); 64 on a usage error; 65 on a refusal; 70 for a
+ * it) fails, with `applied: <ids>|none` (R61); 64 on a usage error; 65 on a refusal (a workspace
+ * `factory-init` didn't make, `workspace-unregistered`, among them, in the dry run too); 70 for a
  * plugin migration that isn't one (`bad-migration`); 75 when `runs/.lock` stays held (`lock-busy`).
  * The migrations are imported before the lock is taken, since `withLock` runs only synchronous
  * work (PF19).
@@ -294,6 +296,9 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
   try {
     const l = layout(env);
     const c = loadConfig(args.workspace, l);
+    // Only a workspace factory-init made, as loadConfig resolved it, and that path from here on,
+    // before any migration's check reads it, in the dry run too (rulings S13, S15).
+    checkRegistered(c.workspace, l);
     const pluginRoot = o.pluginRoot ?? l.pluginRoot;
     const u: UpgradeContext = { workspace: c.workspace, pluginRoot, c, l, env };
     const all = await loadMigrations(pluginRoot);

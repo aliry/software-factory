@@ -28,12 +28,14 @@ import { ownerGitEnv } from "../run/clone.ts";
 
 /**
  * Refuses (`workspace-unregistered`, 65) a workspace that isn't a line of the list of workspaces
- * `factory-init` made, `l.workspacesFile`, in its real path's on-disk case, as `factory-init` wrote
- * it. As the briefing does, a list that isn't a regular file of this user's, or that its group or
- * others can write, counts for nothing.
+ * `factory-init` made, `l.workspacesFile`. `workspace` is the path the caller already resolved
+ * (`loadConfig`'s `c.workspace`, or `realpathSync.native`'s, as `factory-init` wrote the line), and is
+ * compared as given, never resolved again: a name swapped between the caller's resolution and this
+ * check (a fake folder that becomes a link to a listed workspace) is then refused, and the caller
+ * uses only that string from here on (ruling S15). As the briefing does, a list that isn't a regular
+ * file of this user's, or that its group or others can write, counts for nothing.
  */
 export function checkRegistered(workspace: string, l: Pick<Layout, "workspacesFile">): void {
-  const at = canonicalLoose(workspace);
   let lines: string[] = [];
   try {
     const st = statSync(l.workspacesFile);
@@ -43,10 +45,10 @@ export function checkRegistered(workspace: string, l: Pick<Layout, "workspacesFi
   } catch {
     // No list, or one that can't be read: no workspace is registered.
   }
-  if (!lines.includes(at)) {
+  if (!lines.includes(workspace)) {
     throw new FactoryError(
       "workspace-unregistered",
-      `${at} isn't a workspace factory-init made (it isn't listed in ${l.workspacesFile}): the factory's ` +
+      `${workspace} isn't a workspace factory-init made (it isn't listed in ${l.workspacesFile}): the factory's ` +
         "tools run only in its own workspaces; if this is one, the owner adds its path, as pwd -P prints it, there",
       65,
     );

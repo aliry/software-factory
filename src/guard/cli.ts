@@ -135,7 +135,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     checkUpgradeState(loaded.workspace, l.pluginRoot);
     const { c, repo } = useRecordedRepo(loaded, named, env);
     const { commits } = resolveRange(repo, args.range, env);
-    const hits = scanRange(repo, args.range, loadPatterns(args.workspace, c, env), env);
+    // The workspace as loadConfig resolved it, and checked, never the name given (ruling S15).
+    const hits = scanRange(repo, args.range, loadPatterns(c.workspace, c, env), env);
     if (hits.length === 0) {
       process.stdout.write(`guard: clean (${commits.length} commits)\n`);
       return 0;

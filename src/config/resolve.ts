@@ -271,12 +271,21 @@ function readLayer(file: string, source: string): Layer {
  * `factory-config --size` does. `o.now` is the time an autonomy window is read at; nothing reads it yet.
  */
 export function loadConfig(workspace: string, l: Layout, o: { size?: string; now?: Date } = {}): Effective {
-  const file = join(workspace, "factory.md");
+  // Resolved once, as registration resolves it (`realpath(3)`, so in its on-disk case), and only
+  // that string is read from and returned: a name swapped after this can't change what was read,
+  // nor pass the registration check (`checkRegistered`, ruling S15).
+  let real: string;
+  try {
+    real = realpathSync.native(workspace);
+  } catch {
+    throw new FactoryError("no-factory-md", `no factory.md in ${workspace}`, 64);
+  }
+  const file = join(real, "factory.md");
   if (!existsSync(file)) throw new FactoryError("no-factory-md", `no factory.md in ${workspace}`, 64);
   const defaults = readLayer(join(l.pluginRoot, "defaults/factory.md"), "defaults");
   const profile = existsSync(l.profileFile) ? readLayer(l.profileFile, "profile") : undefined;
   const project = readLayer(file, "project");
-  return resolveLayers({ defaults, profile, project }, realpathSync(workspace), l, o.size);
+  return resolveLayers({ defaults, profile, project }, real, l, o.size);
 }
 
 /**

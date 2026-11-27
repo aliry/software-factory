@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
+import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
 import { USAGE as UPGRADE_USAGE, main as upgradeMain, parseUpgradeArgs } from "../src/upgrade/cli.ts";
@@ -19,7 +20,7 @@ import {
   writeFactoryVersion,
 } from "../src/upgrade/state.ts";
 import { runBin } from "./helpers/cli.ts";
-import { factory, sink, writeCurrentVersion } from "./helpers/factory.ts";
+import { factory, registerWorkspace, sink, writeCurrentVersion } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { gitEnv, listing, tempDir } from "./helpers/tmp.ts";
 
@@ -501,4 +502,25 @@ test("a ledger with no next: line, or a workspace that isn't a repo of its own, 
   assert.equal(r2.code, 65);
   assert.match(r2.stderr, /^factory-upgrade: workspace-not-repo: /);
   assert.deepEqual(listing(loose.ws), looseBefore);
+});
+
+test("a workspace factory-init didn't make is workspace-unregistered, in the dry run and the upgrade, before any check runs (rulings S13, S15)", async (t) => {
+  // A check that leaves a marker in the workspace, were it run.
+  const marking = MIGRATION_A.replace("check: (u) => (", 'check: (u) => (writeFileSync(join(u.workspace, "checked"), ""), ');
+  assert.notEqual(marking, MIGRATION_A);
+  const p = pluginWith(t, { "0001-a.ts": marking });
+  const w = upgradeWorkspace(t, p);
+  rmSync(layout({ HOME: w.f.home }).workspacesFile);
+  const before = snapshot(w);
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-upgrade: workspace-unregistered: /, args.join(" "));
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(snapshot(w), before, "nothing changed, and no check ran");
+  // The control: listed, the dry run runs the check, which leaves its marker.
+  registerWorkspace(w.ws, w.f.home);
+  assert.equal((await w.upgrade(["--dry-run"])).code, 0);
+  assert.equal(existsSync(join(w.ws, "checked")), true);
 });

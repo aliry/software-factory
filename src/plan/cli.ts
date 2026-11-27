@@ -12,7 +12,9 @@ import {
 import type { Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { checkRegistered } from "../config/repo-record.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { layout } from "../lib/paths.ts";
 import { outline, readPlan, taskText } from "./read.ts";
 
 export const USAGE = "usage: factory-plan check <plan> | task <plan> <n> --out <file>";
@@ -57,16 +59,19 @@ function outside(why: string): FactoryError {
 
 /**
  * The file `out` names, confined to the `briefs/` folder of the factory workspace the tool runs in
- * (rulings S6, S7): the current folder must hold `factory.md`, the real path of `out`'s folder must
- * be its `briefs/` or inside it, and no part of the path, as given or as resolved, may be `.git` or
- * `.claude` in any case. Refuses `out-outside` (65) otherwise, and `bad-file` (65) for a folder that
- * isn't there. `writeOut` then refuses anything there but a regular file with one link.
+ * (rulings S6, S7): the current folder must hold `factory.md`, and be a workspace `factory-init`
+ * made, as its real path resolves now (`checkRegistered`, `workspace-unregistered`, rulings S13,
+ * S15), the real path of `out`'s folder must be its `briefs/` or inside it, and no part of the path,
+ * as given or as resolved, may be `.git` or `.claude` in any case. Refuses `out-outside` (65)
+ * otherwise, and `bad-file` (65) for a folder that isn't there. `writeOut` then refuses anything
+ * there but a regular file with one link.
  */
-export function confinedOut(out: string): string {
+export function confinedOut(out: string, env: NodeJS.ProcessEnv = process.env): string {
   const here = realpathSync.native(process.cwd());
   if (lstatSync(join(here, "factory.md"), { throwIfNoEntry: false })?.isFile() !== true) {
     throw outside("--out is written only in a factory workspace, in its briefs/ folder");
   }
+  checkRegistered(here, layout(env));
   const target = resolve(out);
   let folder: string;
   try {
@@ -135,7 +140,8 @@ function writeOut(file: string, text: string): void {
  * `<n>`'s text to `--out`, a file in the workspace's `briefs/` (`confinedOut`), and prints
  * `task <n>: <lines> lines`. Both exit 0, 65 on a refusal (the plan's: R71's codes, `out-outside`
  * for an `--out` anywhere else, checked before anything is read, or a symlink, pipe or linked file there,
- * or `bad-file` for a file that can't be read or written), 64 on a usage error.
+ * `workspace-unregistered` for `task` run in a workspace `factory-init` didn't make, or `bad-file`
+ * for a file that can't be read or written), 64 on a usage error.
  * Nothing of the plan's text goes to stdout or stderr but the outline's titles.
  */
 export function main(argv: string[]): number {

@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fenceLines } from "../src/guard/patterns.ts";
 import { runBin } from "./helpers/cli.ts";
+import { registerWorkspace } from "./helpers/factory.ts";
 import { listing, tempDir } from "./helpers/tmp.ts";
 
 /** Synthetic plans, in the architect's template headings. */
@@ -43,9 +44,14 @@ const TWO_MILESTONES = [
 
 const OUTLINE = "M1 Setup\n  T1 One\n  T2 Two\nM2 More\n  T3 Three\nplan: 2 milestone(s), 3 task(s)\n";
 
-/** A temp HOME, and a PATH with Node's folder: factory-plan needs nothing else. */
-function env(t: TestContext): NodeJS.ProcessEnv {
-  return { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: tempDir(t) };
+/**
+ * A temp HOME, and a PATH with Node's folder: factory-plan needs nothing else. `registered`, when
+ * given, is listed as a workspace factory-init made, as `task` requires (ruling S15).
+ */
+function env(t: TestContext, registered?: string): NodeJS.ProcessEnv {
+  const home = tempDir(t);
+  if (registered !== undefined) registerWorkspace(registered, home);
+  return { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
 }
 
 /** A temp folder made a factory workspace for `--out`: a `factory.md` and a `briefs/` folder. */
@@ -61,7 +67,7 @@ function plan(t: TestContext, text: string, args: (file: string) => string[]) {
   const dir = workspace(t);
   const file = join(dir, "plan.md");
   writeFileSync(file, text);
-  return { dir, ...runBin("factory-plan", args(file), { cwd: dir, env: env(t) }) };
+  return { dir, ...runBin("factory-plan", args(file), { cwd: dir, env: env(t, dir) }) };
 }
 
 test("check prints a two-milestone plan's outline", (t) => {
@@ -242,7 +248,8 @@ test("--out is a file in the workspace's briefs/: anything else is out-outside, 
   linkSync(join(dir, "briefs/once.md"), join(dir, "briefs/twice.md"));
   mkdirSync(join(dir, "briefs/.Claude"));
   const before = listing(top);
-  const run = (out: string) => runBin("factory-plan", ["task", "plan.md", "1", "--out", out], { cwd: dir, env: env(t) });
+  const e = env(t, dir);
+  const run = (out: string) => runBin("factory-plan", ["task", "plan.md", "1", "--out", out], { cwd: dir, env: e });
   for (const out of [
     ".git/config", // the round 2 reproduction: a planted core.fsmonitor, then an allowed git status
     ".claude/settings.json",
@@ -285,7 +292,7 @@ test("--out naming a pipe in briefs/ is out-outside at once: it is never opened,
   const bin = resolve(dirname(fileURLToPath(import.meta.url)), "../bin/factory-plan");
   const r = spawnSync(bin, ["task", "plan.md", "1", "--out", "briefs/pipe.md"], {
     cwd: dir,
-    env: env(t),
+    env: env(t, dir),
     encoding: "utf8",
     timeout: 10_000,
   });
@@ -302,6 +309,22 @@ test("--out outside a factory workspace is out-outside: the current folder must 
   assert.equal(r.status, 65, r.stderr);
   assert.match(r.stderr, /out-outside/);
   assert.equal(existsSync(join(dir, "briefs/x.md")), false);
+});
+
+test("task in a workspace factory-init didn't make is workspace-unregistered, and nothing is written (rulings S13, S15)", (t) => {
+  const dir = workspace(t);
+  writeFileSync(join(dir, "plan.md"), TWO_MILESTONES);
+  const before = listing(dir);
+  const argv = ["task", "plan.md", "1", "--out", "briefs/t1.md"];
+  const r = runBin("factory-plan", argv, { cwd: dir, env: env(t) });
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /^factory-plan: workspace-unregistered: /);
+  assert.deepEqual(listing(dir), before, "nothing was written");
+  // check reads the plan only, and writes nothing: it needs no workspace.
+  assert.equal(runBin("factory-plan", ["check", "plan.md"], { cwd: dir, env: env(t) }).status, 0);
+  // The control: listed, the same task is written.
+  assert.equal(runBin("factory-plan", argv, { cwd: dir, env: env(t, dir) }).status, 0);
+  assert.equal(existsSync(join(dir, "briefs/t1.md")), true);
 });
 
 test("fenceLines marks each fence's lines, opener and closer included, and lists the openers that never close", () => {
