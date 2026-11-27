@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { tempDir } from "./helpers/tmp.ts";
+import { pluginVersion } from "../src/lib/version.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -57,8 +58,7 @@ test("manifest names the plugin", () => {
   const manifest = readJson(".claude-plugin/plugin.json");
   assert.ok(isRecord(manifest));
   assert.equal(manifest.name, "software-factory");
-  assert.equal(typeof manifest.version, "string");
-  assert.match(String(manifest.version), /^\d+\.\d+\.\d+$/);
+  assert.equal(pluginVersion(root), manifest.version);
 });
 
 test("marketplace lists the plugin from the repo root", () => {
@@ -95,7 +95,8 @@ test("the five version fields, the changelog heading and the README's Status lin
   const top: unknown = lock.packages[""];
   assert.ok(isRecord(entry) && isRecord(top));
   const v = manifest.version;
-  assert.ok(typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v), "plugin.json's version isn't MAJOR.MINOR.PATCH");
+  assert.ok(typeof v === "string", "plugin.json names no version");
+  assert.equal(pluginVersion(root), v, "plugin.json's version isn't MAJOR.MINOR.PATCH");
   const fields: [where: string, value: unknown][] = [
     ["the marketplace entry", entry.version],
     ["package.json", pkg.version],

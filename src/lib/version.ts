@@ -7,7 +7,8 @@ const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 /**
  * The plugin's version, from its one source, `<pluginRoot>/.claude-plugin/plugin.json` (R55).
  * Throws `bad-plugin-manifest` (65) when the manifest can't be read or parsed, or names no version, or one that
- * isn't `MAJOR.MINOR.PATCH` (digits only, no leading zeros), the form the briefing's bash reader accepts.
+ * isn't `MAJOR.MINOR.PATCH` (digits only, no leading zeros). The briefing's bash reader takes the same shape more
+ * loosely (it also lets a part have leading zeros), and only prints what it reads.
  */
 export function pluginVersion(pluginRoot: string): string {
   const path = join(pluginRoot, ".claude-plugin/plugin.json");

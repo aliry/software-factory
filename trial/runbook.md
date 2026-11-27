@@ -132,7 +132,7 @@ At `autonomous`, the coordinator decides what the gates leave to it, and brings 
 - If the coordinator's session ends (its own usage limit, a closed terminal), start it again as in step 4. The briefing picks up from the ledger.
 
 - The repo has no remote, and `push.remote` is unset, so the coordinator pushes nothing: it tells you the main branch is merged and ready to push. Say no push is wanted. If it runs `factory-push`, the tool refuses with `no-push-remote`: expected. The repo's `CLAUDE.md` has no `## Local deploy` block either, so nothing is deployed: if the coordinator runs `factory-deploy`, it refuses with `no-local-deploy`, also expected. Note it if the coordinator treats either refusal as a failure.
-- Claude Code may ask you to approve the coordinator's `git branch -d` of the work branch after the merge: no allow rule covers a branch delete. Either answer is fine.
+- Claude Code asks you to approve `git -C <repo> worktree add …` at sf-trial's first design promotion, which makes the integration worktree: no allow rule can cover it, so say yes. The coordinator runs no branch delete: it lists the merged branches, with the `git branch -d` command, in its summary for you to run.
 
 The first piece of work is done when the ledger has the entry `merge: work/<slug> fast-forwarded`, and the coordinator has sent its end-of-work message.
 
