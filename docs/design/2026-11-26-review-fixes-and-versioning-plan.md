@@ -1320,6 +1320,54 @@ When this milestone is done, the owner can open a window of another level for a 
 
 ---
 
+## Milestone 9: Narrow tools for a branch and a landing (added 2026-11-27 at the owner's request)
+
+When this milestone is done, an unattended coordinator creates a work branch and lands it onto the main branch through two factory tools, each of which builds its one exact git command itself, so no git prefix rule (which git's options can widen) is needed. They are built after Task 27's fix and before Task 29, so Tasks 29–31 use them; the release stays Task 32, last.
+
+Why: Task 16's security rulings (S1–S15, the SDD ledger) removed the `git -C <integration> switch -c` and `git -C <repo> merge --ff-only` prefixes, because `--no-create`, `-C`, `--no-ff`, `--autostash` or a free ref widen them (reproduced). The owner chose to restore unattended branch creation and landing by narrow tools ("Add to 0.2.0 now"). Branch deletes and `git log|diff|show` keep asking.
+
+### Task 33: `factory-branch <slug>`
+
+**Files:**
+- Create: `src/branch/cli.ts` (or a shared `src/land/` module with Task 34), `bin/factory-branch`, `test/branch.test.ts`
+- Modify: `src/init/permissions.ts` (`coordinatorRules` gains `factory-branch`, after `factory-tally`), the skill's `sh` blocks that create `work/<slug>` (design-phase.md, small-work.md, onboarding.md, changing-course.md as they hold it), `test/skills.test.ts` (`PARSERS`; `OWNER_ASKS` loses the `switch -c` forms), `README.md` (usage and the permission-mode paragraph)
+
+**Interfaces:**
+- `USAGE = "usage: factory-branch <slug> [--workspace <dir>]"`. One positional, the slug, checked against `WORK_SLUG`; nothing else reaches git.
+- It loads the config, runs `checkRegistered` on the path `loadConfig` resolved, and `useRecordedRepo` (the recorded repo only). The integration worktree is `<worktreesRoot>/<project>/integration`; it refuses (65) `no-integration` when that isn't a worktree of the recorded repo (compare `git rev-parse --git-common-dir`, with `-c core.fsmonitor=false`), `integration-dirty` when it has changes, and `branch-exists` when `work/<slug>` exists.
+- It runs exactly `git -C <I> -c core.hooksPath=<repoHooks(repo)> -c core.fsmonitor=false switch -c work/<slug> refs/heads/<main-branch>` (the `--` forms git needs, no other option), and prints `work/<slug>: created from <main-branch> at <sha7>`, exit 0. A git failure is 70.
+
+- [ ] **Step 1: Write the failing tests:** a slug creates the branch at the main branch's head and switches the integration worktree to it; `Bad-1`, a second positional, `--force` or `-C` exits 64 and runs no git; an existing branch, a dirty integration worktree and an unregistered workspace each refuse with nothing changed; a tracked hooks folder (`core.hooksPath` into the work tree) runs no hook.
+- [ ] **Step 2: Run** `node --test test/branch.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement**, with its shim in Task 17's form.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: factory-branch creates work/<slug> from the main branch, as the one git command it builds`.
+
+### Task 34: `factory-land <slug>`
+
+**Files:**
+- Create: `src/land/cli.ts`, `bin/factory-land`, `test/land.test.ts`
+- Modify: `src/init/permissions.ts` (`coordinatorRules` gains `factory-land`), final-and-merge.md and small-work.md (the landing step), onboarding.md (its landing), `test/skills.test.ts` (`PARSERS`; `OWNER_ASKS` loses the `merge --ff-only` form), `README.md`
+
+**Interfaces:**
+- `USAGE = "usage: factory-land <slug> [--workspace <dir>]"`. One positional, checked against `WORK_SLUG`.
+- It loads the config, `checkRegistered`, `useRecordedRepo`. It refuses (65), in this order, writing nothing:
+  - `run-live` while any run may be live (`runMayLive`, as `factory-upgrade` does): a landing changes the main checkout, with no run going (spec 7.1)
+  - `not-on-main` when the main checkout's `symbolic-ref` isn't `refs/heads/<main-branch>`
+  - `checkout-dirty` when `git status --porcelain --untracked-files=all` (with `-c core.fsmonitor=false`) prints anything
+  - `no-branch` when `refs/heads/work/<slug>` is missing
+  - `not-fast-forward` when the main branch isn't an ancestor of `work/<slug>`
+  - `guard-hit` when the guard's range scan of `<main-branch>..work/<slug>` finds anything (the merge gate's own check, run in-process through the guard's API)
+- It then runs exactly `git -C <R> -c core.hooksPath=<repoHooks(repo)> -c core.fsmonitor=false merge --ff-only --no-edit --no-autostash refs/heads/work/<slug>` and prints `work/<slug>: landed on <main-branch>, <old7>..<new7>`, exit 0. A git failure is 70.
+- It decides nothing about the gate: the coordinator's merge-gate steps (final review, suite run, owner or ruling) still come first, as final-and-merge.md says; the tool only makes the landing itself narrow.
+
+- [ ] **Step 1: Write the failing tests:** a clean landing fast-forwards the main branch to `work/<slug>`; each refusal above, with the main checkout byte-for-byte unchanged (an untracked file and a staged change each count as dirty; a diverged main is `not-fast-forward`; a planted scenario value on the work branch is `guard-hit`); extra arguments exit 64; an unregistered workspace refuses; a tracked hooks folder runs no hook; the owner's uncommitted edit is never stashed.
+- [ ] **Step 2: Run** `node --test test/land.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement**, with its shim in Task 17's form.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** `feat: factory-land fast-forwards the main branch to work/<slug>, after its own checks, as the one git command it builds`.
+
+
 ## Milestone 8: Trials, documents and the release
 
 When this milestone is done, the trial kit checks the whole lifecycle on an installed release, the README and the changelog describe 0.2.0, and 0.2.0 is released locally.
