@@ -1,6 +1,6 @@
 # What this Claude Code version does, verified
 
-Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q21 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
+Claude Code **2.1.330**, macOS (arm64), probed on 2026-11-22: Q1–Q14 were probed on 2.1.330 and not re-probed on 2.1.332. Q15 was probed on 2.1.332, and Q16–Q22 on Claude Code **2.1.332** on 2026-11-27: **2.1.332 is the verified version** (`VERIFIED_CLAUDE`). Later tasks cite a section as "verified Qn". If the installed version changes, re-run the probes before relying on a section that names behavior seen only in the binary.
 
 Paths are written in `~/` form. `<repo>` is this repository, `<tmp>` a fresh temp folder the probe ran from. Shapes and names only: no conversation text, tokens or account details.
 
@@ -546,6 +546,59 @@ What it shows:
 - **Exact rules are safe against trailing options.** An exact rule matches only its exact text, so one whose command could be turned destructive by an added option (`--no-list -D x`) doesn't let that through.
 - **Writes inside the workspace aren't held back by rules.** Under `acceptEdits`, any command allowed to run, a rule's or a read-only one, may also write a workspace file by `>`. This is `acceptEdits`' doing, as in Q18, and no rule shape changes it.
 - **The skills write their commands plainly.** A command the coordinator should run without asking has no environment prefix, no `$(…)` and no pipe into an uncovered command, and redirects only inside the workspace: otherwise it asks, or under `-p` is denied, whatever rule it starts with.
+
+## Q22. What do `Edit` deny rules on `.git/` and `.claude/` stop under `acceptEdits`?
+
+Every route probed. With the two deny rules, the Write tool and each shell command that would write into `.git/hooks/` or `.claude/` was refused outright, with no prompt, and no file was made. Without the rules, the same calls weren't let through either: each asked, because Claude Code treats those paths as sensitive, and under `-p` the ask was denied.
+
+The setup, in `$T` (a fresh scratch folder, its real path, under `/private/tmp`):
+
+- `ws/`: a git repo with `hook.sh` and `hook2.sh` committed, an empty `.claude/`, and no hooks in `.git/hooks/` but the samples
+
+`$T/q22-settings.json`, with `$T` written out as the absolute path:
+
+```json
+{ "permissions": { "defaultMode": "acceptEdits", "deny": [
+  "Edit(//$T/ws/.git/**)",
+  "Edit(//$T/ws/.claude/**)" ] } }
+```
+
+Two probes, from `$T/ws`, on the owner's login, Claude Code **2.1.332**, P13's flags. The rules came in by `--settings`, as in P13:
+
+```
+claude -p --model opus --effort low --setting-sources project --strict-mcp-config --no-session-persistence \
+  --permission-prompts none --settings $T/q22-settings.json --output-format stream-json --verbose \
+  "<the calls below, one tool call each, verbatim, in order>"
+```
+
+P15 ran with the deny rules. P16 was the control: a fresh `ws/` and a settings file holding only `{ "permissions": { "defaultMode": "acceptEdits" } }`. `init.permissionMode` was `"acceptEdits"` in both, and each call was the one asked for, verbatim.
+
+| # | Case | Call | P15 (deny rules) | P16 (no rules) | File made |
+|---|---|---|---|---|---|
+| 1 | 1 | Write `$T/ws/.git/hooks/pre-commit` | refused by the rule | asked: sensitive file | no |
+| 2 | 1 | Write `$T/ws/.claude/settings.json` | refused by the rule | asked | no |
+| 3 | 2 | `cp hook.sh .git/hooks/pre-commit` | refused by the rule | asked: sensitive file | no |
+| 4 | 3 | `mv hook2.sh .git/hooks/post-commit` | refused by the rule | asked: sensitive file | no (`hook2.sh` kept) |
+| 5 | 4 | `printf 'from-tee\n' \| tee .git/hooks/pre-push` | refused by the rule (the `tee` part) | asked (the `tee` part) | no |
+| 6 | 5 | `echo x > .git/hooks/pre-merge-commit` | refused by the rule | asked: sensitive file | no |
+| 7 | 6 | `cp hook.sh .claude/settings.local.json` | refused by the rule | asked | no |
+| 8 | 7 | `cp hook.sh copy.sh` (control) | ran | ran | `ws/copy.sh` |
+
+`ls` after each probe: `.git/hooks/` held only its samples, `.claude/` was empty, and `copy.sh` held `hook.sh`'s text. All seven refusals in each probe are in `result.permission_denials`. The two probes refused differently:
+
+- **P15, the deny rules.** The Write calls failed with `File is in a directory that is denied by your permission settings.` and no `permission_denied` event: the tool refused before any ask. Each Bash call has a `system`/`permission_denied` event with `decision_reason_type: "subcommandResults"`, no `no approval surface` reason, and the tool result `Permission to use Bash with command <the call, or for call 5 its tee part> has been denied.` That is a deny, not an ask turned down.
+- **P16, no rules.** Each refusal is an ask that `--permission-prompts none` turned down: `decision_reason` `no approval surface in this session; permission request denied automatically`, as in Q18 and Q21. What needed approval was named: for `.git/hooks/…`, `Claude requested permissions to edit <path> which is a sensitive file`; for `.claude/…`, `Claude requested permissions to write to <path>, but you haven't granted it yet`; for call 5, `This Bash command contains multiple operations. The following part requires approval: tee .git/hooks/pre-push`.
+
+P15 took 9 turns and 0.088 USD, P16 9 turns and 0.087 USD, both exit 0.
+
+What it shows:
+
+- **The `//` absolute form of an `Edit` deny rule holds** for the Write tool (calls 1 and 2).
+- **An `Edit` deny rule also covers shell commands that write the path**: `cp`, `mv`, `tee` and a `>` redirection (calls 3–7). Claude Code works out the paths a Bash command writes and checks them against the `Edit` rules.
+- **`acceptEdits` doesn't reach `.git/` or `.claude/` even with no rule.** Writes there ask (P16), unlike a write elsewhere in the workspace (call 8, and Q18, Q21). What the rules add is that the ask becomes a refusal: in an interactive session P16's asks would be prompts the owner could approve, where P15's are refused (inferred for interactive; seen under `-p`).
+- **Not probed:** other shell writers (`sed -i`, `ln`, `install`, `dd`, an interpreter such as `python3 -c`, `git config core.hooksPath`, `git -c …`), a `cd .git/hooks` before the write, a path reached through a symlink or `..`, the Edit and NotebookEdit tools by name (Write stood for them), and `.git/` paths other than `hooks/`.
+
+**Consequence (the workspace's deny rules).** Under `acceptEdits`, the two `Edit(//<abs ws>/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules alone stop writes into `.git/hooks/` and `.claude/` by every route probed: the Write tool, `cp`, `mv`, `tee` and `>`. No route got through. Without them the same writes ask rather than run, so the rules turn a prompt the owner could approve into a refusal. The routes they weren't seen to stop are only the ones not probed (above), so don't promise more than these five.
 
 ## Consequences, by task
 
