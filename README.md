@@ -30,8 +30,6 @@ Setup's `factory-init` prints a `check` line each for Node, git, `sandbox-exec` 
 
 ## Install
 
-The repo stays private until its first full trial passes. Until then, these commands work only for a GitHub account with access to it.
-
 In a Claude Code session:
 
 ```text
