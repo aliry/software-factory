@@ -282,9 +282,31 @@ function newRun(o: ProbeOptions): ProbeRun {
   return { dir, repo, clone, tmp, home, cache, id: `copilot-probes.r${String(runs).padStart(4, "0")}`, sessionId: randomUUID() };
 }
 
-/** Removes every run folder made so far. */
+/**
+ * Removes `dir` (a folder under `root`); when that fails, makes it writable (`chmod -R u+w`) and
+ * tries once more. Says which it could not remove, and why, and never throws.
+ */
+function removeFolder(root: string, dir: string): boolean {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    spawnSync("/bin/chmod", ["-R", "u+w", dir], { stdio: "ignore" });
+  }
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    process.stderr.write(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand\n`);
+    return false;
+  }
+}
+
+/** Removes every run folder made so far, each attempted even when one before it could not be. */
 function removeRuns(): void {
-  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of made) removeFolder(dirname(dir), dir);
+  made.length = 0;
 }
 
 const PID_FILE = "owner.pid";
@@ -308,7 +330,8 @@ const ownFolder = (st: Stats): boolean => st.isDirectory() && !st.isSymbolicLink
  * `owner.pid` names a process no longer alive, and those with no usable pid file (none, empty, or
  * not a positive integer) older than an hour. A live run's folder (another copy of the script
  * running) is kept, and so is anything under the root that is not a folder of the user's own. A
- * root that is a symlink, or not the user's, is not swept at all (`refused` says why).
+ * root that is a symlink, or not the user's, is not swept at all (`refused` says why, and the
+ * script then exits 65 before any run). A folder it cannot remove is named and the rest still swept.
  */
 function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
   const root = join(l.worktreesRoot, "copilot-probes");
@@ -340,8 +363,7 @@ function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
     const pid = "text" in read && /^\d+$/.test(read.text.trim()) ? Number(read.text.trim()) : 0;
     const stale = pid > 0 ? !pidAlive(pid) : Date.now() - st.mtimeMs > NO_PID_GRACE_MS;
     if (!stale) continue;
-    rmSync(dir, { recursive: true, force: true });
-    removed += 1;
+    if (removeFolder(root, dir)) removed += 1;
   }
   return { removed };
 }
@@ -1548,7 +1570,8 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 
 /**
  * Runs the named probes in order. Usage errors exit 64; an unusable token file (needed only with
- * `--send` and a probe that prompts) exits 65 before anything is started; a probe that fails
+ * `--send` and a probe that prompts), or a run-folder root the sweep refuses (a symlink, or not a
+ * folder of the user's), exits 65 before anything is started; a probe that fails
  * prints what it had and why, and the command exits 1; Ctrl-C (SIGINT, the only signal it traps)
  * stops the command running, prints what the probe had, removes the run folders and exits 130. Any
  * other signal ends it at once (a trapped one could not run while `spawnSync` waits on the
@@ -1599,11 +1622,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
   try {
     const sweep = sweepStaleRuns(l);
+    if (sweep.refused !== undefined) {
+      process.stderr.write(`copilot-probes: ${safe(sweep.refused)}\n`);
+      return 65;
+    }
     const header = [
       `# copilot-probes: ${positionals.join(" ")}${model === "" ? "" : `, model ${model}`}`,
       sending ? `sending ${total} prompt(s) in all` : `sending no prompt${total > 0 ? ` (without --send; with it, ${total} prompt(s) in all)` : ""}`,
       ...(sweep.removed > 0 ? [`removed ${sweep.removed} stale run folder(s) an earlier, killed run left behind`] : []),
-      ...(sweep.refused === undefined ? [] : [sweep.refused]),
       ...(positionals.includes("c3") && sending ? KEYCHAIN_WARNING : []),
       "",
     ];

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -256,12 +256,52 @@ test("the startup sweep refuses a copilot-probes root that is a symlink", (t) =>
   utimesSync(victim, hoursAgo, hoursAgo);
   mkdirSync(join(home, ".factory-worktrees"));
   symlinkSync(target, join(home, ".factory-worktrees/copilot-probes"));
+  const marker = join(tempDir(t), "spawned");
+  const bin = installStandIn(t, "copilot", { shell: `touch '${marker}'` });
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "c1", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  assert.equal(ran.status, 65, ran.stdout + ran.stderr);
+  assert.equal(existsSync(join(victim, "keep.txt")), true, "a run folder under a symlinked root was swept");
+  assert.deepEqual(readdirSync(target), ["run-victim"], "a run folder was made under the symlink's target");
+  assert.equal(existsSync(marker), false, "the stand-in copilot was started");
+  assert.match(ran.stderr, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is a symlink/);
+});
+
+test("a run folder holding a read-only subfolder is still removed when its probe ends", (t) => {
+  const shell = `mkdir -p "$TMPDIR/locked/inner" && touch "$TMPDIR/locked/inner/f" && chmod 500 "$TMPDIR/locked/inner" "$TMPDIR/locked"`;
+  const { ran, spawned, home } = probes(t, ["c1"], { shell });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(spawned, true);
+  assert.doesNotMatch(ran.stderr, /could not remove/);
+  assert.deepEqual(runsLeft(home), []);
+});
+
+test("the sweep removes a read-only run, and names one it cannot remove and goes on with the rest", (t) => {
+  const home = tempHome(t);
+  const root = join(home, ".factory-worktrees/copilot-probes");
+  const deadPid = spawnSync("/usr/bin/true").pid;
+  const stale = (name: string): string => {
+    const dir = join(root, name);
+    mkdirSync(join(dir, "locked"), { recursive: true });
+    writeFileSync(join(dir, "owner.pid"), `${deadPid}\n`);
+    writeFileSync(join(dir, "locked/f"), "x\n");
+    return dir;
+  };
+  const a = stale("run-a");
+  chmodSync(join(a, "locked"), 0o500);
+  const b = stale("run-b");
+  spawnSync("/usr/bin/chflags", ["uchg", join(b, "locked/f")]);
+  const c = stale("run-c");
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
   const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
-  assert.equal(ran.status, 0, ran.stderr);
-  assert.equal(existsSync(join(victim, "keep.txt")), true, "a run folder under a symlinked root was swept");
-  assert.match(ran.stdout, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is a symlink/);
+  spawnSync("/usr/bin/chflags", ["-R", "nouchg", b]);
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(existsSync(a), false, "a run folder holding a mode-0500 subfolder was left");
+  assert.equal(existsSync(c), false, "the sweep stopped at a folder it could not remove");
+  assert.equal(existsSync(b), true);
+  assert.match(ran.stderr, /could not remove run-b \([A-Z]+\): remove it by hand/);
+  assert.match(ran.stdout, /removed 2 stale run folder/);
 });
 
 test("an interrupt stops copilot's whole group, still prints, removes the run folders and exits 130", async (t) => {
