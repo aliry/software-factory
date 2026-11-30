@@ -367,15 +367,17 @@ const sleeper = (t: TestContext, pidFile: string, owner: number): Record<string,
   owner,
 });
 
-test("the harness stops its command when its owner is already gone at its start", async (t) => {
+test("the harness never starts its command when its owner is already gone at its start", async (t) => {
   const pidFile = join(tempDir(t), "pid");
   const deadPid = spawnSync("/usr/bin/true").pid ?? 0;
   const { h, out } = harness(sleeper(t, pidFile, deadPid));
-  const pid = await pidIn(pidFile);
-  const stopped = await ends(pid);
-  h.kill("SIGKILL");
+  const timer = setTimeout(() => h.kill("SIGKILL"), 10_000);
   await out;
-  assert.equal(stopped, true, "the command outlived a harness whose owner was dead");
+  clearTimeout(timer);
+  await new Promise((r) => setTimeout(r, 500));
+  const started = existsSync(pidFile);
+  if (started) await ends(await pidIn(pidFile), 0);
+  assert.equal(started, false, "the command started under a harness whose owner was dead");
 });
 
 test("the harness stops its command's group on SIGQUIT (Ctrl-\\), and still prints its result", async (t) => {

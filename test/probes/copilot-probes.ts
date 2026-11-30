@@ -16,6 +16,12 @@
  * and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot
  * would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and
  * remove the run folders under ~/.factory-worktrees/copilot-probes by hand.
+ * A SIGINT sent to the script's pid alone (not Ctrl-C) is honoured only when the current probe
+ * ends; to stop at once use Ctrl-C or `kill <pid>`. Ctrl-\ ends it at once but writes a core dump
+ * holding the token if your shell allows cores (`ulimit -c`); prefer Ctrl-C. Ctrl-Z is not
+ * supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C. A closed terminal
+ * leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you
+ * remove ~/.factory-worktrees/copilot-probes/run-* by hand.
  * Ctrl-C stops Copilot's whole process group, prints what the probe had, removes the run folders
  * and exits 130. Each run's folder is removed when its probe ends (C3's holds the token in plain
  * text), on Ctrl-C, and at the next start, which sweeps any run folder whose script is no longer
@@ -69,7 +75,11 @@ export const USAGE =
   "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual\n" +
   "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
   "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
-  "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.";
+  "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.\n" +
+  "  a SIGINT sent to the script's pid alone (not Ctrl-C) is honoured only when the current probe ends; to stop at once use Ctrl-C or `kill <pid>`.\n" +
+  "  Ctrl-\\ ends it at once but writes a core dump holding the token if your shell allows cores (`ulimit -c`); prefer Ctrl-C.\n" +
+  "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C.\n" +
+  "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -508,7 +518,8 @@ interface Result {
  * from its first tick, it checks the script that started it (the spec's `owner`, which the script
  * sets before the harness starts, so a script killed before the harness read its stdin is still
  * seen): once its parent is no longer the owner, or the owner is gone, it kills the command's
- * group and exits, removing nothing.
+ * group and exits, removing nothing. It checks the owner once more just before it starts the
+ * command, and never starts it when the owner is already gone.
  */
 export const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
@@ -532,6 +543,7 @@ const orphaned = () => {
   try { process.kill(s.owner, 0); return false; } catch (e) { return e.code === "ESRCH"; }
 };
 setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 1000).unref();
+if (orphaned()) process.exit(0);
 child = spawn(s.argv[0], s.argv.slice(1), {
   cwd: s.cwd, env: s.env, detached: true,
   stdio: [s.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
