@@ -763,7 +763,7 @@ test("the login step: the token on stdin only, the program by its absolute path,
   assert.equal(got.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
 });
 
-test("copilotCheckEnv carries PASSED_ENV, the controls and homes in its scratch folder, nothing else of the owner's", () => {
+test("copilotCheckEnv carries PASSED_ENV, the controls, and HOME, TMPDIR and the homes in its scratch folder, nothing else of the owner's", () => {
   const l = layout({ HOME: "/h" });
   const owner = {
     HOME: "/h",
@@ -780,7 +780,8 @@ test("copilotCheckEnv carries PASSED_ENV, the controls and homes in its scratch 
     TMPDIR: "/var/folders/x",
   };
   assert.deepEqual(copilotCheckEnv(l, owner, "/s"), {
-    HOME: "/h",
+    HOME: "/s/home-root",
+    TMPDIR: "/s/tmp",
     PATH: "/usr/bin",
     LANG: "C",
     TERM: "xterm",
@@ -795,6 +796,8 @@ test("copilotCheckEnv carries PASSED_ENV, the controls and homes in its scratch 
     XDG_STATE_HOME: "/s/xdg/state",
     XDG_DATA_HOME: "/s/xdg/data",
   });
+  // Absolute PATH entries only: never `.`, an empty entry or a relative one, which resolve in the cwd.
+  assert.equal(copilotCheckEnv(l, { ...owner, PATH: ".::bin:/usr/bin:./x:/bin:" }, "/s").PATH, "/usr/bin:/bin");
   const filled = copilotCheckEnv(l, { HOME: "/h" }, "/s");
   assert.ok(filled.USER !== undefined && filled.USER.length > 0, "USER filled in from the account");
   assert.equal("PATH" in filled, false);

@@ -7,7 +7,7 @@ import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { ENGINES } from "../engines/index.ts";
-import { workerPathOf } from "../run/env.ts";
+import { withWorkerPath } from "../run/env.ts";
 import { superpowersInstalled, toolChecks } from "./checks.ts";
 import { checkPreviewWidth, initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
@@ -120,15 +120,9 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
   };
 }
 
-/** `env` with a worker's `PATH` (`workerPathOf`): what an engine's setup lines check against. */
-function withWorkerPath(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const PATH = workerPathOf(l, env, ENGINES);
-  return PATH === undefined ? { ...env } : { ...env, PATH };
-}
-
 /** Every engine's setup lines (its login check), Claude's first, against the workers' `PATH`. */
 function setupLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
-  const workerEnv = withWorkerPath(l, env);
+  const workerEnv = withWorkerPath(l, env, ENGINES);
   return ENGINES.flatMap((engine) => engine.setupLines(l, env, workerEnv));
 }
 
@@ -184,7 +178,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
       out.push(`  set sandbox.code-root in ${l.profileFile} to the folder that holds the owner's repos`);
     }
-    out.push(...toolChecks(env, undefined, l));
+    out.push(...(await toolChecks(env, undefined, l)));
     process.stdout.write(out.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {

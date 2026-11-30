@@ -37,10 +37,10 @@ import { coordinatorDeny, coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
-import { installStandIn } from "./helpers/stand-in.ts";
+import { installStandIn, workerCopilot } from "./helpers/stand-in.ts";
 import type { CopilotBehavior } from "./helpers/stand-in.ts";
 import { gitEnv, listing, tempDir, tempHome } from "./helpers/tmp.ts";
-import { SYNTHETIC_TOKEN, until, writeToken } from "./helpers/factory.ts";
+import { SYNTHETIC_TOKEN, alive, until, writeToken } from "./helpers/factory.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1056,13 +1056,15 @@ function copilotLoginBlock(stdout: string): string[] {
 
 const COPILOT_POINTER = `  only roles set to copilot need it: see the README's "The workers' login"`;
 
-test("the helpers' PATH resolves copilot to the stand-in, never a real one", (t) => {
+test("the helpers' PATH resolves copilot to the stand-in, never a real one, on the worker's PATH too", (t) => {
   const e = setup(t);
   const program = copilotProgram(e.env);
   assert.ok(program !== undefined, "no copilot on the helpers' PATH");
   assert.ok(existsSync(join(dirname(program), "stand-in-copilot.ts")), program);
   const found = spawnSync("/bin/sh", ["-c", "command -v copilot"], { env: e.env, encoding: "utf8" });
   assert.equal(found.stdout.trim(), program);
+  // What factory-init's version check runs: the one on the worker's PATH.
+  assert.equal(workerCopilot(e.env), program);
 });
 
 test("check copilot: not installed, and no login line", (t) => {
@@ -1150,7 +1152,11 @@ test("the version check runs in Copilot's checkEnv: the worker's PATH, its own s
   const home = tempHome(t);
   const tmp = tempDir(t);
   const envFile = join(tempDir(t), "version-env.json");
-  const f = setup(t, {}, home, { versionEnvFile: envFile });
+  const modesFile = join(tempDir(t), "modes.json");
+  const f = setup(t, {}, home, {
+    versionEnvFile: envFile,
+    versionShell: `printf '{"home":"%s","tmp":"%s"}' "$(stat -f %Lp "$HOME")" "$(stat -f %Lp "$TMPDIR")" > '${modesFile}'`,
+  });
   const env: NodeJS.ProcessEnv = {
     ...f.env,
     // The plugin's bin/, which a worker's PATH never holds.
@@ -1170,17 +1176,30 @@ test("the version check runs in Copilot's checkEnv: the worker's PATH, its own s
   const r = runBin("factory-init", ["demo", "--repo", join(home, "repos/demo"), "--dry-run"], { env, cwd: home });
   assert.equal(r.status, 0, r.stderr);
   const got = JSON.parse(readFileSync(envFile, "utf8")) as Record<string, string>;
-  for (const key of PASSED_ENV) if (key !== "PATH") assert.equal(got[key], env[key], key);
+  for (const key of PASSED_ENV) if (key !== "PATH" && key !== "HOME") assert.equal(got[key], env[key], key);
   const l = layout(env);
   assert.equal(got.PATH, workerPathOf(l, env, ENGINES));
   assert.equal((got.PATH ?? "").split(":").includes(join(root, "bin")), false, String(got.PATH));
   assert.equal(got.COPILOT_AUTO_UPDATE, "false");
   assert.equal(got.COPILOT_DISABLE_LOGIN_SHELL_ENV, "1");
   assert.equal(got.COPILOT_PLUGIN_DIR_ONLY, "true");
-  const homes = ["COPILOT_HOME", "COPILOT_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"];
+  const homes = [
+    "HOME",
+    "TMPDIR",
+    "COPILOT_HOME",
+    "COPILOT_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+  ];
   const scratch = dirname(got.COPILOT_HOME ?? "");
   assert.ok(scratch.startsWith(join(tmp, "sf-copilot-check-")), scratch);
   for (const key of homes) assert.ok((got[key] ?? "").startsWith(`${scratch}/`), `${key}: ${got[key]}`);
+  // Never the owner's home, nor a shared temp folder: both are the scratch's own, made 0700.
+  assert.equal(got.HOME, join(scratch, "home-root"));
+  assert.equal(got.TMPDIR, join(scratch, "tmp"));
+  assert.deepEqual(JSON.parse(readFileSync(modesFile, "utf8")), { home: "700", tmp: "700" });
   assert.equal(existsSync(scratch), false, "the scratch home is left behind");
   assert.deepEqual(readdirSync(tmp).filter((name) => name.startsWith("sf-copilot-check-")), []);
   const allowed = new Set<string>([
@@ -1194,9 +1213,146 @@ test("the version check runs in Copilot's checkEnv: the worker's PATH, its own s
   assert.deepEqual(Object.keys(got).filter((key) => !allowed.has(key)), []);
 });
 
-test("toolChecks: an old git, a missing git or claude, and an old node are said, and refuse nothing", (t) => {
+/** The `sf-copilot-check-*` folders in `dir`. */
+function scratches(dir: string): string[] {
+  return readdirSync(dir).filter((name) => name.startsWith("sf-copilot-check-"));
+}
+
+/** A `copilot` in `dir` that, when run, makes `tripped` and prints a version. */
+function tripwireCopilot(dir: string, tripped: string): void {
+  writeFileSync(join(dir, "copilot"), `#!/bin/sh\ntouch '${tripped}'\necho 'GitHub Copilot CLI 1.0.117.'\n`);
+  chmodSync(join(dir, "copilot"), 0o755);
+}
+
+test("the version check runs in its scratch folder, on absolute PATH entries only: a copilot in setup's cwd never runs", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  const record = join(tempDir(t), "check.json");
+  const f = setup(t, {}, home, { versionShell: `printf '{"cwd":"%s","path":"%s"}' "$(pwd -P)" "$PATH" > '${record}'` });
+  // Setup's cwd holds a committed copilot, and PATH names the cwd first, as `.` and as an empty entry.
+  const cwd = join(home, "work");
+  mkdirSync(cwd);
+  const tripped = join(tempDir(t), "tripped");
+  tripwireCopilot(cwd, tripped);
+  const env: NodeJS.ProcessEnv = { ...f.env, PATH: `.::${f.env.PATH ?? ""}`, TMPDIR: tmp };
+  const r = runBin("factory-init", ["demo", "--repo", join(home, "repos/demo"), "--dry-run"], { env, cwd });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.split("\n").includes(`check copilot: ${VERIFIED_COPILOT} (the verified version)`), r.stdout);
+  assert.equal(existsSync(tripped), false, "the cwd's copilot ran");
+  const got = JSON.parse(readFileSync(record, "utf8")) as { cwd: string; path: string };
+  assert.ok(got.cwd.startsWith(join(tmp, "sf-copilot-check-")) && dirname(got.cwd) === tmp, got.cwd);
+  assert.deepEqual(got.path.split(":").filter((entry) => !entry.startsWith("/")), [], got.path);
+  assert.deepEqual(scratches(tmp), []);
+});
+
+test("check copilot: a copilot that isn't GitHub's (AWS's prints `copilot version: v1.34.0`) is unknown", (t) => {
+  const home = tempHome(t);
+  for (const text of ["copilot version: v1.34.0\n", "GitHub Copilot CLI 1.0.117\n", "1.0.117\n"]) {
+    const e = setup(t, {}, home, { versionText: text });
+    const r = init(e, ["demo", "--repo", join(home, "repos/demo"), "--dry-run"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.split("\n").includes("check copilot: unknown"), `${JSON.stringify(text)}\n${r.stdout}`);
+  }
+});
+
+test("a scratch the check can't remove: the line still reads the version, and a line names the folder", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  const args = ["demo", "--repo", join(home, "repos/demo"), "--dry-run"];
+  const verified = `check copilot: ${VERIFIED_COPILOT} (the verified version)`;
+  // Folders made unwritable: unlocked (never through a link) and removed on the retry.
+  const locked = setup(t, {}, home, {
+    versionShell: 'mkdir -p "$COPILOT_HOME/a/b" && touch "$COPILOT_HOME/a/b/f" && ln -s / "$COPILOT_HOME/a/root" && chmod 500 "$COPILOT_HOME/a/b" "$COPILOT_HOME/a"',
+  });
+  const l = init({ ...locked, env: { ...locked.env, TMPDIR: tmp } }, args);
+  assert.equal(l.status, 0, l.stderr);
+  assert.equal(l.stdout.split("\n").filter((line) => line !== "").at(-1), verified, l.stdout);
+  assert.deepEqual(scratches(tmp), []);
+
+  // A file flagged immutable: no folder's mode frees it, so the folder stays, and is named.
+  const stuck = setup(t, {}, home, { versionShell: 'mkdir -p "$COPILOT_HOME" && touch "$COPILOT_HOME/stuck" && chflags uchg "$COPILOT_HOME/stuck"' });
+  try {
+    const r = init({ ...stuck, env: { ...stuck.env, TMPDIR: tmp } }, args);
+    assert.equal(r.status, 0, r.stderr);
+    const [left] = scratches(tmp);
+    assert.ok(left !== undefined, "the scratch went");
+    assert.deepEqual(r.stdout.split("\n").filter((line) => line !== "").slice(-2), [
+      verified,
+      `  the version check's scratch folder was left behind: ${join(tmp, left)}`,
+    ]);
+  } finally {
+    spawnSync("/usr/bin/chflags", ["-R", "nouchg", tmp]);
+  }
+});
+
+test("SIGTERM during the version check: its processes and its scratch are gone, and factory-init ends on the signal", async (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  const ready = join(tempDir(t), "ready");
+  const f = setup(t, {}, home, { versionShell: `echo $$ > '${ready}.tmp' && mv '${ready}.tmp' '${ready}' && exec sleep 30` });
+  const child = spawn(join(root, "bin/factory-init"), ["demo", "--repo", join(home, "repos/demo"), "--dry-run"], {
+    env: { ...f.env, TMPDIR: tmp },
+    cwd: home,
+    stdio: "ignore",
+  });
+  const ended = new Promise<[number | null, NodeJS.Signals | null]>((done) => child.on("exit", (code, sig) => done([code, sig])));
+  await until(() => existsSync(ready));
+  const sleeper = Number(readFileSync(ready, "utf8"));
+  assert.ok(alive(sleeper));
+  child.kill("SIGTERM");
+  const [code, sig] = await ended;
+  assert.ok(sig === "SIGTERM" || code === 143, `${code} ${sig}`);
+  assert.deepEqual(scratches(tmp), []);
+  await until(() => !alive(sleeper), 5000);
+});
+
+test("a process the check's program leaves holding its stdout: setup doesn't wait for it, and it doesn't outlive setup", async (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  const pidFile = join(tempDir(t), "pid");
+  const f = setup(t, {}, home, { versionShell: `sleep 80 & echo $! > '${pidFile}'` });
+  const started = Date.now();
+  const r = init({ ...f, env: { ...f.env, TMPDIR: tmp } }, ["demo", "--repo", join(home, "repos/demo"), "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(Date.now() - started < 20_000, `took ${Date.now() - started} ms`);
+  assert.ok(r.stdout.split("\n").includes(`check copilot: ${VERIFIED_COPILOT} (the verified version)`), r.stdout);
+  await until(() => !alive(Number(readFileSync(pidFile, "utf8"))), 5000);
+  assert.deepEqual(scratches(tmp), []);
+});
+
+test("with TMPDIR inside the plugin root, the helpers refuse, so they never reach a real copilot", (t) => {
+  // A copilot further on the runner's PATH, as a real one would be: a tripwire.
+  const real = tempDir(t);
+  const tripped = join(tempDir(t), "tripped");
+  tripwireCopilot(real, tripped);
+  const inside = join(root, `.sf-tmpdir-${process.pid}`);
+  mkdirSync(inside);
+  t.after(() => rmSync(inside, { recursive: true, force: true }));
+  const saved = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
+  let e: Env | undefined;
+  let refused: unknown;
+  try {
+    process.env.PATH = `${real}:${saved.PATH ?? "/usr/bin:/bin"}`;
+    // The worker's PATH drops this folder, and so would drop a stand-in installed in it.
+    process.env.TMPDIR = inside;
+    e = setup(t);
+  } catch (err) {
+    refused = err;
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  if (e !== undefined) init(e, ["demo", "--repo", join(e.home, "repos/demo"), "--dry-run"]);
+  assert.equal(existsSync(tripped), false, "a copilot other than the stand-in ran");
+  assert.match(String(refused), /TMPDIR is under the plugin root/);
+  assert.deepEqual(readdirSync(inside), []);
+});
+
+test("toolChecks: an old git, a missing git or claude, and an old node are said, and refuse nothing", async (t) => {
   const empty = tempDir(t);
-  assert.deepEqual(toolChecks({ PATH: empty }, "26.3.0"), [
+  assert.deepEqual(await toolChecks({ PATH: empty }, "26.3.0"), [
     "check node: 26.3.0",
     "check git: missing",
     `check sandbox-exec: ${existsSync("/usr/bin/sandbox-exec") ? "present" : "missing"}`,
@@ -1205,12 +1361,12 @@ test("toolChecks: an old git, a missing git or claude, and an old node are said,
   const bin = tempDir(t);
   writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n");
   chmodSync(join(bin, "git"), 0o755);
-  const lines = toolChecks({ PATH: bin }, "26.2.9");
+  const lines = await toolChecks({ PATH: bin }, "26.2.9");
   assert.equal(lines[0], "check node: 26.2.9, older than 26.3");
   assert.equal(lines[1], "check git: 2.39.5, older than 2.40");
-  assert.equal(toolChecks({ PATH: bin }, "27.0.0")[0], "check node: 27.0.0");
+  assert.equal((await toolChecks({ PATH: bin }, "27.0.0"))[0], "check node: 27.0.0");
   writeFileSync(join(bin, "git"), "#!/bin/sh\necho 'git version 2.40.0'\n");
-  assert.equal(toolChecks({ PATH: bin }, "26.3.0")[1], "check git: 2.40.0");
+  assert.equal((await toolChecks({ PATH: bin }, "26.3.0"))[1], "check git: 2.40.0");
 });
 
 test("VERIFIED_CLAUDE is the version docs/verified-cli.md's header names as verified", () => {

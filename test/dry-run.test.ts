@@ -12,8 +12,7 @@ import { preflight } from "../src/run/preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "../src/run/roles.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
-import { installStandIn } from "./helpers/stand-in.ts";
-import { copilotProgram } from "../src/engines/copilot.ts";
+import { installStandIn, workerCopilot } from "./helpers/stand-in.ts";
 import { gitEnv, tempHome } from "./helpers/tmp.ts";
 
 /*
@@ -76,7 +75,7 @@ test("factory-init sf-trial, its settings, and a dry run of every role, which ma
   const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CLAUDE_PROJECT_DIR;
-  assert.equal(copilotProgram(env), join(bin, "copilot"));
+  assert.equal(workerCopilot(env), join(bin, "copilot"));
   // The workers' folder, logged in as far as the fake says.
   mkdirSync(join(home, ".config/software-factory/claude"), { recursive: true });
 

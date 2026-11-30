@@ -2,7 +2,10 @@ import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
-import { VERIFIED_COPILOT } from "../../src/engines/copilot.ts";
+import { VERIFIED_COPILOT, copilotProgram } from "../../src/engines/copilot.ts";
+import { ENGINES } from "../../src/engines/index.ts";
+import { layout } from "../../src/lib/paths.ts";
+import { workerPathOf } from "../../src/run/env.ts";
 import type { FakeBehavior } from "./fake-claude.ts";
 import { tempDir } from "./tmp.ts";
 
@@ -60,6 +63,13 @@ export interface CopilotBehavior extends StandInBehavior {
   login?: { exit: number; sleepMs?: number; echoToken?: boolean; shell?: string };
   /** A file `--version` writes its whole environment to, as JSON, before it prints the version. */
   versionEnvFile?: string;
+  /**
+   * A `/bin/sh -c` script `--version` runs next, in its cwd, its stdout and stderr the stand-in's
+   * (so a process it leaves running holds the check's stdout), before it prints the version.
+   */
+  versionShell?: string;
+  /** What `--version` prints instead of `GitHub Copilot CLI <version>.`, newline included. */
+  versionText?: string;
 }
 
 /** What the stand-in `copilot`'s login writes to `<COPILOT_HOME>/login-record.json`. */
@@ -146,4 +156,9 @@ export function installStandIn<C extends keyof StandInBehaviors>(
   writeFileSync(shim, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(impl)} ${cli} "$@"\n`);
   chmodSync(shim, 0o755);
   return bin;
+}
+
+/** The `copilot` factory-init's version check would run for `env`: found on the worker's `PATH`. */
+export function workerCopilot(env: NodeJS.ProcessEnv): string | undefined {
+  return copilotProgram({ PATH: workerPathOf(layout(env), env, ENGINES) });
 }

@@ -1,8 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import { isWithin } from "../../src/lib/paths.ts";
+
+/** The plugin's root: this checkout. */
+const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 /**
  * A qualified run id (`<project>.<run-id>`) of a project named after this test process, which no
@@ -10,8 +15,15 @@ import type { TestContext } from "node:test";
  */
 export const TEST_RUN = `t${process.pid}.r0001`;
 
-/** A fresh folder, realpathed (so /var resolves to /private/var), removed after the test. */
+/**
+ * A fresh folder, realpathed (so /var resolves to /private/var), removed after the test. It
+ * refuses a temp folder under the plugin root: a worker's `PATH` drops every entry there, so a
+ * stand-in `copilot` installed there would not shadow a real one further on the runner's `PATH`.
+ */
 export function tempDir(t: TestContext): string {
+  if (isWithin(resolve(tmpdir()), PLUGIN_ROOT)) {
+    throw new Error("TMPDIR is under the plugin root, where a worker's PATH would drop the stand-ins: set it elsewhere");
+  }
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "sf-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;

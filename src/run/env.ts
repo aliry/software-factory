@@ -54,6 +54,19 @@ export function workerPathOf(
   return env.PATH === undefined ? undefined : workerPath(env.PATH, l.pluginRoot, closedFoldersOf(l.home, engines));
 }
 
+/**
+ * `env` with a worker's `PATH` (`workerPathOf`), or a copy of `env` when it has none: what an
+ * engine's setup lines and Copilot's version check look programs up on, so both see the same one.
+ */
+export function withWorkerPath(
+  l: Pick<Layout, "home" | "pluginRoot">,
+  env: NodeJS.ProcessEnv,
+  engines: readonly Engine[],
+): NodeJS.ProcessEnv {
+  const PATH = workerPathOf(l, env, engines);
+  return PATH === undefined ? { ...env } : { ...env, PATH };
+}
+
 /** The runner's own variables, which no engine's control may set: `PASSED_ENV`, `workerEnv`'s, and any `GIT_*`. */
 function runnersOwn(key: string, own: Record<string, string>): boolean {
   return Object.hasOwn(own, key) || PASSED_ENV.some((k) => k === key) || key.startsWith("GIT_");

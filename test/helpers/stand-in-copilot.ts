@@ -124,7 +124,8 @@ const copilot: CliOutput<CopilotBehavior> = {
   command(argv, b) {
     if (argv[0] === "--version") {
       if (b.versionEnvFile !== undefined) writeFileSync(b.versionEnvFile, `${JSON.stringify(process.env, null, 2)}\n`);
-      print(1, `GitHub Copilot CLI ${b.version ?? ""}.\n`);
+      if (b.versionShell !== undefined) execFileSync("/bin/sh", ["-c", b.versionShell], { stdio: ["ignore", "inherit", "inherit"] });
+      print(1, b.versionText ?? `GitHub Copilot CLI ${b.version ?? ""}.\n`);
       process.exit(0);
     }
     if (argv[0] === "login" && argv.includes("--with-token")) process.exit(login(b));

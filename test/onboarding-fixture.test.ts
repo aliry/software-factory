@@ -7,8 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { runBin } from "./helpers/cli.ts";
 import { gitEnv, listing, tempDir, tempHome } from "./helpers/tmp.ts";
-import { installStandIn } from "./helpers/stand-in.ts";
-import { copilotProgram } from "../src/engines/copilot.ts";
+import { installStandIn, workerCopilot } from "./helpers/stand-in.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = join(root, "test/trial/make-onboarding-fixture.ts");
@@ -55,7 +54,7 @@ test("factory-init --git-preview flags its .env and node_modules/", (t) => {
   // The stand-in copilot shadows any real one.
   const bin = installStandIn(t, "copilot", {});
   const env: NodeJS.ProcessEnv = { ...gitEnv(home), TMPDIR: tempDir(t), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
-  assert.equal(copilotProgram(env), join(bin, "copilot"));
+  assert.equal(workerCopilot(env), join(bin, "copilot"));
   const r = runBin("factory-init", ["--git-preview", dir], { env, cwd: home });
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.split("\n");

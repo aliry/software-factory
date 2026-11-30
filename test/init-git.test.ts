@@ -25,7 +25,7 @@ import type { Action } from "../src/init/plan.ts";
 import { LARGE_BYTES, flaggedPaths, formatSize, previewFolder, previewLines } from "../src/init/preview.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
-import { installStandIn } from "./helpers/stand-in.ts";
+import { installStandIn, workerCopilot } from "./helpers/stand-in.ts";
 import { gitEnv, listing, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 interface Env {
@@ -51,6 +51,7 @@ test("the helper's PATH resolves copilot to the stand-in, never a real one", (t)
   const e = setup(t);
   const program = copilotProgram(e.env);
   assert.ok(program !== undefined && existsSync(join(dirname(program), "stand-in-copilot.ts")), String(program));
+  assert.equal(workerCopilot(e.env), program);
 });
 
 function preview(e: Env, folder: string): { status: number | null; stdout: string; stderr: string } {

@@ -146,7 +146,7 @@ export interface Engine {
   ownerPrivate(home: string): string[];               // denied to every worker of every engine (S26)
   workersFolder(l: Layout): WorkersFolder | undefined;
 
-  checkEnv(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv; // S28
+  checkEnv(l: Layout, env: NodeJS.ProcessEnv, scratch: string): NodeJS.ProcessEnv; // S28
   setupLines(l: Layout, env: NodeJS.ProcessEnv): string[];         // `factory-init`'s check lines
   ready?(l: Layout, env: NodeJS.ProcessEnv): Ready;
   /** Under the worker's own profile, after staging, before the worker, synchronous: Copilot's per-run login (C3). */
@@ -158,6 +158,8 @@ export interface Engine {
   classify(o: { exit: number | null; log: string[]; stderr: string; usage?: string; now: Date }): Outcome;
 }
 ```
+
+`checkEnv` takes `scratch`, a fresh absolute folder of the check's own that the caller makes and removes after, so that a check cannot be run without one: Copilot puts `HOME`, `TMPDIR`, its home, its cache and the XDG folders there, never the owner's.
 
 The Claude module returns its 0.2.0 values: identity `modelId`, the five efforts for any id, no `ready`, no `beforeWorker`, nothing to scrub, its folder as `workersFolder`, `setupLines` from `workerLoggedIn` and `loginCommand`.
 
@@ -299,7 +301,7 @@ check claude: 2.1.332 (the verified version)
 check copilot: 1.0.117 (the verified version)
 ```
 
-`check worker-login:` is Claude's 0.2.0 line, unchanged. `check copilot:` runs `copilot --version` in Copilot's `checkEnv` (auto-update off, a scratch home and cache), so it reports what a worker runs; it is `not installed (optional)` when there is no program, and then no login line is printed. `check copilot-login:` prints `ready`'s word (`ok`, `missing`, `unusable`). `--check-login` prints both login lines; its usage doesn't change. They inform and refuse nothing. The setup skill's step 5 points an owner who wants Copilot roles to the README's steps; the coordinator never asks for, reads or relays a token.
+`check worker-login:` is Claude's 0.2.0 line, unchanged. `check copilot:` runs `copilot --version` in Copilot's `checkEnv` (auto-update off; `HOME`, `TMPDIR`, a home and cache in a scratch folder that is also its cwd; absolute `PATH` entries only), so it reports what a worker runs, and only the form `GitHub Copilot CLI <x.y.z>.` is a version (else `unknown`); it is `not installed (optional)` when there is no program, and then no login line is printed. `check copilot-login:` prints `ready`'s word (`ok`, `missing`, `unusable`). `--check-login` prints both login lines; its usage doesn't change. They inform and refuse nothing. The setup skill's step 5 points an owner who wants Copilot roles to the README's steps; the coordinator never asks for, reads or relays a token.
 
 ### 8.2 The Copilot worker's login
 
@@ -353,7 +355,7 @@ The guard, preflight's check of what an open role is handed, the clearances, the
 - **S25.** A Copilot worker runs with 5.7's arguments, environment and settings, and never with `--trust-folder`, `--enable-memory`, `--share`, `--share-gist`, `--sandbox`, `--autopilot`, `--resume`, `--continue`, `--connect`, `--add-github-mcp-*`, `--enable-all-github-mcp-tools`, `--mcp-github-auth`, `--additional-mcp-config` or `--plugin-dir`, nor `COPILOT_ALLOW_ALL`, `COPILOT_MODEL`, `COPILOT_PROVIDER_*`, `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` or `COPILOT_SKILLS_DIRS`. Its deny rules are a layer, as Claude Code's auto mode is, not a boundary. Tests pin the exact argv and environment.
 - **S26.** Every worker of every engine is denied, read and write, each engine's `ownerPrivate`: `~/.claude`, `~/.claude.json*` and Claude Code's cache as today, and now `~/.copilot`, `~/Library/Caches/copilot`, `~/.config/github-copilot` and `~/.agents`.
 - **S27.** A Copilot role's model goes only through the owner's table, which counts only from the profile, and each id must be of its family (`claude-sonnet-…`, `claude-opus-…`, `claude-fable-…`): no line the coordinator can edit, and no table line at all, puts a role on Haiku, `auto`, another vendor's model or an id the owner didn't map. An unmapped model is `model-unmapped`; a plan with no Opus or Sonnet leaves that line unset, and roles needing it are refused at `check`.
-- **S28.** An engine's checks outside the sandbox (`--version`) and its per-run login, which runs under the worker's profile, use its `checkEnv`: `PASSED_ENV` plus its controls, never the owner's whole environment.
+- **S28.** An engine's checks outside the sandbox (`--version`) and its per-run login, which runs under the worker's profile, use its `checkEnv`: `PASSED_ENV` plus its controls, never the owner's whole environment. Copilot's version check replaces `PASSED_ENV`'s `HOME` with one in its scratch folder, and adds a `TMPDIR` there.
 - **S29** (replaces the draft's exec-only rule). A Copilot worker is denied `~/Library/Keychains`, read and write, so neither its own `copilot` nor `/usr/bin/security` reaches the owner's Keychain login items. Each engine's program is exec-denied to every other engine's workers by its real-path patterns, as `gh` is; a copy under another name still runs, and for a Claude worker, which keeps the Keychain, the owner's own Copilot login is then one more Keychain token within reach (the README's existing limit). If C2 shows a Copilot worker reaching a stored or Keychain login despite the deny, the Copilot half stops and goes to the owner.
 
 ### 9.5 The README's new section

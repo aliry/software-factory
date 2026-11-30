@@ -1,5 +1,4 @@
-import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { accessSync, constants, lstatSync, mkdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { ALLOWED_MODEL, EFFORTS, TABLE_ID, tableKey } from "../config/resolve.ts";
 import type { Effort } from "../config/resolve.ts";
@@ -196,16 +195,22 @@ export function copilotSandbox(r: EngineRun, l: Layout): EngineSandbox {
 export const COPILOT_EXEC_PATTERNS: readonly string[] = ["/copilot$", "/node_modules/@github/copilot/[^/]+$"];
 
 /**
- * The environment of a Copilot check (S28): `PASSED_ENV` from `env`, the controls, and Copilot's
- * home and cache and the XDG folders all inside `scratch`, a fresh folder of the check's own, so
- * a check never reads or writes the owner's `~/.copilot`. `scratch` must be absolute, else it
- * throws `internal-error`.
+ * The environment of a Copilot check (S28): `PASSED_ENV` from `env`, the controls, and `HOME`,
+ * `TMPDIR`, Copilot's home and cache and the XDG folders all inside `scratch`, a fresh folder of
+ * the check's own, so a check never reads or writes the owner's home (`~/.copilot`, `~/.agents`,
+ * `~/.config`) nor leaves a file in a shared temp folder. `PATH` keeps its absolute entries only,
+ * so no name the check looks up resolves in its cwd. The caller makes `HOME` and `TMPDIR` (mode
+ * 0700). `scratch` must be absolute, else it throws `internal-error`.
  */
 export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv, scratch: string): Record<string, string> {
   if (!isAbsolute(scratch)) throw new FactoryError("internal-error", "a Copilot check needs an absolute scratch folder");
+  const passed = passedEnv(env);
+  if (passed.PATH !== undefined) passed.PATH = passed.PATH.split(":").filter((entry) => isAbsolute(entry)).join(":");
   return {
-    ...passedEnv(env),
+    ...passed,
     ...CONTROLS,
+    HOME: join(scratch, "home-root"),
+    TMPDIR: join(scratch, "tmp"),
     COPILOT_HOME: join(scratch, "home"),
     COPILOT_CACHE_HOME: join(scratch, "cache"),
     XDG_CONFIG_HOME: join(scratch, "xdg/config"),
@@ -216,16 +221,12 @@ export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv, scratch: str
 }
 
 /**
- * Runs `check` with `copilotCheckEnv` over a fresh scratch folder (`sf-copilot-check-*` in the
- * temp folder, mode 0700), which is removed after, whatever `check` does.
+ * The version `copilot --version` printed, in the one form recorded for GitHub's Copilot CLI
+ * (verified C1: `GitHub Copilot CLI <x.y.z>.`, a line of its own); undefined for anything else,
+ * such as another program named `copilot`.
  */
-export function withCopilotCheckEnv<T>(l: Layout, env: NodeJS.ProcessEnv, check: (checkEnv: Record<string, string>) => T): T {
-  const scratch = mkdtempSync(join(tmpdir(), "sf-copilot-check-"));
-  try {
-    return check(copilotCheckEnv(l, env, scratch));
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+export function copilotVersion(stdout: string): string | undefined {
+  return /^GitHub Copilot CLI (\d+\.\d+\.\d+)\.\r?$/m.exec(stdout)?.[1];
 }
 
 /** The owner's GitHub token variables, which a login step's environment never carries. */
