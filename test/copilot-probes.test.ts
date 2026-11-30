@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,7 +21,11 @@ const SENTINEL = "SENTINEL-MODEL-TEXT-7f3a";
  * The probe script, run with a temp HOME and the stand-in copilot first on PATH, whose every start
  * touches `marker` and then runs `shell` (and does the rest of `b`).
  */
-function probes(t: TestContext, args: string[], o: { token?: number; shell?: string; b?: StandInBehavior; core?: number; unlock?: boolean } = {}) {
+function probes(
+  t: TestContext,
+  args: string[],
+  o: { token?: number; shell?: string; b?: StandInBehavior; core?: number; unlock?: boolean; env?: Record<string, string> } = {},
+) {
   // With `unlock`, the HOME is unlocked after the run and in a hook registered before the HOME's own removal.
   let home = "";
   if (o.unlock === true) t.after(() => unlock(home));
@@ -31,8 +35,9 @@ function probes(t: TestContext, args: string[], o: { token?: number; shell?: str
   const bin = installStandIn(t, "copilot", { ...o.b, shell });
   if (o.token !== undefined) writeToken(home, `${SYNTHETIC_TOKEN}\n`, o.token);
   const out = join(tempDir(t), "out");
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const [program, argv] = o.core === undefined ? [process.execPath, [SCRIPT, ...args, "--out", out]] : underCoreLimit(o.core, [SCRIPT, ...args, "--out", out]);
+  const env = { ...o.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  // Always under a set core limit (0 unless told), so the runner's own limit never decides a --send test.
+  const [program, argv] = underCoreLimit(o.core ?? 0, [SCRIPT, ...args, "--out", out]);
   let ran: SpawnSyncReturns<string>;
   try {
     ran = spawnSync(program, argv, { env, encoding: "utf8", timeout: 120_000 });
@@ -42,15 +47,44 @@ function probes(t: TestContext, args: string[], o: { token?: number; shell?: str
   return { ran, spawned: existsSync(marker), out, home, env };
 }
 
-/** Node run with `args` under a soft core limit of `core`, through `/bin/sh`'s `exec` (so the pid is node's). */
-const underCoreLimit = (core: number, args: string[]): [string, string[]] => ["/bin/sh", ["-c", `ulimit -c ${core}; exec "$0" "$@"`, process.execPath, ...args]];
+/**
+ * Node run with `args` under a soft core limit of `core`, through `/bin/sh`'s `exec` (so the pid,
+ * and a detached spawn's group leader, is node's). Node is not run when the limit cannot be set;
+ * `command` skips any exported shell function named `ulimit`.
+ */
+const underCoreLimit = (core: number, args: string[]): [string, string[]] => ["/bin/sh", ["-c", `command ulimit -c ${core} && exec "$0" "$@"`, process.execPath, ...args]];
 
-/** Clears every immutable flag under `dir` (one of the test's own temp folders) and makes it all readable and writable again. */
+/** Makes everything under `dir` (one of the test's own temp folders) readable and writable again. */
 function unlock(dir: string): void {
   if (dir === "" || !existsSync(dir)) return;
-  spawnSync("/usr/bin/chflags", ["-R", "nouchg", dir]);
   spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
 }
+
+/** Gives `dir` (a test's own folder, maybe mode 0000) mode 0700 again; nothing when it is gone or not set yet. */
+function reopen(dir: string): void {
+  if (dir === "") return;
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Already removed.
+  }
+}
+
+/** A pid no process holds any more. */
+const deadPid = (): number => spawnSync("/usr/bin/true").pid ?? 0;
+
+/** A stale run folder `name` under `root`: its `owner.pid` names a dead process. */
+function staleRun(root: string, name: string): string {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "owner.pid"), `${deadPid()}\n`);
+  writeFileSync(join(dir, "token-copy"), "x\n");
+  return dir;
+}
+
+/** The probe script run as a sweep (c6, which spawns nothing without --send) in `env`, its output under the temp HOME. */
+const sweep = (env: Record<string, string> & { HOME: string }): SpawnSyncReturns<string> =>
+  spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(env.HOME, "probes-out")], { env, encoding: "utf8", timeout: 120_000 });
 
 /** The run folders left under the temp HOME. */
 const runsLeft = (home: string): string[] => {
@@ -122,7 +156,7 @@ async function promptsStarted(t: TestContext, name: string): Promise<number> {
   const bin = installStandIn(t, "copilot", { shell });
   // c11's unified-log read is the machine's own, so it is skipped here.
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
-  const child = spawn(process.execPath, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
+  const child = spawn(...underCoreLimit(0, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")]), { env, stdio: "ignore" });
   const code = await new Promise<number | null>((done) => child.on("close", done));
   assert.equal(code, 0, name);
   await new Promise((r) => setTimeout(r, 200));
@@ -143,7 +177,7 @@ test("c11 skips its unified-log read when told to", (t) => {
   writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
-  const ran = spawnSync(process.execPath, [SCRIPT, "c11", "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  const ran = spawnSync(...underCoreLimit(0, [SCRIPT, "c11", "--send", ...MODEL, "--out", join(tempDir(t), "out")]), { env, encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /sandbox denials of the run's processes: log read skipped \(COPILOT_PROBES_SKIP_LOG=1\)$/m);
   assert.match(ran.stdout, /written under the home since the stamp, outside the run \(\d+,/);
@@ -172,8 +206,14 @@ test("redact masks GitHub token shapes as a backstop, and an email needs a lette
   );
 });
 
-test("--send refuses a soft core limit above 0 before it reads the token, and passes at 0", (t) => {
-  const refused = probes(t, ["c10", "--send", ...MODEL], { token: 0o644, core: 1 });
+test("--send refuses a soft core limit above 0 before it reads the token, even past an exported ulimit function, and passes at 0", (t) => {
+  if (spawnSync("/bin/sh", ["-c", "ulimit -Hc"], { encoding: "utf8" }).stdout.trim() === "0") {
+    t.skip("the hard core limit is 0, so no limit of 1 can be set to be refused");
+    return;
+  }
+  // An exported shell function that answers 0 for `ulimit` (what `export -f ulimit` makes) must not fool the guard.
+  const fake = { "BASH_FUNC_ulimit%%": "() { echo 0; }" };
+  const refused = probes(t, ["c10", "--send", ...MODEL], { token: 0o644, core: 1, env: fake });
   assert.equal(refused.ran.status, 65, refused.ran.stdout + refused.ran.stderr);
   assert.match(refused.ran.stderr, /run it with `ulimit -c 0`: a core dump from Ctrl-\\ would hold the token/);
   assert.doesNotMatch(refused.ran.stderr, /chmod 600/, "the token file was read before the core limit was checked");
@@ -270,9 +310,9 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
     if (pid !== undefined) writeFileSync(join(dir, "owner.pid"), `${pid}\n`);
     return dir;
   };
-  const deadPid = spawnSync("/usr/bin/true").pid;
+  const dead0 = deadPid();
   const live = folder("run-live", process.pid);
-  const dead = folder("run-dead", deadPid);
+  const dead = folder("run-dead", dead0);
   const fresh = folder("run-fresh");
   const empty = folder("run-empty");
   writeFileSync(join(empty, "owner.pid"), "");
@@ -280,7 +320,7 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   const hoursAgo = new Date(Date.now() - 2 * 3600_000);
   utimesSync(old, hoursAgo, hoursAgo);
   const outside = tempDir(t);
-  writeFileSync(join(outside, "owner.pid"), `${deadPid}\n`);
+  writeFileSync(join(outside, "owner.pid"), `${dead0}\n`);
   const link = join(root, "run-link");
   symlinkSync(outside, link);
   lutimesSync(link, hoursAgo, hoursAgo);
@@ -289,7 +329,7 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   utimesSync(oldFile, hoursAgo, hoursAgo);
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  const ran = sweep(env);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(existsSync(live), true, "a live run was swept");
   assert.equal(existsSync(fresh), true, "a fresh run with no pid file yet was swept");
@@ -297,7 +337,7 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   assert.equal(existsSync(dead), false);
   assert.equal(existsSync(old), false);
   assert.equal(lstatSync(link).isSymbolicLink(), true, "a stale run-* symlink was removed");
-  assert.equal(readFileSync(join(outside, "owner.pid"), "utf8"), `${deadPid}\n`, "a stale run-* symlink's target was touched");
+  assert.equal(readFileSync(join(outside, "owner.pid"), "utf8"), `${dead0}\n`, "a stale run-* symlink's target was touched");
   assert.equal(existsSync(oldFile), true, "an old regular file named run-* was removed");
   assert.match(ran.stdout, /removed 2 stale run folder/);
 });
@@ -308,7 +348,7 @@ test("the startup sweep refuses a copilot-probes root that is a regular file", (
   writeFileSync(join(home, ".factory-worktrees/copilot-probes"), "x\n");
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  const ran = sweep(env);
   assert.equal(ran.status, 65, ran.stdout + ran.stderr);
   assert.match(ran.stderr, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is not a folder of yours/);
 });
@@ -334,52 +374,78 @@ test("the startup sweep refuses a copilot-probes root that is a symlink", (t) =>
   assert.match(ran.stderr, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is a symlink/);
 });
 
-test("a run folder holding a read-only subfolder is still removed when its probe ends", (t) => {
+test("a run folder holding a read-only subfolder is named when its probe ends, and its modes are left alone", (t) => {
   const shell = `mkdir -p "$TMPDIR/locked/inner" && touch "$TMPDIR/locked/inner/f" && chmod 500 "$TMPDIR/locked/inner" "$TMPDIR/locked"`;
-  const { ran, spawned, home } = probes(t, ["c1"], { shell });
+  const { ran, spawned, home } = probes(t, ["c1"], { shell, unlock: true });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(spawned, true);
-  assert.doesNotMatch(ran.stderr, /could not remove/);
-  assert.deepEqual(runsLeft(home), []);
+  assert.match(ran.stderr, /could not remove run-\S+ \([A-Z]+\): remove it by hand \(it may need chmod -R u\+rwX first, and may hold the run's copilot login\)/);
+  assert.equal(runsLeft(home).length, 1, `left: ${runsLeft(home).join(", ")}`);
 });
 
-test("the sweep removes a read-only run, names one it cannot remove (redacted) and goes on with the rest, then names it again at the next start", (t) => {
-  // Registered before the temp HOME, so it runs before the HOME's removal (hooks run first-in first-out).
-  let home = "";
-  t.after(() => unlock(home));
-  home = tempHome(t);
+// A test killed mid-run (SIGKILL, or a Ctrl-C to the runner) can leave a mode-0000 folder under
+// $TMPDIR/sf-test-*: `chmod -R u+rwX` on it clears it.
+
+test("the sweep never changes the mode of a folder it cannot remove: a mode-0000 one is named and kept, the others go", (t) => {
+  // Registered before the folder is made, so it runs before the temp HOME's removal (hooks run first-in first-out).
+  let sealed = "";
+  t.after(() => reopen(sealed));
+  const home = tempHome(t);
   const root = join(home, ".factory-worktrees/copilot-probes");
-  const deadPid = spawnSync("/usr/bin/true").pid;
-  const stale = (name: string): string => {
-    const dir = join(root, name);
-    mkdirSync(join(dir, "locked"), { recursive: true });
-    writeFileSync(join(dir, "owner.pid"), `${deadPid}\n`);
-    writeFileSync(join(dir, "locked/f"), "x\n");
-    return dir;
-  };
-  // The sweep goes in name order: the one it cannot remove comes first. Its name holds the user's, which must not be printed.
-  const first = stale("run-1-someone");
-  const second = stale("run-2");
-  chmodSync(join(second, "locked"), 0o500);
-  const third = stale("run-3");
-  const bin = installStandIn(t, "copilot", {});
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const run = (): SpawnSyncReturns<string> =>
-    spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8", timeout: 120_000 });
+  staleRun(root, "run-0");
+  const kept = staleRun(root, "run-1");
+  staleRun(root, "run-2");
+  sealed = join(kept, "sealed");
+  mkdirSync(sealed);
+  writeFileSync(join(sealed, "f"), "x\n");
   let ran: SpawnSyncReturns<string>;
-  let next: SpawnSyncReturns<string>;
+  let mode: number;
   try {
-    assert.equal(spawnSync("/usr/bin/chflags", ["uchg", join(first, "locked/f")]).status, 0, "chflags uchg failed");
-    ran = run();
-    next = run();
+    chmodSync(sealed, 0o000);
+    ran = sweep({ HOME: home, PATH: "/usr/bin:/bin", LANG: "C", USER: "someone" });
+    mode = statSync(sealed).mode & 0o777;
   } finally {
-    unlock(home);
+    reopen(sealed);
   }
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.equal(existsSync(second), false, "a run folder holding a mode-0500 subfolder was left");
+  assert.equal(mode, 0o000, "the script changed the mode of a folder it could not remove");
+  assert.match(ran.stderr, /could not remove run-1 \([A-Z]+\): remove it by hand \(it may need chmod -R u\+rwX first, and may hold the run's copilot login\)/);
+  assert.deepEqual(runsLeft(home), ["run-1"]);
+  assert.match(ran.stdout, /removed 2 stale run folder/);
+});
+
+test("the sweep names one it cannot remove (redacted) and goes on with the rest, then names it again at the next start", (t) => {
+  // Registered before the folder is made, so it runs before the temp HOME's removal (hooks run first-in first-out).
+  let sealed = "";
+  t.after(() => reopen(sealed));
+  const home = tempHome(t);
+  const root = join(home, ".factory-worktrees/copilot-probes");
+  // The sweep goes in name order: the one it cannot remove comes first. Its name holds the user's, which must not be printed.
+  const first = staleRun(root, "run-1-someone");
+  const dead = readFileSync(join(first, "owner.pid"), "utf8");
+  const second = staleRun(root, "run-2");
+  const third = staleRun(root, "run-3");
+  sealed = join(first, "sealed");
+  mkdirSync(sealed);
+  writeFileSync(join(sealed, "f"), "x\n");
+  const env = { HOME: home, PATH: "/usr/bin:/bin", LANG: "C", USER: "someone" };
+  let ran: SpawnSyncReturns<string>;
+  let pidAfter: string | undefined;
+  let next: SpawnSyncReturns<string>;
+  try {
+    chmodSync(sealed, 0o000);
+    ran = sweep(env);
+    pidAfter = existsSync(join(first, "owner.pid")) ? readFileSync(join(first, "owner.pid"), "utf8") : undefined;
+    next = sweep(env);
+  } finally {
+    reopen(sealed);
+  }
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(existsSync(second), false, "the sweep stopped at a folder it could not remove");
   assert.equal(existsSync(third), false, "the sweep stopped at a folder it could not remove");
   assert.equal(existsSync(first), true);
-  assert.match(ran.stderr, /could not remove run-1-<user> \([A-Z]+\): remove it by hand \(it may hold the run's copilot login\)/);
+  assert.ok(pidAfter !== undefined && pidAfter !== dead, `owner.pid after the first run: ${pidAfter}`);
+  assert.match(ran.stderr, /could not remove run-1-<user> \([A-Z]+\): remove it by hand/);
   assert.doesNotMatch(ran.stderr, /someone/);
   assert.match(ran.stdout, /removed 2 stale run folder/);
   assert.equal(next.status, 0, next.stdout + next.stderr);
@@ -387,46 +453,14 @@ test("the sweep removes a read-only run, names one it cannot remove (redacted) a
 });
 
 test("the run folders a probe made are each removed when it ends, even after one that cannot be", (t) => {
-  // c9's first run (route a, the only one given --no-custom-instructions) makes an immutable file in its run temp.
+  // c9's first run (route a, the only one given --no-custom-instructions) makes a mode-0000 folder in its run temp.
   const shell =
     `if grep -q '"--no-custom-instructions"' .factory-output/fake-record.json; then ` +
-    `mkdir -p "$TMPDIR/locked" && touch "$TMPDIR/locked/f" && /usr/bin/chflags uchg "$TMPDIR/locked/f"; fi`;
+    `mkdir -p "$TMPDIR/sealed" && touch "$TMPDIR/sealed/f" && chmod 000 "$TMPDIR/sealed"; fi`;
   const { ran, home } = probes(t, ["c9"], { shell, unlock: true });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(ran.stderr.match(/could not remove run-\S+ \([A-Z]+\): remove it by hand/g)?.length, 1, ran.stderr);
   assert.equal(runsLeft(home).length, 1, `left: ${runsLeft(home).join(", ")}`);
-});
-
-test("the sweep's retry opens only real folders: a mode-0000 one goes, an outside file and folder keep their modes", (t) => {
-  const opened: string[] = [];
-  t.after(() => opened.forEach(unlock));
-  const home = tempHome(t);
-  const outside = tempDir(t);
-  opened.push(home, outside);
-  const outsideFile = join(outside, "file");
-  writeFileSync(outsideFile, "x\n");
-  chmodSync(outsideFile, 0o400);
-  const outsideDir = join(outside, "folder");
-  mkdirSync(outsideDir);
-  writeFileSync(join(outsideDir, "f"), "x\n");
-  chmodSync(outsideDir, 0o500);
-  const run = join(home, ".factory-worktrees/copilot-probes/run-1");
-  const sealed = join(run, "sealed");
-  mkdirSync(sealed, { recursive: true });
-  writeFileSync(join(run, "owner.pid"), `${spawnSync("/usr/bin/true").pid}\n`);
-  writeFileSync(join(sealed, "f"), "x\n");
-  linkSync(outsideFile, join(sealed, "hard"));
-  symlinkSync(outsideDir, join(sealed, "link"));
-  chmodSync(sealed, 0o000);
-  const bin = installStandIn(t, "copilot", {});
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8", timeout: 120_000 });
-  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.doesNotMatch(ran.stderr, /could not remove/);
-  assert.equal(existsSync(run), false, "a run folder holding a mode-0000 folder was left");
-  assert.equal(statSync(outsideFile).mode & 0o777, 0o400, "the retry changed a hard-linked outside file's mode");
-  assert.equal(statSync(outsideDir).mode & 0o777, 0o500, "the retry followed a symlink to an outside folder");
-  assert.match(ran.stdout, /removed 1 stale run folder/);
 });
 
 /** Whether process `pid` is alive. */
@@ -470,7 +504,8 @@ test("an interrupt stops copilot's whole group, still prints, removes the run fo
   writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
   const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const child = spawn(process.execPath, [SCRIPT, "c10", "--send", ...MODEL, "--out", join(tempDir(t), "out")], {
+  // exec keeps the pid and the group leader, so `process.kill(-child.pid, …)` reaches node.
+  const child = spawn(...underCoreLimit(0, [SCRIPT, "c10", "--send", ...MODEL, "--out", join(tempDir(t), "out")]), {
     env,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -504,7 +539,7 @@ for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
     child.kill("SIGKILL");
     await exited;
     assert.equal(stopped, true, `the stand-in copilot outlived the script's ${signal} by 5 s`);
-    const next = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out2")], { env, encoding: "utf8" });
+    const next = sweep(env);
     assert.equal(next.status, 0, next.stderr);
     assert.deepEqual(runsLeft(home), []);
   });
@@ -531,8 +566,7 @@ const sleeper = (t: TestContext, pidFile: string, owner: number): Record<string,
 
 test("the harness never starts its command when its owner is already gone at its start", async (t) => {
   const pidFile = join(tempDir(t), "pid");
-  const deadPid = spawnSync("/usr/bin/true").pid ?? 0;
-  const { h, out } = harness(sleeper(t, pidFile, deadPid));
+  const { h, out } = harness(sleeper(t, pidFile, deadPid()));
   let hung = false;
   const timer = setTimeout(() => {
     hung = true;
@@ -546,6 +580,22 @@ test("the harness never starts its command when its owner is already gone at its
   assert.equal(started, false, "the command started under a harness whose owner was dead");
   assert.equal(hung, false, "the harness did not exit on its own within 10 s");
   assert.equal(h.exitCode, 0);
+});
+
+test("the harness stops its command well inside a second when its owner dies just after the command started", async (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  // The owner: a node process that runs the harness as the script does (the harness's parent, named in its spec).
+  const ownerJs =
+    `const h = require("node:child_process").spawn(process.execPath, ["--input-type=module", "-e", process.env.H], { stdio: ["pipe", "ignore", "ignore"] }); ` +
+    `h.stdin.end(JSON.stringify({ ...JSON.parse(process.env.S), owner: process.pid })); setInterval(() => {}, 1000);`;
+  const env = { PATH: "/usr/bin:/bin", H: HARNESS, S: JSON.stringify(sleeper(t, pidFile, 0)) };
+  const owner = spawn(...underCoreLimit(0, ["-e", ownerJs]), { env, stdio: "ignore" });
+  t.after(() => owner.kill("SIGKILL"));
+  const pid = await pidIn(pidFile);
+  owner.kill("SIGKILL");
+  // 700 ms: the harness's 250 ms watch, with room; a 1000 ms watch would mostly miss it.
+  const gone = await ends(pid, 700);
+  assert.equal(gone, true, "the command outlived its harness's owner by 700 ms");
 });
 
 test("the harness stops its command's group on SIGQUIT (Ctrl-\\), and still prints its result", async (t) => {

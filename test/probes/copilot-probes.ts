@@ -289,51 +289,21 @@ function newRun(o: ProbeOptions): ProbeRun {
 }
 
 /**
- * Makes `dir` and every real folder under it mode 0700, so they can be listed and emptied. It
- * `lstat`s each entry and changes folders only: never a file (one may be a hard link to a file
- * outside the run), never a symlink, nor what a symlink points to.
- */
-function openFolders(dir: string): void {
-  let st: Stats;
-  try {
-    st = lstatSync(dir);
-  } catch {
-    return;
-  }
-  if (!st.isDirectory()) return;
-  try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // Not ours to change: the removal's retry will name it.
-  }
-  let names: string[];
-  try {
-    names = readdirSync(dir);
-  } catch {
-    return;
-  }
-  for (const n of names) openFolders(join(dir, n));
-}
-
-/**
- * Removes `dir` (a folder under `root`); when that fails, opens its folders (`openFolders`) and
- * tries once more. Says which it could not remove, and why, through `safe` (as every line the
- * script prints), and never throws. A folder it could not remove gets an `owner.pid` naming this
- * script (dead by the next start), so each later sweep tries it again and names it again.
+ * Removes `dir` (a folder under `root`). When that fails it changes no mode (a chmod retry could be
+ * raced into changing folders outside the run): it says which it could not remove, and why,
+ * through `safe` (as every line the script prints), and never throws. A folder it could not remove
+ * gets an `owner.pid` naming this script (dead by the next start), so each later sweep tries it
+ * again and names it again.
  */
 function removeFolder(root: string, dir: string, safe: (line: string) => string): boolean {
   try {
     rmSync(dir, { recursive: true, force: true });
     return true;
-  } catch {
-    openFolders(dir);
-  }
-  try {
-    rmSync(dir, { recursive: true, force: true });
-    return true;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code ?? "error";
-    process.stderr.write(`${safe(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand (it may hold the run's copilot login)`)}\n`);
+    process.stderr.write(
+      `${safe(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand (it may need chmod -R u+rwX first, and may hold the run's copilot login)`)}\n`,
+    );
     try {
       writeFileSync(join(dir, PID_FILE), `${process.pid}\n`);
     } catch {
@@ -386,6 +356,7 @@ function sweepStaleRuns(l: Layout, safe: (line: string) => string): { removed: n
   if (!ownFolder(rootStat)) return { removed: 0, refused: `not sweeping ${root}: it is not a folder of yours` };
   let names: string[];
   try {
+    // untested: APFS lists in byte order already; the explicit sort is a guard
     names = readdirSync(root).sort();
   } catch {
     return { removed: 0 };
@@ -1655,10 +1626,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const sending = send && total > 0;
   if (sending && model === "") return usageError("--send needs --model <id> (the cheapest model the plan offers)");
   if (send) {
-    const core = spawnSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8" });
-    const limit = core.status === 0 ? core.stdout.trim() : "unknown";
+    // A bare PATH: an exported shell function (`BASH_FUNC_ulimit%%`) must not answer for `ulimit`.
+    const core = spawnSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    const read = core.status === 0 ? core.stdout.trim() : "";
+    const limit = /^(\d+|unlimited)$/.test(read) ? read : "unknown";
     if (limit !== "0") {
-      process.stderr.write(`copilot-probes: --send under a core limit of ${limit}: run it with \`ulimit -c 0\`: a core dump from Ctrl-\\ would hold the token\n`);
+      const under = limit === "unknown" ? "with the core limit unknown" : `under a core limit of ${limit}`;
+      process.stderr.write(`copilot-probes: --send ${under}: run it with \`ulimit -c 0\`: a core dump from Ctrl-\\ would hold the token\n`);
       return 65;
     }
   }
