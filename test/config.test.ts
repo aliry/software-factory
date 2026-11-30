@@ -1428,6 +1428,13 @@ test("a refused table id gets no effort note and isn't asked for its efforts", (
     ]);
     assert.deepEqual(configNotes(c, [claudeEngine, spy]), [], id);
   }
+  // An id not of TABLE_ID's form is refused by its form alone, whatever the engine's floor says.
+  const lenient: Engine = { ...spy, floorHolds: () => true };
+  const malformed = load(t, VALID, ["roles.task-reviewer.engine: copilot", "engines.copilot.models.opus: Claude Opus"]);
+  assert.deepEqual(problems(malformed, [claudeEngine, lenient]), [
+    "bad-value: engines.copilot.models.opus = Claude Opus  (profile)",
+  ]);
+  assert.deepEqual(configNotes(malformed, [claudeEngine, lenient]), []);
   assert.deepEqual(asked, []);
 });
 

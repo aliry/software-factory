@@ -1184,6 +1184,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(builder.stderr, /^factory-run: fable-implements: /m);
     assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), runs);
     assert.equal(existsSync(f.clone("r0004")), false);
+    // On a factory with no runs yet, the refusal makes nothing at all.
+    const fresh = factory(t);
+    profileOf(fresh, ["engines.claude.fable: none"]);
+    const refused = await runIn(fresh, "builder", ["--model", "fable"]);
+    assert.equal(refused.code, 65, refused.stderr);
+    assert.match(refused.stderr, /^factory-run: fable-implements: /m);
+    assertNothingCreated(fresh);
 
     // The dry run of a raise says it too (the CHANGELOG's `--model fable` run).
     const dry = await runIn(f, "task-reviewer", ["--model", "fable", "--dry-run"]);
@@ -1216,8 +1223,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   });
 
   test("a listed id lacking the effort is refused before the run", async (t) => {
-    const listed: Engine = { ...copilotEngine, effortsFor: () => ["low", "medium", "high"] };
-    const engines = [claudeEngine, listed];
+    const threeEfforts: Engine = { ...copilotEngine, effortsFor: () => ["low", "medium", "high"] };
+    const engines = [claudeEngine, threeEfforts];
     const ready = (lines: string[]): Factory => {
       const f = factory(t);
       narrowPath(f);
@@ -1245,7 +1252,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   });
 
   test("a Claude run records its engine, and checks no login and no program", async (t) => {
-    const f = factory(t, { commit: COMMIT });
+    // Logged out, said here, not left to the stand-in's default: a run that checked would refuse.
+    const f = factory(t, { commit: COMMIT, authStatus: { exit: 1, out: '{"loggedIn": false, "authMethod": "none"}\n' } });
     narrowPath(f);
     const dry = await runIn(f, "builder", ["--dry-run"]);
     assert.equal(dry.code, 0, dry.stderr);

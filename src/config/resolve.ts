@@ -417,12 +417,12 @@ function readLayer(file: string, source: string): Layer {
  * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), each role with
  * a model line and no engine line gets `engine`'s (`fillEngines`), and a Fable role on an engine
  * whose `engines.<engine>.fable` is `none` runs on Opus at `xhigh` (`withoutFable`). Before all that,
- * each layer's old `models.fable` becomes `engines.claude.fable` (`renameKeys`). An autonomy window in force at `o.now` (now, by default) sets
- * `autonomy` before the gates are filled (`readWindow`, spec 13.3); a malformed one is ignored here,
- * and `factory-config check` reports it. The definition lines (`presets.*`, `shapes.*`, `stages.*`,
- * `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo`
- * and the sandbox paths come back with `~/` expanded. `o.size` is a size the caller has checked, as
- * `factory-config --size` does.
+ * each layer's old `models.fable` becomes `engines.claude.fable` (`renameKeys`). An autonomy window
+ * in force at `o.now` (now, by default) sets `autonomy` before the gates are filled (`readWindow`,
+ * spec 13.3); a malformed one is ignored here, and `factory-config check` reports it. The definition
+ * lines (`presets.*`, `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and
+ * `show` see them. `repo` and the sandbox paths come back with `~/` expanded. `o.size` is a size the
+ * caller has checked, as `factory-config --size` does.
  */
 export function loadConfig(workspace: string, l: Layout, o: { size?: string; now?: Date } = {}): Effective {
   // Resolved once, as registration resolves it (`realpath(3)`, so in its on-disk case), and only
@@ -660,9 +660,10 @@ export function validate(
   // A table line counts as outside the profile only for an engine with a table, and only when the
   // line is otherwise fine: else its own problem is the one fault.
   const tableKeys = [...c.values].flatMap(([key, { value }]) => {
+    if (!TABLE_KEY.test(key)) return [];
     const engine = engines.find((e) => e.name === key.split(".")[1]);
     const fine = engine?.modelTable === true && problemOf(key, value, knownRoles, builders, engines) === undefined;
-    return TABLE_KEY.test(key) && fine ? [key] : [];
+    return fine ? [key] : [];
   });
   for (const key of [...PROFILE_ONLY.keys(), ...tableKeys]) {
     const problem = profileOnlyProblem(c, key);
@@ -733,8 +734,8 @@ export function knownRoles(workspace: string, l: Layout): string[] {
 
 /**
  * A role's settings for a run, its engine's name among them (`claude` when no line names one).
- * `fableFallback` is true when the Fable rule moved its model (its source is `FALLBACK_SOURCE`'s, R100). Throws (exit 65) when the model is below the floor or a
- * line is missing.
+ * `fableFallback` is true when the Fable rule moved its model (its source is `FALLBACK_SOURCE`'s,
+ * R100). Throws (exit 65) when the model is below the floor or a line is missing.
  */
 export function roleConfig(
   c: Effective,
