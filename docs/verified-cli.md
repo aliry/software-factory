@@ -741,7 +741,7 @@ The token's occurrences were counted after every prompt run in the log, stderr, 
   and an event stream holding `result` only, no assistant message, 0 requests.
 - **(e)** the token's value occurred 0 times in the log, stderr, home, cache and usage file of every run.
 
-**Consequence (Task 13; the gate's stop rule).** Not logged in is exit 1 with no assistant message and 0 requests, either a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token) or a `result`-only stream with stderr starting `Error: No authentication information found.` (no token). The stop rule (spec 8.2, 10.6, R110) is **not** triggered: no Copilot worker, nor a renamed copy under a Claude worker's profile, reached the owner's stored or Keychain login. What that shows, and what it doesn't: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe C17.
+**Consequence (Task 13; the gate's stop rule).** Not logged in is exit 1 with no assistant message and 0 requests, either a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token) or a `result`-only stream with stderr starting `Error: No authentication information found.` (no token). The stop rule (spec 8.2, 10.6, R110) is **not** triggered: nothing here showed a Copilot worker reaching the owner's login. What that shows, and what it doesn't: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe C17.
 
 ## C3. The per-run stored login
 
@@ -759,7 +759,7 @@ The token's occurrences were counted after every prompt run in the log, stderr, 
 
 The token is stored in plain text in `<run home>/config.json` (2 occurrences) and nowhere else (3 cache files not read). A `-p` run in that home with **no** token in its environment, under the probe profile, authenticated (exit 0, an assistant message). The owner's `copilot-cli` Keychain item's modification date (its attributes only) was the same after the login and after the `-p` run. A failed or timed-out login was not provoked.
 
-**Consequence (Tasks 12, 15).** `LOGIN_ROUTE` is `stored`: the login step is `copilot login --with-token` with the token on stdin, in the per-run home; no token goes in the worker's environment, so no `--secret-env-vars`. The run home's `config.json` holds the token in plain text, so it is scrubbed with the home (spec 8.2). The login step's failure and timeout shapes are not verified; the runner treats any non-zero exit or a timeout as `engine-login-failed` with its output dropped.
+**Consequence (Tasks 12, 15).** `LOGIN_ROUTE` is `stored`: the login step is `copilot login --with-token` with the token on stdin, in the per-run home; no token goes in the worker's environment, so no `--secret-env-vars`. The run home's `config.json` holds the token in plain text, so T16's scrub is to empty it with the whole run temp (spec 8.2); the login step, like the worker, can write anywhere in the run temp and the clone. The login step's failure and timeout shapes are not verified; the runner treats any non-zero exit or a timeout as `engine-login-failed` with its output dropped.
 
 ## C4. The token's settings
 
