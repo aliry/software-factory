@@ -519,8 +519,13 @@ const s = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const t0 = Date.now();
 const r = { exit: null, signal: null, stdout: "", stderr: "", timedOut: false, pids: [], hosts: [] };
 const pids = new Set(), hosts = new Set();
-let termAt, done = false, ticks = 0, child;
-const group = (sig) => { try { if (child?.pid) process.kill(-child.pid, sig); } catch {} };
+let termAt, done = false, ticks = 0, child, exited = false, gone = false;
+// Once the child has exited and its group is empty (ESRCH), its id may be recycled: never signal it again.
+const group = (sig) => {
+  if (gone || !child?.pid) return;
+  if (exited) { try { process.kill(-child.pid, 0); } catch (e) { if (e.code === "ESRCH") { gone = true; return; } } }
+  try { process.kill(-child.pid, sig); } catch {}
+};
 const stop = () => { r.interrupted = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), 5000); };
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) process.on(sig, stop);
 const orphaned = () => {
@@ -571,7 +576,7 @@ const finish = () => {
   group("SIGKILL");
   process.stdout.write(JSON.stringify(r), () => process.exit(0));
 };
-child.on("exit", () => group("SIGKILL"));
+child.on("exit", () => { exited = true; group("SIGKILL"); });
 child.on("error", (e) => { r.error = e.code ?? "error"; setTimeout(finish, 100); });
 child.on("close", (code, signal) => { r.exit = code; r.signal = signal; finish(); });
 `;
@@ -716,9 +721,10 @@ function usageLines(run: ProbeRun): string[] {
 }
 
 /**
- * The usage file's request count, from Copilot's own fields only: `totalUserRequests`, else the sum
- * of `modelMetrics.<model id>.requests.count`; with `totalPremiumRequestCost` beside it. Undefined
- * when the file holds none of them.
+ * The usage file's request count, from Copilot's own fields only: the larger of `totalUserRequests`
+ * and the sum of `modelMetrics.<model id>.requests.count` (either alone when the other is absent),
+ * so one of them 0 does not hide a real request; with `totalPremiumRequestCost` beside it.
+ * Undefined when the file holds none of them.
  */
 function requestCount(run: ProbeRun): { count: number; premiumCost?: number } | undefined {
   const read = readBounded(join(run.tmp, "copilot-usage.json"), FILE_CAP);
@@ -737,7 +743,8 @@ function requestCount(run: ProbeRun): { count: number; premiumCost?: number } | 
       if (typeof n === "number") byModel = (byModel ?? 0) + n;
     }
   }
-  const count = typeof v.totalUserRequests === "number" ? v.totalUserRequests : byModel;
+  const total = typeof v.totalUserRequests === "number" ? v.totalUserRequests : undefined;
+  const count = total === undefined ? byModel : byModel === undefined ? total : Math.max(total, byModel);
   const premiumCost = typeof v.totalPremiumRequestCost === "number" ? v.totalPremiumRequestCost : undefined;
   if (count === undefined && premiumCost === undefined) return undefined;
   return { count: count ?? 0, ...(premiumCost === undefined ? {} : { premiumCost }) };
@@ -785,12 +792,12 @@ function signatureOf(o: ProbeOptions, run: ProbeRun, r: Result): string {
   return `${exitOf(r)}|${shapes}|${first}`;
 }
 
-/** A C2 run read against (a), a logged-in run, and (b), the invalid token's. */
-function crossCheck(sig: string, a: string, b: string): string {
+/** A C2 run read against (a), a logged-in run, and (b), the invalid token's; a `gate` run (C2(d)) is no go on that reading alone. */
+function crossCheck(sig: string, a: string, b: string, gate = false): string {
   const likeA = sig === a;
   const likeB = sig === b;
   const reading =
-    likeB && !likeA ? "it failed as (b)'s invalid token did: not logged in"
+    likeB && !likeA ? `it failed as (b)'s invalid token did: not logged in${gate ? " (still not a go: C2(d) needs the stderr read)" : ""}`
     : likeA && !likeB ? "it ran as (a) did: logged in if (a) was"
     : "undetermined";
   return `  cross-check: like (a): ${yes(likeA)}; like (b): ${yes(likeB)}; so: ${reading}`;
@@ -888,7 +895,7 @@ function c2(o: ProbeOptions): string[] {
   stageSettings(d);
   const dEnv = envOf(o, d, controls(d, ""));
   const inCopilot = runIn(d, [...copilotProfile(o, d), ...copilotArgv(o, d, ONE_LINE, STORED_ROUTE)], dEnv);
-  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot, true, true), crossCheck(signatureOf(o, d, inCopilot), sigA, sigB));
+  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot, true, true), crossCheck(signatureOf(o, d, inCopilot), sigA, sigB, true));
 
   const program = findProgram(dEnv.PATH);
   if (program === undefined) {
@@ -910,7 +917,7 @@ function c2(o: ProbeOptions): string[] {
   const renamed = runIn(e, argv, claudeEnv);
   lines.push(
     ...report(o, e, "(d) no token, a copy named copilot-renamed under a Claude worker's profile", renamed, true, true),
-    crossCheck(signatureOf(o, e, renamed), sigA, sigB),
+    crossCheck(signatureOf(o, e, renamed), sigA, sigB, true),
   );
   return lines;
 }

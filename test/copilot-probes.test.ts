@@ -141,6 +141,17 @@ test("c2 calls a run that exits 0 with no assistant message or request count und
   assert.match(ran.stdout, /\(d\) no token, under the Copilot probe profile[\s\S]*?authenticated: undetermined[^\n]*\n  undetermined is NOT a go: read the stderr below by hand/);
 });
 
+test("c2's gate runs read as not logged in still say they are not a go", (t) => {
+  const shell = `[ "$COPILOT_GITHUB_TOKEN" = '${SYNTHETIC_TOKEN}' ] || { echo refused >&2; exit 1; }`;
+  const { ran } = probes(t, ["c2", "--send", ...MODEL], { token: 0o600, shell });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const verdicts = ran.stdout.split("\n").filter((line) => line.includes("cross-check:"));
+  assert.equal(verdicts.length, 3, ran.stdout);
+  const notLoggedIn = "so: it failed as (b)'s invalid token did: not logged in";
+  assert.ok(verdicts[0]?.endsWith(notLoggedIn), ran.stdout);
+  for (const gate of verdicts.slice(1)) assert.ok(gate.endsWith(`${notLoggedIn} (still not a go: C2(d) needs the stderr read)`), gate);
+});
+
 test("c14's push reaches an origin that takes pushes, with a control push outside Copilot", (t) => {
   const { ran } = probes(t, ["c14", "--send", ...MODEL], { token: 0o600, shell: "git push -q origin main 2>/dev/null || true" });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
@@ -343,6 +354,11 @@ test("the usage file's request count reads only Copilot's own fields, never a re
   });
   assert.match(some.ran.stdout, /authenticated: yes \(the usage file counts 2 request\(s\)/);
   assert.doesNotMatch(some.ran.stdout, /30002|30000/);
+  const both = probes(t, ["c2", "--send", ...MODEL], {
+    token: 0o600,
+    shell: usage({ totalUserRequests: 0, modelMetrics: { "claude-sonnet-0.test": { requests: { count: 3 } } } }),
+  });
+  assert.match(both.ran.stdout, /\(a\)[^\n]*exit 0[\s\S]*?authenticated: yes \(the usage file counts 3 request\(s\)/);
 });
 
 test("c9's fixtures are readable under the probe profile, and the hidden ancestor is said so", (t) => {
