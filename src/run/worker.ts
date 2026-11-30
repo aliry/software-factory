@@ -54,7 +54,7 @@ function carry(src: Readable, dst: WriteStream, name: string, errors: string[]):
 }
 
 /**
- * Starts the worker in a process group of its own (detached, so its pid is the group's id), with
+ * Starts the worker (`argv`, its program first) in a process group of its own (detached, so its pid is the group's id), with
  * no stdin, and waits for it to exit. Its stdout and stderr come through pipes, which the runner
  * writes to `log.jsonl` and `stderr.log`: the run folder is in the workspace, which the sandbox
  * denies, and a worker can't even `fstat` a file there (Node aborts on that at start).
@@ -74,7 +74,7 @@ export async function runWorker(
 ): Promise<Worker> {
   const out = createWriteStream(join(o.runDir, "log.jsonl"), { flags: "wx" });
   const err = createWriteStream(join(o.runDir, "stderr.log"), { flags: "wx" });
-  const child = spawn(SANDBOX_EXEC, ["-f", o.profileFile, "claude", ...argv], {
+  const child = spawn(SANDBOX_EXEC, ["-f", o.profileFile, ...argv], {
     cwd: o.cwd,
     env: o.env,
     detached: true,

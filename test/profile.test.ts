@@ -314,7 +314,6 @@ test("workerEnv: temp and caches in the run's temp folder, no git credential hel
   assert.deepEqual(workerEnv({ runTmp: runTmp.replace(/^\/private\/var\//, "/var/") }, "demo.r0001"), {
     FACTORY_RUN: "demo.r0001",
     TMPDIR: runTmp,
-    CLAUDE_CODE_TMPDIR: runTmp,
     XDG_CACHE_HOME: join(runTmp, "cache"),
     npm_config_cache: join(runTmp, "npm-cache"),
     npm_config_userconfig: join(runTmp, "npmrc"),

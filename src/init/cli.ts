@@ -6,7 +6,10 @@ import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
-import { loginCommand, superpowersInstalled, toolChecks, workerLoggedIn } from "./checks.ts";
+import { claudeEngine } from "../engines/claude.ts";
+import { closedFolders } from "../engines/index.ts";
+import { workerPath } from "../run/env.ts";
+import { superpowersInstalled, toolChecks } from "./checks.ts";
 import { checkPreviewWidth, initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
 
@@ -118,18 +121,10 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
   };
 }
 
-/**
- * The `check worker-login:` line, and, unless the login is ok, the login command for the owner to
- * run in a terminal of their own.
- */
-function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
-  const login = workerLoggedIn(l, env);
-  const out = [`check worker-login: ${login}`];
-  if (login !== "ok") {
-    out.push("  the workers have a login of their own; the owner runs this in a terminal:");
-    out.push(`  ${loginCommand(l)}`);
-  }
-  return out;
+/** `env` with a worker's `PATH` (`workerPath`): what an engine's setup lines check against. */
+function withWorkerPath(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.PATH === undefined) return { ...env };
+  return { ...env, PATH: workerPath(env.PATH, l.pluginRoot, closedFolders(l.home)) };
 }
 
 /**
@@ -178,7 +173,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       out.push(`repo: uncommitted: ${u.changed} changed, ${u.untracked} untracked`);
     }
     out.push(`check superpowers: ${superpowersInstalled(l) ? "installed" : "missing"}`);
-    out.push(...loginLines(l, env));
+    out.push(...claudeEngine.setupLines(l, env, withWorkerPath(l, env)));
     if (codeRoot !== undefined && isWithin(repo, codeRoot)) out.push("check code-root: ok");
     else {
       out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
@@ -198,13 +193,15 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * `--check-login`: the workers' login check of a full run (`workerLoggedIn`, in the workers'
+ * `--check-login`: the workers' login check of a full run (`claudeEngine.setupLines`, in the workers'
  * environment, against the real workers' folder), and nothing else. Exits 0 whatever it finds;
  * 65 only when HOME is unusable.
  */
 function checkLoginOnly(env: NodeJS.ProcessEnv): number {
   try {
-    process.stdout.write(loginLines(layout(env), env).map((line) => `${line}\n`).join(""));
+    const l = layout(env);
+    const lines = claudeEngine.setupLines(l, env, withWorkerPath(l, env));
+    process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {
     const err = toFactoryError(e);

@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
-import type { Effective } from "../config/resolve.ts";
+import type { Effective, Effort } from "../config/resolve.ts";
+import { closedFolders, engineNamed } from "../engines/index.ts";
+import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
 import { FactoryError } from "../lib/errors.ts";
@@ -13,7 +16,6 @@ import type { Layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
 import type { RunArgs } from "./args.ts";
-import { claudeArgs } from "./claude.ts";
 import {
   checkBaseTree,
   checkInputs,
@@ -80,7 +82,11 @@ export interface Plan {
   runsDir: string;
   role: RolePrompt;
   model: string;
-  effort: string;
+  effort: Effort;
+  /** The worker's CLI. */
+  engine: Engine;
+  /** The worker's session id, made for this run. */
+  sessionId: string;
   /** The run's time cap in minutes (`roleTimeout`, spec 5.1). */
   timeoutMinutes: number;
   /** The base commit's full id. */
@@ -101,8 +107,8 @@ export interface Plan {
   extraDenyRead: string[];
   /** The role's class under R20's caps, and the cap: `parallel.builders` or `parallel.checks`. */
   cap: { key: CapKey; max: number };
-  /** The workers' Claude folder, and what workers can write, for the integrity check. */
-  workers: WorkersFolder;
+  /** The engine's workers' folder, and what workers can write, for the integrity check; undefined when it has none. */
+  workers: WorkersFolder | undefined;
   /** The main checkout and the workspace's control files, before anything is made (step 5). */
   before: Snapshot;
 }
@@ -222,7 +228,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   // Step 5: what the run must leave as it is (the integrity check compares it after the run). The
   // workers' instruction files must hold no link (`workers-config-link`) and fit the walk's cap.
   const extraWritable = paths(c, "sandbox.writable");
-  const workers: WorkersFolder = { dir: l.workerClaudeDir };
+  const engine = engineNamed("claude");
+  const workers = engine.workersFolder(l);
   const before = snapshot(repo, c.workspace, io.env, workers);
   if (before.workerConfigCapped) {
     const why = `the workers' Claude folder holds over ${WORKER_CONFIG_LIMIT} instruction files and folders, more than the integrity check walks`;
@@ -265,6 +272,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     role,
     model,
     effort,
+    engine,
+    sessionId: randomUUID(),
     timeoutMinutes,
     base: base.stdout.trim(),
     brief,
@@ -338,22 +347,36 @@ export function sandboxFor(
   return {
     profile: sandboxProfile(sandboxPaths(plan, clone, runTmp)),
     env: workerSpawnEnv(io.env, {
-      workerClaudeDir: plan.l.workerClaudeDir,
       runTmp,
       runId: p.marker,
       pluginRoot: plan.l.pluginRoot,
+      closed: closedFolders(plan.l.home),
+      control: plan.engine.controlEnv(engineRun(plan, p, clone, runTmp), plan.l),
     }),
   };
 }
 
+/** The run placed at `p`, as its engine sees it, for a process working in `clone` with `runTmp` as its temp folder. */
+export function engineRun(plan: Plan, p: Placed, clone = p.clone, runTmp = p.runTmp): EngineRun {
+  return {
+    modelId: plan.model,
+    effort: plan.effort,
+    clone,
+    runTmp,
+    roleFile: join(clone, ".factory-input/role.md"),
+    sessionId: plan.sessionId,
+  };
+}
+
+/** The worker's command line, its program first. */
 export function workerArgv(plan: Plan, p: Placed): string[] {
-  return claudeArgs({ model: plan.model, effort: plan.effort, promptFile: join(p.clone, ".factory-input/role.md") });
+  return [plan.engine.command, ...plan.engine.args(engineRun(plan, p))];
 }
 
 /** The dry run: what the run placed at `p` would do, printed, with nothing made. */
 export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
   const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
-  const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), "claude", ...workerArgv(plan, p)];
+  const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), ...workerArgv(plan, p)];
   const lines = [
     `would run ${p.id} ${plan.role.name}`,
     `id: ${p.id}`,

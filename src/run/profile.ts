@@ -127,7 +127,6 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
     [RUN_MARKER]: runId,
     CI: "true",
     TMPDIR: tmp,
-    CLAUDE_CODE_TMPDIR: tmp,
     XDG_CACHE_HOME: join(tmp, "cache"),
     npm_config_cache: join(tmp, "npm-cache"),
     npm_config_userconfig: join(tmp, "npmrc"),

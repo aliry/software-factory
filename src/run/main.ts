@@ -180,7 +180,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const failures = alive ? [alive, ...got.failures] : got.failures;
     for (const failure of failures) r.warn(failure);
     const failure = failures[0];
-    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code);
+    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code, plan.engine, plan.model);
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
     // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.

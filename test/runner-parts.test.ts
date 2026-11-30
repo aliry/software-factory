@@ -9,9 +9,13 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { parseRunArgs } from "../src/run/args.ts";
 import { FINDING_ID, SCENARIO_ID } from "../src/guard/text.ts";
 import { composePrompt, parseRoleFile, resolveRole } from "../src/run/roles.ts";
-import { CONTROL_ENV, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
+import { PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { workerEnv } from "../src/run/profile.ts";
-import { claudeArgs, classify, LIMIT_PATTERNS, NOT_LOGGED_IN, parseReset } from "../src/run/claude.ts";
+import { CLAUDE_CONTROL_ENV, claudeArgs, claudeEngine, classify, LIMIT_PATTERNS, NOT_LOGGED_IN } from "../src/engines/claude.ts";
+import type { EngineRun } from "../src/engines/engine.ts";
+import { closedFolders } from "../src/engines/index.ts";
+import { parseReset } from "../src/engines/reset.ts";
+import { layout } from "../src/lib/paths.ts";
 import { compare, mainCheckoutChanged } from "../src/run/integrity.ts";
 import type { Snapshot } from "../src/run/integrity.ts";
 import { pluginVersion } from "../src/lib/version.ts";
@@ -24,6 +28,12 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Asserts that `fn` throws a FactoryError with this code and exit code. */
 function throwsCode(fn: () => unknown, code: string, exitCode: number): void {
   assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === code && e.exitCode === exitCode);
+}
+
+/** The Claude engine's controls for a worker with this Claude folder and temp folder. */
+function claudeControl(workerClaudeDir: string, runTmp: string): Record<string, string> {
+  const r: EngineRun = { modelId: "opus", effort: "high", clone: "/c", runTmp, roleFile: "/c/role.md", sessionId: "" };
+  return claudeEngine.controlEnv(r, { ...layout({ HOME: "/h" }), workerClaudeDir });
 }
 
 const BASE_ARGS = ["builder", "--brief", "briefs/t1.md", "--base", "main"];
@@ -234,10 +244,10 @@ test("workerEnv drops everything else", (t) => {
   };
   const workerClaudeDir = "/Users/someone/.config/software-factory/claude";
   const pluginRoot = "/Users/someone/.claude/plugins/cache/software-factory/0.1.0";
-  const env = workerSpawnEnv(parent, { workerClaudeDir, runTmp, runId: "demo.r0001", pluginRoot });
+  const env = workerSpawnEnv(parent, { runTmp, runId: "demo.r0001", pluginRoot, closed: closedFolders("/Users/someone"), control: claudeControl(workerClaudeDir, runTmp) });
 
   assert.deepEqual([...PASSED_ENV], ["HOME", "PATH", "LANG", "TERM", "USER"]);
-  const expected = [...PASSED_ENV, ...CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001"))];
+  const expected = [...PASSED_ENV, ...CLAUDE_CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001"))];
   assert.deepEqual(Object.keys(env).sort(), [...new Set(expected)].sort());
   assert.equal(env.SECRET_TOKEN, undefined);
   assert.equal(env.ANTHROPIC_API_KEY, undefined);
@@ -257,12 +267,12 @@ test("workerEnv drops everything else", (t) => {
 
 test("workerEnv: a variable the parent lacks is left out, but USER is filled in", (t) => {
   const runTmp = join(tempDir(t), "r0002.tmp");
-  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0002", pluginRoot: "/p" });
+  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { runTmp, runId: "demo.r0002", pluginRoot: "/p", closed: closedFolders("/h"), control: claudeControl("/w", runTmp) });
   assert.equal("LANG" in env, false);
   assert.equal("TERM" in env, false);
   assert.ok(env.USER && env.USER.length > 0);
   for (const runId of ["../x", "r0002"]) {
-    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { workerClaudeDir: "/w", runTmp, runId, pluginRoot: "/p" }), "bad-run-id", 65);
+    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { runTmp, runId, pluginRoot: "/p", closed: closedFolders("/h"), control: claudeControl("/w", runTmp) }), "bad-run-id", 65);
   }
 });
 
@@ -282,7 +292,7 @@ test("workerEnv: PATH loses every entry under the plugin root or ~/.claude, a li
     "/bin",
   ].join(":");
   const runTmp = join(tempDir(t), "r0003.tmp");
-  const env = workerSpawnEnv({ HOME: home, PATH }, { workerClaudeDir: "/w", runTmp, runId: "demo.r0003", pluginRoot });
+  const env = workerSpawnEnv({ HOME: home, PATH }, { runTmp, runId: "demo.r0003", pluginRoot, closed: closedFolders(home), control: claudeControl("/w", runTmp) });
   assert.equal(env.PATH, ["/usr/bin", join(home, ".claudette/bin"), "/bin"].join(":"));
 });
 

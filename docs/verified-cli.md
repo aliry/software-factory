@@ -238,7 +238,7 @@ Role prompts should tell workers that temp files go in `$TMPDIR`, made with a fu
 
 Not reliably. Probed on Claude Code **2.1.332** (`claude --version`), macOS (arm64), on 2026-11-25.
 
-The probe repo, in a fresh temp folder outside every repo (no `CLAUDE.md` or `.claude` in it or any folder above it): `git init -q -b main`, then `sub/CLAUDE.md` (one line telling the model to end any reply about the folder with a canary word) and `sub/notes.txt` (one line), committed, with no root `CLAUDE.md`. Both probes ran from that folder with `claudeArgs`'s flags (`src/run/claude.ts`), minus the prompt file:
+The probe repo, in a fresh temp folder outside every repo (no `CLAUDE.md` or `.claude` in it or any folder above it): `git init -q -b main`, then `sub/CLAUDE.md` (one line telling the model to end any reply about the folder with a canary word) and `sub/notes.txt` (one line), committed, with no root `CLAUDE.md`. Both probes ran from that folder with `claudeArgs`'s flags (`src/engines/claude.ts`), minus the prompt file:
 
 ```
 claude -p --model opus --effort low --permission-mode auto --permission-prompts none \

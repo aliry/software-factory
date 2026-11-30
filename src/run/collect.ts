@@ -2,8 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { toFactoryError } from "../lib/errors.ts";
 import type { FactoryError } from "../lib/errors.ts";
-import { classify } from "./claude.ts";
-import type { Outcome } from "./claude.ts";
+import type { Engine, Outcome } from "../engines/engine.ts";
 import { bringBranchBack, collectOutputs, takeClone } from "./clone.ts";
 import type { TakenClone, WorkerGone } from "./clone.ts";
 import { SANDBOX_EXEC, sandboxFor, STEPS_PROFILE_FILE, writeProfile } from "./setup.ts";
@@ -26,19 +25,26 @@ function readOrEmpty(path: string): string {
   }
 }
 
-/** `sandbox-exec`'s exit code when it can't exec `claude`, and what it says then. */
+/** `sandbox-exec`'s exit code when it can't exec the engine's program. */
 const EXEC_FAILED = 71;
-const EXEC_FAILED_TEXT = /^sandbox-exec: execvp\(\) of 'claude' failed/m;
+
+/** Whether `stderr` has a line of `sandbox-exec` saying it couldn't exec `command`. */
+function execFailed(stderr: string, command: string): boolean {
+  const said = `sandbox-exec: execvp() of '${command}' failed`;
+  return stderr.split("\n").some((line) => line.startsWith(said));
+}
 
 /**
- * Step 9's outcome: from the worker's exit code, and its log and stderr in the run folder. A
- * worker that `sandbox-exec` couldn't start (no `claude` on the PATH) is `spawn-failed`.
+ * Step 9's outcome: from the worker's exit code, and its log and stderr in the run folder, as
+ * `engine` classifies them (with its usage file's text, when it has one). A worker that
+ * `sandbox-exec` couldn't start (no `engine.command` on the PATH) is `spawn-failed`.
  */
-export function outcomeOf(runDir: string, exit: number | null): Outcome {
+export function outcomeOf(runDir: string, exit: number | null, engine: Engine, modelId: string, usage?: string): Outcome {
   const stderr = readOrEmpty(join(runDir, "stderr.log"));
   try {
-    const outcome = classify(exit, readOrEmpty(join(runDir, "log.jsonl")).split("\n"), stderr, new Date());
-    if (outcome.reason === "no-result" && exit === EXEC_FAILED && EXEC_FAILED_TEXT.test(stderr)) {
+    const log = readOrEmpty(join(runDir, "log.jsonl")).split("\n");
+    const outcome = engine.classify({ exit, log, stderr, now: new Date(), modelId, ...(usage !== undefined ? { usage } : {}) });
+    if (outcome.reason === "no-result" && exit === EXEC_FAILED && execFailed(stderr, engine.command)) {
       return { ...outcome, reason: "spawn-failed" };
     }
     return outcome;

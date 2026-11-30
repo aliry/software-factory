@@ -1,5 +1,5 @@
 import type { TestContext } from "node:test";
-import { VERIFIED_CLAUDE } from "../../src/init/checks.ts";
+import { VERIFIED_CLAUDE } from "../../src/engines/claude.ts";
 import { installStandIn } from "./stand-in.ts";
 import type { StandInBehavior, StandInRecord } from "./stand-in.ts";
 

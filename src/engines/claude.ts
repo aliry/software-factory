@@ -1,8 +1,16 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { ALLOWED_MODEL, EFFORTS } from "../config/resolve.ts";
-
-/** The task prompt every worker gets; the brief itself is staged as a file. */
-export const BRIEF_PROMPT = "Your brief is .factory-input/brief.md. Read it first; it is your task.";
+import { realpathLoose } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
+import { shellWord } from "../lib/shell.ts";
+import { passedEnv } from "../run/env.ts";
+import { claudeCacheRoot } from "../run/profile.ts";
+import { BRIEF_PROMPT } from "./engine.ts";
+import type { Engine, Outcome } from "./engine.ts";
+import { isoInZone, localZone, parseReset } from "./reset.ts";
 
 /**
  * The `claude` arguments for a worker. The role prompt goes in by file (verified Q5), and R5's
@@ -38,17 +46,6 @@ export function claudeArgs(o: { model: string; effort: string; promptFile: strin
     "--verbose",
     BRIEF_PROMPT,
   ];
-}
-
-export interface Outcome {
-  state: "done" | "failed" | "stopped-limit";
-  /** A code, never content. */
-  reason: string;
-  /** ISO 8601 with an offset. */
-  resetsAt?: string;
-  sessionId?: string;
-  numTurns?: number;
-  costUsd?: number;
 }
 
 /**
@@ -144,132 +141,111 @@ export function classify(exit: number | null, logLines: string[], stderr: string
 }
 
 // ---------------------------------------------------------------------------------------------
-// Reset times
-
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
-interface Wall {
-  y: number;
-  mo: number;
-  d: number;
-  h: number;
-  mi: number;
-  s: number;
-  wd: number;
-}
-
-function localZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone;
-}
-
-/** The wall-clock time at `ms` in `timeZone`. Throws RangeError for an unknown zone. */
-function wallClock(ms: number, timeZone: string): Wall {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    weekday: "short",
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    minute: "numeric",
-    second: "numeric",
-  }).formatToParts(ms);
-  const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find((p) => p.type === type)?.value ?? "";
-  return {
-    y: Number(get("year")),
-    mo: Number(get("month")),
-    d: Number(get("day")),
-    h: Number(get("hour")),
-    mi: Number(get("minute")),
-    s: Number(get("second")),
-    wd: WEEKDAYS.indexOf(get("weekday").toLowerCase()),
-  };
-}
-
-/** The zone's offset from UTC at `ms`, in minutes. */
-function offsetMinutes(ms: number, timeZone: string): number {
-  const w = wallClock(ms, timeZone);
-  return Math.round((Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s) - Math.floor(ms / 1000) * 1000) / 60000);
-}
-
-/** The instant whose wall-clock time in `timeZone` is the one given (days past the month's end roll over). */
-function zonedInstant(timeZone: string, y: number, mo: number, d: number, h: number, mi: number): number {
-  const guess = Date.UTC(y, mo - 1, d, h, mi);
-  const first = guess - offsetMinutes(guess, timeZone) * 60000;
-  return guess - offsetMinutes(first, timeZone) * 60000;
-}
-
-const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
-
-/** `ms` as ISO 8601, in the wall-clock time of `timeZone` with its offset, to the second. */
-function isoInZone(ms: number, timeZone: string): string {
-  const w = wallClock(ms, timeZone);
-  const off = offsetMinutes(ms, timeZone);
-  const sign = off < 0 ? "-" : "+";
-  const abs = Math.abs(off);
-  const date = `${pad(w.y, 4)}-${pad(w.mo)}-${pad(w.d)}`;
-  const time = `${pad(w.h)}:${pad(w.mi)}:${pad(w.s)}`;
-  return `${date}T${time}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
-}
-
-/** `[<weekday> | <month> <day>[, <year>],] [at] <h>[:<mm>]<am|pm>`, as the binary's formatter writes it. */
-const RESET_PHRASE = new RegExp(
-  [
-    "^(?:",
-    "(?<wd>sun|mon|tue|wed|thu|fri|sat)[a-z]*\\.?\\s+",
-    "|(?<mon>[a-z]{3})[a-z]*\\.?\\s+(?<day>\\d{1,2}),?\\s+(?:(?<year>\\d{4}),?\\s+)?",
-    ")?(?:at\\s+)?(?<h>\\d{1,2})(?::(?<mi>\\d{2}))?\\s*(?<ap>am|pm)$",
-  ].join(""),
-  "i",
-);
+// The workers' login
 
 /**
- * The reset time in a limit message, as ISO 8601 with an offset, or undefined. It reads the
- * epoch form (`…|<unix seconds>`) and the binary's text forms (verified Q12): `resets 3pm`,
- * `3:45pm`, `Mon 12:00am`, `Nov 25, 3pm`, `Nov 25, 2027, 3pm`, each with an optional
- * ` (<IANA zone>)`. A time with no zone is local. A time with no date is the next one after `now`.
+ * R6's controls, which the runner sets itself and never inherits: the workers' Claude folder, no
+ * auto memory, no updater, and Claude's temp folder in the run's own. `CLAUDE_CODE_RETRY_WATCHDOG`
+ * is never set (verified Q12), so a usage limit ends the run.
  */
-export function parseReset(text: string, now: Date): string | undefined {
-  const epoch = /\|(\d{9,12})\b/.exec(text);
-  if (epoch?.[1]) return isoInZone(Number(epoch[1]) * 1000, localZone());
-  const said = /resets ([^·]+)/.exec(text)?.[1]?.trim();
-  if (!said) return undefined;
-  const zoned = /^(.*?)\s*\(([A-Za-z0-9_+\-/]+)\)$/.exec(said);
-  const phrase = zoned?.[1] ?? said;
-  const zone = zoned?.[2] ?? localZone();
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-  } catch {
-    return undefined;
-  }
-  const g = RESET_PHRASE.exec(phrase)?.groups;
-  if (!g || g.h === undefined || g.ap === undefined) return undefined;
-  const hour12 = Number(g.h);
-  const minute = g.mi === undefined ? 0 : Number(g.mi);
-  if (hour12 < 1 || hour12 > 12 || minute > 59) return undefined;
-  const hour = (hour12 % 12) + (g.ap.toLowerCase() === "pm" ? 12 : 0);
-  const nowMs = now.getTime();
-  const today = wallClock(nowMs, zone);
-  const at = (y: number, mo: number, d: number): number => zonedInstant(zone, y, mo, d, hour, minute);
+export const CLAUDE_CONTROL_ENV = [
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+  "DISABLE_AUTOUPDATER",
+  "CLAUDE_CODE_TMPDIR",
+] as const;
 
-  let t: number;
-  if (g.mon !== undefined && g.day !== undefined) {
-    const mo = MONTHS.indexOf(g.mon.toLowerCase()) + 1;
-    const day = Number(g.day);
-    if (mo === 0 || day < 1 || day > 31) return undefined;
-    const year = g.year === undefined ? today.y : Number(g.year);
-    t = at(year, mo, day);
-    if (g.year === undefined && t <= nowMs) t = at(year + 1, mo, day);
-    if (wallClock(t, zone).d !== day) return undefined;
-  } else if (g.wd !== undefined) {
-    const ahead = (WEEKDAYS.indexOf(g.wd.toLowerCase()) - today.wd + 7) % 7;
-    t = at(today.y, today.mo, today.d + ahead);
-    if (t <= nowMs) t = at(today.y, today.mo, today.d + ahead + 7);
-  } else {
-    t = at(today.y, today.mo, today.d);
-    if (t <= nowMs) t = at(today.y, today.mo, today.d + 1);
-  }
-  return isoInZone(t, zone);
+/** The Claude Code version this plugin's behavior was verified on (`docs/verified-cli.md`'s header). */
+export const VERIFIED_CLAUDE = "2.1.332";
+
+/**
+ * The environment of the login check: a worker's (`passedEnv`: `PASSED_ENV` from `env`, `USER`
+ * filled in from the account when unset, verified Q10) and the workers' `CLAUDE_CONFIG_DIR`. None
+ * of the owner's other variables reach it, so a key or token in theirs (`ANTHROPIC_API_KEY`, say)
+ * can't make the workers look logged in.
+ */
+export function loginCheckEnv(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...passedEnv(env), CLAUDE_CONFIG_DIR: l.workerClaudeDir };
 }
+
+/**
+ * Whether the workers' own Claude login exists (R4, verified Q9): `claude auth status`, in the
+ * workers' environment (`loginCheckEnv`), exits 0 with `"loggedIn": true` when it does,
+ * and 1 with `"loggedIn": false` when it doesn't. Anything else is `unknown`. A folder that isn't
+ * there yet is `missing` without running claude. Its output is read for that one field and
+ * dropped: it names the account.
+ */
+export function workerLoggedIn(l: Layout, env: NodeJS.ProcessEnv): "ok" | "missing" | "unknown" {
+  if (!existsSync(l.workerClaudeDir)) return "missing";
+  const r = spawnSync("claude", ["auth", "status"], {
+    env: loginCheckEnv(l, env),
+    stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8",
+    timeout: 60_000,
+    killSignal: "SIGKILL",
+  });
+  if (r.error || r.status === null) return "unknown";
+  let loggedIn: unknown;
+  try {
+    const data: unknown = JSON.parse(r.stdout);
+    loggedIn = isObject(data) ? data.loggedIn : undefined;
+  } catch {
+    return "unknown";
+  }
+  if (r.status === 0 && loggedIn === true) return "ok";
+  if (r.status === 1 && loggedIn === false) return "missing";
+  return "unknown";
+}
+
+/** The command that logs the workers in, for the owner to run in their own terminal (verified Q9). */
+export function loginCommand(l: Layout): string {
+  return `CLAUDE_CONFIG_DIR=${shellWord(l.workerClaudeDir)} claude auth login --claudeai`;
+}
+
+/**
+ * The `check worker-login:` line, and, unless the login is ok, the login command for the owner to
+ * run in a terminal of their own.
+ */
+function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
+  const login = workerLoggedIn(l, env);
+  const out = [`check worker-login: ${login}`];
+  if (login !== "ok") {
+    out.push("  the workers have a login of their own; the owner runs this in a terminal:");
+    out.push(`  ${loginCommand(l)}`);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The engine
+
+/** Claude Code as an engine: 0.2.0's worker, unchanged. */
+export const claudeEngine: Engine = {
+  name: "claude",
+  command: "claude",
+  title: "Claude Code",
+  verifiedVersion: VERIFIED_CLAUDE,
+  execPatterns: ["/claude$", "/\\.local/share/claude/versions/[^/]+$"],
+  modelTable: false,
+  modelId: (_c, model) => model,
+  floorHolds: (_model, id) => ALLOWED_MODEL.test(id),
+  effortsFor: () => EFFORTS,
+  args: (r) => claudeArgs({ model: r.modelId, effort: r.effort, promptFile: r.roleFile }),
+  stage: () => [],
+  controlEnv: (r, l) => ({
+    CLAUDE_CONFIG_DIR: l.workerClaudeDir,
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    DISABLE_AUTOUPDATER: "1",
+    CLAUDE_CODE_TMPDIR: realpathLoose(r.runTmp),
+  }),
+  secretEnv: [],
+  sandbox: () => {
+    throw new FactoryError("internal-error", "the Claude engine's sandbox is not built yet", 1);
+  },
+  ownerPrivate: (home) => [join(home, ".claude"), join(home, ".claude.json*"), claudeCacheRoot(home)],
+  workersFolder: (l) => ({ dir: l.workerClaudeDir }),
+  checkEnv: loginCheckEnv,
+  setupLines: (l, env) => loginLines(l, env),
+  scrub: () => [],
+  classify: (o) => classify(o.exit, o.log, o.stderr, o.now),
+};

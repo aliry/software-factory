@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
-import { claudeArgs } from "../src/run/claude.ts";
+import { claudeArgs, claudeEngine } from "../src/engines/claude.ts";
+import { closedFolders } from "../src/engines/index.ts";
+import { layout } from "../src/lib/paths.ts";
 import { runnerDir } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
@@ -185,10 +187,14 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile }));
     assert.equal(got.cwd, clone);
     const expected = workerSpawnEnv(f.env, {
-      workerClaudeDir: join(f.home, ".config/software-factory/claude"),
       runTmp: `${clone}.tmp`,
       runId: runMarker(PROJECT, "r0001"),
       pluginRoot: root,
+      closed: closedFolders(f.home),
+      control: claudeEngine.controlEnv(
+        { modelId: "sonnet", effort: "high", clone, runTmp: `${clone}.tmp`, roleFile: promptFile, sessionId: "" },
+        layout(f.env),
+      ),
     });
     const keys = Object.keys(got.env).filter((k) => !ADDED_BELOW_RUNNER.includes(k));
     assert.deepEqual(keys.sort(), Object.keys(expected).sort());
@@ -1014,7 +1020,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: tempDir(t) };
     const profileFile = join(tempDir(t), "profile.sb");
     writeFileSync(profileFile, "(version 1)\n(allow default)\n");
-    const w = await runWorker([], { profileFile, env, cwd: tempDir(t), runDir: dir });
+    const w = await runWorker(["claude"], { profileFile, env, cwd: tempDir(t), runDir: dir });
     assert.equal(w.code, 0);
     assert.equal(await w.drain(), 0);
     assert.deepEqual(w.outputErrors, ["log.jsonl: EEXIST"]);

@@ -1,0 +1,99 @@
+import type { Effective, Effort } from "../config/resolve.ts";
+import type { Layout } from "../lib/paths.ts";
+import type { WorkersFolder } from "../run/integrity.ts";
+
+/** The task prompt every worker gets; the brief itself is staged as a file. */
+export const BRIEF_PROMPT = "Your brief is .factory-input/brief.md. Read it first; it is your task.";
+
+/** The usage counts an engine may report besides a cost. */
+export const USAGE_KEYS = ["premium-requests", "ai-credits"] as const;
+export type UsageKey = (typeof USAGE_KEYS)[number];
+
+/** What an engine's name may look like. */
+export const ENGINE_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** One worker's run, as an engine sees it. */
+export interface EngineRun {
+  /** The engine's own id for the model. */
+  modelId: string;
+  effort: Effort;
+  clone: string;
+  runTmp: string;
+  /** The role prompt's file in the clone. */
+  roleFile: string;
+  sessionId: string;
+}
+
+/** A file the engine puts in place before the worker starts. */
+export interface StagedFile {
+  path: string;
+  text: string;
+  readOnly: boolean;
+}
+
+/** What an engine's worker needs of the sandbox beyond what every worker gets. */
+export interface EngineSandbox {
+  writable: string[];
+  allowBack: string[];
+  readOnly: { literals: string[]; subpaths: string[]; except: string[] };
+  denied: string[];
+}
+
+export interface Outcome {
+  state: "done" | "failed" | "stopped-limit";
+  /** A code, never content. */
+  reason: string;
+  /** ISO 8601 with an offset. */
+  resetsAt?: string;
+  sessionId?: string;
+  numTurns?: number;
+  costUsd?: number;
+  usage?: Partial<Record<UsageKey, number>>;
+  otherModels?: string[];
+}
+
+export type Ready = "ok" | "no-program" | "missing" | "unusable";
+
+export interface Readiness {
+  state: Ready;
+  /** "" when ok; never file content. */
+  why: string;
+}
+
+/** A command the runner runs before the worker (a login, say), and what it gets. */
+export interface LoginStep {
+  argv: string[];
+  env: Record<string, string>;
+  stdin: string;
+}
+
+/** A worker's CLI: everything the runner, `factory-init` and the settings need to know of it. */
+export interface Engine {
+  readonly name: string;
+  readonly command: string;
+  readonly title: string;
+  readonly verifiedVersion: string;
+  /** Patterns of the program's real paths the sandbox lets the worker exec. */
+  readonly execPatterns: readonly string[];
+  readonly modelTable: boolean;
+  modelId(c: Effective, model: string): string | undefined;
+  floorHolds(model: string, id: string): boolean;
+  effortsFor(id: string): readonly Effort[] | undefined;
+  args(r: EngineRun): string[];
+  stage(r: EngineRun, prompt: string): StagedFile[];
+  controlEnv(r: EngineRun, l: Layout): Record<string, string>;
+  readonly secretEnv: readonly string[];
+  sandbox(r: EngineRun, l: Layout): EngineSandbox;
+  /** The owner's folders and files of this engine a worker never gets; a trailing `*` names a prefix. */
+  ownerPrivate(home: string): string[];
+  workersFolder(l: Layout): WorkersFolder | undefined;
+  checkEnv(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  /** `env` is the owner's; `workerEnv` is it with the worker's `PATH`. */
+  setupLines(l: Layout, env: NodeJS.ProcessEnv, workerEnv: NodeJS.ProcessEnv): string[];
+  /** `workerEnv`'s PATH is the worker's. */
+  ready?(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness;
+  beforeWorker?(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv): LoginStep;
+  scrub(r: Pick<EngineRun, "runTmp">): string[];
+  readonly usageFile?: string;
+  classify(o: { exit: number | null; log: string[]; stderr: string; usage?: string; now: Date; modelId: string }): Outcome;
+}
