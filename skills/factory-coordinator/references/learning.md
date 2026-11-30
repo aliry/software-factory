@@ -47,6 +47,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
 - **A change of `board.size`,** from `3` to `5` or back: a smaller decision board checks less, and a larger one spends more of the owner's usage ([decisions.md](decisions.md)).
+- **Choosing or changing a role's engine,** `engine` or `roles.<role>.engine`, its first setting included: it decides which program the role's workers run on, whose account and usage limit they spend, and whose login they need. Propose it, with why; at their yes, make it as for `board.size`. Never move a role to another engine on your own, to get round a refusal or a usage limit included. Asking the owner, who may move a role by hand, is allowed.
 - **A raise of `timeout.minutes`,** or of a role's `roles.<role>.timeout-minutes`: a longer cap lets a run that hangs spend more of the owner's usage before it is stopped.
 - **A change of `scope`,** its first setting at onboarding included: it decides which folder is surveyed, baselined and designed for ([onboarding.md](onboarding.md)).
 - **A change of `size`,** or of a `budget.*` line, as `budget.review-rounds: 3`: they set the factory's proportion, how long a design or a plan may run and how many full reviews each gets.

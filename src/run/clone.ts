@@ -477,7 +477,10 @@ function realFolder(path: string): string | undefined {
  * link), checked again there, and only then unlocked (`unlock`). A clone whose ACL no `-h` tool
  * clears (`deny list` with `deny delete`) can't be moved: `bad-clone`, with the command its owner
  * may run (`needs: /bin/chmod -N '<clone>' as the owner`: the clone's own path, which the runner
- * made, in a folder the worker can't write). Taking a clone that is
+ * made; for a role whose clone is writable, the worker's profile allows file-write on
+ * `(subpath <clone>)`, which includes that path itself, so a worker process that outlives the run
+ * could put a link there after the message is printed: the owner checks it with `ls -ld` first).
+ * Taking a clone that is
  * already taken (the clone path empty, the moved copy there) returns it again.
  */
 export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string): TakenClone {
