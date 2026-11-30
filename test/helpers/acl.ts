@@ -1,0 +1,98 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { tempDir } from "./tmp.ts";
+
+const TOOLS = { env: { PATH: "/usr/bin:/bin" } };
+
+/** Adds the ACL entry `entry` (`chmod +a`) to `path` itself; throws when it can't. */
+export function addAcl(path: string, entry: string): void {
+  const r = spawnSync("/bin/chmod", ["-h", "+a", entry, path], { ...TOOLS, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`chmod +a ${entry} ${path}: ${r.stderr}`);
+}
+
+/** The ACL entries of `path` itself (`ls -led`), one per line, or "" when it has none. */
+export function aclOf(path: string): string {
+  const r = spawnSync("/bin/ls", ["-led", path], { ...TOOLS, encoding: "utf8" });
+  return r.stdout.split("\n").slice(1).join("\n").trim();
+}
+
+/**
+ * Clears every user flag and ACL under `dir` and makes its folders 0700 and its entries readable
+ * and writable by their owner, never following a link (`find -P`, `chmod -h`, `chflags -R`); a
+ * few times over, for what a folder that could not be read hid. Nothing there is fine.
+ */
+export function unlockTree(dir: string): void {
+  if (!existsSync(dir)) return;
+  for (let i = 0; i < 4; i++) {
+    spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir], TOOLS);
+    spawnSync("/usr/bin/find", ["-P", dir, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "-N", "{}", "+"], TOOLS);
+    spawnSync("/usr/bin/find", ["-P", dir, "-type", "d", "-exec", "/bin/chmod", "-h", "700", "{}", "+"], TOOLS);
+    spawnSync("/usr/bin/find", ["-P", dir, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "u+rw", "{}", "+"], TOOLS);
+  }
+}
+
+/** A canary outside the tree under test: a folder and two files in it, with ACL entries, modes and the immutable flag. */
+export interface Canary {
+  dir: string;
+  file: string;
+  flagged: string;
+  /** Asserts nothing of the canary changed (its ACLs, modes, flags and the file's bytes). */
+  intact: () => string[];
+}
+
+/**
+ * A canary folder of its own temp folder, `deny delete_child` and mode 0555, holding the file `c`
+ * (`deny delete`, mode 0400) and the file `u` (flagged `uchg`; a flag would stop `chmod -N`). Its
+ * clean-up is registered before it is made, so it runs before the temp folder's removal (hooks run
+ * in order), and leaves nothing locked.
+ */
+export function aclCanary(t: TestContext): Canary {
+  let dir = "";
+  t.after(() => {
+    if (dir === "") return;
+    spawnSync("/usr/bin/chflags", ["nouchg", join(dir, "u")], TOOLS);
+    spawnSync("/bin/chmod", ["-N", join(dir, "c")], TOOLS);
+    spawnSync("/bin/chmod", ["-N", dir], TOOLS);
+    spawnSync("/bin/chmod", ["700", dir], TOOLS);
+    spawnSync("/bin/chmod", ["600", join(dir, "c")], TOOLS);
+    spawnSync("/bin/chmod", ["-N", join(dir, "u")], TOOLS);
+  });
+  dir = join(tempDir(t), "canary");
+  mkdirSync(dir);
+  const file = join(dir, "c");
+  const flagged = join(dir, "u");
+  writeFileSync(file, "canary\n");
+  writeFileSync(flagged, "canary\n");
+  addAcl(dir, "everyone deny delete_child");
+  addAcl(file, "everyone deny delete");
+  spawnSync("/bin/chmod", ["400", file], TOOLS);
+  spawnSync("/usr/bin/chflags", ["uchg", flagged], TOOLS);
+  spawnSync("/bin/chmod", ["555", dir], TOOLS);
+  const look = (): string => spawnSync("/bin/ls", ["-ledO", dir, file, flagged], { ...TOOLS, encoding: "utf8" }).stdout;
+  const before = look();
+  return {
+    dir,
+    file,
+    flagged,
+    intact: () => {
+      const now = look();
+      return now === before ? [] : [`before:\n${before}\nafter:\n${now}`];
+    },
+  };
+}
+
+/**
+ * A folder `name` in `parent` holding `in`, a folder `rmSync` can't remove in one go (`deny
+ * delete_child`), which holds a link to the canary folder (`link`) and one to each of its files
+ * (`flink`, `ulink`).
+ */
+export function linkTrap(parent: string, name: string, canary: Canary): void {
+  const d = join(parent, name, "in");
+  mkdirSync(d, { recursive: true });
+  symlinkSync(canary.dir, join(d, "link"));
+  symlinkSync(canary.file, join(d, "flink"));
+  symlinkSync(canary.flagged, join(d, "ulink"));
+  addAcl(d, "everyone deny delete_child");
+}

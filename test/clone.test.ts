@@ -17,6 +17,7 @@ import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { gitEnv, TEST_RUN, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+import { aclCanary, linkTrap, unlockTree } from "./helpers/acl.ts";
 
 const BRANCH = "factory/r0001";
 /** No test here starts a worker process. */
@@ -775,6 +776,21 @@ describe("the worker clone", () => {
     assert.equal(statSync(join(outside, "kept")).mode & 0o777, 0o555);
     assert.equal(readFileSync(join(outside, "kept/x"), "utf8"), "synthetic\n");
     chmodSync(join(outside, "kept"), 0o755);
+  });
+
+  test("removeClone never follows a link out of the clone or its run temp when it must clear ACLs: a canary's ACLs, flag and modes are left", (t) => {
+    // Registered before the folders are made (hooks run in order): the canary's own clean-up too.
+    let s: Setup | undefined;
+    t.after(() => s && unlockTree(s.root));
+    s = cloned(t);
+    const canary = aclCanary(t);
+    linkTrap(s.dir, "d", canary);
+    linkTrap(s.tmp, "d", canary);
+    removeClone(GONE, s.dir, s.tmp, s.root);
+    assert.equal(existsSync(s.dir), false);
+    assert.equal(existsSync(s.tmp), false);
+    assert.equal(existsSync(runnerDir(s.dir)), false);
+    assert.deepEqual(canary.intact(), []);
   });
 
   test("removeClone refuses a relative path or one outside the worktrees root", (t) => {

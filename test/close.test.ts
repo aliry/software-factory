@@ -14,6 +14,7 @@ import { alive, factory, PROJECT, record, runDir, runIn, sink, SYNTHETIC_TOKEN }
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { tempDir } from "./helpers/tmp.ts";
+import { unlockTree } from "./helpers/acl.ts";
 
 function throwsCode(fn: () => unknown, code: string, exitCode: number): void {
   assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === code && e.exitCode === exitCode);
@@ -437,12 +438,7 @@ function doneWithAside(f: Factory, id: string, aside: string): string {
 }
 
 /** Clears every user flag and ACL a test set under `dir`, never following a link, and gives its folders mode 0700. */
-function unlockAll(dir: string): void {
-  if (!existsSync(dir)) return;
-  spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir]);
-  spawnSync("/bin/chmod", ["-R", "-N", dir]);
-  spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
-}
+const unlockAll = unlockTree;
 
 test("--close of a done run with no run temp left but a scrub-* aside: refused while it can't be removed, naming where, then scrubbed", { skip: process.platform !== "darwin" }, async (t) => {
   // Registered before the folders are made (hooks run in order); the finally below restores the mode too.

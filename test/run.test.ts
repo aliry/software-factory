@@ -38,6 +38,7 @@ import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts"
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { CopilotBehavior, LoginRecord } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
+import { aclCanary, addAcl, linkTrap, unlockTree } from "./helpers/acl.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -119,10 +120,7 @@ function filesHolding(dir: string, text: string): string[] {
 
 /** Clears every user flag, ACL and mode a test (or its worker) set under `dir`, never following a link, then removes it. */
 function unlockAndRemove(dir: string): void {
-  if (!existsSync(dir)) return;
-  spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir]);
-  spawnSync("/bin/chmod", ["-R", "-N", dir]);
-  spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
+  unlockTree(dir);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2066,6 +2064,33 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(shut.scrubbed, [join(tmp, "copilot-home"), join(tmp, "copy")]);
     assert.deepEqual(readdirSync(tmp), []);
     assert.doesNotMatch(runOk("/bin/ls", ["-led", tmp]).stdout, /deny/);
+  });
+
+  test("readRunTemp: removing what it moved aside never follows a link out of it: a canary's ACLs, flag and modes are left", (t) => {
+    // Registered before the folders are made (hooks run in order): the canary's own clean-up too.
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const canary = aclCanary(t);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+    // One trap the scrub moves aside from the run temp, one an earlier scrub left aside.
+    linkTrap(tmp, "d", canary);
+    linkTrap(runnerDir(clone), "scrub-1-2-0", canary);
+    // A folder that can't be listed in one that can't be listed: their ACLs are cleared all the same.
+    mkdirSync(join(runnerDir(clone), "scrub-1-2-1/a/b"), { recursive: true });
+    writeFileSync(join(runnerDir(clone), "scrub-1-2-1/a/b/copy"), SYNTHETIC_TOKEN);
+    addAcl(join(runnerDir(clone), "scrub-1-2-1/a/b"), "everyone deny list");
+    addAcl(join(runnerDir(clone), "scrub-1-2-1/a"), "everyone deny list");
+    const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+    assert.deepEqual(got.problems, []);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(readdirSync(runnerDir(clone)), []);
+    assert.deepEqual(canary.intact(), []);
   });
 
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {

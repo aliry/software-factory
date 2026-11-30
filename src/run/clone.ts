@@ -742,21 +742,50 @@ export function bringBranchBack(
 }
 
 /**
+ * Clears every ACL entry on everything under `path` but a link, `path` included, never following
+ * a link: `find -P` selects no link and lists no folder through one, and `chmod -h` acts on the
+ * entry itself. (`chmod -R -N` follows each link it meets and strips its target's ACL.) A folder
+ * it can't open (`deny list`) or list keeps its ACL: `makeWritable` clears that one.
+ */
+function clearAclsBelow(path: string): void {
+  run("/usr/bin/find", ["-P", path, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "-N", "{}", "+"], { env: TOOL_ENV });
+}
+
+/**
+ * Clears the ACL of `path`, a real folder whose realpath is itself (the caller checked). `chmod -h
+ * -N` opens it, which a `deny list` entry refuses; then the path form, which does not open it.
+ */
+function clearFolderAcl(path: string): void {
+  if (run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV }).status === 0) return;
+  runOk("/bin/chmod", ["-N", path], { env: TOOL_ENV });
+}
+
+/**
  * Makes every folder under `path` (which is under `root`) writable by its owner, since a worker
  * may leave some read-only. It follows no symlink: each folder is lstat'd and its realpath must be
- * itself, under `root`, before it is changed or listed.
+ * itself, under `root`, before it is changed or listed. One it still can't list has its ACL cleared first.
  */
 function makeWritable(path: string, root: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
   if (realpathSync(path) !== path || !path.startsWith(`${root}${sep}`)) return;
   lchmod700(path);
-  for (const name of readdirSync(path)) makeWritable(join(path, name), root);
+  let names: string[];
+  try {
+    names = readdirSync(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "EACCES" && code !== "EPERM") throw e;
+    clearFolderAcl(path);
+    names = readdirSync(path);
+  }
+  for (const name of names) makeWritable(join(path, name), root);
 }
 
 /**
  * `rmSync`, and again after clearing the user immutable and append-only flags and the ACLs below
- * `path` (`chflags -R` and `chmod -R` follow no symlink; a file's own, `-h`), making its folders
- * writable (`path` is under `root`) and its entries readable by their owner. Throws `remove-failed` when that isn't enough.
+ * `path`, making its folders writable (`path` is under `root`) and its entries readable by their
+ * owner, all without following a link (`chflags -R` and `chmod -R u+rw` follow none; the ACLs,
+ * `clearAclsBelow`; a file's own, `-h`). Throws `remove-failed` when that isn't enough.
  */
 export function removeTree(path: string, root: string): void {
   try {
@@ -767,10 +796,10 @@ export function removeTree(path: string, root: string): void {
       if (st?.isDirectory()) {
         run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: TOOL_ENV });
         // `chmod -N` can't open an entry of mode 000: the ACLs again once the modes let it.
-        run("/bin/chmod", ["-R", "-N", path], { env: TOOL_ENV });
+        clearAclsBelow(path);
         makeWritable(path, root);
         run("/bin/chmod", ["-R", "u+rw", path], { env: TOOL_ENV });
-        run("/bin/chmod", ["-R", "-N", path], { env: TOOL_ENV });
+        clearAclsBelow(path);
       } else if (st) {
         clearFlagsAndAcl(path);
       }
