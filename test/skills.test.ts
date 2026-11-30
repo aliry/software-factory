@@ -2154,6 +2154,85 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
   );
 });
 
+test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds", () => {
+  // A heading's section, up to the next heading of its level or higher.
+  const under = (text: string, start: string): string => {
+    const at = text.indexOf(start);
+    assert.ok(at >= 0, `no ${start}`);
+    const level = (/^#+/.exec(start)?.[0] ?? "#").length;
+    const rest = text.slice(at + start.length);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, "m"));
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+  const readme = readRepo("README.md");
+  for (const anchor of [
+    "### Workers on Copilot",
+    "~/.config/software-factory/copilot/token",
+    "read -rs t",
+    "Copilot Requests",
+    "Read-only",
+    "Public repositories",
+    "engines.copilot.models.sonnet",
+    "roles.builder.engine: copilot",
+    "engine-logged-out",
+    "revoke the token",
+    "stand-in `copilot`",
+    "AWS's `copilot` CLI",
+    "factory-run --close",
+  ]) {
+    assert.ok(readme.includes(anchor), `the README doesn't hold ${anchor}`);
+  }
+  // The token steps sit under "The workers' login", where setup's step 5 and `model-unmapped` point.
+  const login = under(readme, "### The workers' login");
+  for (const anchor of ["read -rs t", "engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-5.5", "Copilot Fusion"]) {
+    assert.ok(login.includes(anchor), `the README's "The workers' login" doesn't hold ${anchor}`);
+  }
+  const copilot = under(readme, "### Workers on Copilot");
+  for (const anchor of [
+    // The token is the worker's for the whole run (T12's review).
+    "config.json",
+    "nested `copilot`",
+    "short-lived",
+    // The Keychain deny is unexercised by the real Copilot until C17 passes.
+    "C17",
+    "stand-in",
+    // An inner symlink leaves its target readable (T5's security review).
+    "~/.agents/skills",
+    // The scrub is a net, not a proof (T15, T16).
+    "a net, not a proof",
+    "never runs it",
+    // Copilot's added git entries: drop only those (T11, T20).
+    "GIT_CONFIG_COUNT",
+    "never every `GIT_*`",
+    // What the probes left unverified, and the clamp finding.
+    "reasoningEffort",
+    "effortLevel",
+    "nested-sandbox",
+  ]) {
+    assert.ok(copilot.includes(anchor), `the README's "Workers on Copilot" doesn't hold ${anchor}`);
+  }
+  for (const anchor of ["runs by engine:", "premium requests", "AI credits"]) {
+    assert.ok(sectionOf(readme, "## The tools").includes(anchor), `the README's factory-metrics doesn't name ${anchor}`);
+  }
+
+  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
+  for (const anchor of ["engines.claude.fable", "roles.<role>.engine", "~/.agents", "~/Library/Keychains"]) {
+    assert.ok(unreleased.includes(anchor), `the changelog's Unreleased section doesn't hold ${anchor}`);
+  }
+  assert.equal(unreleased.includes("**Upgrade**"), false, "the changelog's Unreleased section has an Upgrade line, with no migration");
+
+  const contributing = readRepo("CONTRIBUTING.md");
+  for (const anchor of ["~/.copilot", "stand-in `copilot`", "open an issue first"]) {
+    assert.ok(contributing.includes(anchor), `CONTRIBUTING.md doesn't hold ${anchor}`);
+  }
+  assert.ok(/new engine[^.]*open an issue first|open an issue first[^.]*new engine/.test(contributing), "CONTRIBUTING doesn't say a new engine opens an issue first");
+
+  assert.ok(
+    sectionOf(readRepo("docs/design/design.md"), "## 15.").includes("2026-11-29-engines-and-copilot.md"),
+    "design.md's section 15 doesn't point to the engines and Copilot design",
+  );
+});
+
 test("setup's step 5 points roles on Copilot to the README's login steps, and never handles a token", () => {
   const step = sectionOf(readRepo("skills/factory-setup/SKILL.md"), "## 5. The workers' login");
   assert.ok(step.includes("check copilot-login:"), "step 5 doesn't read the Copilot login line");

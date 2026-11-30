@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest. For anything large, a new role, a change to the sandbox or the runner, or a new tool, open an issue first, so we can agree on the approach before you write it.
+Thanks for your interest. For anything large, a new role, a new engine, a change to the sandbox or the runner, or a new tool, open an issue first, so we can agree on the approach before you write it.
 
 ## Before you open a pull request
 
@@ -10,7 +10,7 @@ npm test
 npm run typecheck
 ```
 
-Both must pass. The tests use temp folders, a temp `HOME` and a stand-in `claude`: they never run the real one, and never touch your `~/.claude`, `~/factories`, `~/.factory-worktrees` or `~/.config`. Keep it that way in any test you add. The sandbox tests run only on macOS.
+Both must pass. The tests use temp folders, a temp `HOME` and the stand-ins `claude` and `copilot`: they never run the real ones, and never touch your `~/.claude`, `~/.copilot`, `~/factories`, `~/.factory-worktrees` or `~/.config`. Keep it that way in any test you add. The sandbox tests run only on macOS.
 
 ## Conventions
 
@@ -36,4 +36,4 @@ Every install is a release: an installed copy updates only when the version chan
 5. **Commit `release: <v>`, then run `claude plugin tag .`** It needs a clean tree, with no untracked file outside `.gitignore`, and the two manifests agreeing, and makes the annotated local tag `software-factory--v<v>` at that commit. It pushes nothing. Never pass `--push` or `--force`.
 6. **Pushing** the commit or the tag, and any publication, is the owner's.
 
-If your change relies on how Claude Code behaves, check it against [docs/verified-cli.md](docs/verified-cli.md), and say in the pull request which section it relies on.
+If your change relies on how Claude Code or the Copilot CLI behaves, check it against that engine's part of [docs/verified-cli.md](docs/verified-cli.md), and say in the pull request which section it relies on. A new engine is a module of its own in `src/engines/`, with its own probes and its own part of that file, and its own stand-in for the tests, as the stand-in `copilot` is Copilot's: open an issue first.
