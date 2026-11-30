@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { layout, realpathLoose } from "../src/lib/paths.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
-import { copilotEngine, copilotReady, copilotTokenFile, readCopilotToken } from "../src/engines/copilot.ts";
+import { copilotEngine, copilotReady, copilotTokenFile, readCopilotToken, VERIFIED_COPILOT } from "../src/engines/copilot.ts";
 import type { Engine, EngineRun, EngineSandbox } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
 import { closedFoldersOf } from "../src/run/env.ts";
@@ -310,11 +310,28 @@ test("the Copilot table: the profile's line only, of the model's family", () => 
   assert.equal(copilotEngine.effortsFor("claude-opus-4.5"), undefined);
 });
 
+test("VERIFIED_COPILOT is the version docs/verified-cli.md's Copilot part names as verified", () => {
+  const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
+  const title = "# What this Copilot CLI version does, verified\n";
+  assert.ok(doc.includes(title), "the Copilot part's title");
+  const part = doc.slice(doc.indexOf(title));
+  const header = part.split("\n").slice(0, 4).join("\n");
+  const named = /\*\*(\d+\.\d+\.\d+) is the verified version\*\* \(`VERIFIED_COPILOT`\)/.exec(header)?.[1];
+  assert.equal(named, VERIFIED_COPILOT);
+  assert.equal(copilotEngine.verifiedVersion, VERIFIED_COPILOT);
+  const headings = part.split("\n").filter((line) => /^## C\d+\. /.test(line)).map((line) => /^## (C\d+)\./.exec(line)?.[1]);
+  assert.deepEqual(headings, Array.from({ length: 16 }, (_, i) => `C${i + 1}`));
+  for (const h of ["## How the Copilot probes ran", "## Copilot consequences, by task"]) {
+    assert.ok(part.split("\n").includes(h), h);
+  }
+  assert.ok(!doc.includes("github_pat_"), "no token prefix anywhere in the file");
+});
+
 test("Copilot's probe-free members", () => {
   const l = layout({ HOME: "/h" });
   assert.deepEqual(
     [copilotEngine.name, copilotEngine.command, copilotEngine.title, copilotEngine.verifiedVersion, copilotEngine.modelTable],
-    ["copilot", "copilot", "GitHub Copilot CLI", "unverified", true],
+    ["copilot", "copilot", "GitHub Copilot CLI", VERIFIED_COPILOT, true],
   );
   assert.deepEqual(copilotEngine.ownerPrivate("/h"), ["/h/.copilot", "/h/Library/Caches/copilot", "/h/.config/github-copilot", "/h/.agents"]);
   assert.deepEqual(copilotEngine.execPatterns, ["/copilot$"]);

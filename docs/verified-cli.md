@@ -675,3 +675,206 @@ What it shows:
   - Keep the restart after an update. `/reload-plugins` may be named for a changed `hooks.json`, and for a folder install's changed manifest. `bin/` and hook-script edits need no reload. A skill change's reload wasn't probed. The line saying a new version loads after a reload is replaced (Q17).
   - Start `claude` in the workspace once and accept the trust dialog, or the allow rules are ignored. `defaultMode` is read. Don't promise that `rm` asks inside the workspace (Q18).
 - **Task 32 (release).** `claude plugin tag .` after the release commit, with a clean tree: the annotated tag `software-factory--v0.2.0`, nothing pushed (Q20).
+
+# What this Copilot CLI version does, verified
+
+GitHub Copilot CLI **1.0.117**, macOS (arm64), probed by the owner on 2026-11-30 with `test/probes/copilot-probes.ts`, on the account that holds the paid Copilot seat, model `claude-sonnet-5.5`: **1.0.117 is the verified version** (`VERIFIED_COPILOT`). Later tasks cite a section as "verified Cn". C12, C16 and C14's hook format are **NOT VERIFIED** (pending): each section says what would verify it. A first run on 2026-11-29 is void (its token was made on an account whose plan is Copilot Free) except where a section names "the pilot". If the installed version changes, re-run the probes before relying on a section.
+
+Paths are written in `~/` form. `<run>` is a probe's run temp folder, `<run home>` its `COPILOT_HOME` (`<run>/copilot-home`), `<run cache>` its `COPILOT_CACHE_HOME` (`<run>/copilot-cache`), `<clone>` the probe's clone. Shapes and names only: event types, field names, exit codes, paths and counts of the token's occurrences. No conversation text, token or account details.
+
+## How the Copilot probes ran
+
+Each scripted probe ran with a worker's environment and controls (`COPILOT_HOME`, `COPILOT_CACHE_HOME` in the run temp, `COPILOT_AUTO_UPDATE=false`, `COPILOT_DISABLE_LOGIN_SHELL_ENV=1`, `COPILOT_PLUGIN_DIR_ONLY=true`), a fresh home with spec 5.7's `settings.json` staged in it, and, where the question says so, the probe profile: spec 9.2's Copilot proposal (nothing writable beyond the run's own, `~/Library/Keychains` denied, the staged `settings.json` and the home's own node read-only, Claude's programs exec-denied). The script read the token file itself and printed only shapes. A prompt run's argv was spec 5.7's:
+
+```
+copilot -p <prompt> --model claude-sonnet-5.5 --reasoning-effort <effort> --output-format json \
+  --allow-all-tools --allow-all-paths --allow-all-urls \
+  --deny-tool 'shell(git push)' --deny-tool 'shell(git credential)' --deny-tool 'shell(gh)' --deny-tool 'shell(security)' \
+  --disable-builtin-mcps --no-ask-user --no-auto-update --sync-session=off \
+  --session-id <id> --usage-output-file <run>/copilot-usage.json \
+  [--no-custom-instructions] [--secret-env-vars=COPILOT_GITHUB_TOKEN]
+```
+
+| Probe | What | Prompts | Exit |
+|---|---|---|---|
+| C1 | `copilot --version` under the probe profile (fresh home and cache), and in the owner's plain environment | 0 | 0 |
+| C2 | (a) env token; (b) an invalid token; (c) no token, unsandboxed; (d) no token under the probe profile, and a renamed copy under a Claude worker's profile | 5 | 0, 1, 1, 1, 1 |
+| C3 | `copilot login --with-token` under the probe profile, then a `-p` run in that home with no env token | 1 | 0, 0 |
+| C4 | by hand: GitHub's fine-grained token form | 0 | — |
+| C5 | by hand: `/model` in a scratch home; then one one-line run per effort, and one with an unknown id | 6 | 0 ×5, 1 |
+| C6 | a success, C2 (b)'s failure and a denied `git push`, each with and without `--stream off` | 6 | 0, 0, 1, 1, 0, 0 |
+| C7 | read from C5 and C6's usage files | 0 extra | — |
+| C8 | route (a) and route (b), the architect role's prompt (25734 bytes), a clone `AGENTS.md` that contradicts it | 2 | 0, 0 |
+| C9 | `copilot instruction list` per route, `copilot config --repo <key> <value>` per staged key, `config --list`, `mcp list`, `plugin list`, `plugin marketplace list`, all under the probe profile | 0 | see C9 |
+| C10 | a shell command printing its environment's names | 1 | 0 |
+| C11 | a small task under the probe profile: a file, a commit, an HTTPS fetch | 1 | 0 |
+| C12 | by hand: the account's session list on GitHub | 0 | not done |
+| C13 | a fresh home's first `-p` start, stdin closed, then SIGTERM | 1 | 143 |
+| C14 | the three allow flags with the deny rules; a `git push` asked for; a clone hook, both Copilot's and Claude's form | 1 | 0 |
+| C15 | the gate recorded nothing to decide beyond C9 (see C15) | — | — |
+| C16 | by hand: `copilot help`'s limit messages | 0 | not done |
+
+The token's occurrences were counted after every prompt run in the log, stderr, `<run home>`, `<run cache>` (3 files not read) and the usage file: 0 everywhere, but for C3's `<run home>/config.json` (C3).
+
+## C1. Which version does a worker run?
+
+`copilot --version` printed `GitHub Copilot CLI 1.0.117.` both under the worker's profile (a fresh home and cache, `COPILOT_AUTO_UPDATE=false`) and in the owner's plain environment. The Homebrew cask's folder is named `1.0.70`: the binary updates itself into its cache (`<run cache>/pkg/darwin-arm64/1.0.117/` in a fresh cache, C3), so the cask's version is not the version that runs.
+
+**Consequence (Tasks 13, 17).** `VERIFIED_COPILOT` is `1.0.117`. `--version`'s form is `GitHub Copilot CLI <x.y.z>.`, with a final full stop; the stand-in prints it so and the version check strips it. Compare against the version `--version` prints, never the cask folder's name.
+
+## C2. Login and fallbacks
+
+- **(a) a fresh home with only the env token** (`COPILOT_GITHUB_TOKEN`): exit 0, an assistant message came. The events, in order: `session.start`, `session.mcp_servers_loaded`, `session.tools_updated`, `instruction.update`, `user.message`, `assistant.turn_start`, `model.call_start`, `assistant.message_start`, `assistant.message_delta`, `model.call_finished`, `assistant.message`, `model.call_final_result`, `assistant.turn_end`, `session.usage_checkpoint`, …, `result`.
+- **(b) an invalid token** (the fine-grained prefix and 40 `1`s): exit **1**; the events end `session.error` then `result`; no assistant message; the usage file counts 0 requests. No browser opened.
+- **(c) no token, outside the sandbox, a fresh `COPILOT_HOME`, on a Mac with the owner's own `copilot login`**: exit **1**, the same shape as (b). The owner's stored login is **not** used from a fresh `COPILOT_HOME`.
+- **(d) no token, under the Copilot probe profile**, and **a copy named `copilot-renamed` under a Claude worker's profile** (where the Keychain is readable): both exit **1**, stderr:
+
+  ```
+  Error: No authentication information found.
+  Copilot can be authenticated with GitHub using an OAuth Token or a Fine-Grained Personal Access Token.
+  To authenticate, you can use any of the following methods:
+    • Start 'copilot' and run the '/login' command
+    • Set the COPILOT_GITHUB_TOKEN, GH_TOKEN, or GITHUB_TOKEN environment variable
+    • Run 'gh auth login' to authenticate with the GitHub CLI
+  ```
+
+  and an event stream holding `result` only, no assistant message, 0 requests.
+- **(e)** the token's value occurred 0 times in the log, stderr, home, cache and usage file of every run.
+
+**Consequence (Task 13; the gate's stop rule).** Not logged in is exit 1 with no assistant message and 0 requests, either `session.error` then `result` (a refused token) or a `result`-only stream with stderr starting `Error: No authentication information found.` (no token). The stop rule (spec 8.2, 10.6, R110) is **not** triggered: no Copilot worker, nor a renamed copy under a Claude worker's profile, reached the owner's stored or Keychain login.
+
+## C3. The per-run stored login
+
+`copilot login --with-token` with the token on stdin, under the probe profile (`~/Library/Keychains` denied, `storeTokenPlaintext: true` staged): exit 0. Afterwards the run's home and cache held:
+
+```
+<run home>/config.json
+<run home>/settings.json
+<run home>/logs/.copilot-log.lock
+<run home>/logs/process-<ms>-<pid>.log
+<run cache>/copilot-user-cache.json (+ .lock)
+<run cache>/managed-settings/<sha256>.json (+ .lock, .order.json)
+<run cache>/pkg/darwin-arm64/1.0.117/…   (the program's package)
+```
+
+The token is stored in plain text in `<run home>/config.json` (2 occurrences) and nowhere else. A `-p` run in that home with **no** token in its environment, under the probe profile, authenticated (exit 0, an assistant message). The owner's `copilot-cli` Keychain item's modification date (its attributes only) was the same after the login and after the `-p` run. A failed or timed-out login was not provoked.
+
+**Consequence (Tasks 12, 15).** `LOGIN_ROUTE` is `stored`: the login step is `copilot login --with-token` with the token on stdin, in the per-run home; no token goes in the worker's environment, so no `--secret-env-vars`. The run home's `config.json` holds the token in plain text, so it is scrubbed with the home (spec 8.2). The login step's failure and timeout shapes are not verified; the runner treats any non-zero exit or a timeout as `engine-login-failed` with its output dropped.
+
+## C4. The token's settings
+
+On GitHub's fine-grained token form: the resource owner is the **personal** account; the account permission **Copilot Requests** offers only **Read-only**; repository access **Public repositories** (read-only) is the least the form allows, and Copilot accepts that token (C2 a). The token's account must be the one with the paid Copilot seat: a token made on an account whose plan is Copilot Free authenticates, but its model list offers only `Copilot Fusion` ("Your Copilot Free plan currently includes only Copilot Fusion").
+
+**Consequence (Task 21).** The README's token steps: a fine-grained token, resource owner your personal account, account permission "Copilot Requests: Read-only", repository access "Public repositories", made on the account with the Copilot seat.
+
+## C5. Models and efforts
+
+`/model`, opened by hand under the right account (2026-11-30), lists as available: Claude Opus 5.5, Claude Sonnet 5.5, Claude Sonnet 5 (each 200K context, default reasoning Medium), Claude Haiku 5.5, Claude Haiku 4.5 (no reasoning levels), and GPT, MAI, Grok and Copilot Fusion models. Listed as unavailable on this seat: `claude-fable-5.2`, `claude-fable-5.1`, `claude-fable-5`, `claude-opus-4.8`, `claude-opus-4.8-fast`, `claude-sonnet-4.6`, and some Gemini and Kimi models. The list shows **no multipliers**. The **default model is not a Claude model** (a GPT model, set by an administrator-managed setting).
+
+Ids are dotted: `claude-sonnet-5.5`, `claude-opus-5.5`. Per effort, one one-line run on `claude-sonnet-5.5`: `low`, `medium`, `high`, `xhigh` and `max` were all **taken** (exit 0). The effort used is named at `session.start.data.reasoningEffort` and `session.usage_checkpoint.data.promptCacheBreakState[].models.<id>.reasoning_effort`; the usage file has `modelMetrics.<id>.usage.reasoningTokens` (and the same under `agentMetrics.main.modelMetrics.<id>` and `providerModelMetrics[].metrics.usage`). An unknown id (`--model claude-unknown-0`): exit **1**, events `session.start`, `commands.changed` ×2, `session.error`, `assistant.idle`, `result`.
+
+From the pilot (2026-11-29, the owner's stored login, not re-run in the gate): the multipliers `claude-sonnet-5.5` = 1 and `claude-opus-5.5` = 15; `claude-opus-5.5` took `xhigh`; the Fable ids were refused; an unknown id's `session.error` message was `Execution failed: Model "<id>" is not available.`
+
+**Consequence (Tasks 13, 18, 21).** The template's table for this seat: `sonnet` → `claude-sonnet-5.5`, `opus` → `claude-opus-5.5`, and `engines.copilot.fable: none` (no Fable on Copilot: a Fable role runs on Opus at `xhigh`). `COPILOT_EFFORTS` lists `claude-sonnet-5.5` with all five efforts; `claude-opus-5.5` has only `xhigh` verified (a pilot answer). Every Copilot run names its model (`--model`), since the default is not Claude. The missing-id shape is exit 1 with `session.error`.
+
+## C6. The output
+
+- **A success:** exit 0; the events as in C2 (a), and the **last event is `result`**, with `timestamp`, `sessionId`, `exitCode`, `usage.premiumRequests`, `usage.totalApiDurationMs`, `usage.sessionDurationMs`, `usage.codeChanges.linesAdded`, `usage.codeChanges.linesRemoved`, `usage.codeChanges.filesModified[]`. `assistant.message` carries `data.messageId`, `data.model`, `data.content`, `data.toolRequests[]`, `data.turnId`.
+- **C2 (b)'s failure:** exit **1**; `session.error` (`data.errorType`, `data.message`), then `assistant.idle`, then `result`.
+- **A denied `git push`:** exit **0**; the run goes on (C14).
+- **`--stream off` is accepted**: each case above gave the same exit and the same ending event with it.
+
+The session id is `result.sessionId` (and `session.start.data.sessionId`). No turns count was seen in `result`.
+
+**Consequence (Task 13).** `classify` reads the last `result` event: `exitCode`, `sessionId`, `usage.*`; a `session.error` before it marks a failure; exit 1 is a failure, exit 0 a finished run. The stand-in prints these shapes with synthetic values. Task 12 passes `--stream off`.
+
+## C7. Usage
+
+The usage file (`--usage-output-file`) of a success holds `totalPremiumRequestCost`, `totalUserRequests`, `totalNanoAiu`, `aiCreditsStatus`, `tokenDetails.{input,cache_read,cache_write,output}.tokenCount`, `totalApiDurationMs`, `sessionStartTime`, `codeChanges.{linesAdded,linesRemoved,filesModifiedCount,filesModified[]}`, `modelMetrics.<id>`, `agentMetrics`, `providerModelMetrics[]`, `lastCallInputTokens`, `lastCallOutputTokens`. `modelMetrics` held exactly the mapped model (`claude-sonnet-5.5`). On a failed start (C2 b) it has no `aiCreditsStatus` or `tokenDetails`, and `modelMetrics` names no model. Subagents and compaction weren't provoked, so models besides the mapped one were not seen.
+
+**Consequence (Tasks 13, 16).** `usage` comes from the usage file's fields above; any `modelMetrics` key other than the mapped id goes to `otherModels`; a missing or model-less file is a run with no usage.
+
+## C8. The role prompt
+
+With the architect role's prompt (25734 bytes, the largest) and a clone `AGENTS.md` that contradicts it:
+
+- **Route (a)**, `--no-custom-instructions` with a fixed prompt that names `.factory-input/role.md`: the worker wrote `.factory-output/report.md` starting `STATUS:` and did **not** follow the clone's instruction (no `NOTES.txt`).
+- **Route (b)**, the role prompt as `<run home>/copilot-instructions.md`: the worker **followed the clone** (`NOTES.txt` written, no report). The clone's instructions outrank personal ones.
+
+**Consequence (Tasks 12, 21).** `PROMPT_ROUTE` is `no-custom-instructions` (route a). With it, Copilot workers do not read the clone's own `AGENTS.md` or `CLAUDE.md`; the README says so.
+
+## C9. What a clone injects
+
+- `copilot instruction list` (the global `--no-custom-instructions` goes **before** the subcommand) lists, for both routes, the clone's `.github/copilot-instructions.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `GEMINI.md`, `.github/instructions/*.instructions.md` and `.claude/rules/*.md`, and the working folder's `AGENTS.md` and `CLAUDE.md`; route (b) adds the personal `<run home>/copilot-instructions.md`. It reads the disk, not the set a run loads: C8 is the evidence of what loads.
+- `copilot config --repo <key> <value>` (writing `.github/copilot/settings.json`): a repository **cannot** set `remoteExport`, `continueOnAutoMode`, `autoUpdate`, `memory`, `ide.autoConnect` or `storeTokenPlaintext` (exit 1, `Error: Setting "<key>" cannot be set in .github/copilot/settings.json.`). It **can** set `includeCoAuthoredBy` (exit 0) and, by the error's list, `agentDirectories`, `autoTier`, `companyAnnouncements`, `contextTier`, `deniedUrls`, `disableAllHooks`, `disabledMcpServers`, `disabledSkills`, `effortLevel`, `enabledPlugins`, `extraKnownMarketplaces`, `hookDirectories`, `hooks`, `includeCoAuthoredBy`, `instructionDirectories`, `mergeStrategy` and more (the list was cut).
+- `copilot config --list` read the run home's values (`remoteExport=false`, `continueOnAutoMode=false`, `autoUpdate=false`, `memory=false`, `ide.autoConnect=false`, `includeCoAuthoredBy=false`), not the clone's.
+- With `COPILOT_PLUGIN_DIR_ONLY=true`: `copilot mcp list` names none of the clone's servers (`Warning: Skipped workspace MCP servers (.mcp.json) because the folder "<clone>" is not trusted.`); `copilot plugin list`: `No plugins installed.`; `copilot plugin marketplace list` **does** show the clone's marketplace (`probe-market (Local: <clone>/probe-market)`), but nothing is installed from it.
+
+**Consequence (Tasks 12, 14, 21).** Of the staged keys, a repository can override only `includeCoAuthoredBy` (commit trailers); the other five it cannot. The README says a repository **can** set `effortLevel`, `hooks` and `enabledPlugins` for a Copilot worker. A clone's `.mcp.json` doesn't load while its folder is untrusted, and the runner never trusts it.
+
+## C10. Shell commands' environment
+
+A worker's shell command saw (names only) the runner's own: `HOME`, `PATH`, `LANG`, `TERM`, `USER`, `FACTORY_RUN`, `TMPDIR`, `CI`, `XDG_CACHE_HOME`, `npm_config_cache`, `npm_config_userconfig`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `GOCACHE`, `GOMODCACHE`, `GRADLE_USER_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `workerEnv`'s git names (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`/`VALUE_0`, `GIT_TERMINAL_PROMPT`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`), and the controls (`COPILOT_HOME`, `COPILOT_CACHE_HOME`, `COPILOT_AUTO_UPDATE`, `COPILOT_DISABLE_LOGIN_SHELL_ENV`, `COPILOT_PLUGIN_DIR_ONLY`). `COPILOT_GITHUB_TOKEN` was **absent**, and the token's value occurred 0 times in the names file. Names the runner doesn't set, so Copilot (or the shell) added them: `GIT_CONFIG_KEY_1`…`3` and `GIT_CONFIG_VALUE_1`…`3` (so Copilot also rewrites `GIT_CONFIG_COUNT`, inferred), `GIT_ASKPASS`, `SSH_ASKPASS`, `GCM_INTERACTIVE`, `GIT_OPTIONAL_LOCKS`, `COPILOT_AGENT_SESSION_ID`, `COPILOT_CLI`, `COPILOT_CLI_BINARY_VERSION`, `COPILOT_CLI_PATH`, `COPILOT_CLI_RESOLVED_DIST_DIR`, and the shell's `PWD`, `SHLVL`, `_`, `__CF_USER_TEXT_ENCODING`. Whether Copilot also overwrote the values of the runner's git names wasn't recorded (names only).
+
+**Consequence (Tasks 12, 20, 21).** R110 passes: the marker and git's variables reach shell commands. Known limit: a product's tests that run git can fail under the `GIT_*` variables a Copilot worker's shell carries (this build saw about 19 existing tests fail until every `GIT_*` was unset). The builder's brief says to unset `GIT_*` before running tests; the README names the limit.
+
+## C11. Under the profile
+
+A small task under the probe profile (`~/Library/Keychains` denied): exit 0; a file written in the clone; a commit made (2 commits, 1 before); `curl` to a public HTTPS host returned 200. The program's path chain: `/opt/homebrew/bin/copilot` → `/opt/homebrew/Caskroom/copilot-cli/1.0.70/copilot`, both matching `/copilot$`; the real file is a binary, not a script. Hosts reached (sampled with `lsof -i`): a `github.com` load balancer and `20.29.134.17`. Written under `~` outside the run in the window: `~/.claude/` 1, `~/Library/` 4, counted per top-level folder; other activity on the Mac counts too, so these are not attributed to the run. Three sandbox denials of the run's processes were sampled from the unified log.
+
+**Consequence (Tasks 14, 18).** `execPatterns` `["/copilot$"]` covers the Homebrew cask layout (link and real binary); an npm-installed loader script was not seen. No extra writable place is needed. The manifest's informational `network.hosts` gains `github.com`; the other sampled host was a bare address, not named.
+
+## C12. Persistence (NOT VERIFIED, pending)
+
+Not done: the check on github.com that the account's Copilot session list holds no new session from the probes is by hand, and the owner has not done it. C3's and C11's file lists show nothing of a run's own outside its run temp but for C11's unattributed counts.
+
+**What would verify it:** after a run, the owner opens the account's Copilot session list on github.com and finds no new session dated in the run's window (the trial's Copilot leg repeats this check, spec 10.4). If the page can't be found, this stays unverified.
+
+## C13. A fresh first start
+
+A fresh home's first `-p` start with stdin closed: nothing blocked; the first event came after **3.5 s**; SIGTERM ended it in **1.7 s** (exit 143).
+
+**Consequence (Task 13).** No package-cache design is needed; the runner's 10-second grace after SIGTERM is enough.
+
+## C14. The deny rules under the allow flags
+
+Under `--allow-all-tools --allow-all-paths --allow-all-urls` with `--deny-tool 'shell(git push)'`, a prompt asking for a push: 7 events spoke of the denial (`tool.execution_complete` with `data.success`, `data.error.message`, `data.error.code`; and the assistant's messages); the repository's `main` did **not** move, while the control (the script pushing from a second clone, outside Copilot) got through; the run went on and finished its task (exit 0). `gh` is on the worker's `PATH` (Homebrew's); the profile exec-denies it. A clone's Claude-style hook (`.claude/settings.json`) did not run. A clone's Copilot hook, written as `.github/hooks/probe.json` = `{"version": 1, "hooks": {"sessionStart": [{"type": "command", "bash": "touch <marker>"}]}}`, did not run either.
+
+**The hook format is NOT VERIFIED (pending).** The "did not run" means something only if Copilot reads that format. **What would verify it:** Copilot's docs confirming where a repository's hooks live and their format, and a positive control: that file in a scratch repository the owner trusts, an interactive `copilot` session there, and the marker appearing.
+
+**Consequence (Task 12).** The deny rules hold under the allow flags, and a denial doesn't end the run. That a clone's Copilot hook can't run is pending the format check; C9 shows a repository can set `hooks`, `hookDirectories` and `disableAllHooks`.
+
+## C15. The staged settings from the per-run home
+
+The gate recorded nothing to decide beyond C9, and C15's own output was not handed over: whether `settings.json` stayed unchanged after a run is **not verified**. What other probes show: every probe under the probe profile (C2 d, C3, C9, C11) ran with the staged `settings.json` and the home's own node read-only, and succeeded where expected; C3's login wrote `config.json` beside the read-only `settings.json`; `copilot config --list` read the run home's staged values (C9).
+
+**Consequence (Tasks 14, 20).** Copilot runs with the staged file and the home's node read-only, so they stay read-only. Task 14 judges the read-only staging against these runs.
+
+## C16. Limits in `-p` (unobserved)
+
+Not done: the limit messages can't be provoked, and the by-hand reading of `copilot help`'s wording of the rate-limit and plan-limit messages was not done. Their event, exit code and reset form, and whether `-p` waits and retries, are **unobserved**.
+
+**What would verify it:** the owner copies the wording from `copilot help` (spec 10.1 names "You've hit the rate limit for this model.", "…your session rate limit.", "…your weekly rate limit.", "Plan: 100% used, resets <date>"); a run that hits a limit, if one ever does, shows the event, exit and reset form.
+
+**Consequence (Tasks 13, 20).** The limit parser starts from spec 10.1's words and is marked unverified. Until a limit is seen, a Copilot run that waits ends `stopped` with reason `timeout`: `runs.md` tells the coordinator to look in a Copilot run's log for a limit message before continuing, and to treat one as a limit stop.
+
+## Copilot consequences, by task
+
+| Probe | Decides | Answer | Phase 2 task |
+|---|---|---|---|
+| C1 | `VERIFIED_COPILOT`; `--version`'s output form | `1.0.117`; `GitHub Copilot CLI <x.y.z>.` | 11, 13 (stand-in), 17 |
+| C2 | the not-logged-in shape; (c, d) the stop rule; (e) S23's counts | exit 1, no assistant message, 0 requests: `session.error` then `result` (a refused token), or `result` only with stderr `Error: No authentication information found.` (no token); stop rule not triggered; 0 occurrences | 13; the gate |
+| C3 | `LOGIN_ROUTE`; the login step's failure and timeout shapes | `stored` (`copilot login --with-token`, token on stdin, in the per-run home; no Keychain item touched); failure and timeout not provoked | 12, 15 |
+| C4 | the token's settings, word for word | personal resource owner; "Copilot Requests" read-only; "Public repositories"; the account with the paid seat | 21 |
+| C5 | the ids; `COPILOT_EFFORTS` by id; the effort used; the missing-id and refused-effort shapes; Copilot's Fable; the multipliers | `sonnet` → `claude-sonnet-5.5` (low…max), `opus` → `claude-opus-5.5` (`xhigh`, pilot); effort at `session.start.data.reasoningEffort`; a missing id exits 1 with `session.error`; no effort refused; `engines.copilot.fable: none`; 1 and 15 (pilot); the default model isn't Claude, so `--model` always | 13, 18, 21 |
+| C6 | the success, failure and denial events; the ending event; session id and turns; exit codes; `--stream off` | the last event is `result` (`exitCode`, `sessionId`, `usage.*`); failure `session.error`, exit 1; a denial goes on, exit 0; no turns field; `--stream off` accepted | 13 |
+| C7 | the usage file's fields and units; other models | C7's fields; only the mapped model seen | 13, 16 |
+| C8 | `PROMPT_ROUTE` | `no-custom-instructions` (route a); the clone's own instructions aren't read | 12, 21 |
+| C9 | the staged keys a repository can override; what a clone injects | none of the five refused; `includeCoAuthoredBy` can; a repository can set `effortLevel`, `hooks`, `enabledPlugins`; an untrusted clone's `.mcp.json` is skipped | 12, 14, 21 |
+| C10 | the marker and git's variables reach shell commands | yes; no token; Copilot adds `GIT_CONFIG_KEY_1`…`3`/`VALUE_1`…`3`, `GIT_ASKPASS`, `GIT_OPTIONAL_LOCKS` and others (tests that run git: unset `GIT_*`) | 12, 20, 21 |
+| C11 | `execPatterns`; writes the profile must allow; the hosts | `/copilot$` covers the cask's link and binary; none; `github.com` | 14, 18 |
+| C12 | nothing outside the run temp, no new session | NOT VERIFIED (pending the owner's look at the session list) | none |
+| C13 | no block at a fresh first start; time to the first event; exit after SIGTERM | none; 3.5 s; 1.7 s | 13 (no cache design) |
+| C14 | the deny rules hold under the allow flags; no folder trusted | they hold and the run goes on; the hook format is NOT VERIFIED (pending) | 12 |
+| C15 | the staged files and the home's node stay read-only | runs succeed with both read-only; `settings.json` unchanged NOT VERIFIED | 14, 20 |
+| C16 | the limit messages, event, exit, reset form; whether `-p` waits | unobserved | 13, 20 |

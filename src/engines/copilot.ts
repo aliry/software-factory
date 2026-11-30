@@ -101,6 +101,9 @@ function familyOf(model: string): string | undefined {
   return m ? (m[2] ?? m[1]) : undefined;
 }
 
+/** The Copilot CLI version the owner's probes ran on (verified C1, `docs/verified-cli.md`). */
+export const VERIFIED_COPILOT = "1.0.117";
+
 /** What every member that needs the probes does until they are answered (R96). */
 function unbuilt(): never {
   throw new FactoryError("engine-unbuilt", "Copilot runs wait for the probes (spec 10.6)", 65);
@@ -114,7 +117,7 @@ export const copilotEngine: Engine = {
   name: "copilot",
   command: "copilot",
   title: "GitHub Copilot CLI",
-  verifiedVersion: "unverified",
+  verifiedVersion: VERIFIED_COPILOT,
   execPatterns: ["/copilot$"],
   modelTable: true,
   modelId: (c, model) => {
