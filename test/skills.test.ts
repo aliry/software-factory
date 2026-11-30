@@ -1463,6 +1463,12 @@ test("learning.md: a role's engine is the owner's", () => {
     always.includes("Never move a role to another engine on your own") && always.includes("Asking the owner, who may move a role by hand, is allowed."),
     "learning.md doesn't say a role is never moved on your own, and that asking the owner is allowed",
   );
+  // The interim rule reaches an owner who says yes in a session (T21's security re-check).
+  assert.ok(
+    always.includes("[Workers on Copilot](../../../README.md#workers-on-copilot) item 6") &&
+      always.includes("keep no `copilot login` of their own on this Mac until the C17 probe has been written and has passed"),
+    "learning.md's engine proposal doesn't name the README's Workers on Copilot item 6",
+  );
 });
 
 test("every factory-run of a role in the coordinator's references names its piece of work", () => {
@@ -2154,6 +2160,27 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
   );
 });
 
+/** The interim rule's sign-out: the CLI's own logout, with `copilot logout` only where a version has it, then the Keychain check. */
+const SIGN_OUT =
+  "sign out with the CLI's own logout (`/logout` in a `copilot` session, or `copilot logout` if your version has it), then check that Keychain Access holds no `copilot-cli` item and delete any that is left";
+
+test("no doc names `copilot logout` as the only way to sign out", () => {
+  const files = ["README.md", "CHANGELOG.md", "CONTRIBUTING.md"];
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (e.name.endsWith(".md")) files.push(rel);
+    }
+  };
+  walk("skills");
+  walk("docs");
+  for (const rel of files) {
+    const text = readRepo(rel);
+    assert.equal(/copilot logout`(?! if your version has it)/.test(text), false, `${rel} names \`copilot logout\` as the only way to sign out`);
+  }
+});
+
 test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds", () => {
   // A heading's section, up to the next heading of its level or higher.
   const under = (text: string, start: string): string => {
@@ -2198,14 +2225,13 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "still to be written",
     "sandbox test checks the profile's file deny on a stand-in Keychain file",
     "no Keychain lookup and no real `copilot` was run under it",
-    // The interim rule, in item 6 itself.
+    // The interim rule, in item 6 itself, with a sign-out that names no unverified command as the only way.
     "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
-    "`copilot logout`",
-    "`copilot-cli` item",
+    SIGN_OUT,
     // The scrub runs only with the reap's proof (T21's reviews): the runs that keep their home.
     "once the run's processes are shown gone",
     "whose runner was killed",
-    "a second `--stop`",
+    "a second `--stop` whose short reap can't show them gone",
     "a process that will not end",
     "a login that left a process",
     "a stop during the login",
@@ -2219,7 +2245,13 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "a copy the worker sent out, wrote into its clone or branch (which can land: the guard does not look for tokens)",
     "stays usable until the token expires or you revoke it",
     "only of direct reads",
-    "the runner does not stop the token file being named",
+    // The token file's real routes (T21's security re-check): --input refuses it, --brief takes it.
+    "`--input` refuses a file outside the workspace and the repo (`input-outside`), the token file included",
+    "`--brief` takes any file you can read",
+    "a copy or hard link of the token file put in the repo passes as an input",
+    "the runner does not stop the token file being named as a brief",
+    // What the scrub doesn't take back includes the shared writable folders and the worker's own output.
+    "or anywhere else it may write, such as a `sandbox.writable` folder every later run shares, or its own output",
     // An inner symlink leaves its target readable (T5's security review).
     "~/.agents/skills",
     // The scrub is a net, not a proof (T15, T16).
@@ -2246,10 +2278,33 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "though not the workers.",
     "tested with the tests' stand-in `copilot`",
     "with a `engines.copilot.models.fable` line",
+    "any run can be handed a file as `--input`",
+    "`factory-run --brief` and `--input` can hand a worker any file you can read",
+    "run `copilot logout`",
   ]) {
     assert.equal(readme.includes(stale), false, `the README still says ${stale}`);
   }
   assert.equal(/C17[^.]*verified-cli\.md|verified-cli\.md[^.]*C17/.test(readme), false, "the README sends the owner to a C17 section in verified-cli.md");
+  // "What a run can be handed" says what each flag takes.
+  const handed = readme.slice(readme.indexOf("**What a run can be handed.**"));
+  assert.ok(
+    handed.slice(0, handed.indexOf("\n")).includes("`--input` only a file in the workspace or the repo"),
+    "the README's What a run can be handed doesn't narrow --input to the workspace and the repo",
+  );
+  // The interim rule stands on its own under "Copilot's token", before step 1, where every pointer to the token step lands.
+  const token = under(readme, "#### Copilot's token");
+  const beforeSteps = token.slice(0, token.indexOf("1. **Make a fine-grained personal access token**"));
+  assert.ok(token.includes("1. **Make a fine-grained personal access token**"), "the README's Copilot's token has no step 1");
+  for (const anchor of [
+    "Before you set any role to Copilot",
+    "sandbox test checks the profile's file deny on a stand-in Keychain file",
+    "no Keychain lookup and no real `copilot` was run under it",
+    "C17, is still to be written",
+    "keep no `copilot login` of your own on this Mac",
+    SIGN_OUT,
+  ]) {
+    assert.ok(beforeSteps.includes(anchor), `the README's Copilot's token doesn't say ${anchor} before step 1`);
+  }
 
   const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
   for (const anchor of [
@@ -2258,6 +2313,7 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "~/.agents",
     "~/Library/Keychains",
     "once the run's processes are shown gone",
+    "a second `--stop` whose short reap can't show them gone",
     "keeps its home, token included, until `factory-run --close` empties it",
     "`usage: none recorded`",
   ]) {
