@@ -88,6 +88,8 @@ export interface Factory {
   repo: string;
   workspace: string;
   brief: string;
+  /** The stand-in `claude`'s folder, first on `env`'s PATH. */
+  bin: string;
   /** The environment the runner gets: the test's, a temp HOME, the fake first on PATH, and a secret. */
   env: NodeJS.ProcessEnv;
   git: (...args: string[]) => string;
@@ -124,7 +126,7 @@ export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: strin
   const git = (...args: string[]): string => runOk("git", ["-C", repo, ...args], { env: gitEnv(home) }).stdout.trim();
   const worktreesRoot = join(home, ".factory-worktrees");
   const clone = (id: string): string => join(worktreesRoot, PROJECT, id);
-  return { home, repo, workspace, brief, env, git, clone, worktreesRoot };
+  return { home, repo, workspace, brief, bin, env, git, clone, worktreesRoot };
 }
 
 export interface Ran {
