@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { factoryRun } from "../src/run/main.ts";
 import { parseCloseArgs, parseFactoryRunArgs, parseLeftoversArgs, parseStopArgs } from "../src/run/args.ts";
@@ -14,7 +14,7 @@ import { alive, factory, PROJECT, record, runDir, runIn, sink, SYNTHETIC_TOKEN }
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { tempDir } from "./helpers/tmp.ts";
-import { unlockTree } from "./helpers/acl.ts";
+import { aclOf, addAcl, unlockTree } from "./helpers/acl.ts";
 
 function throwsCode(fn: () => unknown, code: string, exitCode: number): void {
   assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === code && e.exitCode === exitCode);
@@ -488,6 +488,37 @@ test("--close of a done run scrubs what a failed removal left aside (remove-*), 
   assert.equal(closed.stdout, "run r0001: done (success), handled: -\n");
   assert.equal(existsSync(runner), false);
 });
+
+// An ACL a worker of a kept run left on a top-level entry of its run temp: `deny readattr` refuses
+// even the lstat, and `deny delete` on a folder refuses its rename out.
+for (const lock of [
+  { name: "deny readattr on a top-level file", entry: "copy", folder: false, acl: "everyone deny readattr" },
+  { name: "deny readattr on a top-level folder", entry: "d", folder: true, acl: "everyone deny readattr" },
+  { name: "deny delete on a top-level folder", entry: "d", folder: true, acl: "everyone deny delete" },
+]) {
+  test(`--close of a kept run whose run temp holds a token copy behind ${lock.name}: the ACL is cleared and nothing is left`, { skip: process.platform !== "darwin" }, async (t) => {
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAll));
+    const f = factory(t);
+    const tmp = copilotLeftover(f, "r0001");
+    locked.push(tmp);
+    const entry = join(tmp, lock.entry);
+    if (lock.folder) {
+      mkdirSync(entry);
+      writeFileSync(join(entry, "copy"), `${SYNTHETIC_TOKEN}\n`);
+    } else {
+      writeFileSync(entry, `${SYNTHETIC_TOKEN}\n`);
+    }
+    addAcl(entry, lock.acl);
+    if (lock.acl.endsWith("readattr")) assert.throws(() => lstatSync(entry), { code: "EACCES" });
+    else assert.match(aclOf(entry), /group:everyone deny delete/);
+    const closed = await close(f, "r0001", ["--abandoned"]);
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.ok(closed.stdout.endsWith("run r0001: failed (runner-gone), handled: abandoned\n"), closed.stdout);
+    assert.deepEqual(readdirSync(tmp), [], "a token copy is left");
+    assert.equal(existsSync(`${f.clone("r0001")}.runner`), false, "a token copy is left aside");
+  });
+}
 
 test("--close never succeeds when something is left aside after its scrub said no problem", { skip: process.platform !== "darwin" }, async (t) => {
   const f = factory(t);

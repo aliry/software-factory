@@ -72,6 +72,22 @@ function locked(e: unknown): boolean {
   return code === "EPERM" || code === "EACCES";
 }
 
+/** `lstatOrNone`, and again once the entry's own flags and ACL are cleared, never following it, when an ACL refuses it (`deny readattr`, `deny readsecurity`). */
+function lstatUnlocked(path: string): ReturnType<typeof lstatOrNone> {
+  try {
+    return lstatOrNone(path);
+  } catch (e) {
+    if (!locked(e)) throw e;
+    clearFlagsAndAcl(path);
+    return lstatOrNone(path);
+  }
+}
+
+/** True for the error `removeTree` stops with at its deadline. */
+function stoppedAtDeadline(e: unknown): boolean {
+  return e instanceof FactoryError && e.code === "remove-unfinished";
+}
+
 /** True when the folder `dir` has no entry; reads one entry at most. */
 function isEmpty(dir: string): boolean {
   const d = opendirSync(dir);
@@ -151,15 +167,17 @@ export function unscrubbed(runTmp: string, clone: string): boolean {
  *   `USAGE_MAX_BYTES`); one that can't be is not read (`usage-unread (<why>)`), and the scrub goes on.
  * - A `scrub` entry that isn't in the run temp scrubs nothing (`scrub-outside`).
  * - Each entry is renamed, never followed, into the runner-only folder as `scrub-<pid>-<ms>-<i>`,
- *   and removed there (`removeTree`, which clears flags and ACLs below it when it must). A rename
- *   refused (EPERM, EACCES) is tried again once the entry's own flags and ACL are cleared (a folder
- *   made 0700), and, once per call, the run temp's own flags and ACL. An entry that can't be moved
+ *   and removed there (`removeTree`, which clears flags and ACLs below it when it must, never
+ *   following a link). An entry whose lstat an ACL refuses (`deny readattr`) has its own flags and
+ *   ACL cleared first. A rename refused (EPERM, EACCES) is tried again once the entry's own flags
+ *   and ACL are cleared (a folder made 0700), and, once per call, the run temp's own flags and ACL. An entry that can't be moved
  *   or removed is `scrub-failed (<code>)`, and the scrub goes on to the next; one that went
  *   meanwhile (ENOENT, or a change on a path that has gone) counts as removed. The run temp is
  *   listed again (a batch at a time, never more than is left of the bound) until it is empty, at
  *   most `SCRUB_ROUNDS` times; entries left with no failure said are `scrub-unfinished`.
  * - The scrub stops after `SCRUB_MAX_ENTRIES` entries or `SCRUB_MAX_MS` (`bounds`), whatever is
- *   left; something left then is `scrub-unfinished`. A runner-only folder made for it is removed
+ *   left, even within one entry's removal (what is left of it stays aside); something left then is
+ *   `scrub-unfinished`. A runner-only folder made for it is removed
  *   again once empty.
  */
 export function readRunTemp(
@@ -186,6 +204,8 @@ export function readRunTemp(
   let cut = false;
   /** True once the scrub has gone as far as it may: it stops there, `scrub-unfinished`. */
   const spent = (): boolean => (cut ||= count >= maxEntries || now() - start >= maxMs);
+  /** True once the scrub's time is up: one removal (`removeTree`) stops there, its aside left. */
+  const late = (): boolean => (cut ||= now() - start >= maxMs);
 
   const runner = runnerDir(clone);
   const made = !lstatOrNone(runner);
@@ -195,8 +215,9 @@ export function readRunTemp(
       if (spent()) break;
       count++;
       try {
-        removeTree(join(runner, name), runner);
+        removeTree(join(runner, name), late);
       } catch (e) {
+        if (stoppedAtDeadline(e)) break;
         problems.add(`scrub-failed (${codeOf(e)})`);
       }
     }
@@ -244,7 +265,7 @@ export function readRunTemp(
     }
   };
   for (let round = 0; round < SCRUB_ROUNDS && !spent(); round++) {
-    const present = named.filter((name) => lstatOrNone(join(tmp, name)));
+    const present = named.filter((name) => lstatUnlocked(join(tmp, name)));
     const rest = listSome(tmp, maxEntries - count - present.length, named).sort();
     const batch = [...present, ...rest];
     if (batch.length === 0) break;
@@ -255,7 +276,7 @@ export function readRunTemp(
       let moved = false;
       try {
         o.bounds?.onEntry?.(name);
-        if (!lstatOrNone(path)) continue;
+        if (!lstatUnlocked(path)) continue;
         if (!runnerReady) {
           ensureRunnerDir(clone);
           runnerReady = true;
@@ -263,9 +284,10 @@ export function readRunTemp(
         const aside = join(runner, `${SCRUB_ASIDE}${stamp}-${i++}`);
         moveAside(path, aside);
         moved = true;
-        removeTree(aside, runner);
+        removeTree(aside, late);
         out.scrubbed.push(join(o.runTmp, name));
       } catch (e) {
+        if (stoppedAtDeadline(e)) break;
         if (!moved && vanished(path)) continue;
         problems.add(`scrub-failed (${codeOf(e)})`);
       }

@@ -45,6 +45,16 @@ function setup(t: TestContext): Setup {
   return { home, repo, base: git(repo, "rev-parse", "HEAD"), dir, tmp: `${dir}.tmp`, root, env, git };
 }
 
+/** True when something (a link included) is at `path`. */
+function lstatOrGone(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** `setup`, with the clone made at the repo's head. */
 function cloned(t: TestContext): Setup {
   const s = setup(t);
@@ -790,6 +800,13 @@ describe("the worker clone", () => {
     assert.equal(existsSync(s.dir), false);
     assert.equal(existsSync(s.tmp), false);
     assert.equal(existsSync(runnerDir(s.dir)), false);
+    assert.deepEqual(canary.intact(), []);
+    // The run temp itself a link to the canary folder, beside a clone that must be unlocked: the link goes, the canary stays.
+    linkTrap(s.dir, "d", canary);
+    symlinkSync(canary.dir, s.tmp);
+    removeClone(GONE, s.dir, s.tmp, s.root);
+    assert.equal(existsSync(runnerDir(s.dir)), false);
+    assert.equal(lstatOrGone(s.tmp), false);
     assert.deepEqual(canary.intact(), []);
   });
 

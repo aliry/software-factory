@@ -7,10 +7,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -245,14 +247,32 @@ const TOOL_ENV = { PATH: "/usr/bin:/bin" };
 /**
  * Clears the user immutable and append-only flags and every ACL entry on `path` itself, never
  * following it (`chflags -h`, `chmod -h -N`): an ACL such as `deny delete` stops a rename or a
- * removal as a flag does, and its owner may always clear it. `chmod -N` opens the entry, so one
- * its owner can't read (mode 000) gets mode `mode` first, and the ACL is cleared again.
+ * removal as a flag does, and its owner may always clear it. The ACL is tried first, as one such
+ * as `deny readattr` stops `chflags` itself. `chmod -N` opens the entry, so one its owner can't
+ * read (mode 000) gets mode `mode` first, and the ACL is cleared again.
  */
 export function clearFlagsAndAcl(path: string, mode = "600"): void {
+  const clearAcl = (): boolean => run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV }).status === 0;
+  clearAcl();
   runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: TOOL_ENV });
-  if (run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV }).status === 0) return;
+  if (clearAcl()) return;
   runOk("/bin/chmod", ["-h", mode, path], { env: TOOL_ENV });
   runOk("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
+}
+
+/**
+ * Clears the ACL of the folder `path`, never following a link. `chmod -h -N` opens it, which a
+ * `deny list` entry refuses; then the path form, which doesn't open it but would follow a link,
+ * so only once `path` is shown a real folder whose realpath is itself (the worker is gone: nothing
+ * swaps it meanwhile). Throws when the ACL can't be cleared.
+ */
+function clearFolderAcl(path: string): void {
+  const r = run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
+  if (r.status === 0) return;
+  if (!lstatOrNone(path)?.isDirectory() || realpathSync(path) !== path) {
+    throw new FactoryError("acl-not-cleared", `clearing the ACL of ${path} failed: ${r.stderr.trim()}`);
+  }
+  runOk("/bin/chmod", ["-N", path], { env: TOOL_ENV });
 }
 
 /**
@@ -264,7 +284,7 @@ export function unlock(path: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
   runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: TOOL_ENV });
   lchmod700(path);
-  runOk("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
+  clearFolderAcl(path);
 }
 
 /** Wraps a file-system error from the worker's files (its modes or flags) as a FactoryError with `code`. */
@@ -341,7 +361,7 @@ export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string)
     throw new FactoryError("bad-clone", `no clone at ${origin}`);
   }
   const tmp = join(runner, "tmp");
-  if (lstatOrNone(tmp)) removeTree(tmp, runner);
+  if (lstatOrNone(tmp)) removeTree(tmp);
   mkdirSync(tmp, { mode: 0o700 });
   return { origin, path, tmp } as TakenClone;
 }
@@ -564,7 +584,7 @@ export function collectOutputs(clone: TakenClone, runDir: string): { skipped: nu
   if (!lstatOrNone(out)) return { skipped: 0 };
   try {
     const staged = join(ensureRunnerDir(clone.origin), "output");
-    if (lstatOrNone(staged)) removeTree(staged, dirname(staged));
+    if (lstatOrNone(staged)) removeTree(staged);
     unlock(out);
     renameSync(out, staged);
     if (!lstatSync(staged).isDirectory()) return { skipped: 1 };
@@ -647,7 +667,7 @@ function checkReservedPaths(o: {
   const check = join(o.runner, "check.git");
   const git = (...args: string[]): string =>
     runOk("git", ["--no-replace-objects", "-C", check, ...args], { env: o.repoEnv }).stdout;
-  if (lstatOrNone(check)) removeTree(check, o.runner);
+  if (lstatOrNone(check)) removeTree(check);
   try {
     runOk("git", ["init", "-q", "--bare", check], { env: o.repoEnv });
     writeFileSync(join(check, "objects/info/alternates"), `${checkRepo(o.repo, o.repoEnv)}\n`);
@@ -662,7 +682,7 @@ function checkReservedPaths(o: {
       }
     }
   } finally {
-    removeTree(check, o.runner);
+    removeTree(check);
   }
 }
 
@@ -741,72 +761,152 @@ export function bringBranchBack(
   }
 }
 
+/** True for what a flag (EPERM) or an ACL or a mode (EACCES) may have stopped. */
+function lockedOut(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException).code;
+  return code === "EPERM" || code === "EACCES";
+}
+
 /**
  * Clears every ACL entry on everything under `path` but a link, `path` included, never following
  * a link: `find -P` selects no link and lists no folder through one, and `chmod -h` acts on the
- * entry itself. (`chmod -R -N` follows each link it meets and strips its target's ACL.) A folder
- * it can't open (`deny list`) or list keeps its ACL: `makeWritable` clears that one.
+ * entry itself. (`chmod -R -N` follows each link it meets and strips its target's ACL.) What it
+ * can't reach or open (below a folder it can't list; a `deny list` folder) `removeWalk` unlocks.
  */
 function clearAclsBelow(path: string): void {
   run("/usr/bin/find", ["-P", path, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "-N", "{}", "+"], { env: TOOL_ENV });
 }
 
 /**
- * Clears the ACL of `path`, a real folder whose realpath is itself (the caller checked). `chmod -h
- * -N` opens it, which a `deny list` entry refuses; then the path form, which does not open it.
+ * Gives every folder under `path`, `path` included, mode 0700, since a worker may leave some
+ * read-only, in one command that follows no link: `find -P` lists no folder through a link and
+ * `-type d` never selects one, and `chmod -h` acts on the entry itself.
  */
-function clearFolderAcl(path: string): void {
-  if (run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV }).status === 0) return;
-  runOk("/bin/chmod", ["-N", path], { env: TOOL_ENV });
+function makeWritable(path: string): void {
+  run("/usr/bin/find", ["-P", path, "-type", "d", "-exec", "/bin/chmod", "-h", "700", "{}", "+"], { env: TOOL_ENV });
 }
 
-/**
- * Makes every folder under `path` (which is under `root`) writable by its owner, since a worker
- * may leave some read-only. It follows no symlink: each folder is lstat'd and its realpath must be
- * itself, under `root`, before it is changed or listed. One it still can't list has its ACL cleared first.
- */
-function makeWritable(path: string, root: string): void {
-  if (!lstatOrNone(path)?.isDirectory()) return;
-  if (realpathSync(path) !== path || !path.startsWith(`${root}${sep}`)) return;
-  lchmod700(path);
-  let names: string[];
+/** Clears the flags and the ACL of the real folder `path` (never a link) and gives it mode 0700; what fails is left for the next step to show. */
+function unlockFolder(path: string): void {
   try {
-    names = readdirSync(path);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code !== "EACCES" && code !== "EPERM") throw e;
+    if (!lstatOrNone(path)?.isDirectory()) return;
+    run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
+    run("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: TOOL_ENV });
+    run("/bin/chmod", ["-h", "700", path], { env: TOOL_ENV });
     clearFolderAcl(path);
-    names = readdirSync(path);
+  } catch {
+    // The step it was for fails again, and says why.
   }
-  for (const name of names) makeWritable(join(path, name), root);
+}
+
+/** `step()`, and, when a lock (`lockedOut`) stopped it and `fix` is set, `unlockIt()` and `step()` once more. */
+function unlocking<T>(fix: boolean, step: () => T, unlockIt: () => void): T {
+  try {
+    return step();
+  } catch (e) {
+    if (!fix || !lockedOut(e)) throw e;
+    unlockIt();
+    return step();
+  }
+}
+
+/** At most `REMOVE_BATCH` names in the folder `dir`, read one by one. */
+function someNames(dir: string): string[] {
+  const names: string[] = [];
+  const d = opendirSync(dir);
+  try {
+    for (let e = d.readSync(); e !== null && names.length < REMOVE_BATCH; e = d.readSync()) names.push(e.name);
+  } finally {
+    d.closeSync();
+  }
+  return names;
+}
+
+/** How many names `removeWalk` reads from a folder at a time. */
+const REMOVE_BATCH = 1024;
+
+/** How many times `removeWalk` lists a folder again while it still holds something, before it gives up. */
+const RELIST_MAX = 100;
+
+/**
+ * Removes `path` and everything under it, never following a link: each entry is lstat'd, a link is
+ * unlinked, and a folder is emptied and removed. `stop` is called before each entry, and throws when
+ * the removal must end. With `fix`, a lock in the way of a step (a flag, an ACL or a mode on the entry
+ * or, below the top, on its folder) is cleared on that entry and its folder, never through a link, and
+ * the step tried again once.
+ */
+function removeWalk(path: string, stop: () => void, fix: boolean, top = true): void {
+  stop();
+  const unlockUp = (): void => {
+    if (!top) unlockFolder(dirname(path));
+  };
+  const st = unlocking(fix, () => lstatOrNone(path), () => clearFlagsAndAcl(path));
+  if (!st) return;
+  if (!st.isDirectory()) {
+    unlocking(fix, () => unlinkSync(path), () => {
+      clearFlagsAndAcl(path);
+      unlockUp();
+    });
+    return;
+  }
+  for (let pass = 0; ; pass++) {
+    const names = unlocking(fix, () => someNames(path), () => unlockFolder(path));
+    if (names.length === 0) break;
+    if (pass >= RELIST_MAX) throw new FactoryError("remove-failed", `entries keep coming in ${path}`);
+    for (const name of names) removeWalk(join(path, name), stop, fix, false);
+  }
+  unlocking(fix, () => rmdirSync(path), () => {
+    unlockFolder(path);
+    unlockUp();
+  });
 }
 
 /**
- * `rmSync`, and again after clearing the user immutable and append-only flags and the ACLs below
- * `path`, making its folders writable (`path` is under `root`) and its entries readable by their
- * owner, all without following a link (`chflags -R` and `chmod -R u+rw` follow none; the ACLs,
- * `clearAclsBelow`; a file's own, `-h`). Throws `remove-failed` when that isn't enough.
+ * Removes `path` and everything under it, never following a link (`removeWalk`). When a lock is in
+ * the way it clears, below `path` and without following a link, the user immutable and append-only
+ * flags (`chflags -R`), the ACLs (`clearAclsBelow`), the folders' modes (`makeWritable`) and the
+ * entries' (`chmod -R u+rw`: neither `chflags -R` nor that follows a link), a file's own (`-h`),
+ * and removes it again, clearing what those could not reach entry by entry. `spent` is checked
+ * before each entry and each of those steps: once it is true the removal stops, leaving the rest,
+ * `remove-unfinished`. Throws `remove-failed` when the locks can't be cleared.
  */
-export function removeTree(path: string, root: string): void {
+export function removeTree(path: string, spent: () => boolean = () => false): void {
+  const stop = (): void => {
+    if (spent()) throw new FactoryError("remove-unfinished", `removing ${path} stopped at its deadline`);
+  };
+  const unfinished = (e: unknown): boolean => e instanceof FactoryError && e.code === "remove-unfinished";
   try {
-    rmSync(path, { recursive: true, force: true });
-  } catch {
+    removeWalk(path, stop, false);
+    return;
+  } catch (e) {
+    if (unfinished(e)) throw e;
+  }
+  try {
+    let st: Stats | undefined;
     try {
-      const st = lstatOrNone(path);
-      if (st?.isDirectory()) {
-        run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: TOOL_ENV });
-        // `chmod -N` can't open an entry of mode 000: the ACLs again once the modes let it.
-        clearAclsBelow(path);
-        makeWritable(path, root);
-        run("/bin/chmod", ["-R", "u+rw", path], { env: TOOL_ENV });
-        clearAclsBelow(path);
-      } else if (st) {
-        clearFlagsAndAcl(path);
-      }
-      rmSync(path, { recursive: true, force: true });
-    } catch (e) {
-      throw asFactoryError(e, "remove-failed", `removing ${path}`);
+      st = lstatOrNone(path);
+    } catch {
+      // An ACL that refuses the lstat: `removeWalk` clears it.
     }
+    if (st?.isDirectory()) {
+      for (const step of [
+        () => run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: TOOL_ENV }),
+        () => clearAclsBelow(path),
+        () => makeWritable(path),
+        () => run("/bin/chmod", ["-R", "u+rw", path], { env: TOOL_ENV }),
+        // `chmod -N` can't open an entry of mode 000: the ACLs again once the modes let it.
+        () => clearAclsBelow(path),
+      ]) {
+        stop();
+        step();
+      }
+    } else if (st) {
+      clearFlagsAndAcl(path);
+    }
+    removeWalk(path, stop, true);
+  } catch (e) {
+    if (unfinished(e)) throw e;
+    throw asFactoryError(e, "remove-failed", `removing ${path}`);
   }
 }
 
@@ -841,5 +941,5 @@ export function removeClone(_gone: WorkerGone, dir: string, tmp: string, worktre
       }
     });
   }
-  if (lstatOrNone(runner)) removeTree(runner, dirname(runner));
+  if (lstatOrNone(runner)) removeTree(runner);
 }

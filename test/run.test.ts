@@ -2093,6 +2093,88 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(canary.intact(), []);
   });
 
+  test("readRunTemp: a link at the top of a run temp it must unlock, and one whose own ACL refuses its lstat, are moved and removed, never followed", (t) => {
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const canary = aclCanary(t);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    symlinkSync(canary.dir, join(tmp, "link"));
+    symlinkSync(canary.file, join(tmp, "flink"));
+    symlinkSync(canary.flagged, join(tmp, "ulink"));
+    // An ACL on a link itself (`chmod -h +a`), and one on the run temp that refuses every rename out of it.
+    addAcl(join(tmp, "link"), "everyone deny readattr");
+    addAcl(join(tmp, "flink"), "everyone deny delete");
+    addAcl(tmp, "everyone deny delete_child");
+    const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+    assert.deepEqual(got.problems, []);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(canary.intact(), []);
+  });
+
+  test("readRunTemp: one big aside stops at the deadline, is left and said scrub-unfinished, a lock in it or not; the next call goes on", (t) => {
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    const runner = runnerDir(clone);
+    const big = (dir: string): void => {
+      mkdirSync(join(dir, "in"), { recursive: true });
+      for (let i = 0; i < 50; i++) writeFileSync(join(dir, `in/f${i}`), SYNTHETIC_TOKEN);
+    };
+    mkdirSync(clone, { recursive: true });
+    big(join(runner, "scrub-1-2-0"));
+    // The other one locked: removing it takes the slow way, which stops at the deadline too.
+    big(join(runner, "scrub-1-2-1"));
+    addAcl(join(runner, "scrub-1-2-1/in"), "everyone deny delete_child");
+    const o = { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] };
+    // A clock that moves a second each time it is read: the 8 s deadline comes a few entries in.
+    let clock = 0;
+    const bounds = { ms: 8000, now: () => (clock += 1000) };
+    const absent = readRunTemp(noWorkerStarted(), { ...o, bounds });
+    assert.deepEqual(absent.problems, ["scrub-unfinished"]);
+    assert.ok(clock < 20_000, `the clock was read ${clock / 1000} times`);
+    const left = (dir: string): number => (existsSync(join(dir, "in")) ? readdirSync(join(dir, "in")).length : 0);
+    assert.ok(left(join(runner, "scrub-1-2-0")) + left(join(runner, "scrub-1-2-1")) > 50, "a removal ran past its deadline");
+
+    // A big entry of the run temp is moved aside, and its removal stops at the deadline the same way.
+    const unbounded = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(unbounded.problems, []);
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    big(join(tmp, "copilot-home"));
+    clock = 0;
+    const late = readRunTemp(noWorkerStarted(), { ...o, bounds });
+    assert.deepEqual(late.problems, ["scrub-unfinished"]);
+    assert.deepEqual(late.scrubbed, []);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.equal(readdirSync(runner).filter((name) => name.startsWith("scrub-")).length, 1, "the aside is gone");
+    const rest = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(rest.problems, []);
+    assert.deepEqual(readdirSync(runner), []);
+  });
+
+  test("readRunTemp: with no run temp left, more asides than its entry cap: it stops at the cap, scrub-unfinished, the rest left", (t) => {
+    const root = join(tempDir(t), "worktrees");
+    const clone = join(root, "demo/r0001");
+    const runner = runnerDir(clone);
+    for (let i = 0; i < 5; i++) {
+      mkdirSync(join(runner, `scrub-1-2-${i}`), { recursive: true });
+      writeFileSync(join(runner, `scrub-1-2-${i}/copy`), SYNTHETIC_TOKEN);
+    }
+    const o = { runTmp: `${clone}.tmp`, clone, worktreesRoot: root, scrub: [join(`${clone}.tmp`, "copilot-home")] };
+    const capped = readRunTemp(noWorkerStarted(), { ...o, bounds: { entries: 2 } });
+    assert.deepEqual(capped.problems, ["scrub-unfinished"]);
+    assert.equal(readdirSync(runner).length, 3);
+    assert.deepEqual(readRunTemp(noWorkerStarted(), o).problems, []);
+    assert.equal(existsSync(runner), false);
+  });
+
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {
     test(`${signal}${group ? " to the runner's group (Ctrl-C)" : ""} during a slow login: the run ends stopped at once, the login killed`, async (t) => {
       const f = onCopilot(t, { login: { exit: 0, sleepMs: 20_000 } });
