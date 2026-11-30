@@ -454,12 +454,14 @@ async function ends(pid: number, ms = 5_000): Promise<boolean> {
 
 /** Waits up to 30 s for `file` to hold a whole pid above 0, and returns it. */
 async function pidIn(file: string): Promise<number> {
+  const pidOf = (s: string): number | undefined => (/^\d+$/.test(s) && Number(s) > 0 ? Number(s) : undefined);
   const t0 = Date.now();
-  const read = (): string => (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
-  while (!(/^\d+$/.test(read()) && Number(read()) > 0) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
-  const text = read();
-  if (!(/^\d+$/.test(text) && Number(text) > 0)) throw new Error(`no pid in ${file} after 30 s`);
-  return Number(text);
+  for (;;) {
+    const pid = pidOf(existsSync(file) ? readFileSync(file, "utf8").trim() : "");
+    if (pid !== undefined) return pid;
+    if (Date.now() - t0 >= 30_000) throw new Error(`no pid in ${file} after 30 s`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
 }
 
 test("an interrupt stops copilot's whole group, still prints, removes the run folders and exits 130", async (t) => {
@@ -477,7 +479,8 @@ test("an interrupt stops copilot's whole group, still prints, removes the run fo
   child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
   const exited = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
   const pid = await pidIn(pidFile);
-  process.kill(-(child.pid ?? 0), "SIGINT");
+  assert.ok(child.pid !== undefined && child.pid > 0, "the script has no pid");
+  process.kill(-child.pid, "SIGINT");
   assert.equal(await exited, 130, stdout);
   assert.equal(await ends(pid), true, "the stand-in copilot outlived the interrupt");
   assert.match(stdout, /# C10/);
@@ -530,13 +533,19 @@ test("the harness never starts its command when its owner is already gone at its
   const pidFile = join(tempDir(t), "pid");
   const deadPid = spawnSync("/usr/bin/true").pid ?? 0;
   const { h, out } = harness(sleeper(t, pidFile, deadPid));
-  const timer = setTimeout(() => h.kill("SIGKILL"), 10_000);
+  let hung = false;
+  const timer = setTimeout(() => {
+    hung = true;
+    h.kill("SIGKILL");
+  }, 10_000);
   await out;
   clearTimeout(timer);
   await new Promise((r) => setTimeout(r, 500));
   const started = existsSync(pidFile);
   if (started) await ends(await pidIn(pidFile), 0);
   assert.equal(started, false, "the command started under a harness whose owner was dead");
+  assert.equal(hung, false, "the harness did not exit on its own within 10 s");
+  assert.equal(h.exitCode, 0);
 });
 
 test("the harness stops its command's group on SIGQUIT (Ctrl-\\), and still prints its result", async (t) => {
