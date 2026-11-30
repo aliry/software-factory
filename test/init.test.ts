@@ -321,9 +321,7 @@ test("the profile template sets autonomy, the code root and auto-resume, and sho
   assert.ok(!text.includes("at the same effort"), "the template still says the same effort");
 });
 
-// The brief wants no problem here; C5 saw claude-opus-5.5 take only xhigh, so Opus's medium roles
-// are effort-unsupported. Pinned as found, pending the controller's ruling (task-18 report).
-test("the template's Copilot table, uncommented, maps every role; check's only problems are Opus's unseen efforts", (t) => {
+test("the template's Copilot table, uncommented with engine: copilot, passes check with notes only", (t) => {
   const e = setup(t);
   const repo = join(e.home, "repos/demo");
   assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
@@ -335,12 +333,9 @@ test("the template's Copilot table, uncommented, maps every role; check's only p
   assert.equal([...template.matchAll(table)].length, 2);
   writeFileSync(l.profileFile, uncommented);
   const check = runBin("factory-config", ["check", "--workspace", ws], { env: e.env, cwd: ws });
-  assert.equal(check.status, 1, check.stdout + check.stderr);
-  const problems = (check.stdout + check.stderr).split("\n").filter((line) => /^[a-z-]+: /.test(line));
-  assert.deepEqual(problems, [
-    "effort-unsupported: roles.scenario-writer.effort = medium  (defaults) — claude-opus-5.5 on copilot takes xhigh",
-    "effort-unsupported: roles.verifier.effort = medium  (defaults) — claude-opus-5.5 on copilot takes xhigh",
-  ]);
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+  const lines = (check.stdout + check.stderr).split("\n").filter((line) => line !== "");
+  for (const line of lines) assert.match(line, /^note /, line);
 });
 
 test("profile created when absent; byte-identical when present", (t) => {

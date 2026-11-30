@@ -378,12 +378,13 @@ export function copilotSetupLines(l: Layout, _env: NodeJS.ProcessEnv, workerEnv:
 
 /**
  * The factory efforts each Copilot id was seen to take (C5): `claude-sonnet-5.5` all five (the
- * gate), `claude-opus-5.5` `xhigh` (the pilot). No effort was seen clamped: the effort used is
- * named at `session.start.data.reasoningEffort`, and it was the one sent.
+ * gate), `claude-opus-5.5` all five (the controller, 2026-11-30). No effort was seen clamped: the
+ * effort used is named at `session.start.data.reasoningEffort`, and it was the one sent. An id
+ * with no list here passes with `note effort-unverified`.
  */
 export const COPILOT_EFFORTS: ReadonlyMap<string, readonly Effort[]> = new Map<string, readonly Effort[]>([
   ["claude-sonnet-5.5", EFFORTS],
-  ["claude-opus-5.5", ["xhigh"]],
+  ["claude-opus-5.5", EFFORTS],
 ]);
 
 /**
