@@ -5,6 +5,7 @@ import { parseFactoryBlock } from "../config/parse.ts";
 import type { Layer } from "../config/parse.ts";
 import { isRepoRelative, knownRoles, resolveLayers, validate } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
+import { ENGINES } from "../engines/index.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose, realpathLoose, repoPlacement, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -469,7 +470,12 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
     );
   }
   const v = values(o, l, info, now);
-  const problems = validate(settingsOf(o, l, info), knownRoles(workspace, l), builderRoles(workspace, l.pluginRoot));
+  const problems = validate(
+    settingsOf(o, l, info),
+    knownRoles(workspace, l),
+    builderRoles(workspace, l.pluginRoot),
+    ENGINES,
+  );
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
   }

@@ -195,7 +195,12 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   checkRegistered(loaded.workspace, l);
   // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
   checkUpgradeState(loaded.workspace, l.pluginRoot);
-  const problems = validate(loaded, knownRoles(loaded.workspace, l), builderRoles(loaded.workspace, l.pluginRoot));
+  const problems = validate(
+    loaded,
+    knownRoles(loaded.workspace, l),
+    builderRoles(loaded.workspace, l.pluginRoot),
+    ENGINES,
+  );
   if (problems.length > 0) {
     io.stderr.write(problems.map((p) => `factory-run: ${p}\n`).join(""));
     throw refuse("bad-config", `${problems.length} problem(s) in the settings; factory-config check lists them`);

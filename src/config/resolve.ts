@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
+import type { Engine } from "../engines/engine.ts";
 import { parseFactoryBlock } from "./parse.ts";
 import type { Layer } from "./parse.ts";
 import { readWindow } from "./window.ts";
@@ -74,6 +75,8 @@ export const ALLOWED_MODEL = /^(sonnet|opus|fable|claude-(sonnet|opus|fable)-[a-
 export const FABLE_MODEL = /^(fable|claude-fable-[a-z0-9-]+)$/;
 /** What an engine's own model id in its table (`engines.<name>.models.<model>`) may look like. */
 export const TABLE_ID = /^[a-z0-9][a-z0-9.-]*$/;
+/** A line of an engine's model table, honoured only from the profile itself (S27). */
+const TABLE_KEY = /^engines\.[a-z0-9-]+\.models\./;
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
 const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "size", "push.remote", "scope"]);
@@ -84,14 +87,15 @@ const DEFINITION_KINDS = new Map<string, readonly string[]>([
   ["stages", STAGES],
   ["sizes", SIZES],
 ]);
-const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes"]);
+const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes", "engine"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
 /**
  * Keys honoured only from the owner's profile itself, never its stage lines, a project's
  * `factory.md` or theirs, each with the code `validate` reports for one set elsewhere: the coordinator
  * edits `factory.md`, and the project picks the stage. A folder workers may write is the owner's to
  * grant (S14), and so is a remote the factory may push to without asking (Task 35), and a block of
- * local deploy commands it may run without asking (Task 36).
+ * local deploy commands it may run without asking (Task 36). An engine's model table
+ * (`engines.<name>.models.<model>`, matched by prefix in `profileOnlyProblem`) is the owner's too (S27).
  */
 export const PROFILE_ONLY: ReadonlyMap<string, string> = new Map([
   ["sandbox.writable", "writable-outside-profile"],
@@ -301,6 +305,22 @@ function withoutFable(values: Values): void {
   }
 }
 
+/**
+ * Each role with a `roles.<role>.model` line and no `roles.<role>.engine` line gets `engine`'s value,
+ * with the source `engine@<engine's source>` (spec 6.1), as `fillGates` fills the gates.
+ */
+function fillEngines(values: Values): void {
+  const engine = values.get("engine");
+  if (!engine) return;
+  const source = `engine@${engine.source}`;
+  for (const key of [...values.keys()]) {
+    const role = /^roles\.([^.]+)\.model$/.exec(key)?.[1];
+    if (role !== undefined && !values.has(`roles.${role}.engine`)) {
+      values.set(`roles.${role}.engine`, { value: engine.value, source });
+    }
+  }
+}
+
 /** A value set by the defaults, by a plain line or one of their stage lines. */
 const fromDefaults = (source: string): boolean => source === "defaults" || source.endsWith("@defaults");
 
@@ -331,11 +351,12 @@ function readLayer(file: string, source: string): Layer {
  * the project's shape, the project, its stage lines; later wins, for gates and plain keys alike. Then
  * an old level name becomes its new one (`renameLevels`), the effective `autonomy`'s preset fills only
  * the gates no line has set (`fillGates`), the size (`o.size`, else the project's `size`) the budgets no
- * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), and
- * `models.fable: none` turns Fable roles to Opus (`withoutFable`). An autonomy window in force at
- * `o.now` (now, by default) sets `autonomy` before the gates are filled (`readWindow`, spec 13.3); a
- * malformed one is ignored here, and `factory-config check` reports it. The definition lines (`presets.*`,
- * `shapes.*`, `stages.*`, `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo`
+ * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), each role with
+ * a model line and no engine line gets `engine`'s (`fillEngines`), and `models.fable: none` turns
+ * Fable roles to Opus (`withoutFable`). An autonomy window in force at `o.now` (now, by default) sets
+ * `autonomy` before the gates are filled (`readWindow`, spec 13.3); a malformed one is ignored here,
+ * and `factory-config check` reports it. The definition lines (`presets.*`, `shapes.*`, `stages.*`,
+ * `sizes.*`) stay in the result too, so `validate` and `show` see them. `repo`
  * and the sandbox paths come back with `~/` expanded. `o.size` is a size the caller has checked, as
  * `factory-config --size` does.
  */
@@ -399,6 +420,7 @@ export function resolveLayers(
   if (windowLevel !== undefined) values.set("autonomy", { value: windowLevel, source: "window" });
   fillGates(values, presets);
   fillSizes(values, sizes, size === undefined ? undefined : { value: size, source: "--size" });
+  fillEngines(values);
   withoutFable(values);
 
   for (const key of ["repo", "sandbox.code-root"]) {
@@ -421,10 +443,24 @@ function settingProblem(
   value: string,
   knownRoles: string[],
   builders: readonly string[],
+  engines: readonly Engine[],
 ): string | undefined {
   const check = PLAIN.get(key);
   if (check) return check(value) ? undefined : "bad-value";
+  const named = (name: string): Engine | undefined => engines.find((e) => e.name === name);
+  if (key === "engine") return named(value) ? undefined : "unknown-engine";
   const parts = key.split(".");
+  if (parts[0] === "engines" && parts.length >= 3) {
+    const engine = named(parts[1] ?? "");
+    if (!engine) return "unknown-engine";
+    if (parts.length === 3 && parts[2] === "fable") {
+      return value === "available" || value === "none" ? undefined : "bad-value";
+    }
+    if (parts[2] !== "models" || parts.length < 4 || !engine.modelTable) return "unknown-key";
+    const model = parts.slice(3).join(".");
+    if (!TABLE_ID.test(value)) return "bad-value";
+    return ALLOWED_MODEL.test(model) && engine.floorHolds(model, value) ? undefined : "model-below-floor";
+  }
   if (parts[0] === "gates" && parts.length === 2) {
     const gate = parts[1] ?? "";
     if (!member(GATES, gate)) return "unknown-key";
@@ -436,6 +472,7 @@ function settingProblem(
     if (!ROLE_ATTRS.has(attr)) return "unknown-key";
     if (!knownRoles.includes(role)) return "unknown-role";
     if (attr === "enabled") return isBool(value) ? undefined : "bad-value";
+    if (attr === "engine") return named(value) ? undefined : "unknown-engine";
     if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
     if (attr === "model") return builders.includes(role) && FABLE_MODEL.test(value) ? "fable-implements" : undefined;
     if (attr === "timeout-minutes") return isMinutes(value) ? undefined : "bad-value";
@@ -444,15 +481,21 @@ function settingProblem(
   return "unknown-key";
 }
 
-function problemOf(key: string, value: string, knownRoles: string[], builders: readonly string[]): string | undefined {
+function problemOf(
+  key: string,
+  value: string,
+  knownRoles: string[],
+  builders: readonly string[],
+  engines: readonly Engine[],
+): string | undefined {
   const def = definition(key);
-  if (!def) return settingProblem(key, value, knownRoles, builders);
+  if (!def) return settingProblem(key, value, knownRoles, builders, engines);
   const names = DEFINITION_KINDS.get(def.kind) ?? [];
   if (!member(names, def.name) || definition(def.inner)) return "unknown-key";
   if (def.kind === "presets" && !def.inner.startsWith("gates.")) return "unknown-key";
   if (def.kind === "sizes" && !def.inner.startsWith("budget.") && def.inner !== "fix-rounds.cap") return "unknown-key";
   if (PROJECT_ONLY.has(def.inner)) return "project-only-key";
-  return settingProblem(def.inner, value, knownRoles, builders);
+  return settingProblem(def.inner, value, knownRoles, builders, engines);
 }
 
 /** Every built-in role and every role a resolved line names. */
@@ -465,16 +508,69 @@ function rolesNamed(c: Effective): Set<string> {
   return names;
 }
 
+/** A role's engine name: its `roles.<role>.engine` line, else `engine`, else `claude`. */
+function engineOf(c: Effective, role: string): string {
+  return c.values.get(`roles.${role}.engine`)?.value ?? c.values.get("engine")?.value ?? "claude";
+}
+
+type RoleEngine = { role: string; engine: Engine; model: { value: string; source: string }; id: string | undefined };
+
+/**
+ * Each enabled role (R101) with a model of the floor on a registered engine, with that engine, its
+ * model line and, when the engine maps the model, the id.
+ */
+function enginesOfRoles(c: Effective, engines: readonly Engine[]): RoleEngine[] {
+  const out: RoleEngine[] = [];
+  for (const role of rolesNamed(c)) {
+    if (c.values.get(`roles.${role}.enabled`)?.value === "false") continue;
+    const model = c.values.get(`roles.${role}.model`);
+    const engine = engines.find((e) => e.name === engineOf(c, role));
+    if (!model || !engine || !ALLOWED_MODEL.test(model.value)) continue;
+    out.push({ role, engine, model, id: engine.modelId(c, model.value) });
+  }
+  return out;
+}
+
 /**
  * One line per problem, as `<code>: <key> = <value>  (<source>)` (some add ` — <why>`) or
  * `missing-key: <key>`. `knownRoles` is every role that has a prompt (see `knownRoles`), and
  * `builders` every role of `kind: builder` (`builderRoles`), on which a Fable model is `fable-implements`.
+ * `engines` is the registry (`ENGINES`): a line naming none of them is `unknown-engine`, reported once,
+ * at `engine`, not at the lines `fillEngines` filled from it; an enabled role whose engine doesn't map its
+ * model is `model-unmapped`, and one whose mapped id's verified efforts lack its effort is
+ * `effort-unsupported` (R101).
  */
-export function validate(c: Effective, knownRoles: string[], builders: readonly string[] = []): string[] {
+export function validate(
+  c: Effective,
+  knownRoles: string[],
+  builders: readonly string[],
+  engines: readonly Engine[],
+): string[] {
   const problems: string[] = [];
   for (const [key, { value, source }] of c.values) {
-    const code = problemOf(key, value, knownRoles, builders);
+    // A line `fillEngines` filled holds `engine`'s value for a role a model line names: its problem
+    // is reported once, at `engine` (`unknown-engine`) or at that model line (`unknown-role`).
+    if (source.startsWith("engine@")) continue;
+    const code = problemOf(key, value, knownRoles, builders, engines);
     if (code) problems.push(`${code}: ${key} = ${shownValue(key, value)}  (${source})`);
+  }
+  for (const { role, engine, model, id } of enginesOfRoles(c, engines)) {
+    if (id === undefined) {
+      const add = ` — add engines.${engine.name}.models.${model.value} to your profile`;
+      const hint = FABLE_MODEL.test(model.value)
+        ? `${add}, or set engines.${engine.name}.fable: none to run it on Opus at xhigh`
+        : `${add} (README, "The workers' login")`;
+      problems.push(`model-unmapped: roles.${role}.model = ${model.value}  (${model.source})${hint}`);
+      continue;
+    }
+    const efforts = engine.effortsFor(id);
+    const effort = c.values.get(`roles.${role}.effort`);
+    if (efforts === undefined || effort === undefined || !member(EFFORTS, effort.value)) continue;
+    if (efforts.includes(effort.value)) continue;
+    problems.push(
+      `effort-unsupported: roles.${role}.effort = ${effort.value}  (${effort.source}) — ` +
+        `${id} on ${engine.name} takes ${efforts.join("|")}`,
+    );
   }
   const codeRoot = c.values.get("sandbox.code-root");
   if (codeRoot && isAbsolute(codeRoot.value) && isWithin(c.home, codeRoot.value)) {
@@ -487,7 +583,8 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
   // A folder workers may write is the owner's to grant: `factory.md` and its stage lines are the
   // coordinator's to edit, and a worker could plant a program there for the coordinator to run (S14).
   // So is a remote pushed to without asking (Task 35), and a local deploy block run without asking (Task 36).
-  for (const key of PROFILE_ONLY.keys()) {
+  const tableKeys = [...c.values.keys()].filter((key) => TABLE_KEY.test(key));
+  for (const key of [...PROFILE_ONLY.keys(), ...tableKeys]) {
     const problem = profileOnlyProblem(c, key);
     if (problem !== undefined) problems.push(problem);
   }
@@ -507,11 +604,12 @@ export function validate(c: Effective, knownRoles: string[], builders: readonly 
 }
 
 /**
- * For a `PROFILE_ONLY` key set anywhere but the profile itself, to a value that isn't empty, the
- * problem line `validate` reports, as `<code>: <key> = <value>  (<source>) — <why>`; else undefined.
+ * For a `PROFILE_ONLY` key, or a line of an engine's model table (`model-table-outside-profile`), set
+ * anywhere but the profile itself, to a value that isn't empty, the problem line `validate` reports, as
+ * `<code>: <key> = <value>  (<source>) — <why>`; else undefined.
  */
 export function profileOnlyProblem(c: Effective, key: string): string | undefined {
-  const code = PROFILE_ONLY.get(key);
+  const code = PROFILE_ONLY.get(key) ?? (TABLE_KEY.test(key) ? "model-table-outside-profile" : undefined);
   const entry = c.values.get(key);
   if (code === undefined || entry === undefined || entry.value.trim() === "" || entry.source === "profile") {
     return undefined;
@@ -520,6 +618,22 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
     `${code}: ${key} = ${shownValue(key, entry.value)}  (${entry.source}) — it is honoured only from the owner's profile, ` +
     "~/.config/software-factory/profile.md, never a stage line: the owner adds it there"
   );
+}
+
+/**
+ * `factory-config check`'s notes, printed after the problems (R102): each `note renamed-level`, then
+ * one `note effort-unverified: <table key> = <id>` per table line an enabled role uses whose id has
+ * no verified efforts, in key order.
+ */
+export function configNotes(c: Effective, engines: readonly Engine[]): string[] {
+  const notes = c.renamed.map((r) => `note renamed-level: ${r.key} = ${r.from} → ${r.to}  (${r.source})`);
+  const unverified = new Map<string, string>();
+  for (const { engine, model, id } of enginesOfRoles(c, engines)) {
+    if (!engine.modelTable || id === undefined || engine.effortsFor(id) !== undefined) continue;
+    unverified.set(`engines.${engine.name}.models.${model.value}`, id);
+  }
+  const keys = [...unverified.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return [...notes, ...keys.map((key) => `note effort-unverified: ${key} = ${unverified.get(key) ?? ""}`)];
 }
 
 /** The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files). */
@@ -534,11 +648,15 @@ export function knownRoles(workspace: string, l: Layout): string[] {
   return [...names].sort();
 }
 
-/** A role's settings for a run. Throws (exit 65) when the model is below the floor or a line is missing. */
+/**
+ * A role's settings for a run, its engine's name among them (`claude` when no line names one).
+ * `fableFallback` is always false for now. Throws (exit 65) when the model is below the floor or a
+ * line is missing.
+ */
 export function roleConfig(
   c: Effective,
   role: string,
-): { name: string; enabled: boolean; model: string; effort: Effort } {
+): { name: string; enabled: boolean; model: string; effort: Effort; engine: string; fableFallback: boolean } {
   const get = (attr: string): string | undefined => c.values.get(`roles.${role}.${attr}`)?.value;
   const model = get("model");
   const effort = get("effort");
@@ -551,7 +669,7 @@ export function roleConfig(
   }
   if (!member(EFFORTS, effort)) throw new FactoryError("bad-value", `roles.${role}.effort is ${effort}`, 65);
   if (!isBool(enabled)) throw new FactoryError("bad-value", `roles.${role}.enabled is ${enabled}`, 65);
-  return { name: role, enabled: enabled === "true", model, effort };
+  return { name: role, enabled: enabled === "true", model, effort, engine: engineOf(c, role), fableFallback: false };
 }
 
 /**

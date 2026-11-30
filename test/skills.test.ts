@@ -23,6 +23,7 @@ import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
 import { layout } from "../src/lib/paths.ts";
+import { ENGINES } from "../src/engines/index.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -1765,7 +1766,7 @@ function sampleWorkspace(
   writeFileSync(join(workspace, "factory.md"), `# Sample\n\n\`\`\`factory\n${block}\n\`\`\`\n`);
   const l = layout({ HOME: home });
   const c = loadConfig(workspace, l);
-  const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot));
+  const problems = validate(c, knownRoles(c.workspace, l), builderRoles(c.workspace, l.pluginRoot), ENGINES);
   return { problems, workspace: c.workspace, repo, c };
 }
 
