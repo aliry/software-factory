@@ -22,13 +22,48 @@ const fixture = (name: string): string => readFileSync(join(FIXTURES, name), "ut
 
 const dashed = (path: string): string => path.replace(/[^a-zA-Z0-9]/g, "-");
 
+/** The machine-specific paths `withPlaceholders` replaces: `givenHome` is HOME as given, the rest realpathed. */
+export interface Places {
+  home: string;
+  givenHome: string;
+  repo: string;
+  bin: string;
+  realBin: string;
+  plugin: string;
+  /** The temp root: the folder holding HOME, the repo and `bin`. */
+  root: string;
+}
+
 /**
- * `text` with this test's machine-specific paths as placeholders, longest first: the realpathed
- * HOME dashed (as the worker's log folder spells it) as `<home->`, the realpathed repo as `<repo>`,
- * the realpathed and the given HOME as `<home>`, `bin` as `<bin>`, the plugin root as `<plugin>`,
- * `PROJECT` as `<project>`, the temp root (the folder holding HOME, the repo and `bin`) as `<tmp>`,
- * and each folder above the temp root, as a whole `(literal "…")`, as `<above-tmp>`.
+ * `text` with `p`'s paths as placeholders, longest first: the HOME dashed (as the worker's log
+ * folder spells it) as `<home->`, the repo as `<repo>`, either HOME as `<home>`, either `bin` as
+ * `<bin>`, the plugin root as `<plugin>`, `PROJECT` as `<project>`, the temp root as `<tmp>`; and,
+ * before all of them, each folder above the temp root, as a whole `(literal "…")`, as `<above-tmp>`.
  */
+export function withPlaceholders(p: Places, text: string): string {
+  const pairs: [string, string][] = [
+    [dashed(p.home), "<home->"],
+    [p.repo, "<repo>"],
+    [p.home, "<home>"],
+    [p.givenHome, "<home>"],
+    [p.realBin, "<bin>"],
+    [p.bin, "<bin>"],
+    [p.plugin, "<plugin>"],
+    [PROJECT, "<project>"],
+    [p.root, "<tmp>"],
+  ];
+  pairs.sort((a, b) => b[0].length - a[0].length);
+  let out = text;
+  // The ancestors first: a temp root under another of the paths (the plugin checkout, say) would
+  // otherwise leave them as `<plugin>/…`.
+  for (let d = dirname(p.root); d !== dirname(d); d = dirname(d)) {
+    out = out.split(`(literal "${d}")`).join(`(literal "<above-tmp>")`);
+  }
+  for (const [from, to] of pairs) out = out.split(from).join(to);
+  return out;
+}
+
+/** `text` with this test's machine-specific paths as placeholders (`withPlaceholders`). */
 export function templated(f: Factory, bin: string, text: string): string {
   const home = realpathSync(f.home);
   const repo = realpathSync(f.repo);
@@ -42,24 +77,7 @@ export function templated(f: Factory, bin: string, text: string): string {
   // name, which they spell realpathed (the clone isn't made yet, so its realpathed folders).
   const clone = dashed(realpathLoose(`${f.clone("r0001")}.runner/clone`));
   assert.ok(clone.length <= 200, `the clone's dashed name passes 200 characters: ${clone}`);
-  const pairs: [string, string][] = [
-    [dashed(home), "<home->"],
-    [repo, "<repo>"],
-    [home, "<home>"],
-    [f.home, "<home>"],
-    [realBin, "<bin>"],
-    [bin, "<bin>"],
-    [plugin, "<plugin>"],
-    [PROJECT, "<project>"],
-    [root, "<tmp>"],
-  ];
-  pairs.sort((a, b) => b[0].length - a[0].length);
-  let out = text;
-  for (const [from, to] of pairs) out = out.split(from).join(to);
-  for (let d = dirname(root); d !== dirname(d); d = dirname(d)) {
-    out = out.split(`(literal "${d}")`).join(`(literal "<above-tmp>")`);
-  }
-  return out;
+  return withPlaceholders({ home, givenHome: f.home, repo, bin, realBin, plugin, root }, text);
 }
 
 /**
@@ -146,4 +164,33 @@ test("the steps' profile of a Claude run is 0.2.0's, rule by rule, with S26 and 
   assert.equal(r.code, 0, r.stderr);
   const steps = templated(f, f.bin, readFileSync(join(runDir(f, "r0001"), "steps.sb"), "utf8"));
   assert.deepEqual(blocksOf(steps), withCopilotAdded(f, fixture("steps.sb")));
+});
+
+test("withPlaceholders: a temp root under the plugin checkout still gives its ancestors as <above-tmp>", () => {
+  const root = "/x/plugin/tmp/sf";
+  const p: Places = {
+    home: `${root}/home`,
+    givenHome: `${root}/home`,
+    repo: `${root}/repo`,
+    bin: `${root}/bin`,
+    realBin: `${root}/bin`,
+    plugin: "/x/plugin",
+    root,
+  };
+  const text = [
+    '(literal "/x/plugin/tmp")',
+    '(literal "/x/plugin")',
+    '(literal "/x")',
+    '(subpath "/x/plugin/roles")',
+    '(subpath "/x/plugin/tmp/sf/home/.ssh")',
+    '(subpath "/x/plugin/tmp/sf/repo")',
+  ].join("\n");
+  assert.deepEqual(withPlaceholders(p, text).split("\n"), [
+    '(literal "<above-tmp>")',
+    '(literal "<above-tmp>")',
+    '(literal "<above-tmp>")',
+    '(subpath "<plugin>/roles")',
+    '(subpath "<home>/.ssh")',
+    '(subpath "<repo>")',
+  ]);
 });

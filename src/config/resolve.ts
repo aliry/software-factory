@@ -85,6 +85,8 @@ export const FALLBACK_SOURCE = /^engines\.[a-z0-9-]+\.fable@/;
 /** What the Fable rule runs a Fable role on when its engine has no Fable (spec 7). */
 export const FABLE_FALLBACK_MODEL = "opus";
 export const FABLE_FALLBACK_EFFORT: Effort = "xhigh";
+/** `FABLE_FALLBACK_MODEL` as advice names it (`Opus`). */
+const FALLBACK_NAME = `${FABLE_FALLBACK_MODEL.charAt(0).toUpperCase()}${FABLE_FALLBACK_MODEL.slice(1)}`;
 
 /** The key of `engine`'s model table line for `model`. */
 export function tableKey(engine: string, model: string): string {
@@ -103,7 +105,7 @@ export function fableUnavailable(values: Effective["values"], engine: string, mo
 export function tableAdvice(engine: string, model: string): string {
   const add = `add ${tableKey(engine, model)} to your profile`;
   return FABLE_MODEL.test(model)
-    ? `${add}, or set engines.${engine}.fable: none to run it on Opus at xhigh`
+    ? `${add}, or set engines.${engine}.fable: none to run it on ${FALLBACK_NAME} at ${FABLE_FALLBACK_EFFORT}`
     : `${add} (README, "The workers' login")`;
 }
 
