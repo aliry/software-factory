@@ -339,7 +339,7 @@ function withoutFable(values: Values): void {
   for (const [key, { value }] of values) {
     const role = /^roles\.([^.]+)\.model$/.exec(key)?.[1];
     if (role === undefined || !FABLE_MODEL.test(value)) continue;
-    const engine = values.get(`roles.${role}.engine`)?.value ?? values.get("engine")?.value ?? "claude";
+    const engine = engineOf(values, role);
     const setting = values.get(`engines.${engine}.fable`);
     if (setting?.value !== "none") continue;
     const source = `engines.${engine}.fable@${setting.source}`;
@@ -521,11 +521,16 @@ function settingProblem(
     if (attr === "enabled") return isBool(value) ? undefined : "bad-value";
     if (attr === "engine") return named(value) ? undefined : "unknown-engine";
     if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
-    if (attr === "model") return builders.includes(role) && FABLE_MODEL.test(value) ? "fable-implements" : undefined;
+    if (attr === "model") return fableImplements(role, value, builders) ? "fable-implements" : undefined;
     if (attr === "timeout-minutes") return isMinutes(value) ? undefined : "bad-value";
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
   return "unknown-key";
+}
+
+/** A builder (`kind: builder`) whose model is of Fable's form: `fable-implements`. */
+function fableImplements(role: string, model: string, builders: readonly string[]): boolean {
+  return builders.includes(role) && FABLE_MODEL.test(model);
 }
 
 function problemOf(
@@ -556,8 +561,8 @@ function rolesNamed(c: Effective): Set<string> {
 }
 
 /** A role's engine name: its `roles.<role>.engine` line, else `engine`, else `claude`. */
-function engineOf(c: Effective, role: string): string {
-  return c.values.get(`roles.${role}.engine`)?.value ?? c.values.get("engine")?.value ?? "claude";
+function engineOf(values: Values, role: string): string {
+  return values.get(`roles.${role}.engine`)?.value ?? values.get("engine")?.value ?? "claude";
 }
 
 type RoleEngine = { role: string; engine: Engine; model: { value: string; source: string }; id: string | undefined };
@@ -572,7 +577,7 @@ function enginesOfRoles(c: Effective, engines: readonly Engine[]): RoleEngine[] 
   for (const role of rolesNamed(c)) {
     if (c.values.get(`roles.${role}.enabled`)?.value === "false") continue;
     const model = c.values.get(`roles.${role}.model`);
-    const engine = engines.find((e) => e.name === engineOf(c, role));
+    const engine = engines.find((e) => e.name === engineOf(c.values, role));
     if (!model || !engine || !ALLOWED_MODEL.test(model.value)) continue;
     const id = engine.modelId(c, model.value);
     if (id !== undefined && (!TABLE_ID.test(id) || !engine.floorHolds(model.value, id))) continue;
@@ -606,7 +611,7 @@ export function validate(
   }
   for (const { role, engine, model, id } of enginesOfRoles(c, engines)) {
     // An unknown role or a Fable builder is already reported, once, at its model line.
-    if (!knownRoles.includes(role) || (builders.includes(role) && FABLE_MODEL.test(model.value))) continue;
+    if (!knownRoles.includes(role) || fableImplements(role, model.value, builders)) continue;
     if (id === undefined) {
       const add = ` — add ${tableKey(engine.name, model.value)} to your profile`;
       const hint = FABLE_MODEL.test(model.value)
@@ -731,7 +736,7 @@ export function roleConfig(
   }
   if (!member(EFFORTS, effort)) throw new FactoryError("bad-value", `roles.${role}.effort is ${effort}`, 65);
   if (!isBool(enabled)) throw new FactoryError("bad-value", `roles.${role}.enabled is ${enabled}`, 65);
-  return { name: role, enabled: enabled === "true", model, effort, engine: engineOf(c, role), fableFallback };
+  return { name: role, enabled: enabled === "true", model, effort, engine: engineOf(c.values, role), fableFallback };
 }
 
 /**

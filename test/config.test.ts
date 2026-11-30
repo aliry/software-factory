@@ -1314,6 +1314,9 @@ test("a Fable role's pinned effort, stage line or full name doesn't survive the 
   }
   const staged = load(t, VALID, [off, "stages.building.roles.security-reviewer.model: fable"]);
   onFallback(staged, ["security-reviewer"], source);
+  // The architect's default is opus: only an honoured stage line puts it on Fable, then on the fallback.
+  const stagedOpus = load(t, VALID, [off, "stages.building.roles.architect.model: fable"]);
+  onFallback(stagedOpus, ["architect"], source);
   const full = load(t, [...VALID, "roles.final-reviewer.model: claude-fable-5"], [off]);
   onFallback(full, ["final-reviewer"], source);
   // A stage line's effort counts no more than a pinned one.
