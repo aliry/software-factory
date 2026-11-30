@@ -14,8 +14,6 @@ export interface FakeBehavior extends StandInBehavior {
    * that variable is set (a stand-in for a token that would sign Claude Code in).
    */
   authStatus?: { exit: number; out: string; onlyFor?: string; envFile?: string; onlyWithEnv?: string };
-  /** The version `claude --version` prints, as `<version> (Claude Code)` (`VERIFIED_CLAUDE` when left out). */
-  version?: string;
 }
 
 /** What the fake writes to `.factory-output/fake-record.json`. */

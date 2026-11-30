@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import type { FakeBehavior } from "./fake-claude.ts";
 import { tempDir } from "./tmp.ts";
 
 /** What a stand-in CLI does, whichever CLI it stands in for. Each field is optional; see `stand-in-impl.ts`. */
@@ -27,7 +28,11 @@ export interface StandInBehavior {
   stderr?: string;
   /** Reads and writes it tries; each comes back in the record with whether it worked. */
   probes?: { op: "read" | "write"; path: string }[];
-  /** The version `<cli> --version` prints, in that CLI's words. */
+  /**
+   * The version `<cli> --version` prints, in that CLI's words. Only Claude's stand-in handles
+   * `--version` (as `<version> (Claude Code)`; `installFakeClaude` gives `VERIFIED_CLAUDE` when it
+   * is left out); the others ignore it.
+   */
   version?: string;
 }
 
@@ -53,6 +58,12 @@ export interface CliOutput<B extends StandInBehavior = StandInBehavior> {
   end(argv: string[], b: B): void;
 }
 
+/** Each stand-in CLI's behaviour: the shared one, and what that CLI's own part reads. */
+export interface StandInBehaviors {
+  claude: FakeBehavior;
+  copilot: StandInBehavior;
+}
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -63,10 +74,10 @@ const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
  * The copies sit beside the shim, outside the plugin's source, which the workers' sandbox denies.
  * Returns `bin`; put it first on `PATH`.
  */
-export function installStandIn(
+export function installStandIn<C extends keyof StandInBehaviors>(
   t: TestContext,
-  cli: "claude" | "copilot",
-  b: StandInBehavior & Record<string, unknown>,
+  cli: C,
+  b: StandInBehaviors[C],
   bin: string = tempDir(t),
 ): string {
   const impl = join(bin, "stand-in-impl.ts");

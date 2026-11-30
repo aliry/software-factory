@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import type { Factory } from "./helpers/factory.ts";
  * profile and steps' profile, as 0.2.0 has them, every machine-specific path a placeholder.
  */
 
-const plugin = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const plugin = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const FIXTURES = join(plugin, "test/fixtures/claude-0.2.0");
 
 const fixture = (name: string): string => readFileSync(join(FIXTURES, name), "utf8");
@@ -38,8 +38,9 @@ export function templated(f: Factory, bin: string, text: string): string {
     dirname(repo) === root && dirname(realBin) === root,
     `HOME (${home}), the repo (${repo}) and bin (${realBin}) must share one parent`,
   );
-  // The taken clone's (`r0001.runner/clone`) is the longest folder the profiles name by its dashed name.
-  const clone = dashed(join(home, relative(realpathSync(f.home), `${f.clone("r0001")}.runner/clone`)));
+  // The taken clone's (`r0001.runner/clone`) is the longest folder the profiles name by its dashed
+  // name, which they spell realpathed (the clone isn't made yet, so its realpathed folders).
+  const clone = dashed(realpathLoose(`${f.clone("r0001")}.runner/clone`));
   assert.ok(clone.length <= 200, `the clone's dashed name passes 200 characters: ${clone}`);
   const pairs: [string, string][] = [
     [dashed(home), "<home->"],
@@ -52,6 +53,7 @@ export function templated(f: Factory, bin: string, text: string): string {
     [PROJECT, "<project>"],
     [root, "<tmp>"],
   ];
+  pairs.sort((a, b) => b[0].length - a[0].length);
   let out = text;
   for (const [from, to] of pairs) out = out.split(from).join(to);
   for (let d = dirname(root); d !== dirname(d); d = dirname(d)) {

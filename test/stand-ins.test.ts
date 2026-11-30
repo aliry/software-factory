@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { installStandIn } from "./helpers/stand-in.ts";
@@ -20,11 +20,14 @@ test("the stand-in copilot runs the shared behaviour, records what it got, and p
   assert.deepEqual(record.argv, ["-p", "x"]);
 });
 
-test("both stand-ins share one bin folder", (t) => {
+test("both stand-ins share one bin folder, each with its own behaviour", (t) => {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
   const bin = tempDir(t);
-  assert.equal(installStandIn(t, "claude", {}, bin), bin);
-  assert.equal(installStandIn(t, "copilot", {}, bin), bin);
-  for (const name of ["claude", "copilot", "claude.behavior.json", "copilot.behavior.json"]) {
-    assert.ok(existsSync(join(bin, name)), `${name} is missing`);
+  assert.equal(installStandIn(t, "claude", { exit: 3 }, bin), bin);
+  assert.equal(installStandIn(t, "copilot", { exit: 4 }, bin), bin);
+  for (const [cli, code] of [["claude", 3], ["copilot", 4]] as const) {
+    const ran = spawnSync(join(bin, cli), ["-p", "x"], { cwd: repo, env: gitEnv(home), encoding: "utf8" });
+    assert.equal(ran.status, code, `${cli}: ${ran.stderr}`);
   }
 });
