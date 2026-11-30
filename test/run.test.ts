@@ -1598,6 +1598,127 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(await runLoginStep(step, { ...o, spawn: pidless as unknown as typeof spawn }), { ok: false, exit: "spawn-failed" });
   });
 
+  test("runLoginStep: a child with a pid but no stdin has its group killed and its pgid given; an error that isn't an errno is thrown", { timeout: 20_000 }, async (t) => {
+    const step = { argv: ["/usr/bin/true"], env: {}, stdin: "x\n", cwd: tempDir(t) };
+    const o = { profileFile: join(tempDir(t), "none.sb"), marker: runMarker(PROJECT, "r0001"), timeoutMs: 60_000 };
+    let pid: number | undefined;
+    t.after(() => {
+      if (pid !== undefined) killQuietly(-pid);
+    });
+    const noStdin = (): ChildProcess => {
+      const child = spawn("/bin/sleep", ["30"], { detached: true, stdio: "ignore" });
+      pid = child.pid;
+      return child;
+    };
+    const got = await runLoginStep(step, { ...o, spawn: noStdin as unknown as typeof spawn });
+    assert.ok(pid !== undefined);
+    assert.deepEqual(got, { ok: false, exit: "spawn-failed", pgid: pid });
+    const leader = pid;
+    await until(() => !alive(leader), 5000);
+    const bug = (): never => {
+      throw new TypeError("not a spawn's errno");
+    };
+    await assert.rejects(runLoginStep(step, { ...o, spawn: bug as unknown as typeof spawn }), TypeError);
+  });
+
+  test("a fault once the login's reap gave its proof: the run temp is emptied with that proof, and the places kept", async (t) => {
+    const f = onCopilot(t);
+    const tmp = `${f.clone("r0001")}.tmp`;
+    const r = await runIn(f, "builder", [], {
+      faultAt: (at) => {
+        if (at === "login-reaped") throw new Error("a fault after the login");
+      },
+    });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(record(f, "r0001").state, "failed");
+    assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "a worker ran");
+    assert.ok(existsSync(f.clone("r0001")), "the clone was removed");
+    assert.ok(existsSync(tmp), "the run temp was removed");
+    assert.deepEqual(readdirSync(tmp), []);
+  });
+
+  test("a fault after the worker: the outer catch reaps, then empties the run temp, and keeps the places", async (t) => {
+    const copy = 'cat "$COPILOT_HOME/config.json" > "$(dirname "$COPILOT_HOME")/copy"';
+    const f = onCopilot(t, { shell: copy });
+    const tmp = `${f.clone("r0001")}.tmp`;
+    const r = await runIn(f, "builder", [], {
+      faultAt: (at) => {
+        if (at === "worker-exited") throw new Error("a fault after the worker");
+      },
+    });
+    assert.equal(r.code, 1, r.stderr);
+    assert.equal(record(f, "r0001").state, "failed");
+    assert.ok(existsSync(join(f.clone("r0001"), ".factory-output/fake-record.json")), "no worker ran");
+    assert.ok(existsSync(f.clone("r0001")), "the clone was removed");
+    assert.ok(existsSync(tmp), "the run temp was removed");
+    assert.deepEqual(readdirSync(tmp), []);
+    for (const dir of [tmp, f.clone("r0001"), runnerDir(f.clone("r0001")), runDir(f, "r0001")]) {
+      assert.deepEqual(filesHolding(dir, SYNTHETIC_TOKEN), [], dir);
+    }
+  });
+
+  test("the runner SIGKILLed during the login: the orphaned login stores the token after, and --close empties it once the login has ended", { timeout: 60_000 }, async (t) => {
+    const f = onCopilot(t, { login: { exit: 0, sleepMs: 5000 } });
+    const tmp = `${f.clone("r0001")}.tmp`;
+    const home = join(tmp, "copilot-home");
+    const runner = startRunner(t, f, "builder");
+    const file = join(home, "login-record.json");
+    await until(() => existsSync(file));
+    const login = (JSON.parse(readFileSync(file, "utf8")) as LoginRecord).pid;
+    t.after(() => killQuietly(login));
+    process.kill(runner.pid, "SIGKILL");
+    await runner.done;
+    assert.equal(record(f, "r0001").state, "running");
+    const live = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(live.code, 65, live.stderr);
+    assert.match(live.stderr, /run-live/);
+    await until(() => !alive(login));
+    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), [join(home, "config.json")], "the orphaned login stored no token");
+    const closed = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.ok(closed.stdout.startsWith(`scrubbed ${home}\n`), closed.stdout);
+    assert.ok(closed.stdout.endsWith("run r0001: failed (runner-gone), handled: abandoned\n"), closed.stdout);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), []);
+  });
+
+  test("a Copilot worker that leaves a process the reap can't end: worker-alive, its home and cache kept unread, until --close scrubs both", { timeout: 90_000 }, async (t) => {
+    const leftover = ['mkdir -p "$COPILOT_CACHE_HOME" && echo cached > "$COPILOT_CACHE_HOME/x"', 'cd "$COPILOT_HOME"', ZOMBIE_LOGIN].join("\n");
+    const f = onCopilot(t, { shell: leftover });
+    const tmp = `${f.clone("r0001")}.tmp`;
+    const home = join(tmp, "copilot-home");
+    const cache = join(tmp, "copilot-cache");
+    const readPids = killZombieLogin(t, home);
+    const r = await runIn(f, "builder");
+    readPids();
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.failure], ["failed", "worker-alive"]);
+    assert.equal(rec.usage, undefined);
+    assert.ok(existsSync(join(home, "config.json")), "the home was scrubbed without the proof");
+    assert.ok(existsSync(join(cache, "x")), "the cache was scrubbed without the proof");
+    const left = await runArgv(f, ["--leftovers"]);
+    assert.ok(left.stdout.includes("clone r0001 failed unscrubbed\n"), left.stdout);
+
+    const stray = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+      env: { PATH: "/usr/bin:/bin", FACTORY_RUN: runMarker(PROJECT, "r0001") },
+      stdio: "ignore",
+    });
+    t.after(() => stray.kill("SIGKILL"));
+    await new Promise((resolve) => stray.once("spawn", resolve));
+    const live = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(live.code, 65, live.stderr);
+    assert.match(live.stderr, /run-live/);
+    assert.ok(existsSync(join(home, "config.json")));
+    stray.kill("SIGKILL");
+    await new Promise((resolve) => stray.once("exit", resolve));
+    const closed = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.ok(closed.stdout.startsWith(`scrubbed ${home}\nscrubbed ${cache}\n`), closed.stdout);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), []);
+  });
+
   test("a run whose login can't be spawned ends engine-login-failed, its places removed", async (t) => {
     const f = onCopilot(t);
     const throws = (): never => {
@@ -1695,12 +1816,12 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // FIFO no one writes, and a valid object past the 64 KiB cap. None is read.
     const usage = '"$(dirname "$COPILOT_HOME")/copilot-usage.json"';
     const valid = `printf '{"totalPremiumRequestCost": 1}'`;
-    const cases: [string, string][] = [
-      ["a link", `${valid} > .factory-output/real.json; ln -s "$PWD/.factory-output/real.json" ${usage}`],
-      ["a FIFO", `mkfifo ${usage}`],
-      ["a large file", `{ printf '{"totalPremiumRequestCost": 1'; head -c 70000 /dev/zero | tr '\\0' ' '; printf '}'; } > ${usage}`],
+    const cases: [string, string, string][] = [
+      ["a link", `${valid} > .factory-output/real.json; ln -s "$PWD/.factory-output/real.json" ${usage}`, "link"],
+      ["a FIFO", `mkfifo ${usage}`, "not-regular"],
+      ["a large file", `{ printf '{"totalPremiumRequestCost": 1'; head -c 70000 /dev/zero | tr '\\0' ' '; printf '}'; } > ${usage}`, "too-large"],
     ];
-    for (const [what, shell] of cases) {
+    for (const [what, shell, why] of cases) {
       const g = onCopilot(t, { usage: null, shell });
       const started = Date.now();
       const ran = await runIn(g, "builder");
@@ -1709,7 +1830,29 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
       const rec = record(g, "r0001");
       assert.equal(rec.state, "done", what);
       assert.equal(rec.usage, undefined, what);
+      assert.ok(ran.stderr.includes(`factory-run: r0001: usage-unread (${why})\n`), `${what}: ${ran.stderr}`);
     }
+  });
+
+  test("a run temp replaced by a link is neither read nor scrubbed", async (t) => {
+    const f = onCopilot(t);
+    const aside = join(f.worktreesRoot, PROJECT, "aside");
+    // Runner-side, right before the read and the scrub: the run temp is moved aside and linked back.
+    const engine: Engine = {
+      ...copilotEngine,
+      scrub: (r) => {
+        renameSync(r.runTmp, aside);
+        symlinkSync(aside, r.runTmp);
+        return copilotEngine.scrub(r);
+      },
+    };
+    const r = await runIn(f, "builder", [], { engines: [claudeEngine, engine] });
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "done");
+    assert.equal(rec.usage, undefined);
+    assert.ok(r.stderr.includes("factory-run: r0001: run-temp-replaced\n"), r.stderr);
+    assert.ok(existsSync(join(aside, "copilot-home/config.json")), "the moved folder was scrubbed through the link");
   });
 
   test("other models are recorded and noted", async (t) => {

@@ -5,6 +5,12 @@ import { killQuietly } from "./clone.ts";
 import { RUN_MARKER } from "./profile.ts";
 import { SANDBOX_EXEC } from "./setup.ts";
 
+/** True for a system error (`code` an errno name, such as EMFILE), not a programming one (ERR_*, or none). */
+function isErrno(e: unknown): boolean {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  return e instanceof Error && typeof code === "string" && /^E[A-Z0-9]+$/.test(code);
+}
+
 /** How long a login step may take, in ms, unless the caller says. */
 export const LOGIN_TIMEOUT_MS = 60_000;
 
@@ -22,8 +28,9 @@ export type LoginResult = { ok: true; pgid: number } | { ok: false; exit: string
  * once, unspawned, if it already has), and once the step has exited; the caller then reaps its
  * group and the marked processes. A process that leaves the group and hides its environment (an
  * Apple binary shows none in `ps -E`) is seen by neither: the reap is a net, not a proof, as for
- * the worker. A spawn that fails, whether it throws (`spawn`'s errno) or gives a child with no pid
- * and no stdin (EMFILE, ENFILE), is `spawn-failed`. The event loop runs meanwhile, so a stop
+ * the worker. A spawn that fails, whether it throws an errno or gives a child with no pid and no
+ * stdin (EMFILE, ENFILE), is `spawn-failed`; any other error it throws is thrown. A child with a
+ * pid but no stdin has its group killed, and is `spawn-failed` with its `pgid`. The event loop runs meanwhile, so a stop
  * signal to the runner is heard. `o.spawn` is `child_process.spawn` unless a test sets it.
  */
 export async function runLoginStep(
@@ -39,8 +46,9 @@ export async function runLoginStep(
       cwd: step.cwd,
       detached: true,
     });
-  } catch {
-    return { ok: false, exit: "spawn-failed" };
+  } catch (e) {
+    if (isErrno(e)) return { ok: false, exit: "spawn-failed" };
+    throw e;
   }
   const pgid = child.pid;
   // Heard before anything else touches the child: a failed spawn's error comes a moment later.
@@ -51,8 +59,15 @@ export async function runLoginStep(
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
   const { stdin } = child;
+  if (pgid !== undefined && !stdin) {
+    killQuietly(-pgid, "SIGKILL");
+    return { ok: false, exit: "spawn-failed", pgid };
+  }
   if (pgid === undefined || !stdin) {
-    await done;
+    // Node emits the error a moment after a pidless spawn; waited for no longer than the step may take.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([done, new Promise((resolve) => (timer = setTimeout(resolve, o.timeoutMs ?? LOGIN_TIMEOUT_MS)))]);
+    clearTimeout(timer);
     return { ok: false, exit: "spawn-failed" };
   }
   let why: "timeout" | "stopped" | undefined;

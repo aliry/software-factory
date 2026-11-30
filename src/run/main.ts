@@ -133,9 +133,12 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   /**
    * The run temp once nothing runs in it (`proof`): the engine's usage file read, and the run temp
    * emptied when the engine scrubs (`readRunTemp`); what went wrong is said. Returns the usage text.
+   * `tempRead` says it ran.
    */
+  let tempRead = false;
   const readTemp = (proof: WorkerGone): string | undefined => {
     const { engine } = plan;
+    tempRead = true;
     try {
       const got = readRunTemp(proof, {
         runTmp: p.runTmp,
@@ -229,6 +232,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       if (!loginGone) {
         return loginFailed(new FactoryError("engine-login-failed", "the login step left a process that would not end"), undefined);
       }
+      io.faultAt?.("login-reaped");
     }
 
     // The proof so far: the login's reap's, or, with no login step, that nothing ran yet.
@@ -260,6 +264,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       await worker.drain();
       return refused(new FactoryError("spawn-failed", "the worker could not be started"), setupGone);
     }
+    io.faultAt?.("worker-exited");
     let alive: FactoryError | undefined;
     /** True once the reap saw the second signal and cut its wait short. */
     let reapHurried = false;
@@ -319,12 +324,14 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       integrity.length > 0 ? 2 : undefined,
     );
   } catch (e) {
-    // Anything unforeseen: the worker's processes are still ended, and the clone is kept.
+    // Anything unforeseen: the worker's processes are still ended, the run temp emptied with the
+    // proof (the worker's reap's, or, before a worker, the login's), and the clone is kept.
     const err = toFactoryError(e);
-    if (worker?.pid !== undefined && !gone) {
+    if (!tempRead) {
       try {
-        gone = reapRun(worker.pid, p.marker, REAP_MS);
-        readTemp(gone);
+        if (worker?.pid !== undefined && !gone) gone = reapRun(worker.pid, p.marker, REAP_MS);
+        const proof = worker?.pid !== undefined ? gone : loginGone;
+        if (proof) readTemp(proof);
       } catch (reaping) {
         r.warn(toFactoryError(reaping));
       }
