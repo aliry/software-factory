@@ -8,11 +8,30 @@ import type { Effective } from "../src/config/resolve.ts";
 import { layout, realpathLoose } from "../src/lib/paths.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
-import { copilotEngine, copilotReady, copilotTokenFile, readCopilotToken, VERIFIED_COPILOT } from "../src/engines/copilot.ts";
+import {
+  COPILOT_ROLE_PROMPT,
+  COPILOT_SECRET_ENV,
+  COPILOT_USAGE_FILE,
+  copilotArgs,
+  copilotCache,
+  copilotCheckEnv,
+  copilotControlEnv,
+  copilotEngine,
+  copilotHome,
+  copilotLoginStep,
+  copilotReady,
+  copilotSettings,
+  copilotStage,
+  copilotTokenFile,
+  LOGIN_ROUTE,
+  PROMPT_ROUTE,
+  readCopilotToken,
+  VERIFIED_COPILOT,
+} from "../src/engines/copilot.ts";
 import type { Engine, EngineRun, EngineSandbox } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
-import { closedFoldersOf } from "../src/run/env.ts";
-import { sbplString } from "../src/run/profile.ts";
+import { closedFoldersOf, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
+import { sbplString, workerEnv } from "../src/run/profile.ts";
 import { factory, runIn, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -352,4 +371,233 @@ test("Copilot can't run before the probes", () => {
   assert.throws(() => copilotEngine.checkEnv(l, {}), unbuilt, "checkEnv");
   assert.throws(() => copilotEngine.classify({ exit: 0, log: [], stderr: "", now: NOW, modelId: "x" }), unbuilt, "classify");
   assert.throws(() => copilotEngine.scrub(RUN), unbuilt, "scrub");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Copilot's run pieces (Task 12): the routes the gate chose, verified C3 (stored login) and C8 (route a)
+
+const COPILOT_RUN: EngineRun = {
+  modelId: "claude-sonnet-5.5",
+  effort: "xhigh",
+  clone: "/h/.factory-worktrees/demo/r0001",
+  runTmp: "/h/.factory-worktrees/demo/r0001.tmp",
+  roleFile: "/h/.factory-worktrees/demo/r0001/.factory-input/role.md",
+  sessionId: "0b5e5a1e-0000-4000-8000-000000000001",
+};
+
+/** S25: flags never passed; a trailing `*` is a stem. */
+const NEVER_FLAGS = [
+  "--trust-folder",
+  "--enable-memory",
+  "--share",
+  "--share-gist",
+  "--sandbox",
+  "--autopilot",
+  "--resume",
+  "--continue",
+  "--connect",
+  "--add-github-mcp-*",
+  "--enable-all-github-mcp-tools",
+  "--mcp-github-auth",
+  "--additional-mcp-config",
+  "--plugin-dir",
+];
+
+test("the routes are the gate's: the stored login (C3) and the role file named by a fixed prompt (C8)", () => {
+  assert.equal(LOGIN_ROUTE, "stored");
+  assert.equal(PROMPT_ROUTE, "no-custom-instructions");
+  assert.deepEqual(COPILOT_SECRET_ENV, []);
+  assert.equal(COPILOT_USAGE_FILE, "copilot-usage.json");
+  assert.equal(copilotHome("/t"), "/t/copilot-home");
+  assert.equal(copilotCache("/t"), "/t/copilot-cache");
+});
+
+test("Copilot's argv, exactly, for the chosen routes", () => {
+  const r = COPILOT_RUN;
+  const args = copilotArgs(r);
+  assert.deepEqual(args, [
+    "-p",
+    COPILOT_ROLE_PROMPT,
+    "--model",
+    "claude-sonnet-5.5",
+    "--reasoning-effort",
+    "xhigh",
+    "--output-format",
+    "json",
+    "--allow-all-tools",
+    "--allow-all-paths",
+    "--allow-all-urls",
+    "--deny-tool",
+    "shell(git push)",
+    "--deny-tool",
+    "shell(git credential)",
+    "--deny-tool",
+    "shell(gh)",
+    "--deny-tool",
+    "shell(security)",
+    "--disable-builtin-mcps",
+    "--no-ask-user",
+    "--no-auto-update",
+    "--sync-session=off",
+    "--session-id",
+    r.sessionId,
+    "--usage-output-file",
+    "/h/.factory-worktrees/demo/r0001.tmp/copilot-usage.json",
+    "--no-custom-instructions",
+    "--stream",
+    "off",
+  ]);
+  assert.ok(COPILOT_ROLE_PROMPT.includes(".factory-input/role.md"));
+  // The model and effort are always named: the seat's default isn't Claude (C5).
+  assert.deepEqual(copilotArgs({ ...r, modelId: "claude-opus-5.5", effort: "low" }).slice(2, 6), [
+    "--model",
+    "claude-opus-5.5",
+    "--reasoning-effort",
+    "low",
+  ]);
+  assert.ok(!args.some((a) => a.startsWith("--secret-env-vars")), "no env token on the stored route");
+  for (const flag of NEVER_FLAGS) {
+    const stem = flag.endsWith("*") ? flag.slice(0, -1) : undefined;
+    for (const a of args) {
+      assert.ok(a !== flag && !a.startsWith(`${flag}=`), `${flag} passed as ${a}`);
+      if (stem !== undefined) assert.ok(!a.startsWith(stem), `${flag} passed as ${a}`);
+    }
+  }
+});
+
+test("Copilot's environment, exactly, even when the runner's has the owner's tokens", (t) => {
+  const runTmp = join(tempDir(t), "r0001.tmp");
+  const r = { ...COPILOT_RUN, runTmp };
+  const l = layout({ HOME: "/h" });
+  const secrets = {
+    GH_TOKEN: "gho_owner-gh",
+    GITHUB_TOKEN: "ghp_owner-github",
+    COPILOT_GITHUB_TOKEN: SYNTHETIC_TOKEN,
+    COPILOT_MODEL: "gpt-owner",
+    COPILOT_ALLOW_ALL: "owner-allow-all",
+    COPILOT_PROVIDER_BASE_URL: "https://owner.example",
+    COPILOT_HOME: "/h/.copilot",
+  };
+  const parent = { HOME: "/h", PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", TERM: "xterm", USER: "someone", ...secrets };
+  const control = copilotControlEnv(r, l);
+  const tmp = realpathLoose(runTmp);
+  assert.deepEqual(control, {
+    COPILOT_HOME: join(tmp, "copilot-home"),
+    COPILOT_CACHE_HOME: join(tmp, "copilot-cache"),
+    COPILOT_AUTO_UPDATE: "false",
+    COPILOT_DISABLE_LOGIN_SHELL_ENV: "1",
+    COPILOT_PLUGIN_DIR_ONLY: "true",
+  });
+  const env = workerSpawnEnv(parent, { runTmp, runId: "demo.r0001", l, engines: ENGINES, control });
+  const expected = [...PASSED_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001")), ...Object.keys(control)];
+  assert.deepEqual(Object.keys(env).sort(), [...new Set(expected)].sort());
+  for (const [key, value] of Object.entries(secrets)) {
+    assert.ok(!Object.values(env).includes(value), `${key}'s value reached the worker`);
+  }
+  assert.equal(env.COPILOT_GITHUB_TOKEN, undefined, "the stored route puts no token in the environment");
+  assert.equal(env.COPILOT_HOME, join(tmp, "copilot-home"));
+  // The runner's own git entries, which a product's tests reset to after Copilot adds its own (C10).
+  assert.equal(env.GIT_CONFIG_COUNT, "1");
+  assert.deepEqual(Object.keys(env).filter((k) => /^GIT_CONFIG_(KEY|VALUE)_/.test(k)).sort(), ["GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]);
+});
+
+test("Copilot's homes are in the realpathed run temp, through a link", (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "real"));
+  symlinkSync(join(dir, "real"), join(dir, "link"));
+  const r = { ...COPILOT_RUN, runTmp: join(dir, "link/r0001.tmp") };
+  const real = join(realpathSync(join(dir, "real")), "r0001.tmp");
+  const control = copilotControlEnv(r, layout({ HOME: "/h" }));
+  assert.equal(control.COPILOT_HOME, join(real, "copilot-home"));
+  assert.equal(control.COPILOT_CACHE_HOME, join(real, "copilot-cache"));
+  assert.deepEqual(copilotStage(r, "P").map((f) => f.path), [join(real, "copilot-home/settings.json")]);
+});
+
+test("the staged settings", () => {
+  const staged = copilotStage(COPILOT_RUN, "P");
+  assert.deepEqual(staged, [
+    { path: "/h/.factory-worktrees/demo/r0001.tmp/copilot-home/settings.json", readOnly: true, text: copilotSettings() },
+  ]);
+  const text = copilotSettings();
+  assert.ok(text.endsWith("}\n"));
+  assert.deepEqual(JSON.parse(text), {
+    remoteExport: false,
+    continueOnAutoMode: false,
+    autoUpdate: false,
+    memory: false,
+    ide: { autoConnect: false },
+    includeCoAuthoredBy: false,
+    storeTokenPlaintext: true,
+  });
+  assert.equal(text, `${JSON.stringify(JSON.parse(text), null, 2)}\n`, "two-space indented");
+  assert.ok(!staged.some((f) => f.path.endsWith("copilot-instructions.md")), "route (a) stages no instructions file");
+});
+
+test("the login step: the token on stdin only, the program's login, nothing of the owner's", (t) => {
+  const home = tempDir(t);
+  const l = layout({ HOME: home });
+  const runTmp = join(tempDir(t), "r0001.tmp");
+  const r = { ...COPILOT_RUN, runTmp };
+  const env = { HOME: home, PATH: "/usr/bin:/bin", USER: "someone", GH_TOKEN: "gho_owner", GITHUB_TOKEN: "ghp_owner", COPILOT_GITHUB_TOKEN: "x", COPILOT_MODEL: "gpt" };
+
+  const missing = (): unknown => copilotLoginStep(r, l, env);
+  assert.throws(missing, { code: "engine-logged-out", exitCode: 65, message: `no token file at ${copilotTokenFile(l)}` });
+  writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o644);
+  assert.throws(missing, (e: unknown) => {
+    assert.ok(e instanceof Error && !e.message.includes(SYNTHETIC_TOKEN));
+    return (e as { code?: string }).code === "engine-logged-out";
+  });
+
+  rmSync(copilotTokenFile(l));
+  writeToken(home, `${SYNTHETIC_TOKEN}\r\n`);
+  const step = copilotLoginStep(r, l, env);
+  const tmp = realpathLoose(runTmp);
+  assert.equal(step.stdin, `${SYNTHETIC_TOKEN}\n`);
+  assert.deepEqual(step.argv, ["copilot", "login", "--with-token"]);
+  assert.deepEqual(step.env, {
+    HOME: home,
+    PATH: "/usr/bin:/bin",
+    USER: "someone",
+    COPILOT_AUTO_UPDATE: "false",
+    COPILOT_DISABLE_LOGIN_SHELL_ENV: "1",
+    COPILOT_PLUGIN_DIR_ONLY: "true",
+    COPILOT_HOME: join(tmp, "copilot-home"),
+    COPILOT_CACHE_HOME: join(tmp, "copilot-cache"),
+    TMPDIR: tmp,
+  });
+  assert.ok(!Object.values(step.env).some((v) => v.includes(SYNTHETIC_TOKEN)), "no token in the login's environment");
+  for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) assert.equal(Object.hasOwn(step.env, key), false, key);
+  // The login's home is the worker's.
+  assert.equal(step.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
+});
+
+test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the owner's", () => {
+  const l = layout({ HOME: "/h" });
+  const owner = {
+    HOME: "/h",
+    PATH: "/usr/bin",
+    LANG: "C",
+    TERM: "xterm",
+    USER: "someone",
+    GH_TOKEN: "gho_owner",
+    GITHUB_TOKEN: "ghp_owner",
+    COPILOT_GITHUB_TOKEN: SYNTHETIC_TOKEN,
+    COPILOT_HOME: "/h/.copilot",
+    COPILOT_MODEL: "gpt",
+    COPILOT_ALLOW_ALL: "true",
+    TMPDIR: "/var/folders/x",
+  };
+  assert.deepEqual(copilotCheckEnv(l, owner), {
+    HOME: "/h",
+    PATH: "/usr/bin",
+    LANG: "C",
+    TERM: "xterm",
+    USER: "someone",
+    COPILOT_AUTO_UPDATE: "false",
+    COPILOT_DISABLE_LOGIN_SHELL_ENV: "1",
+    COPILOT_PLUGIN_DIR_ONLY: "true",
+  });
+  const filled = copilotCheckEnv(l, { HOME: "/h" });
+  assert.ok(filled.USER !== undefined && filled.USER.length > 0, "USER filled in from the account");
+  assert.equal("PATH" in filled, false);
 });
