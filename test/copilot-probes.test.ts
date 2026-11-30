@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -171,6 +171,8 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   const live = folder("run-live", process.pid);
   const dead = folder("run-dead", deadPid);
   const fresh = folder("run-fresh");
+  const empty = folder("run-empty");
+  writeFileSync(join(empty, "owner.pid"), "");
   const old = folder("run-old");
   const hoursAgo = new Date(Date.now() - 2 * 3600_000);
   utimesSync(old, hoursAgo, hoursAgo);
@@ -180,9 +182,28 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(existsSync(live), true, "a live run was swept");
   assert.equal(existsSync(fresh), true, "a fresh run with no pid file yet was swept");
+  assert.equal(existsSync(empty), true, "a fresh run with an empty pid file was swept");
   assert.equal(existsSync(dead), false);
   assert.equal(existsSync(old), false);
   assert.match(ran.stdout, /removed 2 stale run folder/);
+});
+
+test("the startup sweep refuses a copilot-probes root that is a symlink", (t) => {
+  const home = tempHome(t);
+  const target = tempDir(t);
+  const victim = join(target, "run-victim");
+  mkdirSync(victim);
+  writeFileSync(join(victim, "keep.txt"), "x\n");
+  const hoursAgo = new Date(Date.now() - 2 * 3600_000);
+  utimesSync(victim, hoursAgo, hoursAgo);
+  mkdirSync(join(home, ".factory-worktrees"));
+  symlinkSync(target, join(home, ".factory-worktrees/copilot-probes"));
+  const bin = installStandIn(t, "copilot", {});
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(existsSync(join(victim, "keep.txt")), true, "a run folder under a symlinked root was swept");
+  assert.match(ran.stdout, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is a symlink/);
 });
 
 test("an interrupt stops copilot's whole group, still prints, removes the run folders and exits 130", async (t) => {
@@ -335,5 +356,8 @@ test("c9's fixtures are readable under the probe profile, and the hidden ancesto
   assert.equal(ran.stdout.split("fixture-skill-readable").length - 1, 2, ran.stdout);
   assert.equal(ran.stdout.split("fixture-market-readable").length - 1, 3, ran.stdout);
   assert.doesNotMatch(ran.stdout, /UNREADABLE/);
+  const scratch = /readable under the profile: <clone>\/AGENTS\.md: yes; <run temp>\/scratch-home\/\.agents\/skills\/probe-skill\/SKILL\.md: yes/g;
+  assert.equal(ran.stdout.match(scratch)?.length, 2, ran.stdout);
+  assert.match(ran.stdout, /<clone>\/probe-market\/\.claude-plugin\/marketplace\.json readable under the profile: yes/);
   assert.match(ran.stdout, /<run>\/CLAUDE\.md \(the clone's parent\): no; the profile hides it/);
 });

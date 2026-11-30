@@ -39,6 +39,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -250,7 +251,9 @@ function newRun(o: ProbeOptions): ProbeRun {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const dir = realpathSync(mkdtempSync(join(root, "run-")));
   made.push(dir);
-  writeFileSync(join(dir, PID_FILE), `${process.pid}\n`);
+  // Written aside, then renamed, so the sweep never sees it empty.
+  writeFileSync(join(dir, `${PID_FILE}.tmp`), `${process.pid}\n`);
+  renameSync(join(dir, `${PID_FILE}.tmp`), join(dir, PID_FILE));
   const repo = join(dir, "repo");
   const clone = join(dir, "clone");
   const tmp = join(dir, "tmp");
@@ -288,39 +291,50 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+/** Whether `st` is a real folder (not a link) of this user's. */
+const ownFolder = (st: Stats): boolean => st.isDirectory() && !st.isSymbolicLink() && st.uid === process.getuid?.();
+
 /**
  * Removes the run folders an earlier, killed run of the script left behind: those whose
- * `owner.pid` names a process no longer alive, and those with no pid file older than an hour.
- * A live run's folder (another copy of the script running) is kept. Returns how many it removed.
+ * `owner.pid` names a process no longer alive, and those with no usable pid file (none, empty, or
+ * not a positive integer) older than an hour. A live run's folder (another copy of the script
+ * running) is kept, and so is anything under the root that is not a folder of the user's own. A
+ * root that is a symlink, or not the user's, is not swept at all (`refused` says why).
  */
-function sweepStaleRuns(l: Layout): number {
+function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
   const root = join(l.worktreesRoot, "copilot-probes");
+  let rootStat: Stats;
+  try {
+    rootStat = lstatSync(root);
+  } catch {
+    return { removed: 0 };
+  }
+  if (rootStat.isSymbolicLink()) return { removed: 0, refused: `not sweeping ${root}: it is a symlink` };
+  if (!ownFolder(rootStat)) return { removed: 0, refused: `not sweeping ${root}: it is not a folder of yours` };
   let names: string[];
   try {
     names = readdirSync(root);
   } catch {
-    return 0;
+    return { removed: 0 };
   }
   let removed = 0;
   for (const n of names.filter((name) => name.startsWith("run-"))) {
     const dir = join(root, n);
-    const read = readBounded(join(dir, PID_FILE), 64);
-    let stale: boolean;
-    if ("text" in read) {
-      const pid = Number(read.text.trim());
-      stale = !(Number.isInteger(pid) && pid > 0 && pidAlive(pid));
-    } else {
-      try {
-        stale = Date.now() - lstatSync(dir).mtimeMs > NO_PID_GRACE_MS;
-      } catch {
-        stale = false;
-      }
+    let st: Stats;
+    try {
+      st = lstatSync(dir);
+    } catch {
+      continue;
     }
+    if (!ownFolder(st)) continue;
+    const read = readBounded(join(dir, PID_FILE), 64);
+    const pid = "text" in read && /^\d+$/.test(read.text.trim()) ? Number(read.text.trim()) : 0;
+    const stale = pid > 0 ? !pidAlive(pid) : Date.now() - st.mtimeMs > NO_PID_GRACE_MS;
     if (!stale) continue;
     rmSync(dir, { recursive: true, force: true });
     removed += 1;
   }
-  return removed;
+  return { removed };
 }
 
 /** Stages `settings.json` in the run's home, with `extra` on top. */
@@ -1566,11 +1580,12 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   process.on("SIGINT", onSignal);
   const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
   try {
-    const swept = sweepStaleRuns(l);
+    const sweep = sweepStaleRuns(l);
     const header = [
       `# copilot-probes: ${positionals.join(" ")}${model === "" ? "" : `, model ${model}`}`,
       sending ? `sending ${total} prompt(s) in all` : `sending no prompt${total > 0 ? ` (without --send; with it, ${total} prompt(s) in all)` : ""}`,
-      ...(swept > 0 ? [`removed ${swept} stale run folder(s) an earlier, killed run left behind`] : []),
+      ...(sweep.removed > 0 ? [`removed ${sweep.removed} stale run folder(s) an earlier, killed run left behind`] : []),
+      ...(sweep.refused === undefined ? [] : [sweep.refused]),
       ...(positionals.includes("c3") && sending ? KEYCHAIN_WARNING : []),
       "",
     ];
