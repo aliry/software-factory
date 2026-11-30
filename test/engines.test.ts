@@ -295,7 +295,8 @@ test("profileRules: refuses an allowBack into a place every worker is denied, by
 
 test("a dry run's profile holds every engine of io.engines: the other's program and private place", async (t) => {
   const f = factory(t, { commit: { path: "greeting.txt", content: "hello\n" } });
-  const r = await runIn(f, "builder", ["--dry-run"], { engines: [claudeEngine, other] });
+  // Named copilot, for the defaults set engines.copilot.fable, and a registry without that name refuses it.
+  const r = await runIn(f, "builder", ["--dry-run"], { engines: [claudeEngine, { ...other, name: "copilot" }] });
   assert.equal(r.code, 0, r.stderr);
   assert.ok(r.stdout.includes('(regex #"/other$")'), r.stdout);
   assert.ok(r.stdout.includes(`(subpath ${sbplString(join(realpathLoose(f.home), ".other"))})`), r.stdout);

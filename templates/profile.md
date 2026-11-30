@@ -20,14 +20,12 @@ auto-resume: off
 # roles.builder.engine: copilot
 # Set it to none for an account without Fable on Claude Code: every role whose model would be Fable then runs on Opus at xhigh, whatever effort it had.
 # engines.claude.fable: available
-# The same for Copilot: none runs Copilot's Fable roles on Opus at xhigh.
+# The same for Copilot: the defaults say none, for the tested seat has no Fable there; set available if yours has it, and add its id below.
 # engines.copilot.fable: available
-# Copilot's id for Sonnet, of Sonnet's family; only this profile can set it.
-# engines.copilot.models.sonnet: <from the probes>
+# Copilot's ids are the owner's and differ by plan: these are the tested seat's, and only this profile can set them. An account's default model may not be a Claude model, so every run names its model.
+# engines.copilot.models.sonnet: claude-sonnet-5.5
 # Copilot's id for Opus, of Opus's family.
-# engines.copilot.models.opus: <from the probes>
-# Copilot's id for Fable, of Fable's family.
-# engines.copilot.models.fable: <from the probes>
+# engines.copilot.models.opus: claude-opus-5.5
 
 # Examples: remove the "# " of a line to pin it for every project.
 # roles.architect.model: opus

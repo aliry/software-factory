@@ -306,9 +306,8 @@ test("the profile template sets autonomy, the code root and auto-resume, and sho
     "# roles.builder.engine: copilot",
     "# engines.claude.fable: available",
     "# engines.copilot.fable: available",
-    "# engines.copilot.models.sonnet: <from the probes>",
-    "# engines.copilot.models.opus: <from the probes>",
-    "# engines.copilot.models.fable: <from the probes>",
+    "# engines.copilot.models.sonnet: claude-sonnet-5.5",
+    "# engines.copilot.models.opus: claude-opus-5.5",
   ];
   const lines = block.split("\n");
   for (const line of engineLines) {
@@ -316,8 +315,32 @@ test("the profile template sets autonomy, the code root and auto-resume, and sho
     assert.ok(at > 0, `the template lacks ${line}`);
     assert.match(lines[at - 1] ?? "", /^# [A-Z].*[.:]$/, `${line} has no line of prose before it`);
   }
+  assert.ok(!text.includes("<from the probes>"), "the template still holds <from the probes>");
+  assert.ok(!/^# engines\.copilot\.models\.fable:/m.test(text), "the template maps a Fable id the tested seat lacks");
   assert.ok(!/^# models\.fable/m.test(text), "the template still names models.fable");
   assert.ok(!text.includes("at the same effort"), "the template still says the same effort");
+});
+
+// The brief wants no problem here; C5 saw claude-opus-5.5 take only xhigh, so Opus's medium roles
+// are effort-unsupported. Pinned as found, pending the controller's ruling (task-18 report).
+test("the template's Copilot table, uncommented, maps every role; check's only problems are Opus's unseen efforts", (t) => {
+  const e = setup(t);
+  const repo = join(e.home, "repos/demo");
+  assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
+  const ws = join(e.home, "factories/demo");
+  const l = layout({ HOME: e.home });
+  const table = /^# (engines\.copilot\.models\.[a-z]+: \S+)$/gm;
+  const template = readFileSync(join(root, "templates/profile.md"), "utf8");
+  const uncommented = template.replace(table, "$1").replace(/^autonomy: /m, "engine: copilot\nautonomy: ");
+  assert.equal([...template.matchAll(table)].length, 2);
+  writeFileSync(l.profileFile, uncommented);
+  const check = runBin("factory-config", ["check", "--workspace", ws], { env: e.env, cwd: ws });
+  assert.equal(check.status, 1, check.stdout + check.stderr);
+  const problems = (check.stdout + check.stderr).split("\n").filter((line) => /^[a-z-]+: /.test(line));
+  assert.deepEqual(problems, [
+    "effort-unsupported: roles.scenario-writer.effort = medium  (defaults) — claude-opus-5.5 on copilot takes xhigh",
+    "effort-unsupported: roles.verifier.effort = medium  (defaults) — claude-opus-5.5 on copilot takes xhigh",
+  ]);
 });
 
 test("profile created when absent; byte-identical when present", (t) => {

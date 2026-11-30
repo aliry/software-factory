@@ -1231,7 +1231,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNothingCreated(f);
 
     // A Fable model gets the advice factory-config check gives (tableAdvice).
-    profileOf(f, [...onCopilot, "roles.task-reviewer.engine: copilot", ...COPILOT_TABLE]);
+    profileOf(f, [...onCopilot, "roles.task-reviewer.engine: copilot", "engines.copilot.fable: available", ...COPILOT_TABLE]);
     const fable = await runIn(f, "task-reviewer", ["--model", "fable"]);
     assert.equal(fable.code, 65, fable.stderr);
     const fableWhy =

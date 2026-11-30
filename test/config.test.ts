@@ -1201,7 +1201,7 @@ test("model-unmapped names the line to add", (t) => {
     `model-unmapped: roles.builder.model = sonnet  (defaults) — add engines.copilot.models.sonnet${LOGIN_HINT}`,
   ]);
 
-  const twoMapped = ["engine: copilot", TABLE[0] ?? "", TABLE[1] ?? ""];
+  const twoMapped = ["engine: copilot", "engines.copilot.fable: available", TABLE[0] ?? "", TABLE[1] ?? ""];
   const fableHint =
     " — add engines.copilot.models.fable to your profile, or set engines.copilot.fable: none to run it on Opus at xhigh";
   const fableRoles = [
@@ -1259,6 +1259,15 @@ test("effort-unsupported and effort-unverified, by the mapped id", (t) => {
 });
 
 const FABLE_ROLES = ["design-checker", "design-reviewer", "architecture-reviewer", "security-reviewer"];
+
+test("Copilot's Fable default is the probes'", (t) => {
+  // C5: the tested seat has no Fable on Copilot, so the defaults say none.
+  const c = load(t, VALID, ["roles.design-reviewer.engine: copilot"]);
+  assert.deepEqual(entry(c, "engines.copilot.fable"), { value: "none", source: "defaults" });
+  assert.deepEqual(entry(c, "roles.design-reviewer.model"), { value: "opus", source: "engines.copilot.fable@defaults" });
+  assert.equal(roleConfig(c, "design-reviewer").fableFallback, true);
+  assert.deepEqual(entry(c, "roles.security-reviewer.model"), { value: "fable", source: "defaults" });
+});
 
 /** `c`'s Fable roles are on Opus at xhigh from `source`, marked as the fallback. */
 function onFallback(c: Effective, roles: readonly string[], source: string): void {
@@ -1446,7 +1455,9 @@ test("one fault, one line: an unknown role or a Fable builder on Copilot gets no
     porter.filter((p) => p.includes("porter")),
     ["unknown-role: roles.porter.model = opus  (project)", "unknown-role: roles.porter.effort = high  (project)"],
   );
-  const builder = problems(load(t, [...VALID, "roles.builder.model: fable"], ["roles.builder.engine: copilot"]));
+  const builder = problems(
+    load(t, [...VALID, "roles.builder.model: fable"], ["roles.builder.engine: copilot", "engines.copilot.fable: available"]),
+  );
   assert.deepEqual(builder, ["fable-implements: roles.builder.model = fable  (project)"]);
 });
 
