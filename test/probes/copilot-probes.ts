@@ -12,12 +12,14 @@
  * printed, and every line passes `redact` (before anything is cut short). A probe that sends a
  * prompt runs only with `--send`, and `--send` needs `--model <id>` (so no unpriced default model
  * is used); the total of prompts is printed before the first is sent.
- * Stop the script with Ctrl-C: that stops Copilot's whole process group, removes the run folders
- * and exits 130 (SIGTERM and SIGHUP, a closed terminal, do the same). Each run's folder is removed
- * when its probe ends (C3's holds the token in plain text), on such an interrupt, and at the next
- * start, which sweeps any run folder whose script is no longer alive (its `owner.pid`), so a
- * second copy of the script never removes a live run's. Should the script be killed outright, the
- * harness running Copilot sees its parent gone within about a second and kills Copilot's group.
+ * Stopping: stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once
+ * and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot
+ * would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and
+ * remove the run folders under ~/.factory-worktrees/copilot-probes by hand.
+ * Ctrl-C stops Copilot's whole process group, prints what the probe had, removes the run folders
+ * and exits 130. Each run's folder is removed when its probe ends (C3's holds the token in plain
+ * text), on Ctrl-C, and at the next start, which sweeps any run folder whose script is no longer
+ * alive (its `owner.pid`), so a second copy of the script never removes a live run's.
  * Several probes rest on Copilot interfaces guessed from its docs, not verified (the hook format,
  * `--stream off`, the nesting of `ide.autoConnect`, `instruction list`, `config --repo`,
  * `config --list`, `mcp list`, `plugin …`): each prints a `caveat:` line under its result.
@@ -66,7 +68,7 @@ export const USAGE =
   "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual\n" +
   "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
   "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
-  "  stop it with Ctrl-C: it then stops Copilot and removes its run folders";
+  "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -210,14 +212,14 @@ const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
 let runs = 0;
 const made: string[] = [];
 
-/** Thrown once an interrupt (SIGINT, SIGTERM or SIGHUP) has reached the script, a command it ran, or the harness. */
+/** Thrown once Ctrl-C (SIGINT) has reached the script, a command it ran, or the harness. */
 class Interrupted extends Error {}
 
 let interrupted = false;
 
-/** Throws `Interrupted` when `signal` (a command's end) or an earlier signal says the owner interrupted. */
+/** Throws `Interrupted` when `signal` (a command's end) or an earlier SIGINT says the owner interrupted. */
 function checkInterrupt(signal: string | null = null): void {
-  if (signal === "SIGINT" || signal === "SIGTERM" || signal === "SIGHUP") interrupted = true;
+  if (signal === "SIGINT") interrupted = true;
   if (interrupted) throw new Interrupted("interrupted");
 }
 
@@ -487,13 +489,15 @@ interface Result {
 /*
  * The harness, run as `node -e`: it reads its spec (the environment, and so the token, included)
  * from stdin, so none of it is on a command line, starts the command in a process group of its
- * own, and prints one JSON result. An interrupt (SIGINT, SIGTERM, SIGHUP) stops the command's whole
+ * own, and prints one JSON result. SIGINT, SIGTERM, SIGHUP or SIGQUIT stops the command's whole
  * group (the group is not the terminal's, so Ctrl-C would not reach it) and the result is still
- * printed; when the command ends, what is left of its group is killed too. It checks its parent
- * (the script) about once a second: once the script is gone (killed outright, its event loop never
- * ran a listener), it kills the command's group and exits, removing nothing.
+ * printed; when the command ends, what is left of its group is killed too. About once a second,
+ * from its first tick, it checks the script that started it (the spec's `owner`, which the script
+ * sets before the harness starts, so a script killed before the harness read its stdin is still
+ * seen): once its parent is no longer the owner, or the owner is gone, it kills the command's
+ * group and exits, removing nothing.
  */
-const HARNESS = `
+export const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
 const chunks = [];
 for await (const c of process.stdin) chunks.push(c);
@@ -504,13 +508,10 @@ const pids = new Set(), hosts = new Set();
 let termAt, done = false, ticks = 0, child;
 const group = (sig) => { try { if (child?.pid) process.kill(-child.pid, sig); } catch {} };
 const stop = () => { r.interrupted = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), 5000); };
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
-process.on("SIGHUP", stop);
-const parent = process.ppid;
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"]) process.on(sig, stop);
 const orphaned = () => {
-  if (process.ppid !== parent) return true;
-  try { process.kill(parent, 0); return false; } catch (e) { return e.code !== "EPERM"; }
+  if (process.ppid !== s.owner || process.ppid === 1) return true;
+  try { process.kill(s.owner, 0); return false; } catch (e) { return e.code === "ESRCH"; }
 };
 setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 1000).unref();
 child = spawn(s.argv[0], s.argv.slice(1), {
@@ -561,11 +562,11 @@ child.on("error", (e) => { r.error = e.code ?? "error"; setTimeout(finish, 100);
 child.on("close", (code, signal) => { r.exit = code; r.signal = signal; finish(); });
 `;
 
-/** Runs `spec` through the harness; throws `Interrupted` once the command has been stopped for an interrupt. */
+/** Runs `spec` through the harness, this script its owner; throws `Interrupted` once the command has been stopped for an interrupt. */
 function execute(spec: Spec): Result {
   checkInterrupt();
   const ran = spawnSync(process.execPath, ["--input-type=module", "-e", HARNESS], {
-    input: JSON.stringify(spec),
+    input: JSON.stringify({ ...spec, owner: process.pid }),
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
@@ -1516,8 +1517,10 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 /**
  * Runs the named probes in order. Usage errors exit 64; an unusable token file (needed only with
  * `--send` and a probe that prompts) exits 65 before anything is started; a probe that fails
- * prints what it had and why, and the command exits 1; an interrupt (SIGINT, SIGTERM, SIGHUP) stops the
- * command running, prints what the probe had, removes the run folders and exits 130.
+ * prints what it had and why, and the command exits 1; Ctrl-C (SIGINT, the only signal it traps)
+ * stops the command running, prints what the probe had, removes the run folders and exits 130. Any
+ * other signal ends it at once (a trapped one could not run while `spawnSync` waits on the
+ * harness), and the harness, seeing its owner gone, then kills Copilot's group.
  */
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const parsed = parse(argv);
@@ -1561,8 +1564,6 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     interrupted = true;
   };
   process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-  process.on("SIGHUP", onSignal);
   const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
   try {
     const swept = sweepStaleRuns(l);
@@ -1609,8 +1610,6 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   } finally {
     removeRuns();
     process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-    process.off("SIGHUP", onSignal);
   }
 }
 

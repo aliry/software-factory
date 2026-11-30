@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { countToken, PROBES, redact, shapeOf } from "./probes/copilot-probes.ts";
+import { countToken, HARNESS, PROBES, redact, shapeOf } from "./probes/copilot-probes.ts";
 import { SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { StandInBehavior } from "./helpers/stand-in.ts";
@@ -221,32 +222,92 @@ test("an interrupt stops copilot's whole group, still prints, removes the run fo
   assert.deepEqual(runsLeft(home), []);
 });
 
-test("killing the script itself (SIGKILL) still stops copilot: the harness watches its parent", async (t) => {
-  const pidFile = join(tempDir(t), "pid");
-  const home = tempHome(t);
-  writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
-  const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const child = spawn(process.execPath, [SCRIPT, "c1", "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
-  const exited = new Promise<void>((done) => child.on("close", () => done()));
+/** Whether process `pid` is alive. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Waits up to `ms` for `pid` to end; true when it did (SIGKILLed otherwise, so no test leaves it behind). */
+async function ends(pid: number, ms = 5_000): Promise<boolean> {
   const t0 = Date.now();
-  while (!existsSync(pidFile) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
-  child.kill("SIGKILL");
-  await exited;
-  const alive = (): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const t1 = Date.now();
-  while (alive() && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 50));
-  const survived = alive();
+  while (alive(pid) && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 50));
+  const survived = alive(pid);
   if (survived) process.kill(pid, "SIGKILL");
-  assert.equal(survived, false, "the stand-in copilot outlived the script");
+  return !survived;
+}
+
+/** Waits up to 30 s for `file` and returns the pid it holds. */
+async function pidIn(file: string): Promise<number> {
+  const t0 = Date.now();
+  while (!existsSync(file) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
+  return Number(readFileSync(file, "utf8").trim());
+}
+
+for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP"] as const) {
+  test(`a ${signal} to the script alone still stops copilot, and the next start sweeps its run folders`, async (t) => {
+    const pidFile = join(tempDir(t), "pid");
+    const home = tempHome(t);
+    writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
+    const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+    const child = spawn(process.execPath, [SCRIPT, "c1", "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
+    const exited = new Promise<void>((done) => child.on("close", () => done()));
+    const pid = await pidIn(pidFile);
+    child.kill(signal);
+    const stopped = await ends(pid);
+    child.kill("SIGKILL");
+    await exited;
+    assert.equal(stopped, true, `the stand-in copilot outlived the script's ${signal} by 5 s`);
+    const next = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out2")], { env, encoding: "utf8" });
+    assert.equal(next.status, 0, next.stderr);
+    assert.deepEqual(runsLeft(home), []);
+  });
+}
+
+/** The probe script's harness, run as the script runs it, its spec on stdin; resolves to its stdout once it ends. */
+function harness(spec: Record<string, unknown>): { h: ChildProcess; out: Promise<string> } {
+  const h = spawn(process.execPath, ["--input-type=module", "-e", HARNESS], { stdio: ["pipe", "pipe", "ignore"] });
+  let stdout = "";
+  h.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
+  const out = new Promise<string>((done) => h.on("close", () => done(stdout)));
+  h.stdin?.end(JSON.stringify(spec));
+  return { h, out };
+}
+
+/** A spec whose command writes its pid to `pidFile`, then sleeps a minute. */
+const sleeper = (t: TestContext, pidFile: string, owner: number): Record<string, unknown> => ({
+  argv: ["/bin/sh", "-c", `echo $$ > '${pidFile}'; exec /bin/sleep 60`],
+  env: { PATH: "/usr/bin:/bin" },
+  cwd: tempDir(t),
+  timeoutMs: 120_000,
+  owner,
+});
+
+test("the harness stops its command when its owner is already gone at its start", async (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  const deadPid = spawnSync("/usr/bin/true").pid ?? 0;
+  const { h, out } = harness(sleeper(t, pidFile, deadPid));
+  const pid = await pidIn(pidFile);
+  const stopped = await ends(pid);
+  h.kill("SIGKILL");
+  await out;
+  assert.equal(stopped, true, "the command outlived a harness whose owner was dead");
+});
+
+test("the harness stops its command's group on SIGQUIT (Ctrl-\\), and still prints its result", async (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  const { h, out } = harness(sleeper(t, pidFile, process.pid));
+  const pid = await pidIn(pidFile);
+  h.kill("SIGQUIT");
+  const stopped = await ends(pid);
+  const printed = await out;
+  assert.equal(stopped, true, "the command outlived the harness's SIGQUIT");
+  assert.equal((JSON.parse(printed) as { interrupted?: boolean }).interrupted, true, printed);
 });
 
 test("the usage file's request count reads only Copilot's own fields, never a requestTimeoutMs", (t) => {
