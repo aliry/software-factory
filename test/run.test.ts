@@ -15,7 +15,7 @@ import { copilotEngine, copilotLoginStep } from "../src/engines/copilot.ts";
 import type { Engine } from "../src/engines/engine.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { layout } from "../src/lib/paths.ts";
-import { killQuietly, noWorkerStarted, runnerDir, runProcesses } from "../src/run/clone.ts";
+import { killQuietly, noWorkerStarted, runnerDir, runProcesses, toolHook } from "../src/run/clone.ts";
 import { runLoginStep } from "../src/run/login.ts";
 import { readRunTemp } from "../src/run/runtemp.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
@@ -38,7 +38,7 @@ import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts"
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { CopilotBehavior, LoginRecord } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
-import { aclCanary, addAcl, linkTrap, unlockTree } from "./helpers/acl.ts";
+import { aclCanary, addAcl, linkTrap, noAclClears, swapForLink, unlockTree } from "./helpers/acl.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1767,39 +1767,44 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(filesHolding(`${g.clone("r0001")}.tmp`, SYNTHETIC_TOKEN), []);
   });
 
-  test("a done --keep run whose scrub hit a problem stays done, and --close empties its run temp without changing its record", async (t) => {
+  test("a done --keep run whose run temp can't be moved stays done, names it with its remedy, and --close empties it once unlocked, its record unchanged", async (t) => {
     const f = onCopilot(t);
     const tmp = `${f.clone("r0001")}.tmp`;
     const home = join(tmp, "copilot-home");
-    t.after(() => {
-      if (existsSync(tmp)) chmodSync(tmp, 0o700);
-    });
-    // Runner-side, right before the scrub: the run temp's entries can no longer be moved out.
+    // Registered before anything is locked (hooks run in order): the run temp's ACL is cleared again.
+    t.after(() => unlockTree(tmp));
+    const canary = aclCanary(t);
+    // Runner-side, right before the scrub: an ACL on the run temp itself that no `-h` tool clears
+    // (`chmod -h -N` opens it, which `deny list` refuses), and that stops its rename (`deny delete`).
+    let locked = false;
     const engine: Engine = {
       ...copilotEngine,
       scrub: (r) => {
-        chmodSync(r.runTmp, 0o500);
+        if (!locked) addAcl(r.runTmp, "everyone deny list,delete");
+        locked = true;
         return copilotEngine.scrub(r);
       },
     };
-    const r = await runIn(f, "builder", ["--keep"], { engines: [claudeEngine, engine] });
-    assert.equal(r.code, 0, r.stderr);
-    const rec = record(f, "r0001");
-    assert.equal(rec.state, "done");
-    assert.ok(r.stderr.includes("factory-run: r0001: scrub-failed (EACCES)\n"), r.stderr);
-    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), [join(home, "config.json")]);
-    const left = await runArgv(f, ["--leftovers"]);
-    assert.ok(left.stdout.includes("clone r0001 done unscrubbed\n"), left.stdout);
-
-    let refused: Ran;
+    const stuck = `scrub-failed (EACCES): "." is stuck (needs: /bin/chmod -N '${tmp}' as the owner)`;
+    let rec: ReturnType<typeof record>;
     try {
-      refused = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+      const r = await runIn(f, "builder", ["--keep"], { engines: [claudeEngine, engine] });
+      assert.equal(r.code, 0, r.stderr);
+      rec = record(f, "r0001");
+      assert.equal(rec.state, "done");
+      assert.ok(r.stderr.includes(`factory-run: r0001: ${stuck}\n`), r.stderr);
+      const left = await runArgv(f, ["--leftovers"]);
+      assert.ok(left.stdout.includes("clone r0001 done unscrubbed\n"), left.stdout);
+      const refused = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+      assert.equal(refused.code, 65, refused.stderr);
+      assert.ok(refused.stderr.startsWith("factory-run: scrub-incomplete: "), refused.stderr);
+      assert.ok(refused.stderr.includes(`(${stuck}): nothing was recorded`), refused.stderr);
+      assert.deepEqual(record(f, "r0001"), rec);
     } finally {
-      chmodSync(tmp, 0o700);
+      // What the owner does by hand.
+      unlockTree(tmp);
     }
-    assert.equal(refused.code, 65, refused.stderr);
-    assert.match(refused.stderr, /^factory-run: scrub-incomplete: .*scrub-failed \(EACCES\)/);
-    assert.deepEqual(record(f, "r0001"), rec);
+    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), [join(home, "config.json")]);
 
     const closed = await runArgv(f, ["--close", "r0001", "--abandoned"]);
     assert.equal(closed.code, 0, closed.stderr);
@@ -1807,6 +1812,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.ok(closed.stdout.endsWith(`run r0001: done (${rec.reason ?? "-"}), handled: -\n`), closed.stdout);
     assert.deepEqual(record(f, "r0001"), rec, "the done record changed");
     assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(canary.intact(), []);
     // Nothing left to scrub: a done run is refused, as before.
     const again = await runArgv(f, ["--close", "r0001", "--abandoned"]);
     assert.equal(again.code, 65, again.stderr);
@@ -1912,7 +1918,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const tmp = `${clone}.tmp`;
     // The finally below restores the mode; this too, should the test stop between.
     t.after(() => {
-      if (existsSync(tmp)) chmodSync(tmp, 0o700);
+      if (existsSync(tmp)) chmodSync(dirname(tmp), 0o700);
     });
     mkdirSync(clone, { recursive: true });
     mkdirSync(join(tmp, "copilot-home"), { recursive: true });
@@ -1920,13 +1926,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     mkdirSync(join(tmp, "copilot-usage.json"));
     writeFileSync(join(tmp, "copy"), SYNTHETIC_TOKEN);
     const o = { runTmp: tmp, clone, worktreesRoot: root, usageFile: "copilot-usage.json", scrub: [join(tmp, "copilot-home")] };
-    // A run temp whose entries can't be moved out: the usage file's problem is kept beside the scrub's.
-    chmodSync(tmp, 0o500);
+    // A run temp that can't be moved out of its folder: the usage file's problem is kept beside the scrub's.
+    chmodSync(dirname(tmp), 0o500);
     let got;
     try {
       got = readRunTemp(noWorkerStarted(), o);
     } finally {
-      chmodSync(tmp, 0o700);
+      chmodSync(dirname(tmp), 0o700);
     }
     assert.deepEqual(got, { scrubbed: [], problems: ["usage-unread (not-regular)", "scrub-failed (EACCES)"] });
     assert.deepEqual(readdirSync(tmp).sort(), ["copilot-home", "copilot-usage.json", "copy"]);
@@ -2025,15 +2031,25 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(capped.problems, ["scrub-unfinished"]);
     assert.equal(capped.scrubbed.length, 10);
     assert.equal(capped.scrubbed[0], join(tmp, "copilot-home"), "the named entries go first");
-    assert.equal(readdirSync(tmp).length, 41);
-    // A clock that moves a second each time it is read: the 5 s deadline comes after a few entries.
+    // The run temp was moved whole into the runner-only folder, and made again, empty: the rest waits there.
+    assert.deepEqual(readdirSync(tmp), []);
+    const [aside, ...more] = readdirSync(runnerDir(clone));
+    assert.deepEqual(more, []);
+    assert.match(aside ?? "", /^scrub-/);
+    assert.equal(readdirSync(join(runnerDir(clone), aside ?? "")).length, 41);
+    const next = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(next.problems, []);
+    assert.deepEqual(readdirSync(runnerDir(clone)), []);
+    // A clock that moves a second each time it is read: the 10 s deadline comes after a few entries.
+    for (let i = 0; i < 50; i++) writeFileSync(join(tmp, `f${i}`), SYNTHETIC_TOKEN);
     let clock = 0;
-    const late = readRunTemp(noWorkerStarted(), { ...o, bounds: { ms: 5000, now: () => (clock += 1000) } });
+    const late = readRunTemp(noWorkerStarted(), { ...o, bounds: { ms: 10_000, now: () => (clock += 1000) } });
     assert.deepEqual(late.problems, ["scrub-unfinished"]);
     assert.ok(late.scrubbed.length > 0 && late.scrubbed.length < 10, String(late.scrubbed.length));
     const rest = readRunTemp(noWorkerStarted(), o);
     assert.deepEqual(rest.problems, []);
     assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(readdirSync(runnerDir(clone)), []);
   });
 
   test("readRunTemp: what a scrub or a removal left aside goes even with no run temp left, ACLs cleared, and then the empty runner-only folder; an ACL on the run temp is cleared", (t) => {
@@ -2117,6 +2133,48 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(canary.intact(), []);
   });
 
+  test("readRunTemp: a folder it can't list or move swapped for a link to a canary just before a command that would follow it: no command names a path under the run temp, and the canary is left", (t) => {
+    const canary = aclCanary(t);
+    t.after(() => {
+      toolHook.before = undefined;
+    });
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+    // The worker's folder: `deny list` (`chmod -h -N` can't open it), mode 0500 and `uchg` (no rename out of the run temp).
+    const d = join(tmp, "d");
+    mkdirSync(d);
+    writeFileSync(join(d, "copy"), SYNTHETIC_TOKEN);
+    addAcl(d, "everyone deny list");
+    chmodSync(d, 0o500);
+    runOk("/usr/bin/chflags", ["uchg", d], { env: { PATH: "/usr/bin:/bin" } });
+    // A survivor of the run, between the runner's last check of a path under the run temp and a
+    // command that follows a link there (no `-h`): it moves the folder away and plants a link to the canary.
+    const named: string[] = [];
+    let n = 0;
+    toolHook.before = (cmd, args) => {
+      for (const arg of args.filter((a) => a.startsWith(`${tmp}/`))) {
+        named.push(`${cmd} ${args.join(" ")}`);
+        if (args.includes("-h") || lstatSync(arg).isSymbolicLink()) continue;
+        renameSync(arg, `${arg}-moved-${n++}`);
+        symlinkSync(canary.dir, arg);
+      }
+      return undefined;
+    };
+    const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+    toolHook.before = undefined;
+    assert.deepEqual(canary.intact(), []);
+    assert.deepEqual(named, [], "a command named a path under the run temp");
+    assert.deepEqual(got.problems, []);
+    assert.deepEqual(readdirSync(tmp), []);
+  });
+
   test("readRunTemp: one big aside stops at the deadline, is left and said scrub-unfinished, a lock in it or not; the next call goes on", (t) => {
     const locked: string[] = [];
     t.after(() => locked.forEach(unlockAndRemove));
@@ -2174,6 +2232,107 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(readdirSync(runner).length, 3);
     assert.deepEqual(readRunTemp(noWorkerStarted(), o).problems, []);
     assert.equal(existsSync(runner), false);
+  });
+
+  test("readRunTemp: a run temp a flag keeps from moving, swapped for a link to a canary just before any one command that unlocks it: each is link-safe (-h), the link is moved and removed, the canary left", (t) => {
+    const canary = aclCanary(t);
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    for (const k of [0, 1, 2, 3]) {
+      const root = join(tempDir(t), "worktrees");
+      locked.push(root);
+      const clone = join(root, "demo/r0001");
+      const tmp = `${clone}.tmp`;
+      mkdirSync(clone, { recursive: true });
+      mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+      writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+      // `uchg` on the run temp: the rename into the runner-only folder fails, and the runner unlocks it where it is.
+      runOk("/usr/bin/chflags", ["uchg", tmp], { env: { PATH: "/usr/bin:/bin" } });
+      const named = swapForLink(t, tmp, canary, k);
+      const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+      toolHook.before = undefined;
+      assert.deepEqual(canary.intact(), [], `swapped before command ${k}`);
+      assert.equal(named.length, 4, named.join("\n"));
+      for (const command of named) assert.ok(command.split(" ").includes("-h"), `follows a link: ${command}`);
+      assert.deepEqual(got.problems, []);
+      assert.deepEqual(readdirSync(tmp), []);
+      assert.ok(lstatSync(`${tmp}-real/copilot-home/config.json`).isFile(), "what the survivor moved away was touched");
+    }
+  });
+
+  test("readRunTemp: a step of a removal that runs past the time left is killed: scrub-unfinished, soon, and the next call goes on", (t) => {
+    t.after(() => {
+      toolHook.before = undefined;
+    });
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home/in"), { recursive: true });
+    writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+    // A flag the plain removal can't pass: it takes the batch steps, the first of which never ends.
+    writeFileSync(join(tmp, "copilot-home/in/flagged"), SYNTHETIC_TOKEN);
+    runOk("/usr/bin/chflags", ["uchg", join(tmp, "copilot-home/in/flagged")], { env: { PATH: "/usr/bin:/bin" } });
+    toolHook.before = (cmd, args) => (cmd === "/usr/bin/chflags" && args.includes("-R") ? ["/bin/sleep", ["30"]] : undefined);
+    const o = { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] };
+    const started = Date.now();
+    const cut = readRunTemp(noWorkerStarted(), { ...o, bounds: { ms: 500 } });
+    assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+    assert.deepEqual(cut.problems, ["scrub-unfinished"]);
+    assert.deepEqual(cut.scrubbed, []);
+    toolHook.before = undefined;
+    const rest = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(rest.problems, []);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(readdirSync(runnerDir(clone)), []);
+  });
+
+  test("readRunTemp: an entry whose ACL no tool clears is named by its path in the run temp, escaped, with its remedy; past three, the rest are counted", (t) => {
+    t.after(() => {
+      toolHook.before = undefined;
+    });
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    const runner = runnerDir(clone);
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    const weird = "we\nird'\u202e";
+    const stuck = [`copilot-home/${weird}`, "a/f", "b/f", "c/f", "d/f"];
+    for (const rel of stuck) {
+      mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+      writeFileSync(join(tmp, rel), SYNTHETIC_TOKEN);
+      addAcl(join(tmp, rel), "everyone deny delete");
+    }
+    // As for an ACL no stock tool clears: every `chmod -N` fails.
+    noAclClears(t);
+    const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+    toolHook.before = undefined;
+    const [aside = ""] = readdirSync(runner);
+    assert.equal(readdirSync(runner).length, 1);
+    assert.match(aside, /^scrub-\d+-\d+-0$/);
+    const at = join(runner, aside);
+    // The weird name's path, for a shell: escaped as JSON is, and its `\u202e` too.
+    const weirdAt = `"${join(at, "copilot-home")}/we\\nird'\\u202e"`;
+    assert.deepEqual(got.problems, [
+      `scrub-failed (acl-not-cleared): "copilot-home/we\\nird'\\u202e" is stuck (needs: /bin/chmod -N ${weirdAt} as the owner)`,
+      `scrub-failed (acl-not-cleared): "a/f" is stuck (needs: /bin/chmod -N '${join(at, "a/f")}' as the owner)`,
+      `scrub-failed (acl-not-cleared): "b/f" is stuck (needs: /bin/chmod -N '${join(at, "b/f")}' as the owner)`,
+      "scrub-failed (stuck): 2 more stuck entries",
+    ]);
+    for (const problem of got.problems) assert.match(problem, /^[\x20-\x7e]*$/);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(got.scrubbed, []);
+    // Once the owner has cleared them, the next call removes the rest.
+    unlockTree(runner);
+    assert.deepEqual(readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] }).problems, []);
+    assert.deepEqual(readdirSync(runner), []);
   });
 
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {

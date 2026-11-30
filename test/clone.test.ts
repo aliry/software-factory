@@ -11,13 +11,13 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGitEnv, removeClone } from "../src/run/clone.ts";
 import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
-import { markerGone, reapMarked } from "../src/run/clone.ts";
+import { markerGone, reapMarked, toolHook } from "../src/run/clone.ts";
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { gitEnv, TEST_RUN, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
-import { aclCanary, linkTrap, unlockTree } from "./helpers/acl.ts";
+import { aclCanary, linkTrap, swapForLink, unlockTree } from "./helpers/acl.ts";
 
 const BRANCH = "factory/r0001";
 /** No test here starts a worker process. */
@@ -980,6 +980,49 @@ describe("the worker clone", () => {
     }
     assert.equal(s.git(s.dir, "rev-parse", "HEAD"), s.base);
     assert.equal(existsSync(runnerDir(s.dir)), false);
+  });
+
+  test("takeClone and removeClone: a clone or run temp a flag keeps from moving, swapped for a link to a canary just before any one command that unlocks it: each is link-safe (-h), the canary left", (t) => {
+    // The canary's hook first, then the clean-up of the folders, before they are made.
+    const canary = aclCanary(t);
+    const roots: string[] = [];
+    t.after(() => roots.forEach(unlockTree));
+    /** A clone (and run temp) the rename into the runner-only folder can't move as they are: `uchg`. */
+    const place = (): { dir: string; tmp: string; root: string } => {
+      const root = join(tempDir(t), ".factory-worktrees");
+      roots.push(root);
+      const dir = join(root, "demo/r0001");
+      for (const path of [dir, `${dir}.tmp`]) {
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, "x"), "synthetic\n");
+        chflags("uchg", path);
+      }
+      return { dir, tmp: `${dir}.tmp`, root };
+    };
+    const linkSafe = (named: string[]): void => {
+      assert.equal(named.length, 4, named.join("\n"));
+      for (const command of named) assert.ok(command.split(" ").includes("-h"), `follows a link: ${command}`);
+      assert.deepEqual(canary.intact(), []);
+    };
+    for (const k of [0, 1, 2, 3]) {
+      const p = place();
+      const named = swapForLink(t, p.dir, canary, k);
+      assertCode(() => takeClone(GONE, p.dir, p.root), "bad-clone");
+      toolHook.before = undefined;
+      linkSafe(named);
+      assert.ok(lstatSync(join(runnerDir(p.dir), "clone")).isSymbolicLink());
+
+      for (const target of [p.dir, p.tmp]) {
+        const q = place();
+        const at = target === p.dir ? q.dir : q.tmp;
+        const swapped = swapForLink(t, at, canary, k);
+        removeClone(GONE, q.dir, q.tmp, q.root);
+        toolHook.before = undefined;
+        linkSafe(swapped);
+        assert.deepEqual([q.dir, q.tmp, runnerDir(q.dir)].filter(lstatOrGone), []);
+        assert.ok(existsSync(join(`${at}-real`, "x")), "what the survivor moved away was touched");
+      }
+    }
   });
 });
 

@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { factoryRun } from "../src/run/main.ts";
 import { parseCloseArgs, parseFactoryRunArgs, parseLeftoversArgs, parseStopArgs } from "../src/run/args.ts";
 import { runMayLive } from "../src/run/control.ts";
-import { markerGone } from "../src/run/clone.ts";
+import { markerGone, toolHook } from "../src/run/clone.ts";
 import type { RunIo } from "../src/run/main.ts";
 import { liveRuns, readRun, runnerLiveness, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
@@ -14,7 +14,7 @@ import { alive, factory, PROJECT, record, runDir, runIn, sink, SYNTHETIC_TOKEN }
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { tempDir } from "./helpers/tmp.ts";
-import { aclOf, addAcl, unlockTree } from "./helpers/acl.ts";
+import { aclOf, addAcl, noAclClears, unlockTree } from "./helpers/acl.ts";
 
 function throwsCode(fn: () => unknown, code: string, exitCode: number): void {
   assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === code && e.exitCode === exitCode);
@@ -358,13 +358,14 @@ test("--close never records a run whose scrub left something, and a run closed t
   const f = factory(t);
   const tmp = copilotLeftover(f, "r0001");
   // The finally below restores the mode; this too, should the test stop between.
-  t.after(() => restoreMode(tmp));
-  chmodSync(tmp, 0o500);
+  t.after(() => restoreMode(dirname(tmp)));
+  // The run temp can't be moved out of its folder.
+  chmodSync(dirname(tmp), 0o500);
   let refused: Ran;
   try {
     refused = await close(f, "r0001", ["--abandoned"]);
   } finally {
-    chmodSync(tmp, 0o700);
+    chmodSync(dirname(tmp), 0o700);
   }
   assert.equal(refused.code, 65, refused.stderr);
   assert.match(refused.stderr, /^factory-run: scrub-incomplete: .*scrub-failed \(EACCES\).*nothing was recorded/);
@@ -426,6 +427,37 @@ test("--close: a marked process that appears between the liveness check and the 
   assert.deepEqual(record(f, "r0001"), before);
   assert.deepEqual(readdirSync(tmp), ["copilot-home"]);
   assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`);
+});
+
+test("--close of a run with an entry whose ACL no tool clears: refused, naming it by its path in the run temp, escaped, with its remedy; once dealt with, closed", { skip: process.platform !== "darwin" }, async (t) => {
+  // Registered before the folders are made (hooks run in order).
+  const locked: string[] = [];
+  t.after(() => locked.forEach(unlockAll));
+  const f = factory(t);
+  locked.push(dirname(f.clone("r0001")));
+  const tmp = copilotLeftover(f, "r0001");
+  const name = "copy\nrun r0001: failed (runner-gone), handled: abandoned";
+  writeFileSync(join(tmp, "copilot-home", name), `${SYNTHETIC_TOKEN}\n`);
+  addAcl(join(tmp, "copilot-home", name), "everyone deny delete");
+  noAclClears(t);
+  const refused = await close(f, "r0001", ["--abandoned"]);
+  toolHook.before = undefined;
+  assert.equal(refused.code, 65, refused.stderr);
+  assert.match(
+    refused.stderr,
+    /^factory-run: scrub-incomplete: run r0001's scrub could not remove what is left in \S+\.runner \(scrub-failed \(acl-not-cleared\): "copilot-home\/copy\\nrun r0001: failed \(runner-gone\), handled: abandoned" is stuck \(needs: \/bin\/chmod -N "\S+\.runner\/scrub-\d+-\d+-0\/copilot-home\/copy\\nrun r0001: failed \(runner-gone\), handled: abandoned" as the owner\)\): nothing was recorded/,
+  );
+  assert.equal(refused.stderr.split("\n").length, 2, "a name the worker chose was printed raw");
+  assert.equal(refused.stdout, "");
+  assert.equal(record(f, "r0001").handled, undefined);
+  assert.deepEqual(readdirSync(tmp), []);
+
+  // The owner clears its ACL: the next close removes it.
+  unlockAll(`${f.clone("r0001")}.runner`);
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.stdout, "run r0001: failed (runner-gone), handled: abandoned\n");
+  assert.deepEqual(readdirSync(tmp), []);
 });
 
 /** A done Copilot run `id` whose clone and run temp are gone, its runner-only folder holding `aside` (a `scrub-*` or `remove-*`) with a token copy; returns the runner-only folder. */

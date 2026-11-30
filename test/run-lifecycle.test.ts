@@ -859,12 +859,16 @@ describe("withLock", () => {
     await race(t, runsDir, 20);
   });
 
-  test("a live holder is waited for, then refused (lock-busy, 75); its lock is left alone", (t) => {
+  test("a live holder is waited for, then refused (lock-busy, 75), saying a --close may be scrubbing; its lock is left alone", (t) => {
     const runsDir = tempDir(t);
     writeFileSync(join(runsDir, ".lock"), `${process.ppid}\n`);
     assert.throws(
       () => withLock(runsDir, () => assert.fail("entered"), 200),
-      (e: unknown) => e instanceof FactoryError && e.code === "lock-busy" && e.exitCode === 75,
+      (e: unknown) =>
+        e instanceof FactoryError &&
+        e.code === "lock-busy" &&
+        e.exitCode === 75 &&
+        e.message.includes("a factory-run may be starting, or a --close may be scrubbing: if neither is, remove it"),
     );
     assert.equal(readFileSync(join(runsDir, ".lock"), "utf8"), `${process.ppid}\n`);
   });

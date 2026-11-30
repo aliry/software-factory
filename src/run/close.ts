@@ -42,7 +42,8 @@ function toScrub(r: RunRecord, io: RunIo): boolean {
  * is shown gone (`run-live` otherwise). It prints `scrubbed <path>` for each entry its engine names,
  * and `scrubbed <n> other entries of <run temp>` for the rest, whose names the worker chose. It
  * refuses `scrub-incomplete` when the scrub said a problem or left something (in the run temp, or
- * aside in the runner-only folder: `leftIn`), naming where.
+ * aside in the runner-only folder: `leftIn`), naming where, and each entry whose lock no tool
+ * clears by its path in the run temp, escaped, with what its owner can do by hand (`readRunTemp`).
  */
 function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo): void {
   const paths = scrubPaths(r, io);

@@ -73,7 +73,8 @@ export function withLock<T>(runsDir: string, fn: () => T, waitMs = LOCK_WAIT_MS)
       if (!pidAlive(seen.pid) && takeOver(lock, seen)) continue;
       if (Date.now() >= deadline) {
         const held = `runs/.lock is held by pid ${String(seen.pid)} for over ${waitMs / 1000} s`;
-        const fix = "if no factory-run is starting, remove it (and any runs/.lock.*.takeover folder)";
+        const fix =
+          "a factory-run may be starting, or a --close may be scrubbing: if neither is, remove it (and any runs/.lock.*.takeover folder)";
         throw new FactoryError("lock-busy", `${held}; ${fix}`, 75);
       }
       pause(20);

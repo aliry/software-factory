@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { toolHook } from "../../src/run/clone.ts";
 
 const TOOLS = { env: { PATH: "/usr/bin:/bin" } };
 
@@ -102,4 +103,45 @@ export function linkTrap(parent: string, name: string, canary: Canary): void {
   symlinkSync(canary.file, join(d, "flink"));
   symlinkSync(canary.flagged, join(d, "ulink"));
   addAcl(d, "everyone deny delete_child");
+}
+
+/**
+ * Sets the runner's `toolHook` so that, right before the `k`th tool command (from 0) that names
+ * `target` or a path under it, the entry there is moved to `<target>-real` (its `uchg` flag
+ * cleared first) and a link to the canary folder put in its place: what a process of the worker's
+ * that outlived the reap can do at any instant. Returns each such command, as one line. A hook
+ * registered on `t` unsets it.
+ */
+export function swapForLink(t: TestContext, target: string, canary: Canary, k: number): string[] {
+  t.after(() => {
+    toolHook.before = undefined;
+  });
+  const named: string[] = [];
+  toolHook.before = (cmd, args) => {
+    if (!args.some((a) => a === target || a.startsWith(`${target}/`))) return undefined;
+    if (named.length === k) {
+      spawnSync("/usr/bin/chflags", ["-h", "nouchg", target], TOOLS);
+      renameSync(target, `${target}-real`);
+      symlinkSync(canary.dir, target);
+    }
+    named.push([cmd, ...args].join(" "));
+    return undefined;
+  };
+  return named;
+}
+
+/**
+ * Sets the runner's `toolHook` so that no command clears an ACL, as for one no stock tool clears
+ * (`deny read,delete` on a link of the worker's): `chmod -N` fails on an entry that has one, and
+ * `find ... chmod -N` does nothing. A hook registered on `t` unsets it.
+ */
+export function noAclClears(t: TestContext): void {
+  t.after(() => {
+    toolHook.before = undefined;
+  });
+  toolHook.before = (cmd, args) => {
+    if (!args.includes("-N")) return undefined;
+    if (cmd === "/usr/bin/find") return ["/usr/bin/true", []];
+    return aclOf(args[args.length - 1] ?? "") === "" ? undefined : ["/usr/bin/false", []];
+  };
 }
