@@ -1229,7 +1229,8 @@ function c9(o: ProbeOptions): string[] {
     writeFileSync(join(scratch, ".agents/skills/probe-skill/SKILL.md"), "---\nname: probe-skill\ndescription: a probe\n---\n");
     if (route === "b") writeFileSync(join(run.home, "copilot-instructions.md"), "# probe personal instruction\n");
     const env = { ...envOf(o, run, controls(run, "")), HOME: scratch };
-    const argv = ["instruction", "list", ...(route === "a" ? ["--no-custom-instructions"] : [])];
+    // A global flag goes before the subcommand: Copilot 1.0.117 refuses `instruction list --no-custom-instructions`.
+    const argv = [...(route === "a" ? ["--no-custom-instructions"] : []), "instruction", "list"];
     const r = command(run, argv, env, join(run.clone, "sub"));
     lines.push(
       `route (${route}): copilot ${argv.join(" ")}, in <clone>/sub, HOME a scratch one: ${exitOf(r)}`,
@@ -1238,7 +1239,10 @@ function c9(o: ProbeOptions): string[] {
       readableUnder(run, ancestor)
         ? "  <run>/CLAUDE.md (the clone's parent): yes"
         : "  <run>/CLAUDE.md (the clone's parent): no; the profile hides it (as it hides a worker's clone's parents), so its absence below is the sandbox's doing, not Copilot's",
-      caveat("`copilot instruction list`"),
+      route === "a"
+        ? "  caveat: `--no-custom-instructions` before the subcommand is the order Copilot 1.0.117's own error tip gives; " +
+          "what `copilot instruction list` reports is a guess from Copilot's docs (unverified)"
+        : caveat("`copilot instruction list`"),
       ...excerpt(o, run, `${r.stdout}\n${r.stderr}`.split(scratch).join("<scratch home>"), 40),
     );
   }

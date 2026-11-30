@@ -300,6 +300,22 @@ test("c9 survives a clone settings file that is not JSON", (t) => {
   assert.match(ran.stdout, /\.github\/copilot\/settings\.json: not json/);
 });
 
+test("c9's route (a) puts --no-custom-instructions before the subcommand, as Copilot requires", (t) => {
+  // Like Copilot 1.0.117, the stand-in refuses the global flag after `instruction list`.
+  const shell =
+    `case "$(tr -d ' \\n' < .factory-output/fake-record.json)" in ` +
+    `*'"argv":["instruction","list","--no-custom-instructions"]'*) ` +
+    `echo "error: unexpected argument '--no-custom-instructions' found" >&2; exit 2;; esac`;
+  const { ran } = probes(t, ["c9"], { shell });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.doesNotMatch(ran.stdout, /unexpected argument/);
+  assert.match(ran.stdout, /route \(a\): copilot --no-custom-instructions instruction list, in <clone>\/sub, HOME a scratch one: exit 0\n/);
+  assert.match(ran.stdout, /route \(b\): copilot instruction list, in <clone>\/sub, HOME a scratch one: exit 0\n/);
+  const routeA = ran.stdout.slice(ran.stdout.indexOf("route (a)"), ran.stdout.indexOf("route (b)"));
+  assert.doesNotMatch(routeA, /means the guess is wrong/);
+  assert.match(routeA, /caveat: .*--no-custom-instructions/);
+});
+
 test("the startup sweep removes only dead or old runs, never a live one", (t) => {
   const home = tempHome(t);
   const root = join(home, ".factory-worktrees/copilot-probes");
