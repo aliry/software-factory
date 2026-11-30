@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -367,8 +367,40 @@ test("the sweep removes a read-only run, and names one it cannot remove and goes
   assert.equal(existsSync(a), false, "a run folder holding a mode-0500 subfolder was left");
   assert.equal(existsSync(c), false, "the sweep stopped at a folder it could not remove");
   assert.equal(existsSync(b), true);
-  assert.match(ran.stderr, /could not remove run-b \([A-Z]+\): remove it by hand/);
+  assert.match(ran.stderr, /could not remove run-b \([A-Z]+\): remove it by hand \(it may hold the run's copilot login\)/);
   assert.match(ran.stdout, /removed 2 stale run folder/);
+});
+
+test("the sweep's retry opens only real folders: a mode-0000 one goes, an outside file and folder keep their modes", (t) => {
+  const opened: string[] = [];
+  t.after(() => opened.forEach(unlock));
+  const home = tempHome(t);
+  const outside = tempDir(t);
+  opened.push(home, outside);
+  const outsideFile = join(outside, "file");
+  writeFileSync(outsideFile, "x\n");
+  chmodSync(outsideFile, 0o400);
+  const outsideDir = join(outside, "folder");
+  mkdirSync(outsideDir);
+  writeFileSync(join(outsideDir, "f"), "x\n");
+  chmodSync(outsideDir, 0o500);
+  const run = join(home, ".factory-worktrees/copilot-probes/run-1");
+  const sealed = join(run, "sealed");
+  mkdirSync(sealed, { recursive: true });
+  writeFileSync(join(run, "owner.pid"), `${spawnSync("/usr/bin/true").pid}\n`);
+  writeFileSync(join(sealed, "f"), "x\n");
+  linkSync(outsideFile, join(sealed, "hard"));
+  symlinkSync(outsideDir, join(sealed, "link"));
+  chmodSync(sealed, 0o000);
+  const bin = installStandIn(t, "copilot", {});
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8", timeout: 120_000 });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.doesNotMatch(ran.stderr, /could not remove/);
+  assert.equal(existsSync(run), false, "a run folder holding a mode-0000 folder was left");
+  assert.equal(statSync(outsideFile).mode & 0o777, 0o400, "the retry changed a hard-linked outside file's mode");
+  assert.equal(statSync(outsideDir).mode & 0o777, 0o500, "the retry followed a symlink to an outside folder");
+  assert.match(ran.stdout, /removed 1 stale run folder/);
 });
 
 /** Whether process `pid` is alive. */

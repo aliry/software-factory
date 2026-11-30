@@ -288,7 +288,34 @@ function newRun(o: ProbeOptions): ProbeRun {
 }
 
 /**
- * Removes `dir` (a folder under `root`); when that fails, makes it writable (`chmod -R u+w`) and
+ * Makes `dir` and every real folder under it mode 0700, so they can be listed and emptied. It
+ * `lstat`s each entry and changes folders only: never a file (one may be a hard link to a file
+ * outside the run), never a symlink, nor what a symlink points to.
+ */
+function openFolders(dir: string): void {
+  let st: Stats;
+  try {
+    st = lstatSync(dir);
+  } catch {
+    return;
+  }
+  if (!st.isDirectory()) return;
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Not ours to change: the removal's retry will name it.
+  }
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) openFolders(join(dir, n));
+}
+
+/**
+ * Removes `dir` (a folder under `root`); when that fails, opens its folders (`openFolders`) and
  * tries once more. Says which it could not remove, and why, and never throws.
  */
 function removeFolder(root: string, dir: string): boolean {
@@ -296,14 +323,14 @@ function removeFolder(root: string, dir: string): boolean {
     rmSync(dir, { recursive: true, force: true });
     return true;
   } catch {
-    spawnSync("/bin/chmod", ["-R", "u+w", dir], { stdio: "ignore" });
+    openFolders(dir);
   }
   try {
     rmSync(dir, { recursive: true, force: true });
     return true;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code ?? "error";
-    process.stderr.write(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand\n`);
+    process.stderr.write(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand (it may hold the run's copilot login)\n`);
     return false;
   }
 }
@@ -541,12 +568,13 @@ interface Result {
  * from stdin, so none of it is on a command line, starts the command in a process group of its
  * own, and prints one JSON result. SIGINT, SIGTERM, SIGHUP or SIGQUIT stops the command's whole
  * group (the group is not the terminal's, so Ctrl-C would not reach it) and the result is still
- * printed; when the command ends, what is left of its group is killed too. About once a second,
- * from its first tick, it checks the script that started it (the spec's `owner`, which the script
+ * printed; when the command ends, what is left of its group is killed too. Every 250 ms, from
+ * its first tick, it checks the script that started it (the spec's `owner`, which the script
  * sets before the harness starts, so a script killed before the harness read its stdin is still
  * seen): once its parent is no longer the owner, or the owner is gone, it kills the command's
  * group and exits, removing nothing. It checks the owner once more just before it starts the
- * command, and never starts it when the owner is already gone.
+ * command, and never starts it when the owner is already gone, and again just after, killing the
+ * command's group when the owner went in between.
  */
 export const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
@@ -570,12 +598,15 @@ const orphaned = () => {
   if (process.ppid !== s.owner || process.ppid === 1) return true;
   try { process.kill(s.owner, 0); return false; } catch (e) { return e.code === "ESRCH"; }
 };
-setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 1000).unref();
+setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 250).unref();
 if (orphaned()) process.exit(0);
 child = spawn(s.argv[0], s.argv.slice(1), {
   cwd: s.cwd, env: s.env, detached: true,
   stdio: [s.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 });
+// The owner may have gone between the check above and the spawn.
+// untested: needs the owner to die inside that window
+if (orphaned()) group("SIGKILL");
 if (s.stdin !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(s.stdin); }
 child.stdout.on("data", (d) => {
   r.stdout += d;
