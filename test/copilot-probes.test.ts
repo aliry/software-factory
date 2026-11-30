@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -97,9 +97,12 @@ async function promptsStarted(t: TestContext, name: string): Promise<number> {
   const home = tempHome(t);
   writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
   const connect = `require("node:net").connect(${port}, "127.0.0.1", function () { this.end(); })`;
+  // The marker matches `"-p",` as an argv member of the stand-in's record, which it pretty-prints
+  // with two spaces (so an array member sits four in): a change to that indent breaks this count.
   const shell = `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi`;
   const bin = installStandIn(t, "copilot", { shell });
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  // c11's unified-log read is the machine's own, so it is skipped here.
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
   const child = spawn(process.execPath, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
   const code = await new Promise<number | null>((done) => child.on("close", done));
   assert.equal(code, 0, name);
@@ -114,6 +117,17 @@ test("each probe starts as many prompts as it declares (but c3, which reads the 
     Object.fromEntries(names.map((name, i) => [name, started[i]])),
     Object.fromEntries(names.map((name) => [name, PROBES.get(name)?.prompts])),
   );
+});
+
+test("c11 skips its unified-log read when told to", (t) => {
+  const home = tempHome(t);
+  writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
+  const bin = installStandIn(t, "copilot", {});
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "c11", "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /sandbox denials of the run's processes: log read skipped/);
+  assert.match(ran.stdout, /written under the home since the stamp, outside the run \(\d+,/);
 });
 
 test("a probe that needs the token refuses an unusable token file, naming why", (t) => {
@@ -234,6 +248,14 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   const old = folder("run-old");
   const hoursAgo = new Date(Date.now() - 2 * 3600_000);
   utimesSync(old, hoursAgo, hoursAgo);
+  const outside = tempDir(t);
+  writeFileSync(join(outside, "owner.pid"), `${deadPid}\n`);
+  const link = join(root, "run-link");
+  symlinkSync(outside, link);
+  lutimesSync(link, hoursAgo, hoursAgo);
+  const oldFile = join(root, "run-old-file");
+  writeFileSync(oldFile, "x\n");
+  utimesSync(oldFile, hoursAgo, hoursAgo);
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
   const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
@@ -243,7 +265,21 @@ test("the startup sweep removes only dead or old runs, never a live one", (t) =>
   assert.equal(existsSync(empty), true, "a fresh run with an empty pid file was swept");
   assert.equal(existsSync(dead), false);
   assert.equal(existsSync(old), false);
+  assert.equal(lstatSync(link).isSymbolicLink(), true, "a stale run-* symlink was removed");
+  assert.equal(readFileSync(join(outside, "owner.pid"), "utf8"), `${deadPid}\n`, "a stale run-* symlink's target was touched");
+  assert.equal(existsSync(oldFile), true, "an old regular file named run-* was removed");
   assert.match(ran.stdout, /removed 2 stale run folder/);
+});
+
+test("the startup sweep refuses a copilot-probes root that is a regular file", (t) => {
+  const home = tempHome(t);
+  mkdirSync(join(home, ".factory-worktrees"));
+  writeFileSync(join(home, ".factory-worktrees/copilot-probes"), "x\n");
+  const bin = installStandIn(t, "copilot", {});
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
+  assert.equal(ran.status, 65, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /not sweeping ~\/\.factory-worktrees\/copilot-probes: it is not a folder of yours/);
 });
 
 test("the startup sweep refuses a copilot-probes root that is a symlink", (t) => {
@@ -304,6 +340,39 @@ test("the sweep removes a read-only run, and names one it cannot remove and goes
   assert.match(ran.stdout, /removed 2 stale run folder/);
 });
 
+/** Whether process `pid` is alive. */
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Waits up to `ms` for `pid` to end; true when it did (SIGKILLed otherwise, so no test leaves it
+ * behind). Refuses a pid of 0 or less: `kill(0, …)` would signal the runner's own group.
+ */
+async function ends(pid: number, ms = 5_000): Promise<boolean> {
+  if (!(pid > 0)) throw new Error(`not a pid to wait on: ${pid}`);
+  const t0 = Date.now();
+  while (alive(pid) && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 50));
+  const survived = alive(pid);
+  if (survived) process.kill(pid, "SIGKILL");
+  return !survived;
+}
+
+/** Waits up to 30 s for `file` to hold a whole pid above 0, and returns it. */
+async function pidIn(file: string): Promise<number> {
+  const t0 = Date.now();
+  const read = (): string => (existsSync(file) ? readFileSync(file, "utf8").trim() : "");
+  while (!(/^\d+$/.test(read()) && Number(read()) > 0) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
+  const text = read();
+  if (!(/^\d+$/.test(text) && Number(text) > 0)) throw new Error(`no pid in ${file} after 30 s`);
+  return Number(text);
+}
+
 test("an interrupt stops copilot's whole group, still prints, removes the run folders and exits 130", async (t) => {
   const pidFile = join(tempDir(t), "pid");
   const home = tempHome(t);
@@ -318,56 +387,16 @@ test("an interrupt stops copilot's whole group, still prints, removes the run fo
   let stdout = "";
   child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
   const exited = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
-  const t0 = Date.now();
-  while (!existsSync(pidFile) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  const pid = await pidIn(pidFile);
   process.kill(-(child.pid ?? 0), "SIGINT");
   assert.equal(await exited, 130, stdout);
-  const alive = (): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const t1 = Date.now();
-  while (alive() && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 50));
-  const survived = alive();
-  if (survived) process.kill(pid, "SIGKILL");
-  assert.equal(survived, false, "the stand-in copilot outlived the interrupt");
+  assert.equal(await ends(pid), true, "the stand-in copilot outlived the interrupt");
   assert.match(stdout, /# C10/);
   assert.match(stdout, /interrupted/);
   assert.deepEqual(runsLeft(home), []);
 });
 
-/** Whether process `pid` is alive. */
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/** Waits up to `ms` for `pid` to end; true when it did (SIGKILLed otherwise, so no test leaves it behind). */
-async function ends(pid: number, ms = 5_000): Promise<boolean> {
-  const t0 = Date.now();
-  while (alive(pid) && Date.now() - t0 < ms) await new Promise((r) => setTimeout(r, 50));
-  const survived = alive(pid);
-  if (survived) process.kill(pid, "SIGKILL");
-  return !survived;
-}
-
-/** Waits up to 30 s for `file` and returns the pid it holds. */
-async function pidIn(file: string): Promise<number> {
-  const t0 = Date.now();
-  while (!existsSync(file) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
-  return Number(readFileSync(file, "utf8").trim());
-}
-
-for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP"] as const) {
+for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
   test(`a ${signal} to the script alone still stops copilot, and the next start sweeps its run folders`, async (t) => {
     const pidFile = join(tempDir(t), "pid");
     const home = tempHome(t);

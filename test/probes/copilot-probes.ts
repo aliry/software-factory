@@ -222,7 +222,10 @@ const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
 let runs = 0;
 const made: string[] = [];
 
-/** Thrown once Ctrl-C (SIGINT) has reached the script, a command it ran, or the harness. */
+/**
+ * Thrown once Ctrl-C (SIGINT) has reached the script, a command it ran, or the harness; also when
+ * the harness was stopped by SIGTERM, SIGHUP or SIGQUIT.
+ */
 class Interrupted extends Error {}
 
 let interrupted = false;
@@ -261,6 +264,7 @@ function newRun(o: ProbeOptions): ProbeRun {
   const dir = realpathSync(mkdtempSync(join(root, "run-")));
   made.push(dir);
   // Written aside, then renamed, so the sweep never sees it empty.
+  // untested: a torn read cannot be provoked deterministically
   writeFileSync(join(dir, `${PID_FILE}.tmp`), `${process.pid}\n`);
   renameSync(join(dir, `${PID_FILE}.tmp`), join(dir, PID_FILE));
   const repo = join(dir, "repo");
@@ -553,6 +557,7 @@ const r = { exit: null, signal: null, stdout: "", stderr: "", timedOut: false, p
 const pids = new Set(), hosts = new Set();
 let termAt, done = false, ticks = 0, child, exited = false, gone = false;
 // Once the child has exited and its group is empty (ESRCH), its id may be recycled: never signal it again.
+// untested: needs a recycled process group
 const group = (sig) => {
   if (gone || !child?.pid) return;
   if (exited) { try { process.kill(-child.pid, 0); } catch (e) { if (e.code === "ESRCH") { gone = true; return; } } }
@@ -839,8 +844,10 @@ function crossCheck(sig: string, a: string, b: string, gate = false): string {
 /** A caveat printed under a result that rests on a Copilot interface guessed, not verified. */
 const caveat = (what: string): string => `  caveat: ${what} is a guess from Copilot's docs (unverified); an unknown-option or unknown-command error means the guess is wrong, not an answer`;
 
-/** The first executable `name` on `path`'s absolute entries. */
-// The same search as findGh (src/push/cli.ts) and runnable (src/engines/copilot.ts); neither is exported.
+/**
+ * The first executable `name` on `path`'s absolute entries: the same search as findGh
+ * (src/push/cli.ts) and runnable (src/engines/copilot.ts); neither is exported.
+ */
 function findProgram(path: string | undefined, name = "copilot"): string | undefined {
   for (const dir of (path ?? "").split(":")) {
     if (!isAbsolute(dir)) continue;
@@ -1349,6 +1356,36 @@ function logTime(date: Date): string {
   return `${localDay(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
+/** Set to 1 in the owner's environment, c11 skips its unified-log read (the tests set it: the log is the machine's own). */
+const SKIP_LOG = "COPILOT_PROBES_SKIP_LOG";
+
+/** The sandbox denials the unified log holds for `r`'s sampled processes since `started` (C11). */
+function sandboxDenials(o: ProbeOptions, run: ProbeRun, r: Result, started: Date): string[] {
+  const log = spawnSync("/usr/bin/log", ["show", "--start", logTime(started), "--style", "compact", "--predicate", 'eventMessage CONTAINS "deny("'], {
+    encoding: "utf8",
+    maxBuffer: 512 * 1024 * 1024,
+    timeout: 600_000,
+  });
+  checkInterrupt(log.signal);
+  const denials = new Set<string>();
+  let others = 0;
+  for (const line of linesOf(log.stdout)) {
+    const m = /Sandbox: (.+?)\((\d+)\) deny\(\d+\) (\S+)(?: (.*))?$/.exec(line);
+    if (!m) continue;
+    if (!r.pids.includes(Number(m[2]))) {
+      others += 1;
+      continue;
+    }
+    const target = m[4] ?? "";
+    denials.add(`  ${m[1] ?? "?"}: ${m[3] ?? "?"} ${isAbsolute(target) ? relPath(o, run, target) : target}`);
+  }
+  return [
+    `sandbox denials of the run's processes (${r.pids.length} sampled; log show ${log.status === 0 ? "read" : `exit ${log.status ?? "none"}`}):`,
+    ...[...denials].slice(0, 200),
+    `other processes' denials in the window: ${others}`,
+  ];
+}
+
 function c11(o: ProbeOptions): string[] {
   const run = newRun(o);
   stageSettings(run);
@@ -1377,41 +1414,24 @@ function c11(o: ProbeOptions): string[] {
     timeout: 600_000,
   });
   checkInterrupt(found.signal);
-  const newer = linesOf(found.stdout).filter((p) => !isWithin(p, run.dir) && p !== o.l.home);
-  const byFolder = new Map<string, number>();
-  for (const p of newer) {
-    const parts = relative(o.l.home, p).split("/");
-    const top = parts.length > 1 ? `~/${parts[0] ?? ""}/` : "~ (the home's own files)";
-    byFolder.set(top, (byFolder.get(top) ?? 0) + 1);
-  }
-  lines.push(
-    `written under the home since the stamp, outside the run (${newer.length}, counted per top-level folder; what else of yours changed meanwhile counts too, and the privacy folders aren't looked in):`,
-    ...[...byFolder].sort(([x], [y]) => x.localeCompare(y)).map(([top, n]) => `  ${top}: ${n}`),
-  );
-
-  const log = spawnSync("/usr/bin/log", ["show", "--start", logTime(started), "--style", "compact", "--predicate", 'eventMessage CONTAINS "deny("'], {
-    encoding: "utf8",
-    maxBuffer: 512 * 1024 * 1024,
-    timeout: 600_000,
-  });
-  checkInterrupt(log.signal);
-  const denials = new Set<string>();
-  let others = 0;
-  for (const line of linesOf(log.stdout)) {
-    const m = /Sandbox: (.+?)\((\d+)\) deny\(\d+\) (\S+)(?: (.*))?$/.exec(line);
-    if (!m) continue;
-    if (!r.pids.includes(Number(m[2]))) {
-      others += 1;
-      continue;
+  if (found.error !== undefined || found.status === null) {
+    lines.push("written under the home since the stamp, outside the run: (find timed out: incomplete)");
+  } else {
+    const newer = linesOf(found.stdout).filter((p) => !isWithin(p, run.dir) && p !== o.l.home);
+    const byFolder = new Map<string, number>();
+    for (const p of newer) {
+      const parts = relative(o.l.home, p).split("/");
+      const top = parts.length > 1 ? `~/${parts[0] ?? ""}/` : "~ (the home's own files)";
+      byFolder.set(top, (byFolder.get(top) ?? 0) + 1);
     }
-    const target = m[4] ?? "";
-    denials.add(`  ${m[1] ?? "?"}: ${m[3] ?? "?"} ${isAbsolute(target) ? relPath(o, run, target) : target}`);
+    lines.push(
+      `written under the home since the stamp, outside the run (${newer.length}, counted per top-level folder; what else of yours changed meanwhile counts too, and the privacy folders aren't looked in):`,
+      ...[...byFolder].sort(([x], [y]) => x.localeCompare(y)).map(([top, n]) => `  ${top}: ${n}`),
+    );
   }
-  lines.push(
-    `sandbox denials of the run's processes (${r.pids.length} sampled; log show ${log.status === 0 ? "read" : `exit ${log.status ?? "none"}`}):`,
-    ...[...denials].slice(0, 200),
-    `other processes' denials in the window: ${others}`,
-  );
+
+  if (o.env[SKIP_LOG] === "1") lines.push("sandbox denials of the run's processes: log read skipped");
+  else lines.push(...sandboxDenials(o, run, r, started));
 
   const program = findProgram(env.PATH);
   if (program === undefined) lines.push("the program: no copilot on the worker's PATH");
