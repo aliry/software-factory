@@ -762,7 +762,7 @@ function seeded(seed: number): () => number {
   };
 }
 
-test("a base of 10,000 files and 100 MB of text is let through within a few seconds", (t) => {
+test("a base of 10,000 files and 100 MB of text is let through in time that grows linearly with its size", (t) => {
   const g = setup(t);
   const next = seeded(42);
   const syllables = ["ka", "lo", "mi", "ren", "tas", "vo", "pel", "dun", "ri", "sa", "bek", "nu", "zo", "fi", "gar"];
@@ -779,28 +779,45 @@ test("a base of 10,000 files and 100 MB of text is let through within a few seco
     }
     return `${words.join(" ").slice(0, 9_999)}\n`;
   };
-  const parts = ["commit refs/heads/big\ncommitter T <t@example.invalid> 1700000000 +0000\ndata 4\nbig\n"];
-  for (let i = 0; i < 10_000; i++) {
-    const last = i === 9_999;
-    const path = last ? "zz/9999.txt" : `${String(Math.floor(i / 100)).padStart(2, "0")}/${i}.txt`;
-    const text = file(last ? ["holdout"] : []);
-    parts.push(`M 100644 inline ${path}\ndata ${text.length}\n${text}\n`);
-  }
-  execFileSync("git", ["-C", g.repo, "fast-import", "--quiet"], { env: g.env, input: parts.join("") });
+  /** A commit on `ref` of `count` such files, the last one `holdout` first. */
+  const commit = (ref: string, count: number): string[] => {
+    const parts = [`commit refs/heads/${ref}\ncommitter T <t@example.invalid> 1700000000 +0000\ndata 4\nbig\n`];
+    for (let i = 0; i < count; i++) {
+      const last = i === count - 1;
+      const path = last ? `zz/${i}.txt` : `${String(Math.floor(i / 100)).padStart(2, "0")}/${i}.txt`;
+      const text = file(last ? ["holdout"] : []);
+      parts.push(`M 100644 inline ${path}\ndata ${text.length}\n${text}\n`);
+    }
+    return parts;
+  };
+  const input = [...commit("big", 10_000), ...commit("small", 1_000)].join("");
+  execFileSync("git", ["-C", g.repo, "fast-import", "--quiet"], { env: g.env, input });
   const base = g.git("rev-parse", "big");
   const listed = g.git("ls-tree", "-r", "-l", base).split("\n");
   assert.equal(listed.length, 10_000);
   assert.ok(listed.every((l) => / 10000\t/.test(l)));
   assert.match(listed.at(-1) ?? "", /\tzz\/9999\.txt$/);
   const c = g.config();
-  const cpu = process.cpuUsage();
-  const started = performance.now();
-  const out = withBase(loadPatterns(g.workspace, c), baseText(g.repo, [base], g.env));
-  const used = process.cpuUsage(cpu);
-  const wall = performance.now() - started;
-  t.diagnostic(`${used.user + used.system} µs of CPU, ${Math.round(wall)} ms`);
-  assert.ok(used.user + used.system <= 5_000_000, `${used.user + used.system} µs of CPU`);
-  assert.ok(wall <= 15_000, `${Math.round(wall)} ms`);
+  const timed = (ref: string): { cpu: number; wall: number; out: ReturnType<typeof withBase> } => {
+    const cpu = process.cpuUsage();
+    const started = performance.now();
+    const out = withBase(loadPatterns(g.workspace, c), baseText(g.repo, [g.git("rev-parse", ref)], g.env));
+    const used = process.cpuUsage(cpu);
+    return { cpu: used.user + used.system, wall: performance.now() - started, out };
+  };
+  // Guards against a quadratic regression in the base scan (each file's text checked against all
+  // the text before it, say). A fixed budget failed on a loaded machine, so the budget is set by a
+  // baseline measured here, under the same load: a base a tenth the size (1,000 files). Linear
+  // work takes 8 to 10 times the baseline; quadratic work about 100 times, far past 15. Each
+  // budget also has a floor (5 s of CPU, 15 s of wall time, the old fixed budgets): a fast machine
+  // passes on those alone, as before.
+  timed("small");
+  const small = timed("small");
+  const { cpu, wall, out } = timed("big");
+  t.diagnostic(`${cpu} µs of CPU, ${Math.round(wall)} ms; a tenth the size: ${small.cpu} µs, ${Math.round(small.wall)} ms`);
+  assert.ok(small.out.allow.has("holdout"));
+  assert.ok(cpu <= Math.max(5_000_000, 15 * small.cpu), `${cpu} µs of CPU, against ${small.cpu} µs for a tenth`);
+  assert.ok(wall <= Math.max(15_000, 15 * small.wall), `${Math.round(wall)} ms, against ${Math.round(small.wall)} ms for a tenth`);
   assert.ok(out.allow.has("holdout"));
   assert.ok(!out.phrases.some((p) => p.join(" ") === "holdout"));
 });

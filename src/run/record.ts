@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import { statusLine, writeStatus } from "./status.ts";
 import type { RunRecord, RunState } from "./status.ts";
 
@@ -52,11 +53,17 @@ export class RunRecorder {
     this.#stderr.write(`factory-run: ${this.rec.id}: ${text}\n`);
   }
 
+  /**
+   * A failure's line: on stderr, or in `failure.log` once details go there. Its message's control
+   * characters (C0, DEL, C1, the line and paragraph separators) are escaped (`\n`, `\u0085`), so
+   * text a worker chose can never start a line of its own.
+   */
   warn(e: FactoryError): void {
-    if (!this.#detailsToLog) return this.note(`${e.code}: ${e.message}`);
+    const message = escapeControls(e.message);
+    if (!this.#detailsToLog) return this.note(`${e.code}: ${message}`);
     const log = `runs/${this.rec.id}/failure.log`;
     try {
-      appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${e.message}\n`);
+      appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${message}\n`);
       this.note(`${e.code} (details in ${log})`);
     } catch {
       this.note(`${e.code} (details not written: ${log} can't be written)`);
