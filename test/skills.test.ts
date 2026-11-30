@@ -1408,7 +1408,29 @@ test("runs.md says each engine's refusals and remedies, and that an engine's run
     "roles.<role>.engine",
     "never ask for, read or relay a token",
     // C16 was never observed: a Copilot run that waits on a limit ends `timeout` (T13's review).
-    "a limit message in a Copilot run's log",
+    // Only the session's own errors count: stderr.log carries the worker's tools' output (T20 fix 1, I2).
+    "in its `session.error` events only",
+    "The same words only in `stderr.log` are not a limit stop",
+    // M2: a limit stop found after a timeout stays `timeout`, so no check-in picks it up.
+    "Its record stays `timeout`, so no check-in restarts it",
+    // I1: `--model` alone can be refused for the role's effort; only the settings-line form is the owner's.
+    "From `--model` or `--effort`",
+    "Take off the `--model` or `--effort` you added",
+    "add instead an `--effort` its id takes",
+    "Only the settings-line form goes to the owner",
+    "take off a `--model` or `--effort` you added",
+    // M1: the exact shape of a needs: command, its sources, and where the scrub note is.
+    "with that one single-quoted path and nothing else",
+    "never from a `bad-clone` line",
+    "`factory-run: <id>: scrub-failed …`",
+    // M4: check copilot-login checks the file's form only.
+    "it checks the file's form only",
+    // M5: an engine's fable line applies to its own roles.
+    "every role on Fable on that engine",
+    // M6: C10 says Copilot, or the shell, added the git entries.
+    "git entries are added to the shell commands Copilot runs",
+    // M3: never move a role on your own; asking the owner is allowed.
+    "Asking the owner, who may move a role by hand, is allowed.",
     // C10 (T11's review): only Copilot's added git entries go, never every GIT_*.
     "never every `GIT_*`",
     // T16's final security re-check: a needs: command is shown, never run, and its path checked first.
@@ -1418,6 +1440,17 @@ test("runs.md says each engine's refusals and remedies, and that an engine's run
     assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
   }
   assert.equal(text.includes("since all runs share the limit"), false, "runs.md still says all runs share the limit");
+  for (const gone of [
+    "From `--effort`, it is this code",
+    "Copilot adds git entries of its own",
+    "the session errors in `log.jsonl`, and `stderr.log`",
+    "runs every role on Fable on Opus",
+  ]) {
+    assert.equal(text.includes(gone), false, `runs.md still says ${gone}`);
+  }
+  const clone = readFileSync(join(root, "src/run/clone.ts"), "utf8");
+  assert.ok(clone.includes("which includes that path itself"), "clone.ts's takeClone comment still says the worker can't write there");
+  assert.equal(clone.includes("in a folder the worker can't write"), false, "clone.ts still says the worker can't write the clone's folder");
 });
 
 test("learning.md: a role's engine is the owner's", () => {
@@ -1426,6 +1459,10 @@ test("learning.md: a role's engine is the owner's", () => {
   for (const key of ["`engine`", "`roles.<role>.engine`"]) {
     assert.ok(always.includes(key), `learning.md's Always the owner list has no ${key}`);
   }
+  assert.ok(
+    always.includes("Never move a role to another engine on your own") && always.includes("Asking the owner, who may move a role by hand, is allowed."),
+    "learning.md doesn't say a role is never moved on your own, and that asking the owner is allowed",
+  );
 });
 
 test("every factory-run of a role in the coordinator's references names its piece of work", () => {
