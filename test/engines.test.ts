@@ -520,7 +520,7 @@ test("the refusal that waited for the probes is gone: Copilot scrubs its home an
 
 test("copilotEngine's efforts are the verified table's", () => {
   assert.deepEqual(copilotEngine.effortsFor("claude-sonnet-5.5"), EFFORTS);
-  assert.deepEqual(copilotEngine.effortsFor("claude-opus-5.5"), ["xhigh"]);
+  assert.deepEqual(copilotEngine.effortsFor("claude-opus-5.5"), ["low", "medium", "high", "xhigh", "max"]);
   assert.equal(copilotEngine.effortsFor("claude-opus-0.test"), undefined);
 });
 

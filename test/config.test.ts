@@ -1258,6 +1258,12 @@ test("effort-unsupported and effort-unverified, by the mapped id", (t) => {
   assert.equal(r.stdout, "note effort-unverified: engines.copilot.models.opus = claude-opus-0.test\n");
 });
 
+test("with the real registry, an id with no verified list passes with effort-unverified", (t) => {
+  const c = load(t, VALID, ["roles.task-reviewer.engine: copilot", "engines.copilot.models.opus: claude-opus-0.test"]);
+  assert.deepEqual(problems(c), []);
+  assert.deepEqual(configNotes(c, ENGINES), ["note effort-unverified: engines.copilot.models.opus = claude-opus-0.test"]);
+});
+
 const FABLE_ROLES = ["design-checker", "design-reviewer", "architecture-reviewer", "security-reviewer"];
 
 test("Copilot's Fable default is the probes'", (t) => {
