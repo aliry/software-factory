@@ -111,10 +111,12 @@ export function layout(env: NodeJS.ProcessEnv = process.env): Layout {
 }
 
 /**
- * A file name as the macOS file system compares it: NFKC-normalized, upper-cased, then lower-cased.
- * The file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there), and the folding maps a
- * look-alike (`ſ`, which upper-cases to `S`, or a full-width letter) onto the name it imitates.
+ * A file name as the macOS file system compares it: NFKC-normalized, then lower-, upper- and
+ * lower-cased. The file system ignores case (`CLAUDE.MD` is `CLAUDE.md` there), and the folding
+ * maps a look-alike (`ſ`, which upper-cases to `S`, or a full-width letter) onto the name it
+ * imitates. The first lower-casing makes it a fixpoint: `ẞ` lower-cases to `ß`, which only then
+ * upper-cases to `SS`.
  */
 export function foldName(name: string): string {
-  return name.normalize("NFKC").toUpperCase().toLowerCase();
+  return name.normalize("NFKC").toLowerCase().toUpperCase().toLowerCase();
 }

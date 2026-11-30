@@ -247,10 +247,12 @@ test("profileRules: compares places in any case, as the sandbox does", () => {
     [["/h/.Claude.JSON.backup"], []],
     [[], ["/h/library/keychains/x"]],
     [["/h/.Config/Software-Factory/Copilot/token"], []],
-    // Unicode folding, as the sandbox's: a long s is an s, and ß is ss.
+    // Unicode folding, as the sandbox's: a long s is an s, ß is ss, and so is the capital ẞ (which lower-cases to ß).
     [["/h/.config/ſoftware-factory/copilot/token"], []],
     [[], ["/h/Library/Keychainſ/x"]],
     [["/h/.ßh/id_ed25519"], []],
+    [["/h/.ẞh/id_ed25519"], []],
+    [["/h/.zsh_seẞions"], []],
   ] as const) {
     const engine = cased([...allowBack], [...except]);
     assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, copilotEngine, engine]), { code: "internal-error" }, [...allowBack, ...except].join());
