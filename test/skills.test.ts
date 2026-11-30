@@ -2176,7 +2176,7 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "roles.builder.engine: copilot",
     "engine-logged-out",
     "revoke the token",
-    "stand-in `copilot`",
+    "stand-in Keychain file",
     "AWS's `copilot` CLI",
     "factory-run --close",
   ]) {
@@ -2193,9 +2193,33 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "config.json",
     "nested `copilot`",
     "short-lived",
-    // The Keychain deny is unexercised by the real Copilot until C17 passes.
+    // The Keychain deny is unexercised by the real Copilot, and C17 is still to be written (T21's security review).
     "C17",
-    "stand-in",
+    "still to be written",
+    "sandbox test checks the profile's file deny on a stand-in Keychain file",
+    "no Keychain lookup and no real `copilot` was run under it",
+    // The interim rule, in item 6 itself.
+    "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
+    "`copilot logout`",
+    "`copilot-cli` item",
+    // The scrub runs only with the reap's proof (T21's reviews): the runs that keep their home.
+    "once the run's processes are shown gone",
+    "whose runner was killed",
+    "a second `--stop`",
+    "a process that will not end",
+    "a login that left a process",
+    "a stop during the login",
+    "keeps its home, token included, until `factory-run --close` empties it",
+    "`unscrubbed`",
+    // A run's own scrub problem is a note; `scrub-incomplete` is only --close's refusal.
+    "`factory-run: <id>: scrub-failed …`",
+    "the run keeps its outcome",
+    "refuses `scrub-incomplete` until the folder is dealt with",
+    // What the scrub doesn't take back, and item 3's direct reads.
+    "a copy the worker sent out, wrote into its clone or branch (which can land: the guard does not look for tokens)",
+    "stays usable until the token expires or you revoke it",
+    "only of direct reads",
+    "the runner does not stop the token file being named",
     // An inner symlink leaves its target readable (T5's security review).
     "~/.agents/skills",
     // The scrub is a net, not a proof (T15, T16).
@@ -2211,14 +2235,35 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
   ]) {
     assert.ok(copilot.includes(anchor), `the README's "Workers on Copilot" doesn't hold ${anchor}`);
   }
-  for (const anchor of ["runs by engine:", "premium requests", "AI credits"]) {
+  for (const anchor of ["runs by engine:", "premium requests", "AI credits", "`usage: none recorded`"]) {
     assert.ok(sectionOf(readme, "## The tools").includes(anchor), `the README's factory-metrics doesn't name ${anchor}`);
   }
+  // No sentence says the token is emptied whatever happened, a run ends scrub-incomplete, or C17 has a section to follow.
+  for (const stale of [
+    "emptied when the run ends",
+    "When a Copilot run ends, the runner empties",
+    "the run ends `scrub-incomplete`",
+    "though not the workers.",
+    "tested with the tests' stand-in `copilot`",
+    "with a `engines.copilot.models.fable` line",
+  ]) {
+    assert.equal(readme.includes(stale), false, `the README still says ${stale}`);
+  }
+  assert.equal(/C17[^.]*verified-cli\.md|verified-cli\.md[^.]*C17/.test(readme), false, "the README sends the owner to a C17 section in verified-cli.md");
 
   const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
-  for (const anchor of ["engines.claude.fable", "roles.<role>.engine", "~/.agents", "~/Library/Keychains"]) {
+  for (const anchor of [
+    "engines.claude.fable",
+    "roles.<role>.engine",
+    "~/.agents",
+    "~/Library/Keychains",
+    "once the run's processes are shown gone",
+    "keeps its home, token included, until `factory-run --close` empties it",
+    "`usage: none recorded`",
+  ]) {
     assert.ok(unreleased.includes(anchor), `the changelog's Unreleased section doesn't hold ${anchor}`);
   }
+  assert.equal(unreleased.includes("empties when the run ends"), false, "the changelog says the run's home is emptied whatever happened");
   assert.equal(unreleased.includes("**Upgrade**"), false, "the changelog's Unreleased section has an Upgrade line, with no migration");
 
   const contributing = readRepo("CONTRIBUTING.md");
