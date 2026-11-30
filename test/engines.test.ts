@@ -16,11 +16,14 @@ import {
   copilotCheckEnv,
   copilotControlEnv,
   copilotEngine,
+  copilotHome,
   copilotLoginStep,
   copilotReady,
   copilotSettings,
+  copilotSandbox,
   copilotStage,
   copilotTokenFile,
+  COPILOT_READ_ONLY_STAGING,
   LOGIN_ROUTE,
   PROMPT_ROUTE,
   readCopilotToken,
@@ -32,6 +35,7 @@ import { parseReset } from "../src/engines/reset.ts";
 import { closedFoldersOf, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { sbplString, workerEnv } from "../src/run/profile.ts";
 import { factory, runIn, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
+import { copilotRules } from "./helpers/rules.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
 import { NOT_LOGGED_IN_STDERR } from "./helpers/stand-in-copilot.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -154,7 +158,7 @@ test("profileRules: the real registry gives a Claude worker Copilot's places and
   const l = layout({ HOME: "/h" });
   const rules = profileRules(claudeEngine, RUN, l);
   for (const place of copilotEngine.ownerPrivate("/h")) assert.ok(rules.ownerPrivate.includes(place), place);
-  assert.deepEqual(rules.execDenied, ["/copilot$"]);
+  assert.deepEqual(rules.execDenied, copilotEngine.execPatterns);
 });
 
 test("profileRules: refuses a registry without the run's engine once, or with a name twice", () => {
@@ -185,6 +189,68 @@ test("profileRules: refuses an engine whose allowBack reaches another engine's p
   // Its own private places are its own: Claude's log folder sits in Claude's cache.
   assert.doesNotThrow(() => profileRules(claudeEngine, RUN, l));
   assert.doesNotThrow(() => profileRules(leaky(["/h/.other/back"]), RUN, l, [claudeEngine, leaky([])]));
+});
+
+test("profileRules: refuses a readOnly.except inside another engine's private places or denied", () => {
+  const l = layout({ HOME: "/h" });
+  const excepting = (except: string[]): Engine => ({
+    ...other,
+    sandbox: () => ({ ...OTHER_SANDBOX, allowBack: [], readOnly: { literals: ["/h/.ro"], subpaths: [], except } }),
+  });
+  for (const except of [["/h/.copilot/x"], ["/h/.claude"], ["/h/.claude.json.lock"], ["/h/Library/Keychains/login.keychain-db"]]) {
+    const engine = excepting(except);
+    assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, copilotEngine, engine]), { code: "internal-error" }, except[0]);
+  }
+  assert.doesNotThrow(() => profileRules(excepting(["/h/.ro/state"]), RUN, l, [claudeEngine, copilotEngine, excepting([])]));
+  // Another engine's denied, from its own sandbox: Copilot's Keychains, undone by a Claude-like allowBack.
+  const keychains: Engine = { ...other, sandbox: () => ({ ...OTHER_SANDBOX, allowBack: ["/h/Library/Keychains"] }) };
+  assert.throws(() => profileRules(keychains, RUN, l, [copilotEngine, keychains]), { code: "internal-error" });
+});
+
+test("profileRules: refuses an allowBack or except in the factory's config folder outside the engine's own workers' folder", () => {
+  const l = layout({ HOME: "/h" });
+  const token = copilotTokenFile(l);
+  const placed = (allowBack: string[], except: string[] = []): Engine => ({
+    ...other,
+    workersFolder: () => undefined,
+    sandbox: () => ({ ...OTHER_SANDBOX, allowBack, readOnly: { literals: [], subpaths: [], except } }),
+  });
+  for (const [allowBack, except] of [
+    [[token], []],
+    [[], [token]],
+    [["/h/.config/software-factory/copilot"], []],
+    [["/h/.config/software-factory"], []],
+    [["/h/.config"], []],
+    [[], ["/h/.config/software-factory/profile.md"]],
+    [[l.workerClaudeDir], []],
+  ] as const) {
+    const engine = placed([...allowBack], [...except]);
+    assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, copilotEngine, engine]), { code: "internal-error" }, [...allowBack, ...except].join());
+  }
+  // The engine's own workers' folder is its own: Claude's.
+  assert.doesNotThrow(() => profileRules(claudeEngine, RUN, l));
+  const ownFolder: Engine = { ...placed([join(l.configRoot, "other/x")]), workersFolder: () => ({ dir: join(l.configRoot, "other") }) };
+  assert.doesNotThrow(() => profileRules(ownFolder, RUN, l, [claudeEngine, copilotEngine, ownFolder]));
+  // A workers' folder that holds the token gives no way to it.
+  const wide: Engine = { ...placed([token]), workersFolder: () => ({ dir: l.configRoot }) };
+  assert.throws(() => profileRules(wide, RUN, l, [claudeEngine, copilotEngine, wide]), { code: "internal-error" });
+});
+
+test("profileRules: compares places in any case, as the sandbox does", () => {
+  const l = layout({ HOME: "/h" });
+  const cased = (allowBack: string[], except: string[] = []): Engine => ({
+    ...other,
+    sandbox: () => ({ ...OTHER_SANDBOX, allowBack, readOnly: { literals: [], subpaths: [], except } }),
+  });
+  for (const [allowBack, except] of [
+    [["/h/.COPILOT/x"], []],
+    [["/h/.Claude.JSON.backup"], []],
+    [[], ["/h/library/keychains/x"]],
+    [["/h/.Config/Software-Factory/Copilot/token"], []],
+  ] as const) {
+    const engine = cased([...allowBack], [...except]);
+    assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, copilotEngine, engine]), { code: "internal-error" }, [...allowBack, ...except].join());
+  }
 });
 
 test("a dry run's profile holds every engine of io.engines: the other's program and private place", async (t) => {
@@ -358,10 +424,41 @@ test("Copilot's probe-free members", () => {
     ["copilot", "copilot", "GitHub Copilot CLI", VERIFIED_COPILOT, true],
   );
   assert.deepEqual(copilotEngine.ownerPrivate("/h"), ["/h/.copilot", "/h/Library/Caches/copilot", "/h/.config/github-copilot", "/h/.agents"]);
-  assert.deepEqual(copilotEngine.execPatterns, ["/copilot$"]);
   assert.deepEqual([copilotEngine.secretEnv, copilotEngine.setupLines(l, {}, {})], [[], []]);
   assert.equal(copilotEngine.workersFolder(l), undefined);
   assert.equal(copilotEngine.ready, copilotReady);
+});
+
+test("copilotEngine's exec patterns: the real paths C11 found, an npm loader's, not a look-alike", () => {
+  const denied = (path: string): boolean => copilotEngine.execPatterns.some((pattern) => new RegExp(pattern).test(path));
+  // Verified C11: the Homebrew cask's link and the real binary it points to.
+  for (const path of ["/opt/homebrew/bin/copilot", "/opt/homebrew/Caskroom/copilot-cli/1.0.70/copilot"]) {
+    assert.ok(denied(path), path);
+  }
+  // Not seen (C11): an npm install, whose `copilot` links to a loader script in the package.
+  assert.ok(denied("/usr/local/lib/node_modules/@github/copilot/npm-loader.js"));
+  assert.ok(denied("/Users/someone/.nvm/versions/node/v24.0.0/lib/node_modules/@github/copilot/index.js"));
+  for (const path of ["/usr/local/bin/copilot2", "/opt/homebrew/bin/copilot-other", "/x/node_modules/@github/copilot-sdk/index.js"]) {
+    assert.ok(!denied(path), path);
+  }
+  assert.ok(!copilotEngine.execPatterns.some((pattern) => claudeEngine.execPatterns.includes(pattern)));
+});
+
+test("copilotSandbox: nothing writable, the Keychains denied, its home and staged settings read-only (S29, C15)", () => {
+  const l = layout({ HOME: "/h" });
+  const sandbox = copilotSandbox(RUN, l);
+  assert.deepEqual(sandbox.denied, ["/h/Library/Keychains"]);
+  assert.deepEqual([sandbox.writable, sandbox.allowBack], [[], []]);
+  assert.equal(COPILOT_READ_ONLY_STAGING, true);
+  const staged = copilotStage(RUN, "");
+  assert.ok(staged.every((file) => file.readOnly === COPILOT_READ_ONLY_STAGING));
+  assert.deepEqual(sandbox.readOnly, {
+    literals: [copilotHome(RUN.runTmp), ...staged.map((file) => file.path)],
+    subpaths: [],
+    except: [],
+  });
+  assert.deepEqual(copilotEngine.sandbox(RUN, l), sandbox);
+  assert.deepEqual(profileRules(copilotEngine, RUN, l), copilotRules(RUN, l));
 });
 
 test("Copilot can't run before the probes", () => {
@@ -369,7 +466,6 @@ test("Copilot can't run before the probes", () => {
   const unbuilt = { code: "engine-unbuilt", exitCode: 65, message: "Copilot runs wait for the probes (spec 10.6)" };
   assert.throws(() => copilotEngine.args(RUN), unbuilt, "args");
   assert.throws(() => copilotEngine.stage(RUN, "p"), unbuilt, "stage");
-  assert.throws(() => copilotEngine.sandbox(RUN, l), unbuilt, "sandbox");
   assert.throws(() => copilotEngine.controlEnv(RUN, l), unbuilt, "controlEnv");
   assert.throws(() => copilotEngine.checkEnv(l, {}), unbuilt, "checkEnv");
   assert.throws(() => copilotEngine.classify({ exit: 0, log: [], stderr: "", now: NOW, modelId: "x" }), unbuilt, "classify");

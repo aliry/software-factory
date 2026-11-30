@@ -9,7 +9,7 @@ import type { Layout } from "../lib/paths.ts";
 import { passedEnv } from "../run/env.ts";
 import { finiteNumber, isObject, parseLine, SESSION_ID } from "./claude.ts";
 import type { Json } from "./claude.ts";
-import type { Engine, EngineRun, LoginStep, Outcome, Readiness, StagedFile } from "./engine.ts";
+import type { Engine, EngineRun, EngineSandbox, LoginStep, Outcome, Readiness, StagedFile } from "./engine.ts";
 import { parseReset } from "./reset.ts";
 
 /** A Copilot id of a factory model's family: Sonnet, Opus or Fable, never Haiku, `auto` or another vendor's (S27). */
@@ -134,10 +134,61 @@ export function copilotSettings(): string {
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
+/**
+ * Whether the files staged in a Copilot run's home are read-only to the worker (spec 5.7, C15).
+ * NOT VERIFIED that Copilot leaves `settings.json` unchanged through a whole run: the gate's runs
+ * under the probe profile (C2 d, C3, C9, C11) succeeded with it and the home's own node read-only,
+ * but C15's own output was not handed over. The owner's trial (T22) must confirm a Copilot run
+ * still works with read-only staging; if it doesn't, flip this to `false` (`settings.json` then
+ * stays writable, and a worker could change its own run's settings, spec 5.7). The home's own
+ * node stays read-only either way.
+ */
+export const COPILOT_READ_ONLY_STAGING: boolean = true;
+
 /** The files staged in a Copilot run's home before it starts: its settings (route (a) stages no instructions file). */
 export function copilotStage(r: EngineRun, _prompt: string): StagedFile[] {
-  return [{ path: join(runHomes(r.runTmp).COPILOT_HOME, "settings.json"), readOnly: true, text: copilotSettings() }];
+  return [{ path: join(runHomes(r.runTmp).COPILOT_HOME, "settings.json"), readOnly: COPILOT_READ_ONLY_STAGING, text: copilotSettings() }];
 }
+
+/**
+ * What a Copilot worker's profile adds to every worker's (spec 9.2, S24, S29): nothing writable
+ * beyond the clone and the run temp, nothing allowed back, `~/Library/Keychains` denied read and
+ * write, and its home's own node and its read-only staged files write-denied.
+ *
+ * - The Keychains deny is the ONLY thing between a Copilot worker and the owner's `copilot-cli`
+ *   Keychain item: neither the worker's own `copilot` (a nested start, C2 d) nor
+ *   `/usr/bin/security` can read or rewrite it. It also leaves the worker no Keychain at all, so
+ *   the per-run login stores the token in the run home's `config.json` (`storeTokenPlaintext`, C3).
+ * - The home's node (a literal, so files inside it stay writable: Copilot writes `config.json`,
+ *   its sessions and logs there) can't be renamed or removed, so the home can't be moved aside
+ *   and replaced by one holding other settings. The staged `settings.json` can't be written,
+ *   removed or renamed onto (`COPILOT_READ_ONLY_STAGING`). Everything else in the home is the
+ *   worker's own run's: the home is per run and scrubbed after it (S24).
+ * - Nothing of Claude's is open: not the workers' Claude folder, Claude's Keychain write or its
+ *   version locks; every engine's `ownerPrivate` (S26) comes from `profileRules`.
+ *
+ * The network is not limited: the gate (C11) saw a `github.com` load balancer and `20.29.134.17`,
+ * which are observed hosts for the manifest (T18), not an allow-list.
+ */
+export function copilotSandbox(r: EngineRun, l: Layout): EngineSandbox {
+  const staged = copilotStage(r, "").filter((file) => file.readOnly);
+  return {
+    writable: [],
+    allowBack: [],
+    readOnly: { literals: [copilotHome(r.runTmp), ...staged.map((file) => file.path)], subpaths: [], except: [] },
+    denied: [join(l.home, "Library/Keychains")],
+  };
+}
+
+/**
+ * Patterns of Copilot's real paths, exec-denied to every other engine's workers (S29). `/copilot$`
+ * covers the Homebrew cask (verified C11): the link `/opt/homebrew/bin/copilot` and the binary it
+ * resolves to, `/opt/homebrew/Caskroom/copilot-cli/<version>/copilot`. An npm install was NOT
+ * seen: its `copilot` would resolve to a loader script in the `@github/copilot` package, which the
+ * second pattern covers by folder, whatever the script's name. Either is matched only when run as
+ * a program: `node <script>`, or a copy under another name, still runs (the README's limit).
+ */
+export const COPILOT_EXEC_PATTERNS: readonly string[] = ["/copilot$", "/node_modules/@github/copilot/[^/]+$"];
 
 /** The environment of a Copilot check (S28): `PASSED_ENV` from `env` and the controls; the caller adds the home and cache. */
 export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv): Record<string, string> {
@@ -362,15 +413,16 @@ function unbuilt(): never {
 }
 
 /**
- * GitHub Copilot CLI as an engine, by R96: the members that need no probe. The others throw
- * `engine-unbuilt` (exit 65), so a Copilot run is refused before anything is made.
+ * GitHub Copilot CLI as an engine, by R96: the members that need no probe, and its sandbox (wired
+ * here so the registry guard can check another engine's places against Copilot's `denied`). The
+ * others throw `engine-unbuilt` (exit 65), so a Copilot run is refused before anything is made.
  */
 export const copilotEngine: Engine = {
   name: "copilot",
   command: "copilot",
   title: "GitHub Copilot CLI",
   verifiedVersion: VERIFIED_COPILOT,
-  execPatterns: ["/copilot$"],
+  execPatterns: COPILOT_EXEC_PATTERNS,
   modelTable: true,
   modelId: (c, model) => {
     const line = c.values.get(tableKey("copilot", model));
@@ -385,7 +437,7 @@ export const copilotEngine: Engine = {
   stage: unbuilt,
   controlEnv: unbuilt,
   secretEnv: [],
-  sandbox: unbuilt,
+  sandbox: copilotSandbox,
   ownerPrivate: (home) => [
     join(home, ".copilot"),
     join(home, "Library/Caches/copilot"),

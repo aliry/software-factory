@@ -2,13 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeCacheRoot, claudeLogFolder, claudeWritable } from "../src/engines/claude.ts";
+import { claudeCacheRoot, claudeEngine, claudeLogFolder, claudeWritable } from "../src/engines/claude.ts";
+import { copilotEngine, copilotHome, copilotStage } from "../src/engines/copilot.ts";
+import { realpathLoose } from "../src/lib/paths.ts";
 import { sandboxProfile, sbplString } from "../src/run/profile.ts";
 import { runMarker, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import type { ProfileRules, SandboxPaths } from "../src/run/profile.ts";
 import type { EngineSandbox } from "../src/engines/engine.ts";
 import { ENGINES } from "../src/engines/index.ts";
-import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
+import { claudeRules, copilotRules, layoutOf, runOf, workerClaudeDir } from "./helpers/rules.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 /** The paths of run r0001 of project demo, all under `home`. */
@@ -446,4 +448,45 @@ test("an exec pattern that would break the profile's #\"…\" is refused, never 
   for (const engine of ENGINES) {
     assert.doesNotThrow(() => sandboxProfile(sp, synthetic({ execDenied: engine.execPatterns })), engine.name);
   }
+});
+
+test("a Copilot worker's profile: the Keychains and S26's places denied, its home and settings read-only, Claude's programs denied", (t) => {
+  const home = tempDir(t);
+  const sp = paths(home);
+  const r = runOf(sp);
+  const profile = sandboxProfile(sp, copilotRules(r, layoutOf(sp)));
+  const real = (path: string): string => sbplString(realpathLoose(path));
+
+  const writable = block(profile, "(allow file-write*");
+  for (const item of [`(subpath ${real(sp.clone)})`, `(subpath ${real(sp.runTmp)})`, '(literal "/dev/null")', '(regex #"^/dev/fd/")']) {
+    assert.ok(writable.includes(item), `${item}:\n${writable}`);
+  }
+  for (const place of [workerClaudeDir(home), ...claudeWritable(home)]) {
+    assert.ok(!writable.includes(real(place)), `${place} is writable:\n${writable}`);
+  }
+  assert.ok(!profile.includes(real(workerClaudeDir(home))), "nothing of the workers' Claude folder");
+  assert.ok(!profile.includes(real(join(home, ".local/state/claude/locks"))), "nothing of Claude's locks");
+
+  const deny = block(profile, "(deny file-read* file-write*");
+  assert.ok(deny.includes(`(subpath ${real(join(home, "Library/Keychains"))})`), deny);
+  const s26 = [...claudeEngine.ownerPrivate(home), ...copilotEngine.ownerPrivate(home)];
+  assert.equal(s26.length, 7);
+  for (const place of s26) {
+    const item = place.endsWith("*") ? `(prefix ${real(place.slice(0, -1))})` : `(subpath ${real(place)})`;
+    assert.ok(deny.includes(item), `${item}:\n${deny}`);
+  }
+  // Nothing allowed back after the denies but the worker's own two folders.
+  assert.equal(block(profile, "(allow file-read* file-write*").trim().split("\n").length, 3, profile);
+
+  const readOnly = block(profile, "(deny file-write*");
+  const homeDir = copilotHome(sp.runTmp);
+  assert.ok(readOnly.includes(`(literal ${real(homeDir)})`), readOnly);
+  assert.ok(readOnly.includes(`(literal ${real(join(homeDir, "settings.json"))})`), readOnly);
+  for (const file of copilotStage(r, "")) assert.ok(!file.readOnly || readOnly.includes(`(literal ${real(file.path)})`), file.path);
+  assert.ok(!profile.includes("plugins/store"), "no plugin state allowed back");
+  assert.equal(profile.match(/^\(allow file-write\* \(subpath/m), null, "no readOnly.except");
+
+  const exec = block(profile, "(deny process-exec");
+  for (const pattern of claudeEngine.execPatterns) assert.ok(exec.includes(`(regex #"${pattern}")`), `${pattern}:\n${exec}`);
+  for (const pattern of copilotEngine.execPatterns) assert.ok(!exec.includes(`(regex #"${pattern}")`), `${pattern}:\n${exec}`);
 });

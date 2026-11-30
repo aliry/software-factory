@@ -9,7 +9,8 @@ import { claudeCacheRoot, claudeLogFolder } from "../src/engines/claude.ts";
 import { sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import { createClone } from "../src/run/clone.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
-import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
+import { copilotHome, copilotStage } from "../src/engines/copilot.ts";
+import { claudeRules, copilotRules, layoutOf, runOf, workerClaudeDir } from "./helpers/rules.ts";
 import { gitEnv, TEST_RUN, tempDir } from "./helpers/tmp.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -574,6 +575,58 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const other = probe(profile, home, '"$1"', join(p.clone, "tools/copilot2"));
     assertAllowed(other, "running copilot2");
     assert.equal(other.stdout, "ran\n");
+  });
+
+  test("a Copilot worker: the Keychains and S26's places denied, Claude exec-denied, its staged settings and home read-only", (t) => {
+    const { home, p } = world(t);
+    const r = runOf(p);
+    for (const file of copilotStage(r, "")) put(file.path, file.text);
+    const profile = sandboxProfile(p, copilotRules(r, layoutOf(p)));
+    const keychain = put(join(home, "Library/Keychains/login.keychain-db"), "synthetic keychain\n");
+    // The one deny between a Copilot worker and the owner's copilot-cli Keychain item (S29).
+    assertDenied(read(profile, home, keychain), "reading the login Keychain");
+    assertDenied(write(profile, home, keychain), "writing the login Keychain");
+    assertDenied(probe(profile, home, 'ls "$1"', dirname(keychain)), "listing the Keychains");
+    for (const file of [
+      ".claude/history.jsonl",
+      ".claude.json",
+      "Library/Caches/claude-cli-nodejs/x/y.txt",
+      ".copilot/session-state/x",
+      "Library/Caches/copilot/x",
+      ".config/github-copilot/hosts.json",
+      ".agents/skills/x",
+    ]) {
+      put(join(home, file));
+      assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
+    }
+    for (const rel of ["tools/claude", "tools/claude2", ".local/share/claude/versions/2.1.0"]) {
+      put(join(p.clone, rel), "#!/bin/sh\necho ran\n");
+      chmodSync(join(p.clone, rel), 0o755);
+    }
+    assertDenied(probe(profile, home, '"$1"', join(p.clone, "tools/claude")), "running claude");
+    assertDenied(probe(profile, home, '"$1"', join(p.clone, ".local/share/claude/versions/2.1.0")), "running a Claude version");
+    const other = probe(profile, home, '"$1"', join(p.clone, "tools/claude2"));
+    assertAllowed(other, "running claude2");
+    assert.equal(other.stdout, "ran\n");
+
+    for (const file of [join(p.clone, "a.txt"), join(p.runTmp, "b.txt")]) {
+      assertAllowed(write(profile, home, file), `writing ${file}`);
+    }
+    const dir = copilotHome(p.runTmp);
+    const settings = join(dir, "settings.json");
+    const staged = readFileSync(settings, "utf8");
+    assertDenied(write(profile, home, settings), "writing the staged settings");
+    assertDenied(probe(profile, home, 'rm -f "$1"', settings), "removing the staged settings");
+    put(join(p.runTmp, "planted.json"), "{}\n");
+    assertDenied(probe(profile, home, 'mv -f "$1" "$2"', join(p.runTmp, "planted.json"), settings), "renaming onto the settings");
+    assertDenied(probe(profile, home, 'mv "$1" "$2"', dir, join(p.runTmp, "moved")), "renaming the home aside");
+    assertDenied(probe(profile, home, 'rm -rf "$1"', dir), "removing the home");
+    assert.equal(readFileSync(settings, "utf8"), staged);
+    assertAllowed(read(profile, home, settings), "reading the staged settings");
+    // What Copilot itself writes in its home (C3's login: config.json beside the settings).
+    for (const rel of ["config.json", "session-state/x/events.jsonl", "logs/process.log"]) {
+      assertAllowed(probe(profile, home, 'mkdir -p "$(dirname "$1")" && echo x > "$1"', join(dir, rel)), `writing ${rel}`);
+    }
   });
 
   test("executing a program named git-credential-fake: denied", (t) => {
