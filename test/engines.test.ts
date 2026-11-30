@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
+import { FactoryError } from "../src/lib/errors.ts";
 import { layout, realpathLoose } from "../src/lib/paths.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
@@ -762,7 +763,7 @@ test("the login step: the token on stdin only, the program by its absolute path,
   assert.equal(got.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
 });
 
-test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the owner's", () => {
+test("copilotCheckEnv carries PASSED_ENV, the controls and homes in its scratch folder, nothing else of the owner's", () => {
   const l = layout({ HOME: "/h" });
   const owner = {
     HOME: "/h",
@@ -778,7 +779,7 @@ test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the o
     COPILOT_ALLOW_ALL: "true",
     TMPDIR: "/var/folders/x",
   };
-  assert.deepEqual(copilotCheckEnv(l, owner), {
+  assert.deepEqual(copilotCheckEnv(l, owner, "/s"), {
     HOME: "/h",
     PATH: "/usr/bin",
     LANG: "C",
@@ -787,10 +788,23 @@ test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the o
     COPILOT_AUTO_UPDATE: "false",
     COPILOT_DISABLE_LOGIN_SHELL_ENV: "1",
     COPILOT_PLUGIN_DIR_ONLY: "true",
+    COPILOT_HOME: "/s/home",
+    COPILOT_CACHE_HOME: "/s/cache",
+    XDG_CONFIG_HOME: "/s/xdg/config",
+    XDG_CACHE_HOME: "/s/xdg/cache",
+    XDG_STATE_HOME: "/s/xdg/state",
+    XDG_DATA_HOME: "/s/xdg/data",
   });
-  const filled = copilotCheckEnv(l, { HOME: "/h" });
+  const filled = copilotCheckEnv(l, { HOME: "/h" }, "/s");
   assert.ok(filled.USER !== undefined && filled.USER.length > 0, "USER filled in from the account");
   assert.equal("PATH" in filled, false);
+  for (const scratch of ["", "s", "./s"]) {
+    assert.throws(
+      () => copilotCheckEnv(l, owner, scratch),
+      (err: unknown) => err instanceof FactoryError && err.code === "internal-error",
+      JSON.stringify(scratch),
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------------------------

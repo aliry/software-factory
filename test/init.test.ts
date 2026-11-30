@@ -10,6 +10,7 @@ import {
   rmSync,
   rmdirSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -28,13 +29,18 @@ import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
 import { superpowersInstalled, toolChecks } from "../src/init/checks.ts";
 import { VERIFIED_CLAUDE, workerLoggedIn } from "../src/engines/claude.ts";
+import { VERIFIED_COPILOT, copilotProgram } from "../src/engines/copilot.ts";
+import { PASSED_ENV, workerPathOf } from "../src/run/env.ts";
+import { ENGINES } from "../src/engines/index.ts";
 import { recordedProject, recordedRepo } from "../src/config/repo-record.ts";
 import { coordinatorDeny, coordinatorRules } from "../src/init/permissions.ts";
 import { runBin } from "./helpers/cli.ts";
 import { ADDED_BELOW_RUNNER, installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior } from "./helpers/fake-claude.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
+import type { CopilotBehavior } from "./helpers/stand-in.ts";
 import { gitEnv, listing, tempDir, tempHome } from "./helpers/tmp.ts";
-import { until } from "./helpers/factory.ts";
+import { SYNTHETIC_TOKEN, until, writeToken } from "./helpers/factory.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -58,9 +64,12 @@ interface Env {
   git: (dir: string, ...args: string[]) => string;
 }
 
-/** A temp HOME (or `home`), with the fake `claude` first on PATH. */
-function setup(t: TestContext, b: FakeBehavior = {}, home = tempHome(t)): Env {
-  const bin = installFakeClaude(t, b);
+/**
+ * A temp HOME (or `home`), with the fake `claude` and the stand-in `copilot` (behaving as `c`)
+ * first on PATH, so the stand-in shadows any real `copilot`.
+ */
+function setup(t: TestContext, b: FakeBehavior = {}, home = tempHome(t), c: CopilotBehavior = {}): Env {
+  const bin = installStandIn(t, "copilot", c, installFakeClaude(t, b));
   const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
   delete env.CLAUDE_CONFIG_DIR;
   const git = (dir: string, ...args: string[]): string =>
@@ -921,13 +930,15 @@ test("parseInitArgs: --check-login stands alone", () => {
   }
 });
 
-test("factory-init --check-login prints only the workers' login check, with the login command unless ok", (t) => {
+test("factory-init --check-login prints only the workers' login checks, with the login command unless ok", (t) => {
   const secret = "someone@example.invalid";
   const loggedIn = `${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: secret })}\n`;
   const home = tempHome(t);
   const l = layout({ HOME: home });
   const command = `CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`;
   const lines = (stdout: string): string[] => stdout.split("\n").filter((line) => line !== "").map((x) => x.trim());
+  // Copilot's token is in place: its line is ok, after Claude's.
+  writeToken(home);
   const before = listing(home);
 
   // No folder yet: missing, with the command, and nothing made.
@@ -939,6 +950,7 @@ test("factory-init --check-login prints only the workers' login check, with the 
     "check worker-login: missing",
     "the workers have a login of their own; the owner runs this in a terminal:",
     command,
+    "check copilot-login: ok",
   ]);
   assert.deepEqual(listing(home), before);
 
@@ -946,7 +958,7 @@ test("factory-init --check-login prints only the workers' login check, with the 
   const ok = setup(t, { authStatus: { exit: 0, out: loggedIn, onlyFor: l.workerClaudeDir } }, home);
   const r = init(ok, ["--check-login"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "check worker-login: ok\n");
+  assert.equal(r.stdout, "check worker-login: ok\ncheck copilot-login: ok\n");
   assert.equal((r.stdout + r.stderr).includes(secret), false);
 
   const odd = setup(t, { authStatus: { exit: 3, out: "oops\n" } }, home);
@@ -956,6 +968,7 @@ test("factory-init --check-login prints only the workers' login check, with the 
     "check worker-login: unknown",
     "the workers have a login of their own; the owner runs this in a terminal:",
     command,
+    "check copilot-login: ok",
   ]);
 
   // A token in the caller's environment, or the caller's own config folder, never makes it ok.
@@ -1026,6 +1039,159 @@ test("the check lines name node, git, sandbox-exec and claude against the verifi
   const older = setup(t, { version: "0.1.0" });
   const o = init(older, ["demo", "--repo", repo(older), "--dry-run"]);
   assert.ok(o.stdout.split("\n").includes(`check claude: 0.1.0 (older than the verified ${VERIFIED_CLAUDE})`), o.stdout);
+});
+
+/** The `check copilot-login:` line of `stdout` and the indented lines under it; [] when there is none. */
+function copilotLoginBlock(stdout: string): string[] {
+  const lines = stdout.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("check copilot-login:"));
+  if (at < 0) return [];
+  const block = [lines[at] ?? ""];
+  for (const line of lines.slice(at + 1)) {
+    if (!line.startsWith("  ")) break;
+    block.push(line);
+  }
+  return block;
+}
+
+const COPILOT_POINTER = `  only roles set to copilot need it: see the README's "The workers' login"`;
+
+test("the helpers' PATH resolves copilot to the stand-in, never a real one", (t) => {
+  const e = setup(t);
+  const program = copilotProgram(e.env);
+  assert.ok(program !== undefined, "no copilot on the helpers' PATH");
+  assert.ok(existsSync(join(dirname(program), "stand-in-copilot.ts")), program);
+  const found = spawnSync("/bin/sh", ["-c", "command -v copilot"], { env: e.env, encoding: "utf8" });
+  assert.equal(found.stdout.trim(), program);
+});
+
+test("check copilot: not installed, and no login line", (t) => {
+  const home = tempHome(t);
+  // A PATH of one folder holding node and git only: no copilot, real or stand-in, can be found.
+  const bin = tempDir(t);
+  symlinkSync(process.execPath, join(bin, "node"));
+  const git = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(git.startsWith("/"), "no git on the test's PATH");
+  symlinkSync(git, join(bin, "git"));
+  const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: bin };
+  delete env.CLAUDE_CONFIG_DIR;
+  writeToken(home);
+  // The bin/ shim needs dirname, which this PATH doesn't hold: run the CLI with node directly.
+  const cli = (args: string[]) =>
+    spawnSync(process.execPath, [join(root, "src/init/cli.ts"), ...args], { env, cwd: home, encoding: "utf8" });
+  const r = cli(["demo", "--repo", join(home, "repos/demo"), "--dry-run"]);
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split("\n");
+  assert.ok(lines.includes("check copilot: not installed (optional)"), r.stdout);
+  assert.equal(r.stdout.includes("check copilot-login:"), false, r.stdout);
+  const c = cli(["--check-login"]);
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(c.stdout.includes("copilot"), false, c.stdout);
+});
+
+test("check copilot-login: missing, unusable and ok, and the version", (t) => {
+  const home = tempHome(t);
+  const args = ["demo", "--repo", join(home, "repos/demo"), "--dry-run"];
+  const e = setup(t, {}, home);
+
+  const m = init(e, args);
+  assert.equal(m.status, 0, m.stderr);
+  assert.deepEqual(copilotLoginBlock(m.stdout), ["check copilot-login: missing", COPILOT_POINTER]);
+  const lines = m.stdout.split("\n").filter((line) => line !== "");
+  // After the Claude workers' login, and the version check last of all.
+  const worker = lines.findIndex((line) => line.startsWith("check worker-login:"));
+  assert.ok(worker >= 0 && lines.indexOf("check copilot-login: missing") > worker, m.stdout);
+  assert.equal(lines.at(-1), `check copilot: ${VERIFIED_COPILOT} (the verified version)`);
+
+  writeToken(home, undefined, 0o644);
+  const u = init(e, args);
+  assert.equal(u.status, 0, u.stderr);
+  assert.deepEqual(copilotLoginBlock(u.stdout), [
+    "check copilot-login: unusable",
+    "  the token file can be read by others (mode 0644): chmod 600 it",
+    COPILOT_POINTER,
+  ]);
+  assert.equal((u.stdout + u.stderr).includes(SYNTHETIC_TOKEN), false);
+
+  writeToken(home);
+  const k = init(e, args);
+  assert.equal(k.status, 0, k.stderr);
+  assert.deepEqual(copilotLoginBlock(k.stdout), ["check copilot-login: ok"]);
+  assert.equal((k.stdout + k.stderr).includes(SYNTHETIC_TOKEN), false);
+
+  // No scratch home for the check (an unusable temp folder): unknown, and init still succeeds.
+  const noTmp = init({ ...e, env: { ...e.env, TMPDIR: join(home, "no-such-folder") } }, args);
+  assert.equal(noTmp.status, 0, noTmp.stderr);
+  assert.ok(noTmp.stdout.split("\n").includes("check copilot: unknown"), noTmp.stdout);
+
+  const newer = setup(t, {}, home, { version: "9.9.9" });
+  const n = init(newer, args);
+  assert.ok(n.stdout.split("\n").includes(`check copilot: 9.9.9 (newer than the verified ${VERIFIED_COPILOT})`), n.stdout);
+});
+
+test("--check-login prints both engines' login lines", (t) => {
+  const home = tempHome(t);
+  const l = layout({ HOME: home });
+  const e = setup(t, {}, home);
+  const r = init(e, ["--check-login"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.split("\n").filter((line) => line !== ""), [
+    "check worker-login: missing",
+    "  the workers have a login of their own; the owner runs this in a terminal:",
+    `  CLAUDE_CONFIG_DIR=${l.workerClaudeDir} claude auth login --claudeai`,
+    "check copilot-login: missing",
+    COPILOT_POINTER,
+  ]);
+  writeToken(home);
+  assert.deepEqual(copilotLoginBlock(init(e, ["--check-login"]).stdout), ["check copilot-login: ok"]);
+});
+
+test("the version check runs in Copilot's checkEnv: the worker's PATH, its own scratch homes, removed after", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  const envFile = join(tempDir(t), "version-env.json");
+  const f = setup(t, {}, home, { versionEnvFile: envFile });
+  const env: NodeJS.ProcessEnv = {
+    ...f.env,
+    // The plugin's bin/, which a worker's PATH never holds.
+    PATH: `${f.env.PATH ?? ""}:${join(root, "bin")}`,
+    TMPDIR: tmp,
+    LANG: "C",
+    TERM: "xterm",
+    USER: "someone",
+    COPILOT_GITHUB_TOKEN: SYNTHETIC_TOKEN,
+    GH_TOKEN: "synthetic-gh",
+    COPILOT_HOME: join(home, ".copilot"),
+    COPILOT_CACHE_HOME: join(home, "Library/Caches/copilot"),
+    XDG_CONFIG_HOME: join(home, ".config"),
+    XDG_STATE_HOME: join(home, ".local/state"),
+    SOME_OTHER: "x",
+  };
+  const r = runBin("factory-init", ["demo", "--repo", join(home, "repos/demo"), "--dry-run"], { env, cwd: home });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(readFileSync(envFile, "utf8")) as Record<string, string>;
+  for (const key of PASSED_ENV) if (key !== "PATH") assert.equal(got[key], env[key], key);
+  const l = layout(env);
+  assert.equal(got.PATH, workerPathOf(l, env, ENGINES));
+  assert.equal((got.PATH ?? "").split(":").includes(join(root, "bin")), false, String(got.PATH));
+  assert.equal(got.COPILOT_AUTO_UPDATE, "false");
+  assert.equal(got.COPILOT_DISABLE_LOGIN_SHELL_ENV, "1");
+  assert.equal(got.COPILOT_PLUGIN_DIR_ONLY, "true");
+  const homes = ["COPILOT_HOME", "COPILOT_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"];
+  const scratch = dirname(got.COPILOT_HOME ?? "");
+  assert.ok(scratch.startsWith(join(tmp, "sf-copilot-check-")), scratch);
+  for (const key of homes) assert.ok((got[key] ?? "").startsWith(`${scratch}/`), `${key}: ${got[key]}`);
+  assert.equal(existsSync(scratch), false, "the scratch home is left behind");
+  assert.deepEqual(readdirSync(tmp).filter((name) => name.startsWith("sf-copilot-check-")), []);
+  const allowed = new Set<string>([
+    ...PASSED_ENV,
+    "COPILOT_AUTO_UPDATE",
+    "COPILOT_DISABLE_LOGIN_SHELL_ENV",
+    "COPILOT_PLUGIN_DIR_ONLY",
+    ...homes,
+    ...ADDED_BELOW_RUNNER,
+  ]);
+  assert.deepEqual(Object.keys(got).filter((key) => !allowed.has(key)), []);
 });
 
 test("toolChecks: an old git, a missing git or claude, and an old node are said, and refuse nothing", (t) => {

@@ -6,7 +6,6 @@ import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
-import { claudeEngine } from "../engines/claude.ts";
 import { ENGINES } from "../engines/index.ts";
 import { workerPathOf } from "../run/env.ts";
 import { superpowersInstalled, toolChecks } from "./checks.ts";
@@ -127,6 +126,12 @@ function withWorkerPath(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return PATH === undefined ? { ...env } : { ...env, PATH };
 }
 
+/** Every engine's setup lines (its login check), Claude's first, against the workers' `PATH`. */
+function setupLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
+  const workerEnv = withWorkerPath(l, env);
+  return ENGINES.flatMap((engine) => engine.setupLines(l, env, workerEnv));
+}
+
 /**
  * Sets up a project (design §9, R28) and returns the exit code. It prints each action, then
  * `profile:`, `repo:` and the `check` lines, the toolchain's last (`toolChecks`, spec 8.3); a check
@@ -173,13 +178,13 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       out.push(`repo: uncommitted: ${u.changed} changed, ${u.untracked} untracked`);
     }
     out.push(`check superpowers: ${superpowersInstalled(l) ? "installed" : "missing"}`);
-    out.push(...claudeEngine.setupLines(l, env, withWorkerPath(l, env)));
+    out.push(...setupLines(l, env));
     if (codeRoot !== undefined && isWithin(repo, codeRoot)) out.push("check code-root: ok");
     else {
       out.push(`check code-root: outside ${codeRoot ?? "(unset)"}`);
       out.push(`  set sandbox.code-root in ${l.profileFile} to the folder that holds the owner's repos`);
     }
-    out.push(...toolChecks(env));
+    out.push(...toolChecks(env, undefined, l));
     process.stdout.write(out.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {
@@ -193,14 +198,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
- * `--check-login`: the workers' login check of a full run (`claudeEngine.setupLines`, in the workers'
- * environment, against the real workers' folder), and nothing else. Exits 0 whatever it finds;
- * 65 only when HOME is unusable.
+ * `--check-login`: the workers' login checks of a full run (every engine's `setupLines`, Claude's
+ * first, in the workers' environment, against the real workers' folder and token), and nothing
+ * else. Exits 0 whatever it finds; 65 only when HOME is unusable.
  */
 function checkLoginOnly(env: NodeJS.ProcessEnv): number {
   try {
     const l = layout(env);
-    const lines = claudeEngine.setupLines(l, env, withWorkerPath(l, env));
+    const lines = setupLines(l, env);
     process.stdout.write(lines.map((line) => `${line}\n`).join(""));
     return 0;
   } catch (e) {

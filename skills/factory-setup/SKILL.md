@@ -166,6 +166,8 @@ factory-init --check-login
 
 `check worker-login: ok` means the workers are logged in. `missing` means they aren't yet: offer the command it printed again. `unknown` means the check got no clear answer from `claude auth status`: tell the owner, and that `factory-run` will say so if workers can't sign in.
 
+When `copilot` is installed, init also printed `check copilot-login: <state>`: the token file Copilot workers log in with, which only roles set to copilot need. `missing` or `unusable` (with why on the line below it) mean those roles can't run yet. Point the owner to [The workers' login](../../README.md#the-workers-login) in the README, whose steps they follow in a terminal of their own, and check again with `factory-init --check-login` when they say it's done. The token is theirs alone: never ask for, read or relay a token, never open, print or copy its file, and never put one in a command or a file yourself. With no roles on Copilot, nothing needs doing; `check copilot: not installed (optional)` asks nothing of them either.
+
 ## 6. The profile
 
 When init printed `profile: created <path>`, this was the first project. Ask the owner to look the profile over, and give its path. It holds their settings for every project: the autonomy and the code root, and, commented out, each role's model and effort, which they uncomment only to pin one for every project. If step 3 changed it, say so. `factory-config show --workspace <workspace>` prints every setting with the layer it came from.

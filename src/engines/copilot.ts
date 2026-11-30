@@ -1,4 +1,5 @@
-import { accessSync, constants, lstatSync, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { ALLOWED_MODEL, EFFORTS, TABLE_ID, tableKey } from "../config/resolve.ts";
 import type { Effort } from "../config/resolve.ts";
@@ -194,9 +195,37 @@ export function copilotSandbox(r: EngineRun, l: Layout): EngineSandbox {
  */
 export const COPILOT_EXEC_PATTERNS: readonly string[] = ["/copilot$", "/node_modules/@github/copilot/[^/]+$"];
 
-/** The environment of a Copilot check (S28): `PASSED_ENV` from `env` and the controls; the caller adds the home and cache. */
-export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv): Record<string, string> {
-  return { ...passedEnv(env), ...CONTROLS };
+/**
+ * The environment of a Copilot check (S28): `PASSED_ENV` from `env`, the controls, and Copilot's
+ * home and cache and the XDG folders all inside `scratch`, a fresh folder of the check's own, so
+ * a check never reads or writes the owner's `~/.copilot`. `scratch` must be absolute, else it
+ * throws `internal-error`.
+ */
+export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv, scratch: string): Record<string, string> {
+  if (!isAbsolute(scratch)) throw new FactoryError("internal-error", "a Copilot check needs an absolute scratch folder");
+  return {
+    ...passedEnv(env),
+    ...CONTROLS,
+    COPILOT_HOME: join(scratch, "home"),
+    COPILOT_CACHE_HOME: join(scratch, "cache"),
+    XDG_CONFIG_HOME: join(scratch, "xdg/config"),
+    XDG_CACHE_HOME: join(scratch, "xdg/cache"),
+    XDG_STATE_HOME: join(scratch, "xdg/state"),
+    XDG_DATA_HOME: join(scratch, "xdg/data"),
+  };
+}
+
+/**
+ * Runs `check` with `copilotCheckEnv` over a fresh scratch folder (`sf-copilot-check-*` in the
+ * temp folder, mode 0700), which is removed after, whatever `check` does.
+ */
+export function withCopilotCheckEnv<T>(l: Layout, env: NodeJS.ProcessEnv, check: (checkEnv: Record<string, string>) => T): T {
+  const scratch = mkdtempSync(join(tmpdir(), "sf-copilot-check-"));
+  try {
+    return check(copilotCheckEnv(l, env, scratch));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 /** The owner's GitHub token variables, which a login step's environment never carries. */
@@ -330,6 +359,20 @@ export function copilotReady(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness
   const token = readCopilotToken(l);
   if ("token" in token) return { state: "ok", why: "" };
   return token;
+}
+
+/**
+ * The `check copilot-login:` line (S28) and what goes under it: nothing when no `copilot` is on the
+ * workers' `PATH` (`copilotReady`'s `no-program`), the reader's `why` when the token file is
+ * unusable (never its text), and, unless ok, where the owner's steps are.
+ */
+export function copilotSetupLines(l: Layout, _env: NodeJS.ProcessEnv, workerEnv: NodeJS.ProcessEnv): string[] {
+  const ready = copilotReady(l, workerEnv);
+  if (ready.state === "no-program") return [];
+  const out = [`check copilot-login: ${ready.state}`];
+  if (ready.state === "unusable") out.push(`  ${ready.why}`);
+  if (ready.state !== "ok") out.push(`  only roles set to copilot need it: see the README's "The workers' login"`);
+  return out;
 }
 
 /**
@@ -485,7 +528,7 @@ export const copilotEngine: Engine = {
   ],
   workersFolder: () => undefined,
   checkEnv: copilotCheckEnv,
-  setupLines: () => [],
+  setupLines: copilotSetupLines,
   ready: copilotReady,
   beforeWorker: copilotLoginStep,
   scrub: (r) => [copilotHome(r.runTmp), copilotCache(r.runTmp)],

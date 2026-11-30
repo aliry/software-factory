@@ -58,6 +58,8 @@ export interface CopilotBehavior extends StandInBehavior {
    * `storeTokenPlaintext: true`: without it the real login would use the owner's Keychain.
    */
   login?: { exit: number; sleepMs?: number; echoToken?: boolean; shell?: string };
+  /** A file `--version` writes its whole environment to, as JSON, before it prints the version. */
+  versionEnvFile?: string;
 }
 
 /** What the stand-in `copilot`'s login writes to `<COPILOT_HOME>/login-record.json`. */

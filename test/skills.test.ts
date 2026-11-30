@@ -2081,3 +2081,10 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
     "verified-cli.md's Task 31 consequence doesn't name a folder install's changed manifest",
   );
 });
+
+test("setup's step 5 points roles on Copilot to the README's login steps, and never handles a token", () => {
+  const step = sectionOf(readRepo("skills/factory-setup/SKILL.md"), "## 5. The workers' login");
+  assert.ok(step.includes("check copilot-login:"), "step 5 doesn't read the Copilot login line");
+  assert.ok(step.includes("](../../README.md#the-workers-login)"), "step 5 doesn't link the README's \"The workers' login\"");
+  assert.ok(step.includes("never ask for, read or relay a token"), "step 5 doesn't forbid handling the token");
+});

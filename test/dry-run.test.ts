@@ -12,6 +12,8 @@ import { preflight } from "../src/run/preflight.ts";
 import { composePrompt, promptSources, resolveRole } from "../src/run/roles.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
+import { copilotProgram } from "../src/engines/copilot.ts";
 import { gitEnv, tempHome } from "./helpers/tmp.ts";
 
 /*
@@ -69,10 +71,12 @@ const darwin = { skip: process.platform !== "darwin" };
 
 test("factory-init sf-trial, its settings, and a dry run of every role, which makes nothing", darwin, (t) => {
   const home = tempHome(t);
-  const bin = installFakeClaude(t, { authStatus: { exit: 0, out: '{"loggedIn": true}\n' } });
+  // The stand-in copilot shadows any real one: factory-init checks its version.
+  const bin = installStandIn(t, "copilot", {}, installFakeClaude(t, { authStatus: { exit: 0, out: '{"loggedIn": true}\n' } }));
   const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` };
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CLAUDE_PROJECT_DIR;
+  assert.equal(copilotProgram(env), join(bin, "copilot"));
   // The workers' folder, logged in as far as the fake says.
   mkdirSync(join(home, ".config/software-factory/claude"), { recursive: true });
 

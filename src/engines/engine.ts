@@ -94,7 +94,12 @@ export interface Engine {
   /** The owner's folders and files of this engine a worker never gets; a trailing `*` names a prefix. */
   ownerPrivate(home: string): string[];
   workersFolder(l: Layout): WorkersFolder | undefined;
-  checkEnv(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  /**
+   * The environment a check of the owner's (a version, a login) runs `command` in. `scratch` is a
+   * fresh absolute folder of that check's own, removed after it: an engine that keeps state in a
+   * home of its own (Copilot) puts that home there, never the owner's.
+   */
+  checkEnv(l: Layout, env: NodeJS.ProcessEnv, scratch: string): NodeJS.ProcessEnv;
   /** `env` is the owner's; `workerEnv` is it with the worker's `PATH`. */
   setupLines(l: Layout, env: NodeJS.ProcessEnv, workerEnv: NodeJS.ProcessEnv): string[];
   /** `workerEnv`'s PATH is the worker's. */

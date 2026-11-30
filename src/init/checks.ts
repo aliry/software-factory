@@ -3,6 +3,9 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Layout } from "../lib/paths.ts";
 import { VERIFIED_CLAUDE } from "../engines/claude.ts";
+import { VERIFIED_COPILOT, copilotProgram, withCopilotCheckEnv } from "../engines/copilot.ts";
+import { ENGINES } from "../engines/index.ts";
+import { workerPathOf } from "../run/env.ts";
 
 /** The superpowers plugin, as Claude Code's install record keys it. */
 export const SUPERPOWERS = "superpowers@claude-plugins-official";
@@ -65,20 +68,42 @@ function atLeast(v: string, min: string): string {
   return compareVersions(v, min) < 0 ? `${v}, older than ${min}` : v;
 }
 
-/** The claude version against `VERIFIED_CLAUDE`, or `missing` or `unknown`. */
-function claudeAgainstVerified(v: string): string {
+/** A CLI's version against the one verified, or `missing` or `unknown`. */
+function againstVerified(v: string, verified: string): string {
   if (v === "missing" || v === "unknown") return v;
-  const order = compareVersions(v, VERIFIED_CLAUDE);
+  const order = compareVersions(v, verified);
   if (order === 0) return `${v} (the verified version)`;
-  return `${v} (${order > 0 ? "newer" : "older"} than the verified ${VERIFIED_CLAUDE})`;
+  return `${v} (${order > 0 ? "newer" : "older"} than the verified ${verified})`;
+}
+
+/**
+ * The `check copilot:` line (S28): the version of the `copilot` the workers would run, found by
+ * absolute path on the workers' `PATH` (`copilotProgram`), run in Copilot's check environment
+ * (`withCopilotCheckEnv`: a scratch home, never the owner's `~/.copilot`). No such program is
+ * `not installed (optional)`; no scratch home is `unknown`.
+ */
+function copilotCheck(env: NodeJS.ProcessEnv, l: Layout): string {
+  const PATH = workerPathOf(l, env, ENGINES);
+  const workerEnv = PATH === undefined ? { ...env } : { ...env, PATH };
+  const program = copilotProgram(workerEnv);
+  if (program === undefined) return "check copilot: not installed (optional)";
+  let v: string;
+  try {
+    v = withCopilotCheckEnv(l, workerEnv, (checkEnv) => versionOf(program, checkEnv));
+  } catch {
+    // No scratch home (an unusable temp folder): a check refuses nothing.
+    v = "unknown";
+  }
+  return `check copilot: ${v === "missing" ? "not installed (optional)" : againstVerified(v, VERIFIED_COPILOT)}`;
 }
 
 /**
  * The toolchain's check lines (spec 8.3, R90): `check node:` for `node`, by default the Node
  * running this; `check git:` and `check claude:` for the commands on `env`'s PATH; and `check
- * sandbox-exec:`. They inform, and refuse nothing.
+ * sandbox-exec:`. Given the layout, `check copilot:` last (`copilotCheck`). They inform, and
+ * refuse nothing.
  */
-export function toolChecks(env: NodeJS.ProcessEnv, node: string = process.versions.node): string[] {
+export function toolChecks(env: NodeJS.ProcessEnv, node: string = process.versions.node, l?: Layout): string[] {
   const git = versionOf("git", env);
   let sandboxExec = "present";
   try {
@@ -90,6 +115,7 @@ export function toolChecks(env: NodeJS.ProcessEnv, node: string = process.versio
     `check node: ${atLeast(node, MIN_NODE)}`,
     `check git: ${git === "missing" || git === "unknown" ? git : atLeast(git, MIN_GIT)}`,
     `check sandbox-exec: ${sandboxExec}`,
-    `check claude: ${claudeAgainstVerified(versionOf("claude", env))}`,
+    `check claude: ${againstVerified(versionOf("claude", env), VERIFIED_CLAUDE)}`,
+    ...(l === undefined ? [] : [copilotCheck(env, l)]),
   ];
 }

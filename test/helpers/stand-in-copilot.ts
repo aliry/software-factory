@@ -123,6 +123,7 @@ const copilot: CliOutput<CopilotBehavior> = {
   // Subcommands do none of the shared work: no record, no commit, no shell.
   command(argv, b) {
     if (argv[0] === "--version") {
+      if (b.versionEnvFile !== undefined) writeFileSync(b.versionEnvFile, `${JSON.stringify(process.env, null, 2)}\n`);
       print(1, `GitHub Copilot CLI ${b.version ?? ""}.\n`);
       process.exit(0);
     }

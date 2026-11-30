@@ -18,12 +18,14 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { parseInitArgs } from "../src/init/cli.ts";
+import { copilotProgram } from "../src/engines/copilot.ts";
 import { InitFailed, applyInit } from "../src/init/apply.ts";
 import { NEXT_ONBOARDING } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
 import { LARGE_BYTES, flaggedPaths, formatSize, previewFolder, previewLines } from "../src/init/preview.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
 import { gitEnv, listing, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 interface Env {
@@ -33,16 +35,23 @@ interface Env {
   env: NodeJS.ProcessEnv;
 }
 
-/** A temp HOME, the fake `claude` first on PATH, and a TMPDIR of the test's own. */
+/** A temp HOME, the fake `claude` and the stand-in `copilot` first on PATH, and a TMPDIR of the test's own. */
 function setup(t: TestContext): Env {
   const home = tempHome(t);
   const tmp = tempDir(t);
-  const bin = installFakeClaude(t, {});
+  // The stand-in copilot shadows any real one: factory-init checks its version.
+  const bin = installStandIn(t, "copilot", {}, installFakeClaude(t, {}));
   const path = `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`;
   const env: NodeJS.ProcessEnv = { ...gitEnv(home), PATH: path, TMPDIR: tmp };
   delete env.CLAUDE_CONFIG_DIR;
   return { home, tmp, env };
 }
+
+test("the helper's PATH resolves copilot to the stand-in, never a real one", (t) => {
+  const e = setup(t);
+  const program = copilotProgram(e.env);
+  assert.ok(program !== undefined && existsSync(join(dirname(program), "stand-in-copilot.ts")), String(program));
+});
 
 function preview(e: Env, folder: string): { status: number | null; stdout: string; stderr: string } {
   return runBin("factory-init", ["--git-preview", folder], { env: e.env, cwd: e.home });
