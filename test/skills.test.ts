@@ -2082,11 +2082,74 @@ test("the runbook's Copilot leg", () => {
     // C11 again, and C12.
     "lsof",
     "session list",
+    // The count catches only a new item, so it must start at 0 (T22 fix 1).
+    "If it isn't `0`, stop: set no role to Copilot until it is, since the interim rule isn't met.",
+    "The count shows a new item, not a changed one, which is why it must start at `0`.",
+    "keep no `copilot login` of your own until both roles are back on `claude` or the workspace is removed",
+    "factory-run --stop",
+    // Running before C17 is the owner's choice, made explicitly.
+    "Running this leg before C17 exists and passes is your choice",
+    "run C17 first, and this leg only if it passes",
+    "If you decline, skip the leg: `check-trial` then reports only `unmet copilot-leg`",
+    "is not evidence that the deny holds against a lookup",
+    // --check-login prints no version; a missing copilot-login line means no copilot on the PATH.
+    "missing `check copilot-login:` line means no `copilot` on the workers' `PATH`",
+    // Where the notes and the figures come from, and what copilot-leg proves.
+    "in `factory-run`'s output, as the coordinator's session saw it",
+    "as the worker left it",
+    "premium-request usage on GitHub",
+    "suite run is a builder run too, but `copilot-leg` asks only for one builder run and one task-reviewer run",
+    // C15, the login, the stamp, C11's sampling.
+    "whether the run failed or not",
+    "A run that ends `done` confirms it: its login ran and its worker started.",
+    "never change the login's folder or profile on the spot",
+    '[ -f "$TMPDIR/sf-copilot-leg" ] || echo "no stamp: this check did not run"',
+    "~/.agents",
+    '/usr/sbin/lsof -a -P -i -u "$USER"',
+    "not sampled",
+    "--start",
+    "/usr/bin/security dump-keychain",
   ]) {
     assert.ok(leg.includes(anchor), `the runbook's Copilot leg doesn't hold ${anchor}`);
   }
   for (const claim of ["C17 passed", "C17 has passed", "C17 probe passed", "the Keychain denial is verified", "the Keychain denial is proven"]) {
     assert.equal(leg.includes(claim), false, `the Copilot leg says ${claim}`);
+  }
+  for (const stale of [
+    "as well as a changed one",
+    "`check copilot:` with Copilot's version",
+    "its `stderr.log` a note",
+    "that Copilot still runs so is not verified",
+    "anything but `failed`",
+    "--last 30m",
+    "lsof -a -P -i -c copilot",
+  ]) {
+    assert.equal(leg.includes(stale), false, `the Copilot leg still holds ${stale}`);
+  }
+  assert.ok(
+    runbook.includes("Copilot CLI is installed before setup"),
+    "the runbook doesn't make Copilot CLI a prerequisite",
+  );
+  // Step 9 always revokes the trial's token.
+  assert.equal(runbook.includes("unless you keep it for real projects"), false, "step 9 lets the trial's token live on");
+  assert.ok(runbook.includes("Make a fresh one for real projects"), "step 9 doesn't make a fresh token for real projects");
+  // The Keychain commands go by path and never print an item's data (no find-generic-password, no -d/-r/-a dump, no -w/-g).
+  const trialDocs = readdirSync(join(root, "trial"), { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => [f, readRepo(`trial/${f}`)] as const);
+  assert.ok(trialDocs.length > 1, "no trial docs read");
+  for (const [f, text] of trialDocs) {
+    assert.equal(text.includes("find-generic-password"), false, `trial/${f} uses find-generic-password`);
+    assert.doesNotMatch(text, /dump-keychain[^\n|]*\s-[a-z]*[dra]/, `trial/${f} dumps the keychain with -d, -r or -a`);
+    assert.doesNotMatch(text, /\bsecurity\b[^\n|]*\s-[a-z]*[wg]\b/, `trial/${f} runs security with -w or -g`);
+    assert.doesNotMatch(text, /(^|[\s(`])security dump-keychain/m, `trial/${f} runs security by its bare name`);
+    assert.doesNotMatch(text, /(^|[\s(`])lsof /m, `trial/${f} runs lsof by its bare name`);
+  }
+  // The leg's names are the code's: the constant and the template's model lines.
+  assert.ok(readRepo("src/engines/copilot.ts").includes("export const COPILOT_READ_ONLY_STAGING"), "copilot.ts lost COPILOT_READ_ONLY_STAGING");
+  const template = readRepo("templates/profile.md");
+  for (const line of ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-5.5"]) {
+    assert.ok(template.includes(`# ${line}\n`), `templates/profile.md has no # ${line}`);
   }
   assert.ok(readRepo("trial/small-change-copilot.md").includes("keep it small"), "small-change-copilot.md doesn't ask to keep it small");
   assert.ok(runbook.includes("trial: all 11 checks met"), "the runbook's step 8 doesn't expect 11 checks");

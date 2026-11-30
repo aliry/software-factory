@@ -713,3 +713,22 @@ test("copilot-leg is unmet without usage, on claude, or unmerged", (t) => {
   }
   assert.equal(check(tr).status, 0);
 });
+
+test("copilot-leg pairs the builder and the task review within one piece of work", (t) => {
+  const tr = finishedTrial(t);
+  // The task review on another slug: neither slug has both roles, each slug's reason joined by "; ".
+  editRecord(tr, "r0023", (rec) => (rec.work = "units"));
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["copilot-leg"], r.stdout);
+  assert.match(
+    r.stdout,
+    /^unmet copilot-leg: rain: no task-reviewer run on copilot that ended done with usage recorded; units: no builder run on copilot that ended done with usage recorded$/m,
+  );
+  // Both roles missing on the one slug.
+  editRecord(tr, "r0023", (rec) => (rec.work = "rain"));
+  for (const id of ["r0022", "r0023"]) editRecord(tr, id, (rec) => Object.assign(rec, { state: "failed", reason: "exit-1" }));
+  r = check(tr);
+  assert.deepEqual(unmet(r.stdout), ["copilot-leg"], r.stdout);
+  assert.match(r.stdout, /^unmet copilot-leg: rain: no builder or task-reviewer run on copilot that ended done with usage recorded$/m);
+});
