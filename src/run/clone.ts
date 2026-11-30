@@ -318,6 +318,11 @@ export function shellQuoted(path: string): string | undefined {
   return /^[\x20-\x7e]+$/.test(path) ? `'${path.replaceAll("'", "'\\''")}'` : undefined;
 }
 
+/** `s` quoted, every character but printable ASCII escaped (`\n`, `\u202e`): a worker-built path never prints raw. */
+function escaped(s: string): string {
+  return JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
  * An entry in the runner-only folder whose lock, an ACL no stock tool can clear (on a link, say),
  * stops its removal: where it is (`path`) and what it is (`kind`). Its code is why the lock stayed.
@@ -327,7 +332,7 @@ export class StuckError extends FactoryError {
   kind: EntryKind;
 
   constructor(code: string, path: string, kind: EntryKind, why: string) {
-    super(code, `${path} can't be removed: ${why}`);
+    super(code, `${escaped(path)} can't be removed: ${why}`);
     this.name = "StuckError";
     this.path = path;
     this.kind = kind;
@@ -379,7 +384,7 @@ function clearAcl(path: string, runner: string, listed?: EntryKind): void {
   const r = tool("/bin/chmod", ["-h", "-N", path]);
   if (r.status === 0) return;
   const failed = (why: string): FactoryError =>
-    new FactoryError("acl-not-cleared", `clearing the ACL of ${path} failed: ${why.trim()}`);
+    new FactoryError("acl-not-cleared", `clearing the ACL of ${escaped(path)} failed: ${why.trim()}`);
   if (!inRunner(path, runner)) throw failed(r.stderr);
   const kind = kindAt(path, listed);
   if (kind === undefined) return;

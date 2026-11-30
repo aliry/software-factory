@@ -52,11 +52,19 @@ export class RunRecorder {
     this.#stderr.write(`factory-run: ${this.rec.id}: ${text}\n`);
   }
 
+  /**
+   * A failure's line: on stderr, or in `failure.log` once details go there. Its message's control
+   * characters (C0, DEL, C1, the line and paragraph separators) are escaped (`\n`, `\u0085`), so
+   * text a worker chose can never start a line of its own.
+   */
   warn(e: FactoryError): void {
-    if (!this.#detailsToLog) return this.note(`${e.code}: ${e.message}`);
+    const message = e.message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) =>
+      c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+    if (!this.#detailsToLog) return this.note(`${e.code}: ${message}`);
     const log = `runs/${this.rec.id}/failure.log`;
     try {
-      appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${e.message}\n`);
+      appendFileSync(join(this.#runDir, "failure.log"), `${e.code}: ${message}\n`);
       this.note(`${e.code} (details in ${log})`);
     } catch {
       this.note(`${e.code} (details not written: ${log} can't be written)`);

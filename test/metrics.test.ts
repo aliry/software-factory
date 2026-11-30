@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
-import { USAGE, formatCost, formatDuration, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { USAGE, formatCost, formatDuration, formatUsage, parseMetricsArgs } from "../src/metrics/cli.ts";
 import { runBin } from "./helpers/cli.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -24,6 +24,8 @@ interface Run {
   work?: string;
   durationMs?: number;
   costUsd?: number;
+  engine?: unknown;
+  usage?: unknown;
 }
 
 /** Writes `runs/<id>/run.json`: a synthetic record with the runner's required fields. */
@@ -45,6 +47,8 @@ function addRun(ws: string, id: string, r: Run): void {
     pid: 4242,
     state: r.state,
     ...(r.costUsd === undefined ? {} : { costUsd: r.costUsd }),
+    ...(r.engine === undefined ? {} : { engine: r.engine }),
+    ...(r.usage === undefined ? {} : { usage: r.usage }),
     fetched: true,
     integrity: [],
   };
@@ -380,4 +384,125 @@ test("exactly one of --work, --milestone and --all", (t) => {
     assert.ok(r.stderr.endsWith(`\n${USAGE}\n`), r.stderr);
   }
   assert.match(metrics(t, ["--work", "Bad-1"]).stderr, /^factory-metrics: not a piece of work's slug: Bad-1\n/);
+});
+
+test("engines and usage show only with a run of another engine", (t) => {
+  const ws = workspace(t);
+  const min = 60_000;
+  addRun(ws, "r0001", { role: "architect", state: "done", work: "alpha", durationMs: 10 * min, costUsd: 0.5 });
+  addRun(ws, "r0002", { role: "builder", state: "done", work: "alpha", engine: "claude", costUsd: 0.25 });
+  addRun(ws, "r0003", { role: "verifier", state: "done", work: "alpha", engine: "claude" });
+  addRun(ws, "r0004", {
+    role: "builder",
+    state: "done",
+    work: "alpha",
+    milestone: "M1",
+    engine: "copilot",
+    usage: { "premium-requests": 1 },
+    durationMs: 20 * min,
+  });
+  addRun(ws, "r0005", {
+    role: "task-reviewer",
+    state: "stopped-limit",
+    work: "alpha",
+    milestone: "M1",
+    engine: "copilot",
+    usage: { "premium-requests": 0.5 },
+  });
+  // Claude only: neither line.
+  addRun(ws, "r0006", { role: "builder", state: "done", work: "beta", costUsd: 1 });
+  addRun(ws, "r0007", { role: "builder", state: "done", work: "beta", engine: "claude" });
+
+  const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    [
+      "runs by role: architect 1, builder 2, task-reviewer 1, verifier 1",
+      "runs by engine: claude 3, copilot 2",
+      "limit stops: 1",
+      "failed: 0",
+      "stopped: 0",
+      "worker time: 0h30m",
+      "reported cost: $0.75",
+      "usage: 1.5 premium requests",
+      "milestone M1: 2 runs, 0h20m",
+      "no milestone: 3 runs, 0h10m",
+      "",
+    ].join("\n"),
+  );
+
+  const b = metrics(t, ["--work", "beta", "--workspace", ws]);
+  assert.equal(b.status, 0);
+  assert.doesNotMatch(b.stdout, /engine|usage/);
+  assert.match(b.stdout, /^runs by role: builder 2\nlimit stops: 0\n/);
+  // A milestone with only Claude's runs has neither line either.
+  assert.doesNotMatch(metrics(t, ["--milestone", "M9", "--workspace", ws]).stdout, /engine|usage/);
+  assert.match(metrics(t, ["--milestone", "M1", "--workspace", ws]).stdout, /^runs by engine: copilot 2$/m);
+
+  assert.equal(
+    metrics(t, ["--all", "--workspace", ws]).stdout,
+    ["alpha: 5 runs, 0h30m, $0.75, 1.5 premium requests", "beta: 2 runs, 0h00m, $1.00", ""].join("\n"),
+  );
+
+  // R104: at most two decimals, trailing zeros dropped, a zero amount left out.
+  assert.equal(formatUsage({ "premium-requests": 4, "ai-credits": 0 }), "4 premium requests");
+  assert.equal(formatUsage({ "premium-requests": 0.333, "ai-credits": 2.5 }), "0.33 premium requests, 2.5 AI credits");
+  assert.equal(formatUsage({ "premium-requests": 0, "ai-credits": 1.004 }), "1 AI credits");
+  assert.equal(formatUsage({ "premium-requests": 0, "ai-credits": 0 }), "none recorded");
+});
+
+test("a record with a bad engine or bad usage keys is unreadable; a bad amount counts 0", (t) => {
+  const ws = workspace(t);
+  addRun(ws, "r0001", { role: "builder", state: "done", work: "alpha", engine: "Copilot!" });
+  addRun(ws, "r0002", { role: "builder", state: "done", work: "alpha", engine: "copilot", usage: { tokens: 3 } });
+  addRun(ws, "r0003", { role: "builder", state: "done", work: "alpha", engine: 7 });
+  addRun(ws, "r0004", { role: "builder", state: "done", work: "alpha", engine: "copilot", usage: [1] });
+  addRun(ws, "r0005", { role: "builder", state: "done", work: "alpha", engine: "copilot", usage: null });
+  addRun(ws, "r0006", {
+    role: "builder",
+    state: "done",
+    work: "alpha",
+    engine: "copilot",
+    usage: { "premium-requests": 1, "ai-credits": 1, tokens: 1 },
+  });
+  addRun(ws, "r0007", {
+    role: "builder",
+    state: "done",
+    work: "alpha",
+    engine: "copilot",
+    usage: { "premium-requests": "x" },
+  });
+  addRun(ws, "r0008", {
+    role: "builder",
+    state: "done",
+    work: "alpha",
+    engine: "copilot",
+    usage: { "ai-credits": -2 },
+  });
+
+  const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
+  assert.equal(r.status, 0);
+  assert.equal(
+    r.stdout,
+    [
+      "runs by role: builder 2",
+      "runs by engine: copilot 2",
+      "limit stops: 0",
+      "failed: 0",
+      "stopped: 0",
+      "worker time: 0h00m",
+      "reported cost: $0.00",
+      "usage: none recorded",
+      "no milestone: 2 runs, 0h00m",
+      "unreadable records (all milestones): 6",
+      "",
+    ].join("\n"),
+  );
+  // --all adds nothing for a zero usage.
+  assert.equal(
+    metrics(t, ["--all", "--workspace", ws]).stdout,
+    "alpha: 2 runs, 0h00m, $0.00\nunreadable records (all milestones): 6\n",
+  );
 });

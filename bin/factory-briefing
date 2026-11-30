@@ -22,7 +22,9 @@
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
-# role, state, pid, startedAt, resetsAt, timeoutMinutes and handled. A live run more than 15
+# role, state, pid, startedAt, resetsAt, timeoutMinutes, handled and engine. A stopped-limit or
+# stopped run of an engine other than Claude names it, `<id> <role> (<engine>): …`, so the
+# coordinator knows which pool stopped. A live run more than 15
 # minutes past its cap (timeoutMinutes) is stuck, and needs attention; one with no cap recorded
 # shows its age only. A run the coordinator closed (`factory-run
 # --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
@@ -132,6 +134,8 @@ re_run_folder='^r[0-9]{4,18}$'
 re_key='^  "([^"\\]*)": (.*)$'
 re_element='^    (.*)$'
 re_array_end='^  \](,?)$'
+re_member='^    "([^"\\]*)": (.*)$'
+re_object_end='^  \}(,?)$'
 re_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null|\[\]|\{\})$'
 re_id='^"(r[0-9]+)"$'
 re_role='^"([a-z]+(-[a-z]+)*)"$'
@@ -140,6 +144,7 @@ re_pid='^[1-9][0-9]{0,9}$'
 re_reset='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?)"$'
 re_started='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z"$'
 re_count='^[0-9]{1,12}$'
+re_engine='^"([a-z][a-z0-9-]{0,31})"$'
 re_handled='^"(replaced-by r[0-9]{4,18}|abandoned)"$'
 re_mode='^[0-7]{3,4}$'
 re_cap='^[1-9][0-9]{0,2}$'
@@ -252,12 +257,13 @@ quote() {
   text+="  | $line$nl"
 }
 
-# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout and r_handled (each the raw JSON
-# value, or empty when absent). Returns 1 when the file can't be read or is not JSON as the runner
-# writes it (JSON.stringify with an indent of 2): an object of scalars and arrays of scalars.
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_handled
+# and r_engine (each the raw JSON value, or empty when absent). Returns 1 when the file can't be
+# read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an object of
+# scalars, arrays of scalars and objects of scalars (`usage`), one level deep.
 read_record() {
   local file=$1 content rest line v stage=object open=1 comma=0
-  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled=''
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled='' r_engine=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
@@ -289,6 +295,9 @@ read_record() {
           if [ "$v" = '[' ]; then
             stage=array
             open=1
+          elif [ "$v" = '{' ]; then
+            stage=member
+            open=1
           else
             case $v in *,) comma=1 v=${v%,} ;; esac
             [[ $v =~ $re_scalar ]] || return 1
@@ -302,6 +311,7 @@ read_record() {
             startedAt) r_started=$v ;;
             timeoutMinutes) r_timeout=$v ;;
             handled) r_handled=$v ;;
+            engine) r_engine=$v ;;
           esac
         else
           return 1
@@ -318,6 +328,24 @@ read_record() {
           [ $open = 1 ] || [ $comma = 1 ] || return 1
           open=0
           v=${BASH_REMATCH[1]}
+          comma=0
+          case $v in *,) comma=1 v=${v%,} ;; esac
+          [[ $v =~ $re_scalar ]] || return 1
+        else
+          return 1
+        fi
+        ;;
+      member)
+        if [[ $line =~ $re_object_end ]]; then
+          [ $comma = 0 ] || return 1
+          comma=0
+          [ -z "${BASH_REMATCH[1]}" ] || comma=1
+          open=0
+          stage=object
+        elif [[ $line =~ $re_member ]]; then
+          [ $open = 1 ] || [ $comma = 1 ] || return 1
+          open=0
+          v=${BASH_REMATCH[2]}
           comma=0
           case $v in *,) comma=1 v=${v%,} ;; esac
           [[ $v =~ $re_scalar ]] || return 1
@@ -655,7 +683,7 @@ registered() {
 
 briefing() {
   set -u
-  local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state
+  local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named
   local attention='' running='' run_secs age version upgrade window
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
@@ -723,6 +751,11 @@ briefing() {
     state='?'
     [[ $r_state =~ $re_state ]] && state=${BASH_REMATCH[1]}
     [[ $r_pid =~ $re_pid ]] || r_pid=''
+    # A run of another engine than Claude names it where its engine's pool stopped it.
+    named=$role
+    if [[ $r_engine =~ $re_engine ]] && [ "${BASH_REMATCH[1]}" != claude ]; then
+      case $state in stopped-limit | stopped) named="$role (${BASH_REMATCH[1]})" ;; esac
+    fi
     # Closed by the coordinator (failed, stopped or stopped-limit): dealt with. Never one still running.
     if [[ $r_handled =~ $re_handled ]]; then
       case $state in failed | stopped | stopped-limit) continue ;; esac
@@ -750,14 +783,14 @@ briefing() {
         ;;
       stopped-limit)
         if [ -z "$r_reset" ]; then
-          attention+="  $f $role: stopped-limit$nl"
+          attention+="  $f $named: stopped-limit$nl"
         elif [[ $r_reset =~ $re_reset ]]; then
-          attention+="  $f $role: stopped-limit, resets ${BASH_REMATCH[1]}$nl"
+          attention+="  $f $named: stopped-limit, resets ${BASH_REMATCH[1]}$nl"
         else
-          attention+="  $f $role: stopped-limit, resets ?$nl"
+          attention+="  $f $named: stopped-limit, resets ?$nl"
         fi
         ;;
-      *) attention+="  $f $role: $state$nl" ;;
+      *) attention+="  $f $named: $state$nl" ;;
     esac
   done
   set +f

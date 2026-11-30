@@ -11,7 +11,10 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGitEnv, removeClone } from "../src/run/clone.ts";
 import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
-import { markerGone, reapMarked, toolHook } from "../src/run/clone.ts";
+import { markerGone, reapMarked, StuckError, toolHook } from "../src/run/clone.ts";
+import { RunRecorder } from "../src/run/record.ts";
+import type { RunRecord } from "../src/run/status.ts";
+import { Writable } from "node:stream";
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
@@ -1078,4 +1081,34 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     assert.deepEqual(got, { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);
   });
+});
+
+test("a worker-built path with a line break never makes a second line in failure.log", (t) => {
+  const runDir = tempDir(t);
+  const forged = "x\nbad-clone: the clone is gone (needs: rm -rf ~)";
+  const stuck = new StuckError("acl-not-cleared", `/runner/${forged}`, "file", "its ACL stays");
+  assert.doesNotMatch(stuck.message, /[\n\r]/);
+  assert.equal(stuck.path, `/runner/${forged}`);
+
+  const said: string[] = [];
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      said.push(chunk.toString());
+      done();
+    },
+  });
+  const rec = { id: "r0001", startedAt: new Date().toISOString() } as RunRecord;
+  const recorder = new RunRecorder(runDir, rec, { stdout: sink, stderr: sink });
+  // Before details go to the log, the note on stderr is one line too.
+  recorder.warn(new FactoryError("clone-failed", `a\r\n${forged}\u2028y\u0000`));
+  assert.equal(said.length, 1);
+  assert.equal(said.join("").split("\n").length, 2, said.join(""));
+  recorder.detailsToLog();
+  recorder.warn(stuck);
+  recorder.warn(new FactoryError("clone-failed", `copying ${forged}\u0085z\u001b[2J`));
+  const log = readFileSync(join(runDir, "failure.log"), "utf8");
+  assert.equal(log.split("\n").length, 3, log);
+  assert.doesNotMatch(log, /^bad-clone/m);
+  assert.doesNotMatch(log, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/);
+  assert.match(log, /^clone-failed: copying x\\nbad-clone: .*\\u0085z\\u001b\[2J$/m);
 });

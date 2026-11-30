@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ROLES } from "../config/resolve.ts";
+import { ENGINE_NAME, USAGE_KEYS } from "../engines/engine.ts";
+import type { UsageKey } from "../engines/engine.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, WORK_SLUG } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
@@ -69,12 +71,16 @@ export interface Records {
 export interface Metrics {
   /** Runs by role, in the role table's order, then other roles by name. */
   byRole: [string, number][];
+  /** Runs by engine (a record with none is Claude's), Claude first, then by name. */
+  byEngine: [string, number][];
   limitStops: number;
   failed: number;
   stopped: number;
   /** Worker time: the ended runs' durations. */
   durationMs: number;
   costUsd: number;
+  /** The usage counts the engines reported besides a cost. */
+  usage: Record<UsageKey, number>;
 }
 
 /** A group of runs: how many, their worker time and their reported cost. */
@@ -82,11 +88,34 @@ export interface Tally {
   runs: number;
   durationMs: number;
   costUsd: number;
+  usage: Record<UsageKey, number>;
 }
 
 /** A count, a duration or a cost as recorded: a finite number not below 0. */
 function amount(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
+/** The engine a record names; one from before engines were recorded is Claude's. */
+function engineOf(r: RunRecord): string {
+  return r.engine ?? "claude";
+}
+
+function noUsage(): Record<UsageKey, number> {
+  return { "premium-requests": 0, "ai-credits": 0 };
+}
+
+/** Adds `r`'s usage counts to `u`, a bad amount as 0. */
+function addUsage(u: Record<UsageKey, number>, r: RunRecord): void {
+  for (const key of USAGE_KEYS) u[key] += amount(r.usage?.[key]);
+}
+
+/** True when `v` is absent, or a plain object whose keys are all usage keys (their amounts aren't judged). */
+function usageShaped(v: unknown): boolean {
+  if (v === undefined) return true;
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const keys: readonly string[] = USAGE_KEYS;
+  return Object.keys(v).every((k) => keys.includes(k));
 }
 
 function byName(a: string, b: string): number {
@@ -109,7 +138,8 @@ function absentOr(v: unknown, pattern: RegExp): boolean {
  * Reads every run folder of `workspace/runs/` (names of the run-id form only). A folder whose
  * `run.json` can't be read, isn't a run record, or names a role, a milestone or a piece of work
  * that isn't a role name, of a milestone id's form (`MILESTONE_FORM`: an older record's reserved
- * name still counts) or a slug counts as unreadable. Reads only.
+ * name still counts) or a slug counts as unreadable, and so does one whose `engine` isn't of a name's
+ * form (`ENGINE_NAME`) or whose `usage` isn't an object of usage keys only (`USAGE_KEYS`). Reads only.
  */
 export function readRecords(workspace: string): Records {
   const runsDir = join(workspace, "runs");
@@ -131,7 +161,13 @@ export function readRecords(workspace: string): Records {
       records.unreadable++;
       continue;
     }
-    if (!ROLE_NAME.test(r.role) || !absentOr(r.milestone, MILESTONE_FORM) || !absentOr(r.work, WORK_SLUG)) {
+    if (
+      !ROLE_NAME.test(r.role) ||
+      !absentOr(r.milestone, MILESTONE_FORM) ||
+      !absentOr(r.work, WORK_SLUG) ||
+      !absentOr(r.engine, ENGINE_NAME) ||
+      !usageShaped(r.usage)
+    ) {
       records.unreadable++;
       continue;
     }
@@ -148,20 +184,33 @@ function workerTime(r: RunRecord): number {
 /** Sums `runs`. A `running` run counts by role but adds no worker time; its reported cost, if any, counts. */
 export function collectMetrics(runs: RunRecord[]): Metrics {
   const counts = new Map<string, number>();
-  const m: Metrics = { byRole: [], limitStops: 0, failed: 0, stopped: 0, durationMs: 0, costUsd: 0 };
+  const engines = new Map<string, number>();
+  const m: Metrics = {
+    byRole: [],
+    byEngine: [],
+    limitStops: 0,
+    failed: 0,
+    stopped: 0,
+    durationMs: 0,
+    costUsd: 0,
+    usage: noUsage(),
+  };
   for (const r of runs) {
     counts.set(r.role, (counts.get(r.role) ?? 0) + 1);
+    engines.set(engineOf(r), (engines.get(engineOf(r)) ?? 0) + 1);
     if (r.state === "stopped-limit") m.limitStops++;
     if (r.state === "failed") m.failed++;
     if (r.state === "stopped") m.stopped++;
     m.durationMs += workerTime(r);
     m.costUsd += amount(r.costUsd);
+    addUsage(m.usage, r);
   }
   const others = [...counts.keys()].filter((role) => !ROLES.includes(role)).sort(byName);
   for (const role of [...ROLES, ...others]) {
     const n = counts.get(role);
     if (n !== undefined) m.byRole.push([role, n]);
   }
+  m.byEngine = [...engines.entries()].sort(([a], [b]) => (a === "claude" ? -1 : b === "claude" ? 1 : byName(a, b)));
   return m;
 }
 
@@ -170,10 +219,11 @@ export function tallyBy(runs: RunRecord[], key: (r: RunRecord) => string | undef
   const groups = new Map<string, Tally>();
   for (const r of runs) {
     const k = key(r) ?? "";
-    const g = groups.get(k) ?? { runs: 0, durationMs: 0, costUsd: 0 };
+    const g = groups.get(k) ?? { runs: 0, durationMs: 0, costUsd: 0, usage: noUsage() };
     g.runs++;
     g.durationMs += workerTime(r);
     g.costUsd += amount(r.costUsd);
+    addUsage(g.usage, r);
     groups.set(k, g);
   }
   return [...groups.entries()].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : byId(a, b)));
@@ -190,24 +240,55 @@ export function formatCost(usd: number): string {
   return `$${(Math.round(usd * 100) / 100).toFixed(2)}`;
 }
 
-/** The lines for a set of runs, `name` naming it: ids, counts, durations and cost only. */
+const USAGE_UNITS: Readonly<Record<UsageKey, string>> = {
+  "premium-requests": "premium requests",
+  "ai-credits": "AI credits",
+};
+
+/**
+ * R104: each amount with at most two decimals, trailing zeros dropped (`4`, `1.5`, `0.33`), as
+ * `<n> premium requests` and `<m> AI credits`, joined by `, `, a zero amount left out; with none,
+ * `none recorded`.
+ */
+export function formatUsage(u: Record<UsageKey, number>): string {
+  const parts: string[] = [];
+  for (const key of USAGE_KEYS) {
+    const n = Math.round(u[key] * 100) / 100;
+    if (n > 0) parts.push(`${n} ${USAGE_UNITS[key]}`);
+  }
+  return parts.length === 0 ? "none recorded" : parts.join(", ");
+}
+
+/** True when the rounded usage would print nothing. */
+function usageZero(u: Record<UsageKey, number>): boolean {
+  return formatUsage(u) === "none recorded";
+}
+
+/**
+ * The lines for a set of runs, `name` naming it: ids, counts, durations and cost only. The engine
+ * and usage lines come only when some run's engine isn't Claude.
+ */
 function summaryLines(name: string, m: Metrics): string[] {
   if (m.byRole.length === 0) return [`no runs for ${name}`];
+  const engines = m.byEngine.some(([engine]) => engine !== "claude");
   return [
     `runs by role: ${m.byRole.map(([role, n]) => `${role} ${n}`).join(", ")}`,
+    ...(engines ? [`runs by engine: ${m.byEngine.map(([engine, n]) => `${engine} ${n}`).join(", ")}`] : []),
     `limit stops: ${m.limitStops}`,
     `failed: ${m.failed}`,
     `stopped: ${m.stopped}`,
     `worker time: ${formatDuration(m.durationMs)}`,
     `reported cost: ${formatCost(m.costUsd)}`,
+    ...(engines ? [`usage: ${formatUsage(m.usage)}`] : []),
   ];
 }
 
 /**
  * The lines `factory-metrics` prints: ids, counts, durations and cost only. `--milestone` gives the
  * milestone's runs by role and state. `--work` gives the same for the piece of work, then its runs
- * and worker time per milestone and for the runs with none. `--all` gives each piece of work's runs,
- * worker time and cost, then the runs that name none (records from before 0.2.0) as `unrecorded`.
+ * and worker time per milestone and for the runs with none. With a run of an engine other than Claude
+ * among those counted, each adds the runs by engine and the usage (`formatUsage`). `--all` gives each
+ * piece of work's runs, worker time, cost and its usage when any, then the runs that name none (records from before 0.2.0) as `unrecorded`.
  */
 export function metricsLines(args: MetricsArgs, records: Records): string[] {
   let lines: string[];
@@ -227,7 +308,8 @@ export function metricsLines(args: MetricsArgs, records: Records): string[] {
   } else {
     lines = tallyBy(records.runs, (r) => r.work).map(
       ([work, g]) =>
-        `${work === "" ? "unrecorded" : work}: ${g.runs} runs, ${formatDuration(g.durationMs)}, ${formatCost(g.costUsd)}`,
+        `${work === "" ? "unrecorded" : work}: ${g.runs} runs, ${formatDuration(g.durationMs)}, ${formatCost(g.costUsd)}` +
+        (usageZero(g.usage) ? "" : `, ${formatUsage(g.usage)}`),
     );
     if (lines.length === 0) lines = ["no runs"];
   }

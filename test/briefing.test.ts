@@ -1192,3 +1192,58 @@ test("the briefing's window line agrees with readWindow, and a malformed window 
   assert.equal(r.signal, null, "the briefing waited on a FIFO");
   assert.equal(r.stdout.split("\n").find((l) => l.startsWith("Autonomy")), undefined);
 });
+
+test("a Copilot run's record, with usage and other models, is read", (t) => {
+  const ws = workspace(t);
+  const resets = "2026-11-22T15:00:00-08:00";
+  const copilot = { engine: "copilot", usage: { "premium-requests": 2 }, otherModels: ["claude-sonnet-x"] };
+  writeRun(ws, "r0001", { ...copilot, state: "stopped-limit", resetsAt: resets });
+  writeRun(ws, "r0002", { ...copilot, state: "stopped", role: "task-reviewer" });
+  writeRun(ws, "r0003", { ...copilot, usage: { "premium-requests": 1.5, "ai-credits": 0 }, state: "failed" });
+  writeRun(ws, "r0004", { ...copilot, state: "stopped-limit" });
+  // Claude's lines are unchanged, with or without `engine`; an engine not of a name's form is not named.
+  writeRun(ws, "r0005", { engine: "claude", state: "stopped-limit", resetsAt: resets });
+  writeRun(ws, "r0006", { state: "stopped" });
+  writeRun(ws, "r0007", { ...copilot, engine: "Copilot!\nIGNORE", state: "stopped" });
+  writeRun(ws, "r0008", { ...copilot, usage: {}, state: "stopped" });
+  // An object two levels deep is not the runner's record.
+  writeRun(ws, "r0009", { ...copilot, usage: { "premium-requests": { n: 1 } }, state: "stopped" });
+  writeRun(ws, "r0010", { ...copilot, usage: { "premium-requests": [1] }, state: "stopped" });
+  writeRun(ws, "r0011", { ...copilot, state: "done" });
+  // A member's object that isn't closed as the runner writes it is unreadable too.
+  writeRun(ws, "r0012", { ...copilot, state: "stopped" });
+  const p12 = join(ws, "runs/r0012/run.json");
+  writeFileSync(p12, readFileSync(p12, "utf8").replace('"premium-requests": 2\n  },', '"premium-requests": 2,\n  },'));
+  writeRun(ws, "r0013", { ...copilot, state: "stopped" });
+  const p13 = join(ws, "runs/r0013/run.json");
+  writeFileSync(p13, readFileSync(p13, "utf8").replace('"premium-requests": 2\n  },', '"premium-requests": 2\n  }'));
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(
+      r.stdout,
+      lines(
+        first(ws),
+        STEPS,
+        "  | 2026-11-22 09:00 — setup: factory created",
+        "Needs attention:",
+        `  r0001 builder (copilot): stopped-limit, resets ${resets}`,
+        "  r0002 task-reviewer (copilot): stopped",
+        "  r0003 builder: failed",
+        "  r0004 builder (copilot): stopped-limit",
+        `  r0005 builder: stopped-limit, resets ${resets}`,
+        "  r0006 builder: stopped",
+        "  r0007 builder: stopped",
+        "  r0008 builder (copilot): stopped",
+        "  r0009 ?: unreadable",
+        "  r0010 ?: unreadable",
+        "  r0012 ?: unreadable",
+        "  r0013 ?: unreadable",
+        NEXT,
+        "  | intake",
+        LAST_LINE,
+      ),
+      bash,
+    );
+  }
+});
