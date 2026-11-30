@@ -7,7 +7,6 @@ import { realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { passedEnv } from "../run/env.ts";
-import { claudeCacheRoot } from "../run/profile.ts";
 import { BRIEF_PROMPT } from "./engine.ts";
 import type { Engine, Outcome } from "./engine.ts";
 import { isoInZone, localZone, parseReset } from "./reset.ts";
@@ -141,6 +140,75 @@ export function classify(exit: number | null, logLines: string[], stderr: string
 }
 
 // ---------------------------------------------------------------------------------------------
+// The sandbox's places
+
+/**
+ * What Claude Code itself writes outside its config folder, its temp folder and its log folder:
+ * the login Keychain (it refreshes its token there with `security add-generic-password -U`) and
+ * the version locks (the one denial verified Q11 observed). Never the binary's own folder,
+ * `~/.local/share/claude/versions/`, which stays read-only.
+ */
+export function claudeWritable(home: string): string[] {
+  return [join(home, "Library/Keychains"), join(home, ".local/state/claude/locks")];
+}
+
+/**
+ * What Claude Code loads from its config folder as instructions or settings (its user memory,
+ * skills, agents, commands, rules, hooks, output styles, plugins and settings): in the workers'
+ * folder these are write-denied, so a worker can't plant instructions for the workers after it.
+ * Files, then folders, relative to the folder. The sandbox matches them in any case, as the file
+ * system does.
+ */
+export const WORKER_INSTRUCTION_FILES: readonly string[] = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "settings.json",
+  "settings.local.json",
+];
+export const WORKER_INSTRUCTION_FOLDERS: readonly string[] = [
+  "skills",
+  "agents",
+  "commands",
+  "rules",
+  "hooks",
+  "output-styles",
+  "plugins",
+];
+
+/**
+ * The one place under the denied folders that Claude Code writes itself during a run (verified
+ * Q8): a built-in plugin's state, `plugins/store/`. Its other writes there (`.claude.json`,
+ * `sessions/`, `session-env/`, `cache/`, `projects/`) are outside every denied name.
+ */
+export const WORKER_PLUGIN_STATE = "plugins/store";
+
+/** Claude Code's cache folder. It holds a log folder per working folder, every session's (verified Q14). */
+export function claudeCacheRoot(home: string): string {
+  return join(home, "Library/Caches/claude-cli-nodejs");
+}
+
+/** Java's `String.hashCode` of `s`, over its UTF-16 code units: the hash in a long log folder's name. */
+function javaHash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return h;
+}
+
+/**
+ * The worker's own log folder in `claudeCacheRoot`, by its exact name. Claude Code names it after
+ * its working folder, the clone: every character outside `[a-zA-Z0-9]` becomes `-`, and a name
+ * past 200 characters is cut there and given `-<hash>`, the absolute value of the working folder's
+ * Java-style string hash in base 36. No environment variable moves the folder on macOS (from the
+ * binary, verified Q14; the trial's Q11 re-run confirms it).
+ */
+export function claudeLogFolder(home: string, clone: string): string {
+  const cwd = realpathLoose(clone);
+  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  const folder = name.length <= 200 ? name : `${name.slice(0, 200)}-${Math.abs(javaHash(cwd)).toString(36)}`;
+  return join(claudeCacheRoot(realpathLoose(home)), folder);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The workers' login
 
 /**
@@ -239,9 +307,16 @@ export const claudeEngine: Engine = {
     CLAUDE_CODE_TMPDIR: realpathLoose(r.runTmp),
   }),
   secretEnv: [],
-  sandbox: () => {
-    throw new FactoryError("internal-error", "the Claude engine's sandbox is not built yet", 1);
-  },
+  sandbox: (r, l) => ({
+    writable: [l.workerClaudeDir, ...claudeWritable(l.home)],
+    allowBack: [l.workerClaudeDir, claudeLogFolder(l.home, r.clone)],
+    readOnly: {
+      literals: [l.workerClaudeDir, ...WORKER_INSTRUCTION_FILES.map((name) => join(l.workerClaudeDir, name))],
+      subpaths: WORKER_INSTRUCTION_FOLDERS.map((name) => join(l.workerClaudeDir, name)),
+      except: [join(l.workerClaudeDir, WORKER_PLUGIN_STATE)],
+    },
+    denied: [],
+  }),
   ownerPrivate: (home) => [join(home, ".claude"), join(home, ".claude.json*"), claudeCacheRoot(home)],
   workersFolder: (l) => ({ dir: l.workerClaudeDir }),
   checkEnv: loginCheckEnv,

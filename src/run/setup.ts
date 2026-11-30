@@ -6,7 +6,7 @@ import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
 import type { Effective, Effort } from "../config/resolve.ts";
-import { closedFolders, engineNamed } from "../engines/index.ts";
+import { closedFolders, engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
@@ -71,6 +71,8 @@ export interface RunIo {
   stderr: Writable;
   /** How long a minute of the time cap lasts, in ms: 60,000 unless a test sets it (R65). */
   minuteMs?: number;
+  /** The engines the sandbox knows of: `ENGINES` unless a test sets it. */
+  engines?: readonly Engine[];
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -319,11 +321,10 @@ export function place(plan: Plan, args: RunArgs, id: string): Placed {
 
 /** The sandbox's paths for a worker (or a step) working in `clone`, with `runTmp` as its temp folder. */
 function sandboxPaths(plan: Plan, clone: string, runTmp: string): SandboxPaths {
-  const { home, pluginRoot, workerClaudeDir, factoriesRoot, worktreesRoot } = plan.l;
+  const { home, pluginRoot, factoriesRoot, worktreesRoot } = plan.l;
   return {
     home,
     pluginRoot,
-    workerClaudeDir,
     factoriesRoot,
     worktreesRoot,
     clone,
@@ -344,14 +345,16 @@ export function sandboxFor(
   clone: string,
   runTmp: string,
 ): { profile: string; env: Record<string, string> } {
+  const engines = io.engines ?? ENGINES;
+  const r = engineRun(plan, p, clone, runTmp);
   return {
-    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp)),
+    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp), profileRules(plan.engine, r, plan.l, engines)),
     env: workerSpawnEnv(io.env, {
       runTmp,
       runId: p.marker,
       pluginRoot: plan.l.pluginRoot,
-      closed: closedFolders(plan.l.home),
-      control: plan.engine.controlEnv(engineRun(plan, p, clone, runTmp), plan.l),
+      closed: closedFolders(plan.l.home, engines),
+      control: plan.engine.controlEnv(r, plan.l),
     }),
   };
 }

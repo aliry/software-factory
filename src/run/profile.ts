@@ -1,13 +1,11 @@
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import type { EngineSandbox } from "../engines/engine.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { isWithin, realpathLoose, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 
 /** Everything a worker's sandbox profile names. Paths are absolute; the profile realpaths them. */
-export interface SandboxPaths extends Pick<
-  Layout,
-  "home" | "pluginRoot" | "workerClaudeDir" | "factoriesRoot" | "worktreesRoot"
-> {
+export interface SandboxPaths extends Pick<Layout, "home" | "pluginRoot" | "factoriesRoot" | "worktreesRoot"> {
   clone: string;
   runTmp: string;
   repo: string;
@@ -18,6 +16,16 @@ export interface SandboxPaths extends Pick<
   extraWritable: string[];
   /** `sandbox.deny-read` */
   extraDenyRead: string[];
+}
+
+/** What a worker's engine adds to the profile every worker gets (`profileRules`). */
+export interface ProfileRules {
+  /** The run's engine's own allowances. */
+  sandbox: EngineSandbox;
+  /** Every engine's private places of the owner's; a trailing `*` names a prefix. */
+  ownerPrivate: readonly string[];
+  /** Patterns of every other engine's programs, exec-denied. */
+  execDenied: readonly string[];
 }
 
 /** The variable that marks every process of a run, with the run's id, so `workerGone` finds one that left its group. */
@@ -44,72 +52,6 @@ export const WORKER_IDENTITY = { name: "factory worker", email: "worker@factory.
 /** `s` as an SBPL string literal, with `\` and `"` escaped. */
 export function sbplString(s: string): string {
   return `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
-}
-
-/**
- * What Claude Code itself writes outside its config folder, its temp folder and its log folder:
- * the login Keychain (it refreshes its token there with `security add-generic-password -U`) and
- * the version locks (the one denial verified Q11 observed). Never the binary's own folder,
- * `~/.local/share/claude/versions/`, which stays read-only.
- */
-export function claudeWritable(home: string): string[] {
-  return [join(home, "Library/Keychains"), join(home, ".local/state/claude/locks")];
-}
-
-/**
- * What Claude Code loads from its config folder as instructions or settings (its user memory,
- * skills, agents, commands, rules, hooks, output styles, plugins and settings): in the workers'
- * folder these are write-denied, so a worker can't plant instructions for the workers after it.
- * Files, then folders, relative to the folder. The sandbox matches them in any case, as the file
- * system does.
- */
-export const WORKER_INSTRUCTION_FILES: readonly string[] = [
-  "CLAUDE.md",
-  "CLAUDE.local.md",
-  "settings.json",
-  "settings.local.json",
-];
-export const WORKER_INSTRUCTION_FOLDERS: readonly string[] = [
-  "skills",
-  "agents",
-  "commands",
-  "rules",
-  "hooks",
-  "output-styles",
-  "plugins",
-];
-
-/**
- * The one place under the denied folders that Claude Code writes itself during a run (verified
- * Q8): a built-in plugin's state, `plugins/store/`. Its other writes there (`.claude.json`,
- * `sessions/`, `session-env/`, `cache/`, `projects/`) are outside every denied name.
- */
-export const WORKER_PLUGIN_STATE = "plugins/store";
-
-/** Claude Code's cache folder. It holds a log folder per working folder, every session's (verified Q14). */
-export function claudeCacheRoot(home: string): string {
-  return join(home, "Library/Caches/claude-cli-nodejs");
-}
-
-/** Java's `String.hashCode` of `s`, over its UTF-16 code units: the hash in a long log folder's name. */
-function javaHash(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-  return h;
-}
-
-/**
- * The worker's own log folder in `claudeCacheRoot`, by its exact name. Claude Code names it after
- * its working folder, the clone: every character outside `[a-zA-Z0-9]` becomes `-`, and a name
- * past 200 characters is cut there and given `-<hash>`, the absolute value of the working folder's
- * Java-style string hash in base 36. No environment variable moves the folder on macOS (from the
- * binary, verified Q14; the trial's Q11 re-run confirms it).
- */
-export function claudeLogFolder(home: string, clone: string): string {
-  const cwd = realpathLoose(clone);
-  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
-  const folder = name.length <= 200 ? name : `${name.slice(0, 200)}-${Math.abs(javaHash(cwd)).toString(36)}`;
-  return join(claudeCacheRoot(realpathLoose(home)), folder);
 }
 
 /**
@@ -149,34 +91,39 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
 }
 
 /**
- * The worker's sandbox profile. It is only usable together with `workerEnv`: it denies the owner's
- * `~/.gitconfig` and `~/.config/git/config`, and git dies on a config file it can't read, so git
- * works only with `workerEnv`'s `GIT_CONFIG_GLOBAL`. A repo that is the home folder or above it, or
- * that is or holds the workspace or the factory's roots, is refused (`repo-too-wide`). In SBPL later
- * rules win, so the order is the point:
- * 1. Writes are denied, then allowed where a worker works. No owner-wide temp folder or cache is
- *    writable: `workerEnv` points them all into the run's temp folder.
+ * The worker's sandbox profile: the rules every worker gets, composed with its engine's (`rules`).
+ * It is only usable together with `workerEnv`: it denies the owner's `~/.gitconfig` and
+ * `~/.config/git/config`, and git dies on a config file it can't read, so git works only with
+ * `workerEnv`'s `GIT_CONFIG_GLOBAL`. A repo that is the home folder or above it, or that is or holds
+ * the workspace or the factory's roots, is refused (`repo-too-wide`). In SBPL later rules win, so
+ * the order is the point:
+ * 1. Writes are denied, then allowed where a worker works, and where its engine writes
+ *    (`sandbox.writable`). No owner-wide temp folder or cache is writable: `workerEnv` points them
+ *    all into the run's temp folder.
  * 2. The owner's code root is read-denied, and so is each `sandbox.deny-read` entry that is the
  *    repo or a folder above it, so it denies the repo's neighbours but can't hide the repo.
  * 3. The product repo is read back, since the clone's alternates point into it.
  * 4. The owner's and the factory's private places are denied outright, and the other
- *    `sandbox.deny-read` entries, so they stay denied even inside the repo.
- * 5. The worker's own folders are allowed back. The folders above them and above the repo may be
- *    stat'd, not listed or read: git, Node's realpath and `cd` stat each of them.
- * 6. The instruction files of the workers' Claude folder (`WORKER_INSTRUCTION_FILES` and
- *    `_FOLDERS`) are made read-only, and so is the folder itself, so it can't be moved aside and
- *    replaced; Claude Code's own `plugins/store` is allowed back.
+ *    `sandbox.deny-read` entries, so they stay denied even inside the repo; then every engine's
+ *    private places (`ownerPrivate`) and the engine's `denied`.
+ * 5. The worker's own folders are allowed back, and the engine's (`allowBack`). The folders above
+ *    them and above the repo may be stat'd, not listed or read: git, Node's realpath and `cd` stat
+ *    each of them.
+ * 6. The engine's instruction files and folders (`readOnly`) are made read-only, and what it
+ *    writes among them itself (`readOnly.except`) is allowed back.
  * 7. The product repo is made read-only.
- * 8. Credential programs, background jobs, opening apps and Apple events are denied, and so is a
- *    signal to any process outside the worker's own sandbox.
+ * 8. Credential programs, every other engine's programs (`execDenied`), background jobs, opening
+ *    apps and Apple events are denied, and so is a signal to any process outside the worker's own
+ *    sandbox.
  * test/fixtures/draft.sb, the hand-written draft verified Q11 ran, predates most of this. This
  * function is the source, and the trial re-runs Q11 against it.
  */
-export function sandboxProfile(p: SandboxPaths): string {
-  const real = (path: string): string => {
+export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
+  const absolute = (path: string): string => {
     if (!isAbsolute(path)) throw new FactoryError("sandbox-path", `sandbox path is not absolute: ${path}`, 65);
-    return sbplString(realpathLoose(path));
+    return path;
   };
+  const real = (path: string): string => sbplString(realpathLoose(absolute(path)));
   const subpath = (path: string): string => `(subpath ${real(path)})`;
   const literal = (path: string): string => `(literal ${real(path)})`;
   const home = (rel: string): string => join(p.home, rel);
@@ -184,16 +131,23 @@ export function sandboxProfile(p: SandboxPaths): string {
   if (tooWide) throw new FactoryError("repo-too-wide", `the product repo can't be ${p.repo}: ${tooWide}`, 65);
   const aboveRepo = p.extraDenyRead.filter((dir) => isAbsolute(dir) && isWithin(p.repo, dir));
   const otherDenyRead = p.extraDenyRead.filter((dir) => !aboveRepo.includes(dir));
-  const log = claudeLogFolder(p.home, p.clone);
-  // `~/.claude.json` and its siblings (`.backup`, `.lock`, …) by the realpathed home's name, and a
-  // symlinked file's target too, since the sandbox matches the path a link resolves to.
-  const claudeJson = join(realpathLoose(p.home), ".claude.json");
-  const claudeJsonTarget = realpathLoose(claudeJson);
+  // A prefix entry (`~/.claude.json*`: the file and its siblings `.backup`, `.lock`, …) by its
+  // realpathed folder's name, and a symlinked file's target too, since the sandbox matches the path
+  // a link resolves to. Anything else is a folder.
+  const ownerPrivate = (entry: string): string[] => {
+    if (!entry.endsWith("*")) return [subpath(entry)];
+    const named = absolute(entry.slice(0, -1));
+    const file = join(realpathLoose(dirname(named)), basename(named));
+    const target = realpathLoose(file);
+    return [`(prefix ${sbplString(file)})`, ...(target === file ? [] : [literal(target)])];
+  };
+  const { sandbox } = rules;
   const above = new Set<string>();
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, p.repo, log]) {
+  for (const dir of [p.clone, p.runTmp, p.repo, ...sandbox.allowBack]) {
     for (let d = dirname(realpathLoose(dir)); d !== dirname(d); d = dirname(d)) above.add(d);
   }
   const rule = (head: string, items: string[]): string => `(${head}\n${items.map((i) => `  ${i}`).join("\n")})`;
+  const readOnly = [...sandbox.readOnly.literals.map(literal), ...sandbox.readOnly.subpaths.map(subpath)];
 
   return [
     "(version 1)",
@@ -202,8 +156,7 @@ export function sandboxProfile(p: SandboxPaths): string {
     rule("allow file-write*", [
       subpath(p.clone),
       subpath(p.runTmp),
-      subpath(p.workerClaudeDir),
-      ...claudeWritable(p.home).map(subpath),
+      ...sandbox.writable.map(subpath),
       ...p.extraWritable.map(subpath),
       literal("/dev/null"),
       literal("/dev/zero"),
@@ -218,9 +171,6 @@ export function sandboxProfile(p: SandboxPaths): string {
       subpath(p.workspace),
       subpath(p.factoriesRoot),
       subpath(p.worktreesRoot),
-      subpath(home(".claude")),
-      `(prefix ${sbplString(claudeJson)})`,
-      ...(claudeJsonTarget === claudeJson ? [] : [literal(claudeJsonTarget)]),
       subpath(home(".config/software-factory")),
       subpath(p.pluginRoot),
       ...otherDenyRead.map(subpath),
@@ -245,20 +195,12 @@ export function sandboxProfile(p: SandboxPaths): string {
       literal(home(".zsh_history")),
       literal(home(".bash_history")),
       subpath(home(".zsh_sessions")),
-      subpath(claudeCacheRoot(p.home)),
+      ...rules.ownerPrivate.flatMap(ownerPrivate),
+      ...sandbox.denied.map(subpath),
     ]),
-    rule("allow file-read* file-write*", [
-      subpath(p.clone),
-      subpath(p.runTmp),
-      subpath(p.workerClaudeDir),
-      subpath(log),
-    ]),
-    rule("deny file-write*", [
-      literal(p.workerClaudeDir),
-      ...WORKER_INSTRUCTION_FILES.map((name) => literal(join(p.workerClaudeDir, name))),
-      ...WORKER_INSTRUCTION_FOLDERS.map((name) => subpath(join(p.workerClaudeDir, name))),
-    ]),
-    `(allow file-write* ${subpath(join(p.workerClaudeDir, WORKER_PLUGIN_STATE))})`,
+    rule("allow file-read* file-write*", [subpath(p.clone), subpath(p.runTmp), ...sandbox.allowBack.map(subpath)]),
+    ...(readOnly.length > 0 ? [rule("deny file-write*", readOnly)] : []),
+    ...sandbox.readOnly.except.map((path) => `(allow file-write* ${subpath(path)})`),
     rule("allow file-read-metadata", [...above].map(literal)),
     `(deny file-write* ${subpath(p.repo)})`,
     // The sandbox matches an exec by its real path, so these catch a program reached through a
@@ -267,10 +209,12 @@ export function sandboxProfile(p: SandboxPaths): string {
     // symlinks to the git binary. `gh` hands out its Keychain token (`gh auth token`). A copy under
     // another name still runs: denying exec from every folder a worker can write is ruled out, since
     // builders run their own tests and programs, and that token stays design §15.7's accepted risk.
+    // Another engine's program is denied too: a worker runs only its own engine's.
     rule("deny process-exec", [
       `(regex #"/git-credential-[^/]*$")`,
       `(regex #"/docker-credential-[^/]*$")`,
       `(regex #"/gh$")`,
+      ...rules.execDenied.map((pattern) => `(regex #"${pattern}")`),
     ]),
     // A worker may signal only its own processes: never the coordinator, the runner, another
     // run's worker or another of the owner's programs.

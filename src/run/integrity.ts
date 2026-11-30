@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { ownerGitEnv } from "./clone.ts";
-import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STATE } from "./profile.ts";
+import { WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS, WORKER_PLUGIN_STATE } from "../engines/claude.ts";
 
 /*
  * The integrity check (design §10 step 5, narrowed by §15 item 4): the main checkout and the

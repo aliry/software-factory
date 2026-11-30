@@ -5,9 +5,11 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { accessSync, constants } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import { claudeCacheRoot, claudeLogFolder, sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
+import { claudeCacheRoot, claudeLogFolder } from "../src/engines/claude.ts";
+import { sandboxProfile, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import { createClone } from "../src/run/clone.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
+import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { gitEnv, TEST_RUN, tempDir } from "./helpers/tmp.ts";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -62,7 +64,6 @@ function world(t: TestContext, workspaceName = "factories/demo"): World {
     home,
     clone: join(home, ".factory-worktrees/demo/r0001"),
     runTmp: join(home, ".factory-worktrees/demo/r0001.tmp"),
-    workerClaudeDir: join(home, ".config/software-factory/claude"),
     repo: join(home, "repos/demo"),
     codeRoot: join(home, "repos"),
     workspace: join(home, workspaceName),
@@ -72,7 +73,7 @@ function world(t: TestContext, workspaceName = "factories/demo"): World {
     extraWritable: [join(home, "scratch-out")],
     extraDenyRead: [join(home, "secret-notes")],
   };
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, p.workspace, ...p.extraWritable]) {
+  for (const dir of [p.clone, p.runTmp, workerClaudeDir(p.home), p.workspace, ...p.extraWritable]) {
     mkdirSync(dir, { recursive: true });
   }
   put(join(p.workspace, "factory.md"));
@@ -90,13 +91,13 @@ function world(t: TestContext, workspaceName = "factories/demo"): World {
   put(join(home, ".config/gh/hosts.yml"));
   put(join(home, ".git-credentials"));
   put(join(home, ".config/software-factory/profile.md"));
-  return { home, p, profile: sandboxProfile(p) };
+  return { home, p, profile: sandboxProfile(p, claudeRules(p)) };
 }
 
 describe("the sandbox profile under sandbox-exec", { skip: process.platform !== "darwin" }, () => {
   test("writes inside the clone, run temp and workers' config: allowed", (t) => {
     const { home, p, profile } = world(t);
-    for (const file of [join(p.clone, "a.txt"), join(p.runTmp, "b.txt"), join(p.workerClaudeDir, ".claude.json")]) {
+    for (const file of [join(p.clone, "a.txt"), join(p.runTmp, "b.txt"), join(workerClaudeDir(p.home), ".claude.json")]) {
       assertAllowed(write(profile, home, file), `writing ${file}`);
       assertAllowed(read(profile, home, file), `reading ${file}`);
     }
@@ -215,7 +216,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertAllowed(r, "committing in the clone");
     assert.equal(r.stdout.trim(), p.clone);
     const realpath = `"${process.execPath}" -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$1"`;
-    for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
+    for (const dir of [p.clone, p.runTmp, workerClaudeDir(p.home)]) {
       const rp = probe(profile, home, realpath, dir);
       assertAllowed(rp, `realpath of ${dir}`);
       assert.equal(rp.stdout.trim(), dir);
@@ -421,7 +422,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const neighbour = put(join(home, "work/other/.env"), "TOKEN=synthetic\n");
     const repo = join(home, "work/demo");
     put(join(repo, "README.md"));
-    const profile = sandboxProfile({ ...p, repo, extraDenyRead: [join(home, "work"), repo] });
+    const profile = sandboxProfile({ ...p, repo, extraDenyRead: [join(home, "work"), repo] }, claudeRules(p));
     assertAllowed(read(profile, home, join(repo, "README.md")), "reading the product repo");
     assertDenied(read(profile, home, neighbour), "reading a neighbour under the entry");
     assertDenied(write(profile, home, join(repo, "README.md")), "writing the product repo");
@@ -431,13 +432,13 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const { home, p } = world(t);
     // A sandbox.deny-read entry inside the repo, and the workers' config folder planted under it.
     const key = put(join(p.repo, "deploy/.ssh/id_x"));
-    const profile = sandboxProfile({ ...p, extraDenyRead: [join(p.repo, "deploy/.ssh")] });
+    const profile = sandboxProfile({ ...p, extraDenyRead: [join(p.repo, "deploy/.ssh")] }, claudeRules(p));
     assertDenied(read(profile, home, key), "reading the repo's deploy/.ssh");
     assertAllowed(read(profile, home, join(p.repo, "README.md")), "reading the rest of the repo");
     const nested = { ...p, repo: join(home, ".config"), codeRoot: join(home, "repos") };
     put(join(home, ".config/software-factory/profile.md"));
     put(join(home, ".config/gh/hosts.yml"));
-    const wide = sandboxProfile(nested);
+    const wide = sandboxProfile(nested, claudeRules(nested));
     assertDenied(read(wide, home, join(home, ".config/software-factory/profile.md")), "the factory's config in the repo");
     assertDenied(read(wide, home, join(home, ".config/gh/hosts.yml")), "gh's token in the repo");
   });
@@ -461,7 +462,6 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
       home,
       clone,
       runTmp: `${clone}.tmp`,
-      workerClaudeDir: join(home, ".config/software-factory/claude"),
       repo,
       codeRoot: join(home, "repos"),
       workspace: join(home, "factories/demo"),
@@ -469,7 +469,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
       worktreesRoot: join(home, ".factory-worktrees"),
     };
     mkdirSync(p.runTmp);
-    const profile = sandboxProfile(p);
+    const profile = sandboxProfile(p, claudeRules(p));
     const script = [
       'cd "$1"',
       "git cat-file -p HEAD:README.md",
@@ -504,7 +504,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     rmSync(join(home, ".claude.json"));
     const target = put(join(home, "dotfiles/claude.json"), "{}\n");
     symlinkSync(target, join(home, ".claude.json"));
-    const profile = sandboxProfile(p);
+    const profile = sandboxProfile(p, claudeRules(p));
     for (const file of [".claude.json", ".claude.json.backup", "dotfiles/claude.json"]) {
       if (!existsSync(join(home, file))) put(join(home, file));
       assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
@@ -528,7 +528,8 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     const { home, p } = world(t);
     const clone = join(p.worktreesRoot, "x".repeat(220), "r0001");
     mkdirSync(clone, { recursive: true });
-    const profile = sandboxProfile({ ...p, clone });
+    const longP = { ...p, clone };
+    const profile = sandboxProfile(longP, claudeRules(longP));
     const own = claudeLogFolder(home, clone);
     const name = clone.replace(/[^a-zA-Z0-9]/g, "-");
     assert.match(own.slice(join(claudeCacheRoot(home), name.slice(0, 200)).length), /^-[0-9a-z]+$/);
@@ -581,7 +582,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
 
   test("the workers' Claude folder: its instruction files are write-denied, Claude Code's own state stays writable", (t) => {
     const { home, p, profile } = world(t);
-    const dir = p.workerClaudeDir;
+    const dir = workerClaudeDir(p.home);
     mkdirSync(join(dir, "plugins/store"), { recursive: true });
     put(join(dir, "CLAUDE.md"), "canary\n");
     for (const rel of [
@@ -649,7 +650,7 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     // /var form, which the profile must resolve to /private/var.
     const name = 'elsewhere/my "odd" space';
     const { home, p } = world(t, name);
-    const profile = sandboxProfile({ ...p, workspace: join(home.replace(/^\/private\/var\//, "/var/"), name) });
+    const profile = sandboxProfile({ ...p, workspace: join(home.replace(/^\/private\/var\//, "/var/"), name) }, claudeRules(p));
     assertDenied(read(profile, home, join(p.workspace, "factory.md")), "reading the odd workspace");
     assertDenied(write(profile, home, join(p.workspace, "factory.md")), "writing the odd workspace");
     const beside = put(join(home, "elsewhere/next-door.txt"));

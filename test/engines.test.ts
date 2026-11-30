@@ -4,8 +4,8 @@ import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
 import { layout, realpathLoose } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
-import type { EngineRun } from "../src/engines/engine.ts";
-import { closedFolders, ENGINES, engineNamed } from "../src/engines/index.ts";
+import type { Engine, EngineRun } from "../src/engines/engine.ts";
+import { closedFolders, ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
 
 const NOW = new Date("2026-11-29T12:00:00Z");
 
@@ -64,4 +64,29 @@ test("the Claude engine gives 0.2.0's values", () => {
 
 test("closedFolders: Claude's private folders, not its prefix entry", () => {
   assert.deepEqual(closedFolders("/h", [claudeEngine]), ["/h/.claude", "/h/Library/Caches/claude-cli-nodejs"]);
+});
+
+test("profileRules: the run's engine's allowances, every engine's private places, the others' programs", () => {
+  const l = layout({ HOME: "/h" });
+  const r: EngineRun = {
+    modelId: "opus",
+    effort: "high",
+    clone: "/h/.factory-worktrees/demo/r0001",
+    runTmp: "/h/.factory-worktrees/demo/r0001.tmp",
+    roleFile: "/h/.factory-worktrees/demo/r0001/.factory-input/role.md",
+    sessionId: "s",
+  };
+  const other: Engine = {
+    ...claudeEngine,
+    name: "other",
+    execPatterns: ["/other$"],
+    ownerPrivate: () => ["/h/.other"],
+  };
+  const rules = profileRules(claudeEngine, r, l, [claudeEngine, other]);
+  assert.ok(rules.ownerPrivate.includes("/h/.claude"), rules.ownerPrivate.join("\n"));
+  assert.ok(rules.ownerPrivate.includes("/h/.other"), rules.ownerPrivate.join("\n"));
+  assert.deepEqual(rules.execDenied, ["/other$"]);
+  assert.equal(rules.sandbox.allowBack[0], l.workerClaudeDir);
+  // "Other" is by name: a copy of the run's engine is not another engine.
+  assert.deepEqual(profileRules({ ...claudeEngine }, r, l, [claudeEngine, other]).execDenied, ["/other$"]);
 });

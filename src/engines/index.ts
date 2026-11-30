@@ -1,6 +1,8 @@
 import { FactoryError } from "../lib/errors.ts";
 import { claudeEngine } from "./claude.ts";
-import type { Engine } from "./engine.ts";
+import type { Layout } from "../lib/paths.ts";
+import type { ProfileRules } from "../run/profile.ts";
+import type { Engine, EngineRun } from "./engine.ts";
 
 /** Every engine this plugin knows. */
 export const ENGINES: readonly Engine[] = [claudeEngine];
@@ -16,4 +18,17 @@ export function engineNamed(name: string, engines: readonly Engine[] = ENGINES):
 /** Every engine's private folders of the owner's (`ownerPrivate`), without the prefix entries (a trailing `*`). */
 export function closedFolders(home: string, engines: readonly Engine[] = ENGINES): string[] {
   return engines.flatMap((e) => e.ownerPrivate(home)).filter((p) => !p.endsWith("*"));
+}
+
+/**
+ * What the sandbox profile of `engine`'s worker for run `r` adds to the rules every worker gets:
+ * the engine's own allowances, every engine's private places of the owner's, and the programs of
+ * every other engine (by name, so a copy of `engine` is still `engine`).
+ */
+export function profileRules(engine: Engine, r: EngineRun, l: Layout, engines: readonly Engine[] = ENGINES): ProfileRules {
+  return {
+    sandbox: engine.sandbox(r, l),
+    ownerPrivate: engines.flatMap((e) => e.ownerPrivate(l.home)),
+    execDenied: engines.filter((e) => e.name !== engine.name).flatMap((e) => e.execPatterns),
+  };
 }

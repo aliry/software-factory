@@ -2,9 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { claudeCacheRoot, claudeLogFolder, claudeWritable, sandboxProfile, sbplString } from "../src/run/profile.ts";
+import { claudeCacheRoot, claudeLogFolder, claudeWritable } from "../src/engines/claude.ts";
+import { sandboxProfile, sbplString } from "../src/run/profile.ts";
 import { runMarker, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
+import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 /** The paths of run r0001 of project demo, all under `home`. */
@@ -13,7 +15,6 @@ function paths(home: string): SandboxPaths {
     home,
     clone: join(home, ".factory-worktrees/demo/r0001"),
     runTmp: join(home, ".factory-worktrees/demo/r0001.tmp"),
-    workerClaudeDir: join(home, ".config/software-factory/claude"),
     repo: join(home, "repos/demo"),
     codeRoot: join(home, "repos"),
     workspace: join(home, "factories/demo"),
@@ -29,7 +30,7 @@ test("escapes quotes and backslashes in paths", (t) => {
   assert.equal(sbplString(`/a "b" c\\d`), `"/a \\"b\\" c\\\\d"`);
   const home = tempDir(t);
   const workspace = join(home, `my "odd" sp\\ace`);
-  const profile = sandboxProfile({ ...paths(home), workspace });
+  const profile = sandboxProfile({ ...paths(home), workspace }, claudeRules(paths(home)));
   assert.ok(profile.includes(`(subpath "${home}/my \\"odd\\" sp\\\\ace")`), profile);
 });
 
@@ -38,7 +39,7 @@ test("realpaths a symlinked path", (t) => {
   const target = tempDir(t);
   const link = join(home, "linked-repo");
   symlinkSync(target, link);
-  const profile = sandboxProfile({ ...paths(home), repo: link, extraDenyRead: [join(link, "not-yet/there")] });
+  const profile = sandboxProfile({ ...paths(home), repo: link, extraDenyRead: [join(link, "not-yet/there")] }, claudeRules(paths(home)));
   assert.ok(profile.includes(`(deny file-write* (subpath ${sbplString(target)}))`), profile);
   assert.ok(profile.includes(`(subpath ${sbplString(join(target, "not-yet/there"))})`), profile);
   assert.ok(!profile.includes(link), "the symlink's own path stays out of the profile");
@@ -50,7 +51,8 @@ test("realpaths /var to /private/var", (t) => {
     t.skip(`temp folders aren't under /private/var here: ${home}`);
     return;
   }
-  const profile = sandboxProfile(paths(home.replace(/^\/private\/var\//, "/var/")));
+  const sp = paths(home.replace(/^\/private\/var\//, "/var/"));
+  const profile = sandboxProfile(sp, claudeRules(sp));
   assert.ok(profile.includes(`(subpath ${sbplString(join(home, "factories/demo"))})`), profile);
   assert.ok(!/"\/var\//.test(profile), profile);
 });
@@ -58,7 +60,8 @@ test("realpaths /var to /private/var", (t) => {
 test("rule order", (t) => {
   const home = tempDir(t);
   mkdirSync(join(home, "repos/demo"), { recursive: true });
-  const profile = sandboxProfile(paths(home));
+  const sp = paths(home);
+  const profile = sandboxProfile(sp, claudeRules(sp));
   const blocks = [
     /^\(version 1\)$/m,
     /^\(allow default\)$/m,
@@ -101,12 +104,12 @@ function block(profile: string, head: string): string {
 test("the workers' config folder is allowed after the deny", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  const profile = sandboxProfile(p);
+  const profile = sandboxProfile(p, claudeRules(p));
   const deny = block(profile, "(deny file-read* file-write*");
   const allow = block(profile, "(allow file-read* file-write*");
   assert.ok(deny.includes(`(subpath ${sbplString(join(home, ".config/software-factory"))})`), deny);
   assert.ok(profile.indexOf(deny) < profile.indexOf(allow));
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir]) {
+  for (const dir of [p.clone, p.runTmp, workerClaudeDir(p.home)]) {
     assert.ok(allow.includes(`(subpath ${sbplString(dir)})`), allow);
   }
 });
@@ -114,12 +117,12 @@ test("the workers' config folder is allowed after the deny", (t) => {
 test("the workers' folder: the folder and its instruction files write-denied after it is allowed, its plugin state allowed back", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  const profile = sandboxProfile(p);
+  const profile = sandboxProfile(p, claudeRules(p));
   const allow = block(profile, "(allow file-read* file-write*");
   const deny = block(profile, "(deny file-write*");
   assert.ok(profile.indexOf(allow) < profile.indexOf(deny));
-  const at = (rel: string): string => sbplString(join(p.workerClaudeDir, rel));
-  assert.ok(deny.includes(`(literal ${sbplString(p.workerClaudeDir)})`), deny);
+  const at = (rel: string): string => sbplString(join(workerClaudeDir(p.home), rel));
+  assert.ok(deny.includes(`(literal ${sbplString(workerClaudeDir(p.home))})`), deny);
   for (const file of ["CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json"]) {
     assert.ok(deny.includes(`(literal ${at(file)})`), `${file} in:\n${deny}`);
   }
@@ -135,7 +138,8 @@ test("the workers' folder: the folder and its instruction files write-denied aft
 });
 
 test("signals: denied, then allowed within the worker's own sandbox", (t) => {
-  const profile = sandboxProfile(paths(tempDir(t)));
+  const sp = paths(tempDir(t));
+  const profile = sandboxProfile(sp, claudeRules(sp));
   const deny = profile.indexOf("\n(deny signal)\n");
   assert.ok(deny > 0, profile);
   assert.ok(profile.indexOf("\n(allow signal (target same-sandbox))\n") > deny, profile);
@@ -144,7 +148,7 @@ test("signals: denied, then allowed within the worker's own sandbox", (t) => {
 test("the folders above the worker's own may be stat'd, not read", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  const profile = sandboxProfile(p);
+  const profile = sandboxProfile(p, claudeRules(p));
   const stat = block(profile, "(allow file-read-metadata");
   const dirs = [p.worktreesRoot, join(p.worktreesRoot, "demo"), join(home, ".config/software-factory")];
   dirs.push(home, p.codeRoot);
@@ -164,9 +168,9 @@ test("each block holds its paths", (t) => {
     extraWritable: [join(home, "scratch")],
     extraDenyRead: [join(home, "secret-notes"), "/opt/other"],
   };
-  const profile = sandboxProfile(p);
+  const profile = sandboxProfile(p, claudeRules(p));
   const writable = block(profile, "(allow file-write*");
-  for (const dir of [p.clone, p.runTmp, p.workerClaudeDir, join(home, "scratch"), ...claudeWritable(home)]) {
+  for (const dir of [p.clone, p.runTmp, workerClaudeDir(p.home), join(home, "scratch"), ...claudeWritable(home)]) {
     assert.ok(writable.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${writable}`);
   }
   for (const dev of ["/dev/null", "/dev/zero", "/dev/dtracehelper", "/dev/tty", "/dev/ptmx"]) {
@@ -197,7 +201,7 @@ test("each block holds its paths", (t) => {
 test("the code root is read-denied, the repo read back, and then every private place denied", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  const profile = sandboxProfile(p);
+  const profile = sandboxProfile(p, claudeRules(p));
   const early = block(profile, "(deny file-read*");
   assert.ok(early.includes(`(subpath ${sbplString(p.codeRoot)})`), early);
   const back = `(allow file-read* (subpath ${sbplString(p.repo)}))`;
@@ -213,7 +217,7 @@ test("a sandbox.deny-read entry at or above the repo moves before the read-back;
   const above = [home, join(home, "repos"), p.repo];
   const inside = join(p.repo, "private");
   const elsewhere = join(home, "notes");
-  const profile = sandboxProfile({ ...p, extraDenyRead: [...above, inside, elsewhere] });
+  const profile = sandboxProfile({ ...p, extraDenyRead: [...above, inside, elsewhere] }, claudeRules(p));
   const early = block(profile, "(deny file-read*");
   const main = block(profile, "(deny file-read* file-write*");
   for (const dir of above) {
@@ -232,23 +236,23 @@ test("a repo that is the home or above, or is or holds a workspace, root or the 
   // Another spelling of the home folder is the home folder on a case-insensitive volume.
   const wide = [home, "/", p.workspace, p.factoriesRoot, p.worktreesRoot, join(home, "factories/..")];
   for (const repo of [...wide, home.toUpperCase(), p.codeRoot]) {
-    assert.throws(() => sandboxProfile({ ...p, repo }), { name: "FactoryError", code: "repo-too-wide" }, repo);
+    assert.throws(() => sandboxProfile({ ...p, repo }, claudeRules(p)), { name: "FactoryError", code: "repo-too-wide" }, repo);
   }
   const holder = join(home, "box");
-  assert.throws(() => sandboxProfile({ ...p, repo: holder, workspace: join(holder, "ws") }), {
+  assert.throws(() => sandboxProfile({ ...p, repo: holder, workspace: join(holder, "ws") }, claudeRules(p)), {
     code: "repo-too-wide",
   });
-  assert.throws(() => sandboxProfile({ ...p, codeRoot: join(home, "src/repos"), repo: join(home, "src") }), {
+  assert.throws(() => sandboxProfile({ ...p, codeRoot: join(home, "src/repos"), repo: join(home, "src") }, claudeRules(p)), {
     code: "repo-too-wide",
     message: /code root/,
   });
-  assert.doesNotThrow(() => sandboxProfile({ ...p, repo: join(home, "repos/demo") }));
+  assert.doesNotThrow(() => sandboxProfile({ ...p, repo: join(home, "repos/demo") }, claudeRules(p)));
 });
 
 test("the worker's own log folder is allowed back by its exact name, a long one included", (t) => {
   const home = tempDir(t);
   const p = paths(home);
-  const allow = block(sandboxProfile(p), "(allow file-read* file-write*");
+  const allow = block(sandboxProfile(p, claudeRules(p)), "(allow file-read* file-write*");
   const name = p.clone.replace(/[^a-zA-Z0-9]/g, "-");
   assert.equal(claudeLogFolder(home, p.clone), join(claudeCacheRoot(home), name));
   assert.ok(allow.includes(`(subpath ${sbplString(join(claudeCacheRoot(home), name))})`), allow);
@@ -258,9 +262,10 @@ test("the worker's own log folder is allowed back by its exact name, a long one 
   const long = `/nowhere-sf/${"x".repeat(220)}/r0001`;
   const want = join(claudeCacheRoot(home), `${long.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200)}-hypz92`);
   assert.equal(claudeLogFolder(home, long), want);
-  const longAllow = block(sandboxProfile({ ...p, clone: long }), "(allow file-read* file-write*");
+  const longP = { ...p, clone: long };
+  const longAllow = block(sandboxProfile(longP, claudeRules(longP)), "(allow file-read* file-write*");
   assert.ok(longAllow.includes(`(subpath ${sbplString(want)})`), longAllow);
-  assert.equal(block(sandboxProfile({ ...p, clone: long }), "(allow file-read* file-write*").match(/\(prefix /g), null);
+  assert.equal(block(sandboxProfile(longP, claudeRules(longP)), "(allow file-read* file-write*").match(/\(prefix /g), null);
 });
 
 test("~/.claude.json's prefix comes from the realpathed home, and a symlinked file's target is denied too", (t) => {
@@ -268,14 +273,16 @@ test("~/.claude.json's prefix comes from the realpathed home, and a symlinked fi
   mkdirSync(join(home, "dotfiles"));
   writeFileSync(join(home, "dotfiles/claude.json"), "{}\n");
   symlinkSync(join(home, "dotfiles/claude.json"), join(home, ".claude.json"));
-  const deny = block(sandboxProfile(paths(home.replace(/^\/private\/var\//, "/var/"))), "(deny file-read* file-write*");
+  const sp = paths(home.replace(/^\/private\/var\//, "/var/"));
+  const deny = block(sandboxProfile(sp, claudeRules(sp)), "(deny file-read* file-write*");
   assert.ok(deny.includes(`(prefix ${sbplString(join(home, ".claude.json"))})`), deny);
   assert.ok(deny.includes(`(literal ${sbplString(join(home, "dotfiles/claude.json"))})`), deny);
   assert.ok(!deny.includes(`(prefix ${sbplString(join(home, "dotfiles/claude.json"))})`), deny);
 });
 
 test("background jobs, opening apps and Apple events are denied", (t) => {
-  const profile = sandboxProfile(paths(tempDir(t)));
+  const sp = paths(tempDir(t));
+  const profile = sandboxProfile(sp, claudeRules(sp));
   for (const rule of ["(deny job-creation)", "(deny lsopen)", "(deny appleevent-send)"]) {
     assert.ok(profile.includes(`\n${rule}\n`), `${rule} in:\n${profile}`);
   }
@@ -283,7 +290,8 @@ test("background jobs, opening apps and Apple events are denied", (t) => {
 
 test("no owner-wide temp folder or cache is writable", (t) => {
   const home = tempDir(t);
-  const profile = sandboxProfile(paths(home));
+  const sp = paths(home);
+  const profile = sandboxProfile(sp, claudeRules(sp));
   for (const dir of ["/private/tmp", "/private/var/folders", join(home, ".npm"), join(home, ".cache")]) {
     assert.ok(!profile.includes(`(subpath ${sbplString(dir)})`), `${dir} in:\n${profile}`);
   }
@@ -351,7 +359,8 @@ test("workerEnv sets CI and the Go and Gradle caches in the run's temp folder", 
 });
 
 test("the exec deny: credential programs and gh wherever they are, not /usr/bin/security or git", (t) => {
-  const profile = sandboxProfile(paths(tempDir(t)));
+  const sp = paths(tempDir(t));
+  const profile = sandboxProfile(sp, claudeRules(sp));
   const rules = block(profile, "(deny process-exec").matchAll(/\(regex #"(.*)"\)/g);
   const regexes = [...rules].map((m) => new RegExp(m[1]!));
   const denied = (path: string): boolean => regexes.some((re) => re.test(path));
@@ -375,7 +384,7 @@ test("the exec deny: credential programs and gh wherever they are, not /usr/bin/
 
 test("refuses a relative path", (t) => {
   const home = tempDir(t);
-  assert.throws(() => sandboxProfile({ ...paths(home), extraWritable: ["scratch"] }), {
+  assert.throws(() => sandboxProfile({ ...paths(home), extraWritable: ["scratch"] }, claudeRules(paths(home))), {
     name: "FactoryError",
     code: "sandbox-path",
   });

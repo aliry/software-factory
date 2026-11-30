@@ -14,6 +14,7 @@ import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } 
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
+import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { gitEnv, TEST_RUN, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const BRANCH = "factory/r0001";
@@ -938,7 +939,6 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       home: s.home,
       clone: s.dir,
       runTmp: s.tmp,
-      workerClaudeDir: join(s.home, ".config/software-factory/claude"),
       repo: s.repo,
       codeRoot: join(s.home, "repos"),
       workspace: join(s.home, "factories/demo"),
@@ -948,8 +948,8 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       extraWritable: [],
       extraDenyRead: [],
     };
-    mkdirSync(p.workerClaudeDir, { recursive: true });
-    const prefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(p)];
+    mkdirSync(workerClaudeDir(p.home), { recursive: true });
+    const prefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(p, claudeRules(p))];
     const env = { HOME: s.home, PATH: "/usr/bin:/bin", LANG: "C", GIT_CONFIG_NOSYSTEM: "1", ...workerEnv(p, TEST_RUN) };
     stageInputs(s.dir, "role\n", "brief\n", []);
 
@@ -969,7 +969,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     // The bundle step runs on the taken clone, under a profile for where it is now.
     const taken = take(s);
     const q: SandboxPaths = { ...p, clone: taken.path, runTmp: taken.tmp };
-    const stepPrefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(q)];
+    const stepPrefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(q, claudeRules(q))];
     const stepEnv = { ...env, ...workerEnv(q, TEST_RUN) };
     const got = bringBranchBack(taken, {
       repo: s.repo,
