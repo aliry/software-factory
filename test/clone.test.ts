@@ -789,11 +789,11 @@ describe("the worker clone", () => {
   });
 
   test("removeClone never follows a link out of the clone or its run temp when it must clear ACLs: a canary's ACLs, flag and modes are left", (t) => {
-    // Registered before the folders are made (hooks run in order): the canary's own clean-up too.
+    // The canary's hook first: no other hook's failure can skip it. Then the clean-up of the folders, before they are made.
+    const canary = aclCanary(t);
     let s: Setup | undefined;
     t.after(() => s && unlockTree(s.root));
     s = cloned(t);
-    const canary = aclCanary(t);
     linkTrap(s.dir, "d", canary);
     linkTrap(s.tmp, "d", canary);
     removeClone(GONE, s.dir, s.tmp, s.root);

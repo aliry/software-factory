@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { tempDir } from "./tmp.ts";
 
 const TOOLS = { env: { PATH: "/usr/bin:/bin" } };
 
@@ -27,7 +27,10 @@ export function unlockTree(dir: string): void {
   if (!existsSync(dir)) return;
   for (let i = 0; i < 4; i++) {
     spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir], TOOLS);
-    spawnSync("/usr/bin/find", ["-P", dir, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "-N", "{}", "+"], TOOLS);
+    // A link's own ACL too: `chmod -h` acts on the link, never on its target.
+    spawnSync("/usr/bin/find", ["-P", dir, "-exec", "/bin/chmod", "-h", "-N", "{}", "+"], TOOLS);
+    // `chmod -h -N` opens a folder, which `deny list` refuses; the path form doesn't (-type d never selects a link).
+    spawnSync("/usr/bin/find", ["-P", dir, "-type", "d", "-exec", "/bin/chmod", "-N", "{}", "+"], TOOLS);
     spawnSync("/usr/bin/find", ["-P", dir, "-type", "d", "-exec", "/bin/chmod", "-h", "700", "{}", "+"], TOOLS);
     spawnSync("/usr/bin/find", ["-P", dir, "!", "-type", "l", "-exec", "/bin/chmod", "-h", "u+rw", "{}", "+"], TOOLS);
   }
@@ -44,22 +47,26 @@ export interface Canary {
 
 /**
  * A canary folder of its own temp folder, `deny delete_child` and mode 0555, holding the file `c`
- * (`deny delete`, mode 0400) and the file `u` (flagged `uchg`; a flag would stop `chmod -N`). Its
- * clean-up is registered before it is made, so it runs before the temp folder's removal (hooks run
- * in order), and leaves nothing locked.
+ * (`deny delete`, mode 0400) and the file `u` (flagged `uchg`; a flag would stop `chmod -N`). One
+ * hook, registered before anything is made, unlocks it, checks nothing is left locked (throwing
+ * if something is) and removes its temp folder.
  */
 export function aclCanary(t: TestContext): Canary {
-  let dir = "";
+  let top = "";
   t.after(() => {
-    if (dir === "") return;
-    spawnSync("/usr/bin/chflags", ["nouchg", join(dir, "u")], TOOLS);
-    spawnSync("/bin/chmod", ["-N", join(dir, "c")], TOOLS);
-    spawnSync("/bin/chmod", ["-N", dir], TOOLS);
-    spawnSync("/bin/chmod", ["700", dir], TOOLS);
-    spawnSync("/bin/chmod", ["600", join(dir, "c")], TOOLS);
-    spawnSync("/bin/chmod", ["-N", join(dir, "u")], TOOLS);
+    if (top === "") return;
+    const dir = join(top, "canary");
+    if (existsSync(dir)) {
+      spawnSync("/usr/bin/chflags", ["-h", "nouchg", join(dir, "u")], TOOLS);
+      for (const path of [dir, join(dir, "c"), join(dir, "u")]) spawnSync("/bin/chmod", ["-h", "-N", path], TOOLS);
+      spawnSync("/bin/chmod", ["-h", "700", dir], TOOLS);
+      const left = spawnSync("/bin/ls", ["-ledO", dir, join(dir, "c"), join(dir, "u")], { ...TOOLS, encoding: "utf8" }).stdout;
+      if (/^ \d+: |uchg/m.test(left)) throw new Error(`the canary is still locked:\n${left}`);
+    }
+    rmSync(top, { recursive: true, force: true });
   });
-  dir = join(tempDir(t), "canary");
+  top = realpathSync(mkdtempSync(join(tmpdir(), "sf-test-")));
+  const dir = join(top, "canary");
   mkdirSync(dir);
   const file = join(dir, "c");
   const flagged = join(dir, "u");

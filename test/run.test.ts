@@ -2067,12 +2067,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   });
 
   test("readRunTemp: removing what it moved aside never follows a link out of it: a canary's ACLs, flag and modes are left", (t) => {
-    // Registered before the folders are made (hooks run in order): the canary's own clean-up too.
+    // The canary's hook first: no other hook's failure can skip it.
+    const canary = aclCanary(t);
+    // Registered before the folders are made (hooks run in order).
     const locked: string[] = [];
     t.after(() => locked.forEach(unlockAndRemove));
     const root = join(tempDir(t), "worktrees");
     locked.push(root);
-    const canary = aclCanary(t);
     const clone = join(root, "demo/r0001");
     const tmp = `${clone}.tmp`;
     mkdirSync(clone, { recursive: true });
@@ -2094,11 +2095,11 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   });
 
   test("readRunTemp: a link at the top of a run temp it must unlock, and one whose own ACL refuses its lstat, are moved and removed, never followed", (t) => {
+    const canary = aclCanary(t);
     const locked: string[] = [];
     t.after(() => locked.forEach(unlockAndRemove));
     const root = join(tempDir(t), "worktrees");
     locked.push(root);
-    const canary = aclCanary(t);
     const clone = join(root, "demo/r0001");
     const tmp = `${clone}.tmp`;
     mkdirSync(clone, { recursive: true });
