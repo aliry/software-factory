@@ -9,8 +9,9 @@ import { run, runOk } from "../lib/proc.ts";
 import type { LeftoversArgs, StopArgs } from "./args.ts";
 import { ENGINES } from "../engines/index.ts";
 import type { Engine } from "../engines/engine.ts";
-import { lstatOrNone, ownerGitEnv, runProcesses } from "./clone.ts";
+import { ownerGitEnv, runProcesses } from "./clone.ts";
 import { runMarker } from "./profile.ts";
+import { unscrubbed as leftInRunTemp } from "./runtemp.ts";
 import type { RunIo } from "./setup.ts";
 import { readRun, runFolders, runnerLiveness } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -123,16 +124,17 @@ export function stopRun(args: StopArgs, io: RunIo): number {
 
 /**
  * `clone <id> <state>[ <handled>][ unscrubbed]` for a kept clone, from its run's record, or `clone
- * <id> no-record[ unscrubbed]`. `unscrubbed` says the run temp, `<dir>/<id>.tmp`, still holds an
- * entry its engine scrubs (any engine's, with no record): a run that ended without the reap's
- * proof, which `--close` scrubs.
+ * <id> no-record[ unscrubbed]`. `unscrubbed` says its engine scrubs (any engine, with no record)
+ * and its run temp, `<dir>/<id>.tmp`, still holds something, or `<dir>/<id>.runner` a `scrub-*`
+ * entry, or either can't be looked at (`unscrubbed` in runtemp.ts): a run that ended without the
+ * reap's proof, or whose scrub hit a problem, which `--close` scrubs.
  */
 function cloneLine(runsDir: string, dir: string, id: string, io: RunIo): string {
   const engines = io.engines ?? ENGINES;
   const unscrubbed = (named: readonly Engine[]): string => {
     const runTmp = join(dir, `${id}.tmp`);
-    const left = named.some((e) => e.scrub({ runTmp }).some((path) => lstatOrNone(path) !== undefined));
-    return left ? " unscrubbed" : "";
+    const scrubs = named.some((e) => e.scrub({ runTmp }).length > 0);
+    return scrubs && leftInRunTemp(runTmp, join(dir, id)) ? " unscrubbed" : "";
   };
   let r: RunRecord;
   try {

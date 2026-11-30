@@ -9,7 +9,8 @@ import type { CloseArgs } from "./args.ts";
 import { markerGone } from "./clone.ts";
 import { whyRunMayLive } from "./control.ts";
 import { runMarker } from "./profile.ts";
-import { readRunTemp } from "./runtemp.ts";
+import { readRunTemp, unscrubbed } from "./runtemp.ts";
+import type { RunTempRead } from "./runtemp.ts";
 import { withLock } from "./lock.ts";
 import type { RunIo } from "./setup.ts";
 import { readRun, writeStatus } from "./status.ts";
@@ -24,18 +25,47 @@ function refuse(code: string, message: string): FactoryError {
   return new FactoryError(code, message, 65);
 }
 
-/** Empties the run temp of `r`, when its engine scrubs and it is there, once its marker is shown gone. */
-function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo): void {
+/** The entries run `r`'s engine (`engine` absent is `claude`) scrubs in its run temp; none for an engine that scrubs nothing, or one not known. */
+function scrubPaths(r: RunRecord, io: RunIo): string[] {
   const name = r.engine ?? "claude";
   const engine = (io.engines ?? ENGINES).find((e) => e.name === name);
+  return engine?.scrub({ runTmp: `${r.clone}.tmp` }) ?? [];
+}
+
+/** True when run `r`'s engine scrubs and its run temp still holds something (`unscrubbed`). */
+function toScrub(r: RunRecord, io: RunIo): boolean {
+  return scrubPaths(r, io).length > 0 && unscrubbed(`${r.clone}.tmp`, r.clone);
+}
+
+/**
+ * Empties the run temp of `r`, when its engine scrubs and something is left there, once its marker
+ * is shown gone (`run-live` otherwise). It prints `scrubbed <path>` for each entry its engine names,
+ * and `scrubbed <n> other entries of <run temp>` for the rest, whose names the worker chose. It
+ * refuses `scrub-incomplete` when the scrub said a problem or left something.
+ */
+function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo): void {
+  const paths = scrubPaths(r, io);
   const runTmp = `${r.clone}.tmp`;
-  const paths = engine?.scrub({ runTmp }) ?? [];
-  if (paths.length === 0 || !existsSync(runTmp)) return;
-  const gone = markerGone(runMarker(project, r.id));
+  if (paths.length === 0 || !unscrubbed(runTmp, r.clone)) return;
+  const gone = (io.markerGone ?? markerGone)(runMarker(project, r.id));
   if (!gone) throw refuse("run-live", `a process carries run ${r.id}'s marker`);
-  const got = readRunTemp(gone, { runTmp, clone: r.clone, worktreesRoot, scrub: paths });
-  for (const path of got.scrubbed) io.stdout.write(`scrubbed ${path}\n`);
-  if (got.problem !== undefined) io.stderr.write(`factory-run: ${r.id}: ${got.problem}\n`);
+  let got: RunTempRead;
+  try {
+    got = readRunTemp(gone, { runTmp, clone: r.clone, worktreesRoot, scrub: paths });
+  } catch (e) {
+    got = { scrubbed: [], problems: [`scrub-failed (${toFactoryError(e).code})`] };
+  }
+  const named = got.scrubbed.filter((path) => paths.includes(path));
+  for (const path of named) io.stdout.write(`scrubbed ${path}\n`);
+  const others = got.scrubbed.length - named.length;
+  if (others > 0) io.stdout.write(`scrubbed ${others} other ${others === 1 ? "entry" : "entries"} of ${runTmp}\n`);
+  if (got.problems.length > 0 || unscrubbed(runTmp, r.clone)) {
+    const why = got.problems.length > 0 ? got.problems.join(", ") : "entries are left";
+    throw refuse(
+      "scrub-incomplete",
+      `run ${r.id}'s run temp, ${runTmp}, still holds what the scrub could not remove (${why}): nothing was recorded; close the run again once that is dealt with`,
+    );
+  }
 }
 
 /**
@@ -43,15 +73,17 @@ function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo):
  * already closed the same way), and a refusal (65) otherwise:
  * - `unknown-run`: no such run folder, or no folder for the replacing run
  * - `bad-run-record`: its `run.json` can't be read, or names another run
- * - `run-done`: it ended `done`, and needs no closing
- * - `run-live`: it may still live (`runMayLive`)
+ * - `run-done`: it ended `done`, and its run temp holds nothing to scrub
+ * - `run-live`: it may still live (`runMayLive`), or a process carries its marker at the scrub
  * - `already-handled`: it was closed another way
+ * - `scrub-incomplete`: its run temp still holds something after the scrub (`scrub`); nothing is recorded
  * - `workspace-unregistered`: the workspace isn't one `factory-init` made (ruling S13)
  * A dead `running` record becomes `failed`, with reason `runner-gone`. Every closed record gets
  * `handled`: `replaced-by <run-id>` or `abandoned`. Before that, the run temp of a run whose engine
- * scrubs, kept because the run ended without the reap's proof (a runner killed during the login,
- * say), is emptied (`readRunTemp`) once no process carries the run's marker, and each entry
- * removed is printed as `scrubbed <path>`.
+ * scrubs and which still holds something (a run that ended without the reap's proof, a runner
+ * killed during the login, say) is emptied (`scrub`) once no process carries the run's marker.
+ * A run already closed the same way, or one that ended `done`, has its record left as it is, and
+ * its run temp scrubbed the same way when something is left there.
  */
 export function closeRun(args: CloseArgs, io: RunIo): number {
   const l = layout(io.env);
@@ -74,14 +106,17 @@ export function closeRun(args: CloseArgs, io: RunIo): number {
       throw refuse("bad-run-record", toFactoryError(e).message);
     }
     if (r.id !== args.close) throw refuse("bad-run-record", `runs/${args.close}/run.json names another run`);
-    if (r.state === "done") throw refuse("run-done", `run ${r.id} ended done: there is nothing to close`);
-    if (r.handled !== undefined) {
-      if (r.handled === handled) return r;
+    const done = r.state === "done";
+    if (done && !toScrub(r, io)) throw refuse("run-done", `run ${r.id} ended done: there is nothing to close`);
+    if (!done && r.handled !== undefined && r.handled !== handled) {
       throw refuse("already-handled", `run ${r.id} is already closed as ${r.handled}`);
     }
+    const settled = done || r.handled !== undefined;
+    if (settled && !toScrub(r, io)) return r;
     const live = whyRunMayLive(r, project);
     if (live !== undefined) throw refuse("run-live", live);
     scrub(r, project, l.worktreesRoot, io);
+    if (settled) return r;
     const next: RunRecord = r.state === "running" ? { ...r, state: "failed", reason: "runner-gone" } : { ...r };
     next.handled = handled;
     writeStatus(runDir, next);

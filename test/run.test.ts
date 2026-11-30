@@ -1639,6 +1639,52 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(filesHolding(`${g.clone("r0001")}.tmp`, SYNTHETIC_TOKEN), []);
   });
 
+  test("a done --keep run whose scrub hit a problem stays done, and --close empties its run temp without changing its record", async (t) => {
+    const f = onCopilot(t);
+    const tmp = `${f.clone("r0001")}.tmp`;
+    const home = join(tmp, "copilot-home");
+    t.after(() => {
+      if (existsSync(tmp)) chmodSync(tmp, 0o700);
+    });
+    // Runner-side, right before the scrub: the run temp's entries can no longer be moved out.
+    const engine: Engine = {
+      ...copilotEngine,
+      scrub: (r) => {
+        chmodSync(r.runTmp, 0o500);
+        return copilotEngine.scrub(r);
+      },
+    };
+    const r = await runIn(f, "builder", ["--keep"], { engines: [claudeEngine, engine] });
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "done");
+    assert.ok(r.stderr.includes("factory-run: r0001: scrub-failed (EACCES)\n"), r.stderr);
+    assert.deepEqual(filesHolding(tmp, SYNTHETIC_TOKEN), [join(home, "config.json")]);
+    const left = await runArgv(f, ["--leftovers"]);
+    assert.ok(left.stdout.includes("clone r0001 done unscrubbed\n"), left.stdout);
+
+    let refused: Ran;
+    try {
+      refused = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    } finally {
+      chmodSync(tmp, 0o700);
+    }
+    assert.equal(refused.code, 65, refused.stderr);
+    assert.match(refused.stderr, /^factory-run: scrub-incomplete: .*scrub-failed \(EACCES\)/);
+    assert.deepEqual(record(f, "r0001"), rec);
+
+    const closed = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(closed.code, 0, closed.stderr);
+    assert.ok(closed.stdout.startsWith(`scrubbed ${home}\n`), closed.stdout);
+    assert.ok(closed.stdout.endsWith(`run r0001: done (${rec.reason ?? "-"}), handled: -\n`), closed.stdout);
+    assert.deepEqual(record(f, "r0001"), rec, "the done record changed");
+    assert.deepEqual(readdirSync(tmp), []);
+    // Nothing left to scrub: a done run is refused, as before.
+    const again = await runArgv(f, ["--close", "r0001", "--abandoned"]);
+    assert.equal(again.code, 65, again.stderr);
+    assert.match(again.stderr, /run-done/);
+  });
+
   test("the usage file is read once, and only as a regular file", { timeout: 90_000 }, async (t) => {
     const f = onCopilot(t);
     const r = await runIn(f, "builder");
@@ -1691,14 +1737,14 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     renameSync(tmp, aside);
     symlinkSync(aside, tmp);
     const o = { runTmp: tmp, clone, worktreesRoot: root, usageFile: "copilot-usage.json", scrub: [join(tmp, "copilot-home")] };
-    assert.deepEqual(readRunTemp(noWorkerStarted(), o), { scrubbed: [], problem: "run-temp-replaced" });
+    assert.deepEqual(readRunTemp(noWorkerStarted(), o), { scrubbed: [], problems: ["run-temp-replaced"] });
     assert.ok(existsSync(join(aside, "copilot-home/config.json")));
     rmSync(tmp);
     renameSync(aside, tmp);
 
     // A scrub path that isn't one of the run temp's own entries is refused, and nothing is scrubbed.
     const elsewhere = { ...o, scrub: [join(clone, "copilot-home")] };
-    assert.equal(readRunTemp(noWorkerStarted(), elsewhere).problem, "scrub-outside");
+    assert.deepEqual(readRunTemp(noWorkerStarted(), elsewhere).problems, ["scrub-outside"]);
     assert.ok(existsSync(join(tmp, "copilot-home/config.json")));
 
     const got = readRunTemp(noWorkerStarted(), o);
@@ -1707,7 +1753,41 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(readdirSync(tmp), []);
     assert.equal(existsSync(runnerDir(clone)), false, "the runner-only folder it made is gone again");
     // Nothing named, nothing to read: nothing done.
-    assert.deepEqual(readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [] }), { scrubbed: [] });
+    assert.deepEqual(readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [] }), { scrubbed: [], problems: [] });
+  });
+
+  test("readRunTemp: every problem is said, the usage file's and the scrub's; what a scrub left aside goes on the next", (t) => {
+    const root = join(tempDir(t), "worktrees");
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    // The finally below restores the mode; this too, should the test stop between.
+    t.after(() => {
+      if (existsSync(tmp)) chmodSync(tmp, 0o700);
+    });
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+    mkdirSync(join(tmp, "copilot-usage.json"));
+    writeFileSync(join(tmp, "copy"), SYNTHETIC_TOKEN);
+    const o = { runTmp: tmp, clone, worktreesRoot: root, usageFile: "copilot-usage.json", scrub: [join(tmp, "copilot-home")] };
+    // A run temp whose entries can't be moved out: the usage file's problem is kept beside the scrub's.
+    chmodSync(tmp, 0o500);
+    let got;
+    try {
+      got = readRunTemp(noWorkerStarted(), o);
+    } finally {
+      chmodSync(tmp, 0o700);
+    }
+    assert.deepEqual(got, { scrubbed: [], problems: ["usage-unread (not-regular)", "scrub-failed (EACCES)"] });
+    assert.deepEqual(readdirSync(tmp).sort(), ["copilot-home", "copilot-usage.json", "copy"]);
+    // What an earlier scrub moved aside and could not remove goes with the next one.
+    mkdirSync(join(runnerDir(clone), "scrub-1-2-0"), { recursive: true });
+    writeFileSync(join(runnerDir(clone), "scrub-1-2-0/config.json"), SYNTHETIC_TOKEN);
+    writeFileSync(join(runnerDir(clone), "branch.bundle"), "kept");
+    const again = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(again.problems, ["usage-unread (not-regular)"]);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.deepEqual(readdirSync(runnerDir(clone)), ["branch.bundle"]);
   });
 
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {

@@ -38,6 +38,7 @@ import {
   runnerDir,
   stageInputs,
 } from "./clone.ts";
+import type { WorkerGone } from "./clone.ts";
 import { workerPathOf, workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
@@ -90,6 +91,8 @@ export interface RunIo {
   loginTimeoutMs?: number;
   /** What starts the login step: `child_process.spawn` unless a test sets it. */
   loginSpawn?: typeof spawn;
+  /** What shows no process carries a run's marker before `--close` scrubs its run temp: `markerGone` unless a test sets it. */
+  markerGone?: (runId: string) => WorkerGone | undefined;
 }
 
 /** Everything a run needs, settled before anything is made. */

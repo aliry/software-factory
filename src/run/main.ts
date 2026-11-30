@@ -144,7 +144,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         scrub: engine.scrub({ runTmp: p.runTmp }),
         ...(engine.usageFile !== undefined ? { usageFile: engine.usageFile } : {}),
       });
-      if (got.problem !== undefined) r.note(got.problem);
+      for (const problem of got.problems) r.note(problem);
       return got.usage;
     } catch (e) {
       r.warn(toFactoryError(e));

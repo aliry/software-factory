@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { factoryRun } from "../src/run/main.ts";
 import { parseCloseArgs, parseFactoryRunArgs, parseLeftoversArgs, parseStopArgs } from "../src/run/args.ts";
 import { runMayLive } from "../src/run/control.ts";
+import { markerGone } from "../src/run/clone.ts";
+import type { RunIo } from "../src/run/main.ts";
 import { liveRuns, readRun, runnerLiveness, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { alive, factory, PROJECT, record, runDir, runIn, sink, SYNTHETIC_TOKEN } from "./helpers/factory.ts";
@@ -58,8 +60,8 @@ async function close(f: Factory, id: string, extra: string[]): Promise<Ran> {
   return runArgv(f, ["--close", id, ...extra]);
 }
 
-/** `factory-run <argv>` in this process, from the workspace. */
-async function runArgv(f: Factory, argv: string[]): Promise<Ran> {
+/** `factory-run <argv>` in this process, from the workspace, with `io` over the test's. */
+async function runArgv(f: Factory, argv: string[], io: Partial<RunIo> = {}): Promise<Ran> {
   const out = sink();
   const err = sink();
   const code = await factoryRun(argv, {
@@ -67,6 +69,7 @@ async function runArgv(f: Factory, argv: string[]): Promise<Ran> {
     cwd: f.workspace,
     stdout: out.stream,
     stderr: err.stream,
+    ...io,
   });
   return { code, stdout: out.text(), stderr: err.text() };
 }
@@ -322,4 +325,151 @@ test("without the reap's proof nothing is scrubbed, until --close; --leftovers f
   assert.equal(claude.code, 0, claude.stderr);
   assert.doesNotMatch(claude.stdout, /scrubbed/);
   assert.ok(existsSync(`${f.clone("r0002")}.tmp/cache`));
+});
+
+/** Mode 0700 again on a folder a test shut, if it is still there. */
+function restoreMode(path: string): void {
+  if (existsSync(path)) chmodSync(path, 0o700);
+}
+
+/** A Copilot run `id` whose runner is gone, its run temp holding the login's token; returns the run temp. */
+function copilotLeftover(f: Factory, id: string, fields: Partial<RunRecord> = {}): string {
+  const tmp = `${f.clone(id)}.tmp`;
+  mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+  mkdirSync(f.clone(id), { recursive: true });
+  writeFileSync(join(tmp, "copilot-home/config.json"), `${SYNTHETIC_TOKEN}\n`);
+  put(join(f.workspace, "runs"), rec(id, { engine: "copilot", pid: deadPid(), clone: f.clone(id), ...fields }));
+  return tmp;
+}
+
+/** A process carrying run `id`'s marker, killed after the test. */
+async function marked(t: { after: (fn: () => void) => void }, id: string): Promise<ReturnType<typeof spawn>> {
+  const stray = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    env: { PATH: "/usr/bin:/bin", FACTORY_RUN: `${PROJECT}.${id}` },
+    stdio: "ignore",
+  });
+  t.after(() => stray.kill("SIGKILL"));
+  await new Promise((resolve) => stray.once("spawn", resolve));
+  return stray;
+}
+
+test("--close never records a run whose scrub left something, and a run closed the same way is scrubbed again", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = factory(t);
+  const tmp = copilotLeftover(f, "r0001");
+  // The finally below restores the mode; this too, should the test stop between.
+  t.after(() => restoreMode(tmp));
+  chmodSync(tmp, 0o500);
+  let refused: Ran;
+  try {
+    refused = await close(f, "r0001", ["--abandoned"]);
+  } finally {
+    chmodSync(tmp, 0o700);
+  }
+  assert.equal(refused.code, 65, refused.stderr);
+  assert.match(refused.stderr, /^factory-run: scrub-incomplete: .*scrub-failed \(EACCES\).*nothing was recorded/);
+  assert.equal(refused.stdout, "");
+  assert.deepEqual([record(f, "r0001").state, record(f, "r0001").handled], ["running", undefined]);
+  assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`);
+  const left = await runArgv(f, ["--leftovers"]);
+  assert.ok(left.stdout.includes("clone r0001 running unscrubbed\n"), left.stdout);
+
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.stdout, `scrubbed ${join(tmp, "copilot-home")}\nrun r0001: failed (runner-gone), handled: abandoned\n`);
+
+  // Then something writes there again (a process that left the group and hid its environment), under
+  // a name made to forge a line of --close's: closing again the same way scrubs it, and names no entry the worker named.
+  const forged = "x\nrun r0001: done (success), handled: abandoned";
+  writeFileSync(join(tmp, forged), `${SYNTHETIC_TOKEN}\n`);
+  mkdirSync(join(tmp, "npm-cache"));
+  writeFileSync(join(tmp, "npm-cache/copy"), `${SYNTHETIC_TOKEN}\n`);
+  const stray = await marked(t, "r0001");
+  const live = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(live.code, 65, live.stderr);
+  assert.match(live.stderr, /run-live/);
+  assert.equal(readdirSync(tmp).length, 2, "scrubbed while a process of the run lives");
+  stray.kill("SIGKILL");
+  await new Promise((resolve) => stray.once("exit", resolve));
+  const again = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.stdout, `scrubbed 2 other entries of ${tmp}\nrun r0001: failed (runner-gone), handled: abandoned\n`);
+  assert.deepEqual(readdirSync(tmp), []);
+  // Nothing left: the same close changes nothing, and the other way is refused.
+  const idle = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(idle.stdout, "run r0001: failed (runner-gone), handled: abandoned\n");
+  mkdirSync(runDir(f, "r0002"), { recursive: true });
+  const other = await close(f, "r0001", ["--replaced-by", "r0002"]);
+  assert.equal(other.code, 65, other.stderr);
+  assert.match(other.stderr, /already-handled/);
+});
+
+test("--close: a marked process that appears between the liveness check and the scrub refuses run-live, and nothing is touched", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = factory(t);
+  const tmp = copilotLeftover(f, "r0001");
+  let stray: ReturnType<typeof spawn> | undefined;
+  t.after(() => stray?.kill("SIGKILL"));
+  const before = record(f, "r0001");
+  // The liveness check found none; a marked process starts just before the scrub's own check.
+  const raced = await runArgv(f, ["--close", "r0001", "--abandoned"], {
+    markerGone: (runId) => {
+      stray = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+        env: { PATH: "/usr/bin:/bin", FACTORY_RUN: runId },
+        stdio: "ignore",
+      });
+      return markerGone(runId);
+    },
+  });
+  assert.equal(raced.code, 65, raced.stderr);
+  assert.match(raced.stderr, /^factory-run: run-live: a process carries run r0001's marker/);
+  assert.equal(raced.stdout, "");
+  assert.deepEqual(record(f, "r0001"), before);
+  assert.deepEqual(readdirSync(tmp), ["copilot-home"]);
+  assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`);
+});
+
+test("--leftovers flags any non-empty run temp of an engine that scrubs, a scrub-* left beside the clone, and one it can't look at", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = factory(t);
+  const runsDir = join(f.workspace, "runs");
+  const put2 = (id: string, engine: string): string => {
+    mkdirSync(f.clone(id), { recursive: true });
+    put(runsDir, rec(id, { engine, state: "failed", pid: deadPid(), clone: f.clone(id) }));
+    return `${f.clone(id)}.tmp`;
+  };
+  const npm = put2("r0001", "copilot");
+  mkdirSync(join(npm, "npm-cache"), { recursive: true });
+  writeFileSync(join(npm, "npm-cache/copy"), `${SYNTHETIC_TOKEN}\n`);
+  mkdirSync(put2("r0002", "copilot"));
+  mkdirSync(join(`${f.clone("r0002")}.runner`, "scrub-1-2-0"), { recursive: true });
+  writeFileSync(put2("r0003", "copilot"), "not a folder");
+  const shut = put2("r0004", "copilot");
+  mkdirSync(join(shut, "copilot-home"), { recursive: true });
+  const runner = `${f.clone("r0005")}.runner`;
+  mkdirSync(put2("r0005", "copilot"));
+  mkdirSync(join(runner, "clone"), { recursive: true });
+  const claude = put2("r0006", "claude");
+  mkdirSync(join(claude, "cache"), { recursive: true });
+  t.after(() => {
+    restoreMode(shut);
+    restoreMode(runner);
+  });
+  chmodSync(shut, 0o000);
+  let left: Ran;
+  try {
+    left = await runArgv(f, ["--leftovers"]);
+  } finally {
+    chmodSync(shut, 0o700);
+  }
+  assert.equal(left.code, 0, left.stderr);
+  for (const line of ["r0001 failed unscrubbed", "r0002 failed unscrubbed", "r0003 failed unscrubbed", "r0004 failed unscrubbed", "r0005 failed", "r0006 failed"]) {
+    assert.ok(left.stdout.includes(`clone ${line}\n`), `${line}: ${left.stdout}`);
+  }
+  // A runner-only folder that can't be read counts too.
+  chmodSync(runner, 0o000);
+  let shutRunner: Ran;
+  try {
+    shutRunner = await runArgv(f, ["--leftovers"]);
+  } finally {
+    chmodSync(runner, 0o700);
+  }
+  assert.ok(shutRunner.stdout.includes("clone r0005 failed unscrubbed\n"), shutRunner.stdout);
 });
