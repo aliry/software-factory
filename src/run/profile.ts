@@ -148,6 +148,14 @@ export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
   }
   const rule = (head: string, items: string[]): string => `(${head}\n${items.map((i) => `  ${i}`).join("\n")})`;
   const readOnly = [...sandbox.readOnly.literals.map(literal), ...sandbox.readOnly.subpaths.map(subpath)];
+  // `#"…"` takes its text raw: a `"` ends it early and a trailing unpaired `\` leaves a dangling
+  // escape, and sandbox-exec refuses either (exit 65); a line break would start a new rule. Such a
+  // pattern is a bug in an engine's code, refused rather than escaped.
+  for (const pattern of rules.execDenied) {
+    if (/["\n\r\0]/.test(pattern) || /(^|[^\\])(\\\\)*\\$/.test(pattern)) {
+      throw new FactoryError("internal-error", `an exec pattern the profile can't hold: ${JSON.stringify(pattern)}`);
+    }
+  }
 
   return [
     "(version 1)",

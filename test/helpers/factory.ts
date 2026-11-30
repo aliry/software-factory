@@ -5,6 +5,7 @@ import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { TestContext } from "node:test";
+import { copilotTokenFile } from "../../src/engines/copilot.ts";
 import { canonicalLoose, layout } from "../../src/lib/paths.ts";
 import { run, runOk } from "../../src/lib/proc.ts";
 import { factoryRun } from "../../src/run/main.ts";
@@ -73,6 +74,18 @@ export function plantRepo(dir: string, repo: string, marker: string, env: NodeJS
     assert.equal(existsSync(marker), true, "the planted repo's fsmonitor didn't run under git status");
     rmSync(marker);
   };
+}
+
+/** A fine-grained token's form, and nobody's token. */
+export const SYNTHETIC_TOKEN = "github_pat_" + "0".repeat(40);
+
+/** Writes the workers' Copilot token file under `home` holding `text`, with `mode`; returns its path. */
+export function writeToken(home: string, text = `${SYNTHETIC_TOKEN}\n`, mode = 0o600): string {
+  const file = copilotTokenFile(layout({ HOME: home }));
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, text, { mode });
+  chmodSync(file, mode);
+  return file;
 }
 
 /** The test factory's project, named after this process so its run markers are no other process's. */

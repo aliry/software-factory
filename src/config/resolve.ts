@@ -72,6 +72,8 @@ export const PROJECT_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const ALLOWED_MODEL = /^(sonnet|opus|fable|claude-(sonnet|opus|fable)-[a-z0-9-]+)$/;
 /** A Fable model, by alias or full name: never on a role of `kind: builder` (spec 5.4). */
 export const FABLE_MODEL = /^(fable|claude-fable-[a-z0-9-]+)$/;
+/** What an engine's own model id in its table (`engines.<name>.models.<model>`) may look like. */
+export const TABLE_ID = /^[a-z0-9][a-z0-9.-]*$/;
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
 const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "size", "push.remote", "scope"]);

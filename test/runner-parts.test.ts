@@ -296,6 +296,14 @@ test("workerEnv: PATH loses every entry under the plugin root or ~/.claude, a li
   assert.equal(env.PATH, ["/usr/bin", join(home, ".claudette/bin"), "/bin"].join(":"));
 });
 
+test("the worker's PATH loses entries under Copilot's private folders too", (t) => {
+  const home = tempDir(t);
+  const PATH = ["/usr/bin", join(home, ".copilot/bin"), join(home, ".agents/bin"), join(home, ".agentsx/bin"), "/bin"].join(":");
+  const runTmp = join(tempDir(t), "r0003.tmp");
+  const env = workerSpawnEnv({ HOME: home, PATH }, { runTmp, runId: "demo.r0003", pluginRoot: "/p", closed: closedFolders(home), control: claudeControl("/w", runTmp) });
+  assert.equal(env.PATH, ["/usr/bin", join(home, ".agentsx/bin"), "/bin"].join(":"));
+});
+
 // ---------------------------------------------------------------------------------------------
 // The claude invocation
 

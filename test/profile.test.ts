@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { claudeCacheRoot, claudeLogFolder, claudeWritable } from "../src/engines/claude.ts";
 import { sandboxProfile, sbplString } from "../src/run/profile.ts";
 import { runMarker, workerEnv, WORKER_IDENTITY } from "../src/run/profile.ts";
-import type { SandboxPaths } from "../src/run/profile.ts";
+import type { ProfileRules, SandboxPaths } from "../src/run/profile.ts";
+import type { EngineSandbox } from "../src/engines/engine.ts";
+import { ENGINES } from "../src/engines/index.ts";
 import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
@@ -388,4 +390,60 @@ test("refuses a relative path", (t) => {
     name: "FactoryError",
     code: "sandbox-path",
   });
+});
+
+/** Rules of no engine: nothing but what each test sets. */
+function synthetic(o: { ownerPrivate?: string[]; execDenied?: readonly string[]; sandbox?: Partial<EngineSandbox> } = {}): ProfileRules {
+  return {
+    ownerPrivate: o.ownerPrivate ?? [],
+    execDenied: o.execDenied ?? [],
+    sandbox: {
+      writable: [],
+      allowBack: [],
+      readOnly: { literals: [], subpaths: [], except: [] },
+      denied: [],
+      ...o.sandbox,
+    },
+  };
+}
+
+test("synthetic rules: no readOnly block when it is empty; a denied, an execDenied and two excepts where they go", (t) => {
+  const home = tempDir(t);
+  const sp = paths(home);
+  const bare = sandboxProfile(sp, synthetic());
+  assert.equal(bare.match(/^\(deny file-write\*$/m), null, bare);
+  assert.ok(!bare.includes("(allow file-write* (subpath"), bare);
+
+  const profile = sandboxProfile(
+    sp,
+    synthetic({
+      execDenied: ["/synthetic-tool$"],
+      sandbox: {
+        denied: [join(home, "Library/Keychains")],
+        readOnly: { literals: [join(home, "ro")], subpaths: [], except: [join(home, "ro/a"), join(home, "ro/b")] },
+      },
+    }),
+  );
+  const deny = block(profile, "(deny file-read* file-write*");
+  assert.ok(deny.includes(`(subpath ${sbplString(join(home, "Library/Keychains"))})`), deny);
+  assert.ok(block(profile, "(deny process-exec").includes('(regex #"/synthetic-tool$")'), profile);
+  const readOnly = block(profile, "(deny file-write*");
+  assert.ok(readOnly.includes(`(literal ${sbplString(join(home, "ro"))})`), readOnly);
+  for (const name of ["ro/a", "ro/b"]) {
+    const back = `\n(allow file-write* (subpath ${sbplString(join(home, name))}))\n`;
+    assert.ok(profile.includes(back), `${name}:\n${profile}`);
+    assert.ok(profile.indexOf(readOnly) < profile.indexOf(back), profile);
+  }
+});
+
+test("an exec pattern that would break the profile's #\"…\" is refused, never escaped", (t) => {
+  const sp = paths(tempDir(t));
+  for (const pattern of ['/a"b$', "/a\nb$", "/a\rb$", "/ab\\", "/ab\\\\\\"]) {
+    assert.throws(() => sandboxProfile(sp, synthetic({ execDenied: [pattern] })), { code: "internal-error" }, JSON.stringify(pattern));
+  }
+  // A backslash that escapes the next character is the pattern's own (Claude's `\.`).
+  assert.ok(sandboxProfile(sp, synthetic({ execDenied: ["/\\.local/x$", "/a\\\\$"] })).includes('(regex #"/\\.local/x$")'));
+  for (const engine of ENGINES) {
+    assert.doesNotThrow(() => sandboxProfile(sp, synthetic({ execDenied: engine.execPatterns })), engine.name);
+  }
 });

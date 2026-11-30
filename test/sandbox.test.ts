@@ -555,6 +555,27 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertAllowed(write(profile, home, join(p.extraWritable[0]!, "out.txt")), "writing a sandbox.writable path");
   });
 
+  test("a Claude worker: Copilot's places read-denied, a program named copilot exec-denied", (t) => {
+    const { home, p, profile } = world(t);
+    for (const file of [
+      ".copilot/session-state/x",
+      "Library/Caches/copilot/x",
+      ".config/github-copilot/hosts.json",
+      ".agents/skills/x",
+    ]) {
+      put(join(home, file));
+      assertDenied(read(profile, home, join(home, file)), `reading ~/${file}`);
+    }
+    for (const name of ["copilot", "copilot2"]) {
+      put(join(p.clone, "tools", name), "#!/bin/sh\necho ran\n");
+      chmodSync(join(p.clone, "tools", name), 0o755);
+    }
+    assertDenied(probe(profile, home, '"$1"', join(p.clone, "tools/copilot")), "running copilot");
+    const other = probe(profile, home, '"$1"', join(p.clone, "tools/copilot2"));
+    assertAllowed(other, "running copilot2");
+    assert.equal(other.stdout, "ran\n");
+  });
+
   test("executing a program named git-credential-fake: denied", (t) => {
     const { home, profile } = world(t);
     for (const name of ["git-credential-fake", "other-tool"]) {

@@ -4,6 +4,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { copilotEngine } from "../src/engines/copilot.ts";
+import { realpathLoose } from "../src/lib/paths.ts";
+import { sbplString } from "../src/run/profile.ts";
 import { factory, PROJECT, runDir, runIn } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 
@@ -74,6 +77,26 @@ export function blocksOf(profile: string): { head: string; items: string[] }[] {
   });
 }
 
+/**
+ * A 0.2.0 profile fixture's blocks with what S26 and S29 add for a Claude worker, computed from
+ * `copilotEngine` and templated: a `(subpath …)` per entry of its `ownerPrivate` in the private
+ * places' rule, and a `(regex #"…")` per entry of its `execPatterns` in the exec rule. Nothing else.
+ */
+function withCopilotAdded(f: Factory, fixtureText: string): { head: string; items: string[] }[] {
+  const added = new Map<string, string[]>([
+    [
+      "(deny file-read* file-write*",
+      copilotEngine.ownerPrivate(f.home).map((entry) => templated(f, f.bin, `(subpath ${sbplString(realpathLoose(entry))})`)),
+    ],
+    ["(deny process-exec", copilotEngine.execPatterns.map((pattern) => `(regex #"${pattern}")`)],
+  ]);
+  const blocks = blocksOf(fixtureText);
+  for (const head of added.keys()) {
+    assert.equal(blocks.filter((b) => b.head === head).length, 1, `the fixture has one ${head} rule`);
+  }
+  return blocks.map(({ head, items }) => ({ head, items: [...new Set([...items, ...(added.get(head) ?? [])])].sort() }));
+}
+
 function claudeFactory(t: TestContext): Factory {
   const f = factory(t, { commit: { path: "greeting.txt", content: "hello\n" } });
   f.env = { ...f.env, PATH: `${f.bin}:/usr/bin:/bin`, LANG: "en_US.UTF-8", TERM: "xterm-256color", USER: "someone" };
@@ -106,19 +129,19 @@ test("a Claude worker's argv is 0.2.0's", async (t) => {
   assert.deepEqual(argv, JSON.parse(fixture("argv.json")) as string[]);
 });
 
-test("a Claude worker's profile is 0.2.0's, rule by rule", async (t) => {
+test("a Claude worker's profile is 0.2.0's, rule by rule, with S26 and S29's additions", async (t) => {
   const f = claudeFactory(t);
   const out = await dryRun(f);
   const at = out.indexOf("\nprofile:\n");
   assert.ok(at >= 0, out);
   const profile = templated(f, f.bin, out.slice(at + "\nprofile:\n".length));
-  assert.deepEqual(blocksOf(profile), blocksOf(fixture("profile.sb")));
+  assert.deepEqual(blocksOf(profile), withCopilotAdded(f, fixture("profile.sb")));
 });
 
-test("the steps' profile of a Claude run is 0.2.0's, rule by rule", async (t) => {
+test("the steps' profile of a Claude run is 0.2.0's, rule by rule, with S26 and S29's additions", async (t) => {
   const f = claudeFactory(t);
   const r = await runIn(f, "builder");
   assert.equal(r.code, 0, r.stderr);
   const steps = templated(f, f.bin, readFileSync(join(runDir(f, "r0001"), "steps.sb"), "utf8"));
-  assert.deepEqual(blocksOf(steps), blocksOf(fixture("steps.sb")));
+  assert.deepEqual(blocksOf(steps), withCopilotAdded(f, fixture("steps.sb")));
 });
