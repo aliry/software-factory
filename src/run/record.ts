@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import { statusLine, writeStatus } from "./status.ts";
 import type { RunRecord, RunState } from "./status.ts";
 
@@ -58,9 +59,7 @@ export class RunRecorder {
    * text a worker chose can never start a line of its own.
    */
   warn(e: FactoryError): void {
-    const message = e.message.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) =>
-      c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-    );
+    const message = escapeControls(e.message);
     if (!this.#detailsToLog) return this.note(`${e.code}: ${message}`);
     const log = `runs/${this.rec.id}/failure.log`;
     try {

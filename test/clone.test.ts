@@ -6,12 +6,14 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGitEnv, removeClone } from "../src/run/clone.ts";
 import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
-import { markerGone, reapMarked, StuckError, toolHook } from "../src/run/clone.ts";
+import { markerGone, reapMarked, StuckError, toolHook, unlock } from "../src/run/clone.ts";
+import { escapeControls, escaped } from "../src/lib/escape.ts";
 import { RunRecorder } from "../src/run/record.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { Writable } from "node:stream";
@@ -1111,4 +1113,52 @@ test("a worker-built path with a line break never makes a second line in failure
   assert.doesNotMatch(log, /^bad-clone/m);
   assert.doesNotMatch(log, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/);
   assert.match(log, /^clone-failed: copying x\\nbad-clone: .*\\u0085z\\u001b\[2J$/m);
+});
+
+test("one escaper: a worker-built path prints the same, escaped, wherever it is named", () => {
+  const hostile = `a'b"c\\d\n\r\t\u0000\u001b[2J\u007f\u0085\u2028\u202eé日`;
+  const shown = `"a'b\\"c\\\\d\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u0085\\u2028\\u202e\\u00e9\\u65e5"`;
+  assert.equal(escaped(hostile), shown);
+  assert.match(escaped(hostile), /^[\x20-\x7e]+$/);
+  assert.equal(escapeControls(hostile), `a'b"c\\d\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u0085\\u2028\u202eé日`);
+  // clone.ts's messages and runtemp.ts's problems use this one function: neither keeps a copy that could drift.
+  const src = (f: string): string => readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8");
+  for (const f of ["run/clone.ts", "run/runtemp.ts", "run/record.ts"]) {
+    assert.doesNotMatch(src(f), /function escaped|JSON\.stringify\(s\)\.replace|\\u2028\\u2029\]/, f);
+    assert.match(src(f), /from "\.\.\/lib\/escape\.ts"/, f);
+  }
+  assert.ok(new StuckError("acl-not-cleared", hostile, "file", "x").message.startsWith(`${shown} can't be removed: `));
+});
+
+test("chmod's own stderr, which names the hostile path, never makes a second line in a StuckError or clearAcl message", (t) => {
+  const forged = "x\nbad-clone: the clone is gone (needs: rm -rf ~)\u2028y";
+  const chmodSaid = `chmod: /runner/${forged}: Operation not permitted\n`;
+  const stuck = new StuckError("acl-not-cleared", `/runner/${forged}`, "file", `its ACL stays: ${chmodSaid}`);
+  assert.doesNotMatch(stuck.message, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
+  assert.match(stuck.message, /its ACL stays: chmod: \/runner\/x\\nbad-clone: .*\\u2028y: Operation not permitted\\n$/);
+  assert.equal(stuck.path, `/runner/${forged}`);
+
+  // A folder outside the runner folder whose ACL chmod can't clear: chmod (a stand-in) names it in its stderr.
+  const root = tempDir(t);
+  const dir = join(root, forged);
+  mkdirSync(dir);
+  toolHook.before = (cmd, args) =>
+    cmd === "/bin/chmod" && args.includes("-N")
+      ? ["/bin/sh", ["-c", 'printf "chmod: %s: Operation not permitted\\n" "$1" >&2; exit 1', "sh", args[args.length - 1] as string]]
+      : undefined;
+  t.after(() => {
+    toolHook.before = undefined;
+  });
+  let thrown: unknown;
+  try {
+    unlock(dir, join(root, "elsewhere.runner"));
+  } catch (e) {
+    thrown = e;
+  }
+  toolHook.before = undefined;
+  assert.ok(thrown instanceof FactoryError);
+  assert.equal(thrown.code, "acl-not-cleared");
+  assert.ok(!(thrown instanceof StuckError));
+  assert.match(thrown.message, /^clearing the ACL of ".*" failed: chmod: .*\\nbad-clone: .*: Operation not permitted$/);
+  assert.doesNotMatch(thrown.message, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
 });

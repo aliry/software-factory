@@ -137,6 +137,7 @@ re_array_end='^  \](,?)$'
 re_member='^    "([^"\\]*)": (.*)$'
 re_object_end='^  \}(,?)$'
 re_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null|\[\]|\{\})$'
+re_member_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)$'
 re_id='^"(r[0-9]+)"$'
 re_role='^"([a-z]+(-[a-z]+)*)"$'
 re_state='^"(running|done|failed|stopped-limit|stopped)"$'
@@ -348,7 +349,7 @@ read_record() {
           v=${BASH_REMATCH[2]}
           comma=0
           case $v in *,) comma=1 v=${v%,} ;; esac
-          [[ $v =~ $re_scalar ]] || return 1
+          [[ $v =~ $re_member_scalar ]] || return 1
         else
           return 1
         fi

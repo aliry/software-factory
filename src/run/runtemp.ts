@@ -2,6 +2,7 @@ import { accessSync, constants, mkdirSync, opendirSync, readdirSync, realpathSyn
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readBounded } from "../lib/bounded-read.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { escaped } from "../lib/escape.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import { ensureRunnerDir, kindAt, lstatOrNone, moveIntoRunner, removeTree, runnerDir, shellQuoted, StuckError, unlock } from "./clone.ts";
 import type { EntryKind, WorkerGone } from "./clone.ts";
@@ -94,11 +95,6 @@ function listSome(dir: string, max: number, skip: Set<string>): string[] {
     d.closeSync();
   }
   return names;
-}
-
-/** `s` quoted, every character but printable ASCII escaped (`\n`, `\u202e`): a name the worker chose is never printed raw. */
-function escaped(s: string): string {
-  return JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 /** The name of an aside the runner made in its runner-only folder: `scrub-<pid>-<ms>-<n>`, or `remove-…` (`removeClone`). */

@@ -410,8 +410,8 @@ test("engines and usage show only with a run of another engine", (t) => {
     usage: { "premium-requests": 0.5 },
   });
   // Claude only: neither line.
-  addRun(ws, "r0006", { role: "builder", state: "done", work: "beta", costUsd: 1 });
-  addRun(ws, "r0007", { role: "builder", state: "done", work: "beta", engine: "claude" });
+  addRun(ws, "r0006", { role: "builder", state: "done", work: "beta", milestone: "M9", costUsd: 1 });
+  addRun(ws, "r0007", { role: "builder", state: "done", work: "beta", milestone: "M9", engine: "claude" });
 
   const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
   assert.equal(r.stderr, "");
@@ -438,7 +438,11 @@ test("engines and usage show only with a run of another engine", (t) => {
   assert.doesNotMatch(b.stdout, /engine|usage/);
   assert.match(b.stdout, /^runs by role: builder 2\nlimit stops: 0\n/);
   // A milestone with only Claude's runs has neither line either.
-  assert.doesNotMatch(metrics(t, ["--milestone", "M9", "--workspace", ws]).stdout, /engine|usage/);
+  const m9 = metrics(t, ["--milestone", "M9", "--workspace", ws]);
+  assert.equal(
+    m9.stdout,
+    ["runs by role: builder 2", "limit stops: 0", "failed: 0", "stopped: 0", "worker time: 0h00m", "reported cost: $1.00", ""].join("\n"),
+  );
   assert.match(metrics(t, ["--milestone", "M1", "--workspace", ws]).stdout, /^runs by engine: copilot 2$/m);
 
   assert.equal(

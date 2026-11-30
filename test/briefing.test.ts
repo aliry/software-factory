@@ -1217,6 +1217,9 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
   writeRun(ws, "r0013", { ...copilot, state: "stopped" });
   const p13 = join(ws, "runs/r0013/run.json");
   writeFileSync(p13, readFileSync(p13, "utf8").replace('"premium-requests": 2\n  },', '"premium-requests": 2\n  }'));
+  // An empty object or array is a nested value inside a member, not a scalar.
+  writeRun(ws, "r0014", { ...copilot, usage: { "premium-requests": {} }, state: "stopped" });
+  writeRun(ws, "r0015", { ...copilot, usage: { "premium-requests": [] }, state: "stopped" });
   for (const bash of BASHES) {
     const r = briefing([], { cwd: ws, bash });
     assert.equal(r.status, 0, bash);
@@ -1239,6 +1242,8 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
         "  r0010 ?: unreadable",
         "  r0012 ?: unreadable",
         "  r0013 ?: unreadable",
+        "  r0014 ?: unreadable",
+        "  r0015 ?: unreadable",
         NEXT,
         "  | intake",
         LAST_LINE,
