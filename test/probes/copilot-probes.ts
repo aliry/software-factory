@@ -20,9 +20,9 @@
  * ends; to stop at once use Ctrl-C or `kill <pid>`. Ctrl-\ ends it at once, and a core dump it
  * wrote would hold the token, so `--send` refuses to start (exit 65, before the token is read)
  * unless the soft core limit is 0: run it with `ulimit -c 0`; prefer Ctrl-C. Ctrl-Z is not
- * supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C. A closed terminal
- * leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you
- * remove ~/.factory-worktrees/copilot-probes/run-* by hand.
+ * supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then
+ * Ctrl-C. A closed terminal leaves the run folders (C3's plain-text token among them) until the
+ * next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.
  * Ctrl-C stops Copilot's whole process group, prints what the probe had, removes the run folders
  * and exits 130. Each run's folder is removed when its probe ends (C3's holds the token in plain
  * text), on Ctrl-C, and at the next start, which sweeps any run folder whose script is no longer
@@ -79,8 +79,9 @@ export const USAGE =
   "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.\n" +
   "  a SIGINT sent to the script's pid alone (not Ctrl-C) is honoured only when the current probe ends; to stop at once use Ctrl-C or `kill <pid>`.\n" +
   "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
-  "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C.\n" +
-  "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.";
+  "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then Ctrl-C.\n" +
+  "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.\n" +
+  "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -1396,7 +1397,7 @@ function logTime(date: Date): string {
   return `${localDay(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
-/** Set to 1 in the owner's environment, c11 skips its unified-log read (the tests set it: the log is the machine's own). */
+/** A test switch: set to 1, c11 skips its unified-log read and says so (the tests set it: the log is the machine's own). */
 const SKIP_LOG = "COPILOT_PROBES_SKIP_LOG";
 
 /** The sandbox denials the unified log holds for `r`'s sampled processes since `started` (C11). */
@@ -1454,8 +1455,10 @@ function c11(o: ProbeOptions): string[] {
     timeout: 600_000,
   });
   checkInterrupt(found.signal);
+  // untested: a find cut short (a timeout, a full buffer, a signal) cannot be provoked cheaply
   if (found.error !== undefined || found.status === null) {
-    lines.push("written under the home since the stamp, outside the run: (find timed out: incomplete)");
+    const cause = (found.error as NodeJS.ErrnoException | undefined)?.code ?? found.signal ?? "no exit status";
+    lines.push(`written under the home since the stamp, outside the run: (find incomplete: ${cause})`);
   } else {
     const newer = linesOf(found.stdout).filter((p) => !isWithin(p, run.dir) && p !== o.l.home);
     const byFolder = new Map<string, number>();
@@ -1470,7 +1473,7 @@ function c11(o: ProbeOptions): string[] {
     );
   }
 
-  if (o.env[SKIP_LOG] === "1") lines.push("sandbox denials of the run's processes: log read skipped");
+  if (o.env[SKIP_LOG] === "1") lines.push(`sandbox denials of the run's processes: log read skipped (${SKIP_LOG}=1)`);
   else lines.push(...sandboxDenials(o, run, r, started));
 
   const program = findProgram(env.PATH);

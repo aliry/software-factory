@@ -145,7 +145,7 @@ test("c11 skips its unified-log read when told to", (t) => {
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
   const ran = spawnSync(process.execPath, [SCRIPT, "c11", "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.match(ran.stdout, /sandbox denials of the run's processes: log read skipped/);
+  assert.match(ran.stdout, /sandbox denials of the run's processes: log read skipped \(COPILOT_PROBES_SKIP_LOG=1\)$/m);
   assert.match(ran.stdout, /written under the home since the stamp, outside the run \(\d+,/);
 });
 
