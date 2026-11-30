@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { factoryRun } from "../src/run/main.ts";
 import { parseCloseArgs, parseFactoryRunArgs, parseLeftoversArgs, parseStopArgs } from "../src/run/args.ts";
 import { runMayLive } from "../src/run/control.ts";
 import { liveRuns, readRun, runnerLiveness, writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
-import { alive, factory, PROJECT, record, runDir, runIn, sink } from "./helpers/factory.ts";
+import { alive, factory, PROJECT, record, runDir, runIn, sink, SYNTHETIC_TOKEN } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -276,4 +276,50 @@ test("--stop never signals a pid that may be another process's: unverified and g
   }
   assert.equal(alive(other.pid), true, "no signal was sent");
   assert.equal(record(f, "r0001").state, "running", "a refusal changes no record");
+});
+
+test("without the reap's proof nothing is scrubbed, until --close; --leftovers flags it meanwhile", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = factory(t);
+  const runsDir = join(f.workspace, "runs");
+  // A Copilot run whose runner was killed during its login: the orphaned login wrote the token after.
+  const tmp = `${f.clone("r0001")}.tmp`;
+  for (const dir of [f.clone("r0001"), join(tmp, "copilot-home/tmp"), join(tmp, "copilot-cache"), join(tmp, "npm-cache")]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(join(tmp, "copilot-home/config.json"), `${SYNTHETIC_TOKEN}\n`);
+  writeFileSync(join(tmp, "npm-cache/copy"), `${SYNTHETIC_TOKEN}\n`);
+  put(runsDir, rec("r0001", { engine: "copilot", pid: deadPid(), clone: f.clone("r0001") }));
+  // A Claude run's kept run temp: its engine scrubs nothing.
+  mkdirSync(`${f.clone("r0002")}.tmp/cache`, { recursive: true });
+  put(runsDir, rec("r0002", { engine: "claude", state: "failed", pid: deadPid(), clone: f.clone("r0002") }));
+
+  const stray = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    env: { PATH: "/usr/bin:/bin", FACTORY_RUN: `${PROJECT}.r0001` },
+    stdio: "ignore",
+  });
+  t.after(() => stray.kill("SIGKILL"));
+  await new Promise((resolve) => stray.once("spawn", resolve));
+  const live = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(live.code, 65, live.stderr);
+  assert.match(live.stderr, /run-live/);
+  assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`, "scrubbed while a process of the run lives");
+  const left = await runArgv(f, ["--leftovers"]);
+  assert.equal(left.code, 0, left.stderr);
+  assert.ok(left.stdout.includes("clone r0001 running unscrubbed\n"), left.stdout);
+  assert.ok(left.stdout.includes("clone r0002 failed\n"), left.stdout);
+
+  stray.kill("SIGKILL");
+  await new Promise((resolve) => stray.once("exit", resolve));
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.ok(closed.stdout.includes(`scrubbed ${join(tmp, "copilot-home")}\nscrubbed ${join(tmp, "copilot-cache")}\n`), closed.stdout);
+  assert.ok(closed.stdout.endsWith("run r0001: failed (runner-gone), handled: abandoned\n"), closed.stdout);
+  assert.deepEqual(readdirSync(tmp), []);
+  const after = await runArgv(f, ["--leftovers"]);
+  assert.ok(after.stdout.includes("clone r0001 failed abandoned\n"), after.stdout);
+
+  const claude = await close(f, "r0002", ["--abandoned"]);
+  assert.equal(claude.code, 0, claude.stderr);
+  assert.doesNotMatch(claude.stdout, /scrubbed/);
+  assert.ok(existsSync(`${f.clone("r0002")}.tmp/cache`));
 });

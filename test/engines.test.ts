@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
@@ -13,6 +13,7 @@ import {
   COPILOT_LIMIT_PATTERNS,
   COPILOT_ROLE_PROMPT,
   copilotArgs,
+  copilotCache,
   copilotCheckEnv,
   copilotControlEnv,
   copilotEngine,
@@ -24,6 +25,7 @@ import {
   copilotStage,
   copilotTokenFile,
   COPILOT_READ_ONLY_STAGING,
+  COPILOT_USAGE_FILE,
   LOGIN_ROUTE,
   PROMPT_ROUTE,
   readCopilotToken,
@@ -498,9 +500,20 @@ test("copilotSandbox: nothing writable, the Keychains denied, its home and stage
   assert.deepEqual(profileRules(copilotEngine, RUN, l), copilotRules(RUN, l));
 });
 
-test("Copilot can't run before the probes", () => {
-  const unbuilt = { code: "engine-unbuilt", exitCode: 65, message: "Copilot runs wait for the probes (spec 10.6)" };
-  assert.throws(() => copilotEngine.scrub(RUN), unbuilt, "scrub");
+test("the refusal that waited for the probes is gone: Copilot scrubs its home and cache, and reads its usage file", () => {
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else files.push(path);
+    }
+  };
+  walk(join(import.meta.dirname, "../src"));
+  assert.ok(files.length > 0);
+  for (const file of files) assert.ok(!readFileSync(file, "utf8").includes("engine-unbuilt"), file);
+  assert.deepEqual(copilotEngine.scrub(RUN), [copilotHome(RUN.runTmp), copilotCache(RUN.runTmp)]);
+  assert.equal(copilotEngine.usageFile, COPILOT_USAGE_FILE);
 });
 
 test("copilotEngine's efforts are the verified table's", () => {

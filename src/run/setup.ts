@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
@@ -64,6 +65,7 @@ export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
  */
 export const PROFILE_FILE = "profile.sb";
 export const STEPS_PROFILE_FILE = "steps.sb";
+export const LOGIN_PROFILE_FILE = "login.sb";
 
 /**
  * Writes `profile` to `name` in the run folder, as a new file (one already there is refused, a
@@ -86,6 +88,8 @@ export interface RunIo {
   engines?: readonly Engine[];
   /** How long the engine's login step before the worker may take, in ms: 60,000 unless a test sets it. */
   loginTimeoutMs?: number;
+  /** What starts the login step: `child_process.spawn` unless a test sets it. */
+  loginSpawn?: typeof spawn;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -415,7 +419,8 @@ function sandboxPaths(plan: Plan, clone: string, runTmp: string): SandboxPaths {
 /**
  * The profile and the environment for a process working in `clone`: the worker, or (`use`
  * `"steps"`) a step after it, whose environment carries none of the engine's secret variables
- * (`secretEnv`).
+ * (`secretEnv`), or (`"login"`) the engine's step before the worker, whose profile is the
+ * worker's with the clone not writable.
  */
 export function sandboxFor(
   plan: Plan,
@@ -423,7 +428,7 @@ export function sandboxFor(
   p: Placed,
   clone: string,
   runTmp: string,
-  use: "worker" | "steps" = "worker",
+  use: "worker" | "steps" | "login" = "worker",
 ): { profile: string; env: Record<string, string> } {
   const engines = io.engines ?? ENGINES;
   const r = engineRun(plan, p, clone, runTmp);
@@ -436,7 +441,9 @@ export function sandboxFor(
     control: plan.engine.controlEnv(r, plan.l),
   });
   return {
-    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp), profileRules(plan.engine, r, plan.l, engines, places)),
+    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp), profileRules(plan.engine, r, plan.l, engines, places), {
+      cloneWritable: use !== "login",
+    }),
     env: use === "steps" ? withoutSecrets(plan.engine, env) : env,
   };
 }

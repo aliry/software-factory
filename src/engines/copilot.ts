@@ -165,9 +165,9 @@ export function copilotStage(r: EngineRun, _prompt: string): StagedFile[] {
  *   Copilot writes `config.json`, its sessions and logs in its home) can't be renamed or removed,
  *   so neither can be moved aside and replaced by one holding other settings. The staged
  *   `settings.json` can't be written, removed or renamed onto (`COPILOT_READ_ONLY_STAGING`).
- *   Everything else in the home is the worker's own run's: the home is per run, and T16's scrub
- *   is to empty the whole run temp after it (S24); until then what the login step or the worker
- *   leaves in the run temp, or in the clone (both writable to them), stays there.
+ *   Everything else in the home is the worker's own run's: the home is per run, and once the
+ *   reap's proof is in, the whole run temp is emptied (`scrub`, `readRunTemp`, S24), kept run or
+ *   not; a run without the proof keeps it until `factory-run --close` scrubs it.
  * - Nothing of Claude's is open: not the workers' Claude folder, Claude's Keychain write or its
  *   version locks; every engine's `ownerPrivate` (S26) comes from `profileRules`.
  *
@@ -210,9 +210,11 @@ const SETTINGS_MAX_BYTES = 4096;
  * home, the token on stdin and nowhere else. `env` is the worker's (`workerSpawnEnv`): the step
  * gets it, less the owner's token variables, with the controls, the run's homes and its own
  * `TMPDIR` in the home (made here, mode 0700). It runs in the home, never the clone. It can write
- * the whole run temp and the clone, as the worker can; T16's scrub is to empty the run temp. In order, it throws: `engine-logged-out` (65) with no token file usable, with
- * the reader's `why`, never the file's text; `engine-missing` (65) with no executable `copilot` in
- * an absolute entry of `env`'s `PATH` (the program goes by that path, so the sandbox's view of
+ * the run temp, but not the clone: it runs under a profile of its own, the worker's less the clone
+ * (`sandboxFor`'s `login` use); the run temp is emptied after the run (`scrub`). In order, it
+ * throws: `engine-logged-out` (65) with no token file usable, with the reader's `why`, never the
+ * file's text; `engine-missing` (65) with no executable `copilot` in an absolute entry of `env`'s
+ * `PATH` (the program goes by that path, so the sandbox's view of
  * `PATH` can't swap it); and `engine-login-failed` (1) when the home's `settings.json` isn't a
  * regular file (not a link) holding exactly `copilotSettings()`: without `storeTokenPlaintext`
  * the real login would write the owner's Keychain.
@@ -448,15 +450,10 @@ function familyOf(model: string): string | undefined {
 /** The Copilot CLI version the owner's probes ran on (verified C1, `docs/verified-cli.md`). */
 export const VERIFIED_COPILOT = "1.0.117";
 
-/** What `scrub` does until Task 16 builds it (R96): a Copilot run's home is not yet emptied after it. */
-function unbuilt(): never {
-  throw new FactoryError("engine-unbuilt", "Copilot runs wait for the probes (spec 10.6)", 65);
-}
-
 /**
  * GitHub Copilot CLI as an engine (spec 5.7, the gate's routes): its argv, controls, staged
- * settings, sandbox, per-run login (`beforeWorker`) and outcome. Only `scrub` is still unbuilt and
- * throws `engine-unbuilt` (exit 65); the usage file is not read yet (no `usageFile`).
+ * settings, sandbox, per-run login (`beforeWorker`), the run temp's scrub (its home and cache
+ * named first; the runner empties the whole run temp), its usage file and its outcome.
  */
 export const copilotEngine: Engine = {
   name: "copilot",
@@ -491,6 +488,7 @@ export const copilotEngine: Engine = {
   setupLines: () => [],
   ready: copilotReady,
   beforeWorker: copilotLoginStep,
-  scrub: unbuilt,
+  scrub: (r) => [copilotHome(r.runTmp), copilotCache(r.runTmp)],
+  usageFile: COPILOT_USAGE_FILE,
   classify: classifyCopilot,
 };

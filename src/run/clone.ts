@@ -136,8 +136,9 @@ export function reapRun(pgid: number, runId: string, timeoutMs: number): WorkerG
 }
 
 /**
- * Ends every process carrying the run's marker (a step run before the worker, such as the login,
- * which has no process group of the runner's): SIGKILLs each, every 50 ms, until none is left, and
+ * Ends every process carrying the run's marker (what a step before the worker, such as the login,
+ * left once its own process group is gone, or all of it when the step never had a group of its
+ * own): SIGKILLs each, every 50 ms, until none is left, and
  * returns the proof. Throws `worker-alive` once `timeoutMs` has passed with one still there, and
  * `bad-run-id` for a `runId` that isn't a qualified run id.
  */
@@ -208,7 +209,7 @@ export function noWorkerStarted(): WorkerGone {
 }
 
 /** `lstat`, or undefined when nothing is there. */
-function lstatOrNone(path: string): Stats | undefined {
+export function lstatOrNone(path: string): Stats | undefined {
   try {
     return lstatSync(path);
   } catch (e) {
@@ -243,7 +244,7 @@ function lchmod700(path: string): void {
  * clears the user immutable and append-only flags on it (not below it) and sets mode 0700. macOS
  * won't rename a folder its owner can't write, nor anything flagged immutable.
  */
-function unlock(path: string): void {
+export function unlock(path: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
   runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
   lchmod700(path);
@@ -740,7 +741,7 @@ function makeWritable(path: string, root: string): void {
  * (`chflags -R` follows no symlink) and making its folders writable (`path` is under `root`).
  * Throws `remove-failed` when that isn't enough.
  */
-function removeTree(path: string, root: string): void {
+export function removeTree(path: string, root: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
   } catch {

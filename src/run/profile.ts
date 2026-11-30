@@ -168,10 +168,11 @@ export function neutralDenies(
  * 8. Credential programs, every other engine's programs (`execDenied`), background jobs, opening
  *    apps and Apple events are denied, and so is a signal to any process outside the worker's own
  *    sandbox.
+ * With `cloneWritable: false` (the login step's profile), the clone is made read-only after 6.
  * test/fixtures/draft.sb, the hand-written draft verified Q11 ran, predates most of this. This
  * function is the source, and the trial re-runs Q11 against it.
  */
-export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
+export function sandboxProfile(p: SandboxPaths, rules: ProfileRules, o: { cloneWritable?: boolean } = {}): string {
   const absolute = (path: string): string => {
     if (!isAbsolute(path)) throw new FactoryError("sandbox-path", `sandbox path is not absolute: ${path}`, 65);
     return path;
@@ -240,6 +241,8 @@ export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
     rule("allow file-read* file-write*", [subpath(p.clone), subpath(p.runTmp), ...sandbox.allowBack.map(subpath)]),
     ...(readOnly.length > 0 ? [rule("deny file-write*", readOnly)] : []),
     ...sandbox.readOnly.except.map((path) => `(allow file-write* ${subpath(path)})`),
+    // A step before the worker (the login) needs only the run temp: the clone is the worker's.
+    ...(o.cloneWritable === false ? [`(deny file-write* ${subpath(p.clone)})`] : []),
     rule("allow file-read-metadata", [...above].map(literal)),
     `(deny file-write* ${subpath(p.repo)})`,
     // The sandbox matches an exec by its real path, so these catch a program reached through a

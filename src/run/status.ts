@@ -4,6 +4,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { run } from "../lib/proc.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
+import type { UsageKey } from "../engines/engine.ts";
 
 /** R9: the design's four states, plus `stopped` for a runner a signal or the time cap interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
@@ -55,6 +56,10 @@ export interface RunRecord {
   sessionId?: string;
   numTurns?: number;
   costUsd?: number;
+  /** The usage counts the engine reported besides a cost (Copilot's usage file): numbers only. */
+  usage?: Partial<Record<UsageKey, number>>;
+  /** Other models the engine says the run used, by their ids, sorted. */
+  otherModels?: string[];
   fetched: boolean;
   /**
    * What changed outside the run while it ran (`compare`): `main-checkout-changed:.git/<path>`

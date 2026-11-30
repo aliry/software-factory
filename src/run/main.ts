@@ -14,9 +14,10 @@ import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
-import { printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
+import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
+import { readRunTemp } from "./runtemp.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -114,9 +115,9 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   };
   /**
    * A failure before the worker started: what the run made is removed, given `proof` that nothing
-   * which ran in it is left (after a login step, its reap's).
+   * which ran in it is left: `noWorkerStarted()` before the login step, its reap's after it.
    */
-  const refused = (e: unknown, proof: WorkerGone = noWorkerStarted()): number => {
+  const refused = (e: unknown, proof: WorkerGone): number => {
     const err = toFactoryError(e);
     r.warn(err);
     if (owned) cleanUp(proof);
@@ -129,6 +130,27 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   };
   /** The login step's reap: the proof that nothing it left is running. */
   let loginGone: WorkerGone | undefined;
+  /**
+   * The run temp once nothing runs in it (`proof`): the engine's usage file read, and the run temp
+   * emptied when the engine scrubs (`readRunTemp`); what went wrong is said. Returns the usage text.
+   */
+  const readTemp = (proof: WorkerGone): string | undefined => {
+    const { engine } = plan;
+    try {
+      const got = readRunTemp(proof, {
+        runTmp: p.runTmp,
+        clone: p.clone,
+        worktreesRoot: plan.l.worktreesRoot,
+        scrub: engine.scrub({ runTmp: p.runTmp }),
+        ...(engine.usageFile !== undefined ? { usageFile: engine.usageFile } : {}),
+      });
+      if (got.problem !== undefined) r.note(got.problem);
+      return got.usage;
+    } catch (e) {
+      r.warn(toFactoryError(e));
+      return undefined;
+    }
+  };
 
   try {
     writeFileSync(join(p.runDir, "brief.md"), plan.brief);
@@ -137,6 +159,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     // 7. The run's places, then the clone, at the base, with the inputs staged, and the worker's
     // sandbox profile in the run folder.
     let sandbox: { profileFile: string; env: Record<string, string> };
+    let loginProfileFile: string | undefined;
     try {
       claimPlaces(plan, p, io);
       owned = true;
@@ -145,13 +168,17 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       makeClone(plan, p, io);
       const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
       sandbox = { profileFile: writeProfile(p.runDir, PROFILE_FILE, profile), env };
+      if (plan.engine.beforeWorker) {
+        const login = sandboxFor(plan, io, p, p.clone, p.runTmp, "login").profile;
+        loginProfileFile = writeProfile(p.runDir, LOGIN_PROFILE_FILE, login);
+      }
     } catch (e) {
-      return refused(e);
+      return refused(e, noWorkerStarted());
     }
 
-    // The engine's step before the worker (Copilot's per-run login), under the worker's profile,
-    // then whatever it left is reaped. A failed login starts no worker.
-    if (plan.engine.beforeWorker) {
+    // The engine's step before the worker (Copilot's per-run login), under the worker's profile
+    // less the clone, then whatever it left is reaped. A failed login starts no worker.
+    if (plan.engine.beforeWorker && loginProfileFile !== undefined) {
       // A stop that came during the setup builds no login step.
       await turns();
       const before = stopper.stop;
@@ -172,13 +199,19 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       } catch (e) {
         const err = toFactoryError(e);
         if (err.code === "engine-login-failed") return loginFailed(err, noWorkerStarted());
-        return refused(err);
+        return refused(err, noWorkerStarted());
       }
       const abort = new AbortController();
       const forget = stopper.onStop(() => abort.abort());
       let login: Awaited<ReturnType<typeof runLoginStep>>;
       try {
-        login = await runLoginStep(step, { profileFile: sandbox.profileFile, marker: p.marker, timeoutMs: io.loginTimeoutMs, signal: abort.signal });
+        login = await runLoginStep(step, {
+          profileFile: loginProfileFile,
+          marker: p.marker,
+          timeoutMs: io.loginTimeoutMs,
+          signal: abort.signal,
+          spawn: io.loginSpawn,
+        });
       } finally {
         forget();
       }
@@ -198,17 +231,19 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       }
     }
 
+    // The proof so far: the login's reap's, or, with no login step, that nothing ran yet.
+    const setupGone = loginGone ?? noWorkerStarted();
     // A stop asked during the setup (its signal is handled at this turn) starts no worker.
     await turns();
     const early = stopper.stop;
-    if (early) return endStopped(early, loginGone ?? noWorkerStarted());
+    if (early) return endStopped(early, setupGone);
 
     // 8. The worker, in the sandbox, then the proof that nothing of it is left.
     let argv: string[];
     try {
       argv = workerArgv(plan, p, sandbox.env);
     } catch (e) {
-      return refused(e, loginGone);
+      return refused(e, setupGone);
     }
     try {
       worker = await runWorker(argv, {
@@ -219,11 +254,11 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         onExit: () => stopper.exited(),
       });
     } catch (e) {
-      return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), loginGone);
+      return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), setupGone);
     }
     if (worker.pid === undefined) {
       await worker.drain();
-      return refused(new FactoryError("spawn-failed", "the worker could not be started"), loginGone);
+      return refused(new FactoryError("spawn-failed", "the worker could not be started"), setupGone);
     }
     let alive: FactoryError | undefined;
     /** True once the reap saw the second signal and cut its wait short. */
@@ -237,6 +272,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     if (pipesCut > 0) r.note(`${pipesCut} output pipe(s) still held after the worker ended and the reap, and cut off`);
     const { outputErrors } = worker;
     if (outputErrors.length > 0) r.note(`output not written, and dropped: ${outputErrors.join(", ")}`);
+    // The run temp's last use, before anything else: its usage file, then the scrub, kept run or not.
+    const usage = gone ? readTemp(gone) : undefined;
 
     // 9-10. The outputs and the branch (only with the proof), then the outcome.
     const stepTimeout = stopper.hurried ? HURRY_STEP_MS : undefined;
@@ -247,7 +284,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const failures = alive ? [alive, ...got.failures] : got.failures;
     for (const failure of failures) r.warn(failure);
     const failure = failures[0];
-    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code, plan.engine, plan.engineModel);
+    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code, plan.engine, plan.engineModel, usage);
+    if (details.otherModels !== undefined) r.note(`other models: ${details.otherModels.join(", ")}`);
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
     // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.
@@ -286,6 +324,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     if (worker?.pid !== undefined && !gone) {
       try {
         gone = reapRun(worker.pid, p.marker, REAP_MS);
+        readTemp(gone);
       } catch (reaping) {
         r.warn(toFactoryError(reaping));
       }

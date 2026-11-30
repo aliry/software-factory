@@ -114,6 +114,7 @@ factory-run --close <run-id> --abandoned
 ```
 
 - It closes a `failed`, `stopped` or `stopped-limit` run, and a `running` one whose runner is gone, which it records as `failed`, with reason `runner-gone`.
+- A Copilot run that ended before its processes were shown gone keeps its temp folder, login and all (`--leftovers` marks it `unscrubbed`). Closing it, once no process carries its marker, empties that folder first and prints a `scrubbed <path>` line for each entry it removed.
 - It prints `run <id>: <state> (<reason>), handled: <how>` and exits 0. Closing a run again the same way does the same.
 - It exits 64 on a usage error, 75 when `runs/.lock` is held too long (`lock-busy`, below), and 65 when it refuses:
 

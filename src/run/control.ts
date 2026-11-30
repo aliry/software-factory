@@ -7,7 +7,9 @@ import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
 import type { LeftoversArgs, StopArgs } from "./args.ts";
-import { ownerGitEnv, runProcesses } from "./clone.ts";
+import { ENGINES } from "../engines/index.ts";
+import type { Engine } from "../engines/engine.ts";
+import { lstatOrNone, ownerGitEnv, runProcesses } from "./clone.ts";
 import { runMarker } from "./profile.ts";
 import type { RunIo } from "./setup.ts";
 import { readRun, runFolders, runnerLiveness } from "./status.ts";
@@ -119,16 +121,30 @@ export function stopRun(args: StopArgs, io: RunIo): number {
   return 0;
 }
 
-/** `clone <id> <state>[ <handled>]` for a kept clone, from its run's record, or `clone <id> no-record`. */
-function cloneLine(runsDir: string, id: string): string {
+/**
+ * `clone <id> <state>[ <handled>][ unscrubbed]` for a kept clone, from its run's record, or `clone
+ * <id> no-record[ unscrubbed]`. `unscrubbed` says the run temp, `<dir>/<id>.tmp`, still holds an
+ * entry its engine scrubs (any engine's, with no record): a run that ended without the reap's
+ * proof, which `--close` scrubs.
+ */
+function cloneLine(runsDir: string, dir: string, id: string, io: RunIo): string {
+  const engines = io.engines ?? ENGINES;
+  const unscrubbed = (named: readonly Engine[]): string => {
+    const runTmp = join(dir, `${id}.tmp`);
+    const left = named.some((e) => e.scrub({ runTmp }).some((path) => lstatOrNone(path) !== undefined));
+    return left ? " unscrubbed" : "";
+  };
   let r: RunRecord;
   try {
     r = readRun(join(runsDir, id));
   } catch {
-    return `clone ${id} no-record`;
+    return `clone ${id} no-record${unscrubbed(engines)}`;
   }
-  if (r.id !== id) return `clone ${id} no-record`;
-  return `clone ${id} ${r.state}${r.handled !== undefined ? ` ${r.handled}` : ""}`;
+  if (r.id !== id) return `clone ${id} no-record${unscrubbed(engines)}`;
+  const name = r.engine ?? "claude";
+  const own = engines.filter((e) => e.name === name);
+  const handled = r.handled !== undefined ? ` ${r.handled}` : "";
+  return `clone ${id} ${r.state}${handled}${unscrubbed(own.length > 0 ? own : engines)}`;
 }
 
 /** A run's place in the worktrees: its clone folder, `<id>`, its runner-only folder, `<id>.runner`, or `<id>.tmp`. */
@@ -149,8 +165,9 @@ function keptClones(dir: string): string[] {
 
 /**
  * Prints what runs left behind (R67), one per line, and removes nothing: `clone <run-id>
- * <state>[ <handled>]` for each run with a folder in `~/.factory-worktrees/<project>/` (`<id>`,
- * `<id>.runner` or `<id>.tmp`; `no-record` when its run has no readable record), then `branch
+ * <state>[ <handled>][ unscrubbed]` for each run with a folder in `~/.factory-worktrees/<project>/`
+ * (`<id>`, `<id>.runner` or `<id>.tmp`; `no-record` when its run has no readable record;
+ * `unscrubbed` when its run temp still holds what its engine scrubs), then `branch
  * <name> merged|unmerged` for each `factory/*` and `spike/*` branch, against `main-branch`;
  * `leftovers: none` when there are neither. Returns 0.
  * Refuses (65) `workspace-unregistered` for a workspace `factory-init` didn't make, `bad-config` for a
@@ -177,7 +194,8 @@ export function leftovers(args: LeftoversArgs, io: RunIo): number {
   }
 
   const runsDir = join(c.workspace, "runs");
-  const lines = keptClones(join(l.worktreesRoot, project)).map((id) => cloneLine(runsDir, id));
+  const places = join(l.worktreesRoot, project);
+  const lines = keptClones(places).map((id) => cloneLine(runsDir, places, id, io));
   const refs = (...filter: string[]): string[] => {
     const patterns = ["refs/heads/factory", "refs/heads/spike"];
     const listed = runOk("git", ["-C", repo, "for-each-ref", "--format=%(refname)", ...filter, ...patterns], { env });
