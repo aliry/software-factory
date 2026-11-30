@@ -64,15 +64,16 @@ export const NOT_LOGGED_IN = /^Not logged in/;
 
 /** What a reason or a session id may look like, so no content reaches the run record. */
 const CODE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
+export const SESSION_ID = /^[A-Za-z0-9-]{1,128}$/;
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function isObject(v: unknown): v is Json {
+export function isObject(v: unknown): v is Json {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function parseLine(line: string): Json | undefined {
+/** A log line's JSON object, or undefined when it isn't one. */
+export function parseLine(line: string): Json | undefined {
   if (!line.startsWith("{")) return undefined;
   try {
     const v: unknown = JSON.parse(line);
@@ -90,7 +91,7 @@ function sessionOf(e: Json | undefined): string | undefined {
 /** The largest distance from the epoch, in ms, that a Date can hold. */
 const MAX_DATE_MS = 8.64e15;
 
-function finiteNumber(v: unknown): number | undefined {
+export function finiteNumber(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 

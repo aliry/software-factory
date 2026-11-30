@@ -1,12 +1,16 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { ALLOWED_MODEL, TABLE_ID, tableKey } from "../config/resolve.ts";
+import { ALLOWED_MODEL, EFFORTS, TABLE_ID, tableKey } from "../config/resolve.ts";
+import type { Effort } from "../config/resolve.ts";
 import { readBounded } from "../lib/bounded-read.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { passedEnv } from "../run/env.ts";
-import type { Engine, EngineRun, LoginStep, Readiness, StagedFile } from "./engine.ts";
+import { finiteNumber, isObject, parseLine, SESSION_ID } from "./claude.ts";
+import type { Json } from "./claude.ts";
+import type { Engine, EngineRun, LoginStep, Outcome, Readiness, StagedFile } from "./engine.ts";
+import { parseReset } from "./reset.ts";
 
 /** A Copilot id of a factory model's family: Sonnet, Opus or Fable, never Haiku, `auto` or another vendor's (S27). */
 export const COPILOT_FAMILY = /^claude-(sonnet|opus|fable)-[a-z0-9.-]+$/;
@@ -21,16 +25,20 @@ export const COPILOT_ROLE_PROMPT =
 /**
  * How a Copilot worker logs in (R108, verified C3): `stored`, a per-run `copilot login --with-token`
  * (the token on stdin) that leaves the token in the run home's `config.json`; no token is ever in
- * a worker's environment. The env route (`COPILOT_GITHUB_TOKEN`) is not built.
+ * a worker's environment. The env route (`COPILOT_GITHUB_TOKEN`) is not built: changing the route
+ * means rebuilding `copilotArgs`, `copilotControlEnv`, `copilotStage` and their tests, not editing
+ * this constant.
  */
-export const LOGIN_ROUTE = "stored";
+export const LOGIN_ROUTE: "stored" | "env" = "stored";
 
 /**
  * How a Copilot worker gets its role (R108, verified C8): route (a), `--no-custom-instructions`
  * with `COPILOT_ROLE_PROMPT`, which names the staged role file. Route (b), the role as personal
- * instructions, lost to a clone's own `AGENTS.md`, and is not built.
+ * instructions, lost to a clone's own `AGENTS.md`, and is not built: changing the route means
+ * rebuilding `copilotArgs`, `copilotControlEnv`, `copilotStage` and their tests, not editing this
+ * constant.
  */
-export const PROMPT_ROUTE = "no-custom-instructions";
+export const PROMPT_ROUTE: "no-custom-instructions" | "instructions-file" = "no-custom-instructions";
 
 /** The variables of a Copilot worker's environment that hold a secret: none on the stored route. */
 export const COPILOT_SECRET_ENV: readonly string[] = [];
@@ -51,7 +59,9 @@ export function copilotCache(runTmp: string): string {
 /**
  * A Copilot worker's argv after the program, each its own entry (spec 5.7, S25): the model and
  * effort always named (the seat's default model isn't Claude, verified C5), every tool, path and
- * URL allowed but the four denied commands (verified C14), and `--stream off` (verified C6).
+ * URL allowed but four denied commands, and `--stream off` (verified C6). Of the denies only
+ * `shell(git push)` was exercised (C14); the other three are defence in depth behind the
+ * profile's own denies (S25). The usage file is in the realpathed run temp, as the homes are.
  */
 export function copilotArgs(r: EngineRun): string[] {
   return [
@@ -81,7 +91,7 @@ export function copilotArgs(r: EngineRun): string[] {
     "--session-id",
     r.sessionId,
     "--usage-output-file",
-    join(r.runTmp, COPILOT_USAGE_FILE),
+    join(realpathLoose(r.runTmp), COPILOT_USAGE_FILE),
     "--no-custom-instructions",
     "--stream",
     "off",
@@ -226,6 +236,115 @@ export function copilotReady(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness
   const token = readCopilotToken(l);
   if ("token" in token) return { state: "ok", why: "" };
   return token;
+}
+
+/**
+ * The factory efforts each Copilot id was seen to take (C5): `claude-sonnet-5.5` all five (the
+ * gate), `claude-opus-5.5` `xhigh` (the pilot). No effort was seen clamped: the effort used is
+ * named at `session.start.data.reasoningEffort`, and it was the one sent.
+ */
+export const COPILOT_EFFORTS: ReadonlyMap<string, readonly Effort[]> = new Map<string, readonly Effort[]>([
+  ["claude-sonnet-5.5", EFFORTS],
+  ["claude-opus-5.5", ["xhigh"]],
+]);
+
+/**
+ * A Copilot limit's words: spec 10.1's, from `copilot help`. NOT VERIFIED (C16): no limit was
+ * seen, so its event, exit and reset form are guesses. A `-p` run that waits on a limit instead
+ * ends `stopped` with reason `timeout`, the documented fallback (`runs.md`).
+ */
+export const COPILOT_LIMIT_PATTERNS: readonly RegExp[] = [/You['’]ve (hit|reached) (the|your) [^.]*rate limit/, /Plan: 100% used/];
+
+/** C2 (d): a start with no login at all says this on stderr. */
+const NOT_LOGGED_IN = /^Error: No authentication information found\./m;
+
+/** C5: an id the seat doesn't offer, in `session.error`'s message (the pilot's words). */
+const MODEL_UNAVAILABLE = /Model "[^"]*" is not available\./;
+
+/** A refused effort. NOT VERIFIED: C5 saw every effort taken, so these words are a guess. */
+const EFFORT_REFUSED = /\beffort\b[^.]*\bnot (supported|available|valid)\b|\bunsupported (reasoning )?effort\b/i;
+
+/** C2 (b): how a refused token's events end, with no assistant message. */
+const REFUSED_TOKEN_ENDING = ["session.info", "session.error", "assistant.idle", "result"];
+
+function sessionIdOf(v: unknown): string | undefined {
+  return typeof v === "string" && SESSION_ID.test(v) ? v : undefined;
+}
+
+/** `usage` and `otherModels` from the usage file's text (C7); nothing of a file that isn't C7's object. */
+function copilotUsage(text: string | undefined, modelId: string): Pick<Outcome, "usage" | "otherModels"> {
+  if (text === undefined) return {};
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (!isObject(v)) return {};
+  const out: Pick<Outcome, "usage" | "otherModels"> = {};
+  const premium = finiteNumber(v.totalPremiumRequestCost);
+  if (premium !== undefined && premium >= 0) out.usage = { "premium-requests": premium };
+  if (isObject(v.modelMetrics)) {
+    const others = Object.keys(v.modelMetrics).filter((id) => id !== modelId && COPILOT_ID.test(id)).sort();
+    if (others.length > 0) out.otherModels = others;
+  }
+  return out;
+}
+
+/**
+ * A Copilot run's outcome (spec 5.7), from its exit code, its JSON events (C6), its stderr and its
+ * usage file (C7). A run is done when it exits 0 and its last `result` says `exitCode` 0 with no
+ * `session.error`. A failure is: not logged in (C2: stderr's `Error: No authentication…`, or a
+ * refused token's events, no assistant message); a limit (C16, unverified); a model the seat
+ * lacks (C5); a refused effort (unverified); else `killed` or `exit-<n>`, as Claude's. No
+ * `result` is `no-result`. The session id is the `result`'s (or `session.start`'s), the turns are
+ * the `assistant.turn_end` events counted (C6 saw no turns field), and a cost is never given:
+ * Copilot bills in premium requests. A line that doesn't parse is skipped; nothing throws.
+ */
+export function classifyCopilot(o: Parameters<Engine["classify"]>[0]): Outcome {
+  if (o.stderr.includes("sandbox_apply")) return { state: "failed", reason: "nested-sandbox" };
+  const types: string[] = [];
+  const errors: string[] = [];
+  let start: Json | undefined;
+  let result: Json | undefined;
+  let turns = 0;
+  let messages = 0;
+  for (const line of o.log) {
+    const e = parseLine(line.trim());
+    if (e === undefined || typeof e.type !== "string") continue;
+    types.push(e.type);
+    const data = isObject(e.data) ? e.data : {};
+    if (e.type === "session.start") start ??= data;
+    else if (e.type === "result") result = e;
+    else if (e.type === "assistant.turn_end") turns += 1;
+    else if (e.type === "assistant.message") messages += 1;
+    else if (e.type === "session.error" && typeof data.message === "string") errors.push(data.message);
+  }
+  const details: Pick<Outcome, "sessionId" | "numTurns" | "usage" | "otherModels"> = copilotUsage(o.usage, o.modelId);
+  const sessionId = sessionIdOf(result?.sessionId) ?? sessionIdOf(start?.sessionId);
+  if (sessionId !== undefined) details.sessionId = sessionId;
+  if (turns > 0) details.numTurns = turns;
+  const failed = (reason: string): Outcome => ({ state: "failed", reason, ...details });
+
+  if (NOT_LOGGED_IN.test(o.stderr)) return failed("not-logged-in");
+  if (!result) return failed("no-result");
+  const exitCode = finiteNumber(result.exitCode);
+  if (o.exit === 0 && (exitCode === undefined || exitCode === 0) && errors.length === 0) {
+    return { state: "done", reason: "success", ...details };
+  }
+  const said = [...errors, ...o.stderr.split("\n")];
+  const limit = said.find((text) => COPILOT_LIMIT_PATTERNS.some((p) => p.test(text)));
+  if (limit !== undefined) {
+    const resetsAt = parseReset(limit.trim(), o.now);
+    return { state: "stopped-limit", reason: "usage-limit", ...(resetsAt ? { resetsAt } : {}), ...details };
+  }
+  if (errors.some((m) => MODEL_UNAVAILABLE.test(m))) return failed("model-unavailable");
+  if (errors.some((m) => EFFORT_REFUSED.test(m))) return failed("effort-unsupported");
+  const ending = types.slice(-REFUSED_TOKEN_ENDING.length);
+  if (messages === 0 && ending.join(" ") === REFUSED_TOKEN_ENDING.join(" ")) return failed("not-logged-in");
+  if (o.exit === null) return failed("killed");
+  if (o.exit !== 0) return failed(`exit-${o.exit}`);
+  return failed(exitCode !== undefined && exitCode !== 0 ? `exit-${exitCode}` : "session-error");
 }
 
 /** The family (`sonnet`, `opus` or `fable`) of a factory model name, by alias or full name. */

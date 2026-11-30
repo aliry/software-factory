@@ -1,0 +1,6 @@
+{"type":"session.start","timestamp":"2026-11-30T00:50:00.000Z","data":{"sessionId":"00000000-0000-4000-8000-0000000000c6","reasoningEffort":"low"}}
+{"type":"commands.changed","timestamp":"2026-11-30T00:50:00.100Z","data":{}}
+{"type":"commands.changed","timestamp":"2026-11-30T00:50:00.200Z","data":{}}
+{"type":"session.error","timestamp":"2026-11-30T00:50:00.300Z","data":{"errorType":"error","message":"Execution failed: Model \"claude-unknown-0\" is not available."}}
+{"type":"assistant.idle","timestamp":"2026-11-30T00:50:00.400Z","data":{}}
+{"type":"result","timestamp":"2026-11-30T00:50:00.500Z","sessionId":"00000000-0000-4000-8000-0000000000c6","exitCode":1,"usage":{"premiumRequests":0,"totalApiDurationMs":0,"sessionDurationMs":500,"codeChanges":{"linesAdded":0,"linesRemoved":0,"filesModified":[]}}}

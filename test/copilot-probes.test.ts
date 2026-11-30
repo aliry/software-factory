@@ -32,7 +32,8 @@ function probes(
   home = tempHome(t);
   const marker = join(tempDir(t), "spawned");
   const shell = `touch '${marker}' 2>/dev/null; ${o.shell ?? "true"}`;
-  const bin = installStandIn(t, "copilot", { ...o.b, shell });
+  // The silent stand-in (`events: null`): these tests give the run's shapes through `shell`.
+  const bin = installStandIn(t, "copilot", { events: null, ...o.b, shell });
   if (o.token !== undefined) writeToken(home, `${SYNTHETIC_TOKEN}\n`, o.token);
   const out = join(tempDir(t), "out");
   const env = { ...o.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
@@ -153,7 +154,7 @@ async function promptsStarted(t: TestContext, name: string): Promise<number> {
   // The marker matches `"-p",` as an argv member of the stand-in's record, which it pretty-prints
   // with two spaces (so an array member sits four in): a change to that indent breaks this count.
   const shell = `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi`;
-  const bin = installStandIn(t, "copilot", { shell });
+  const bin = installStandIn(t, "copilot", { events: null, shell });
   // c11's unified-log read is the machine's own, so it is skipped here.
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
   const child = spawn(...underCoreLimit(0, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")]), { env, stdio: "ignore" });

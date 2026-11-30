@@ -194,7 +194,7 @@ export interface Routes {
 }
 
 /** The settings staged read-only in each run's home (spec 5.7). */
-const SETTINGS: Record<string, unknown> = {
+export const SETTINGS: Record<string, unknown> = {
   remoteExport: false,
   continueOnAutoMode: false,
   autoUpdate: false,
@@ -219,7 +219,7 @@ const RUN_MS = 600_000;
 const COMMAND_MS = 60_000;
 const BAD_TOKEN = `github_pat_${"1".repeat(40)}`;
 const ENV_ROUTE: Routes = { prompt: "a", login: "env" };
-const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
+export const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
 
 let runs = 0;
 const made: string[] = [];

@@ -9,15 +9,13 @@ import { layout, realpathLoose } from "../src/lib/paths.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
 import {
+  classifyCopilot,
+  COPILOT_LIMIT_PATTERNS,
   COPILOT_ROLE_PROMPT,
-  COPILOT_SECRET_ENV,
-  COPILOT_USAGE_FILE,
   copilotArgs,
-  copilotCache,
   copilotCheckEnv,
   copilotControlEnv,
   copilotEngine,
-  copilotHome,
   copilotLoginStep,
   copilotReady,
   copilotSettings,
@@ -30,11 +28,14 @@ import {
 } from "../src/engines/copilot.ts";
 import type { Engine, EngineRun, EngineSandbox } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
+import { parseReset } from "../src/engines/reset.ts";
 import { closedFoldersOf, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
 import { sbplString, workerEnv } from "../src/run/profile.ts";
 import { factory, runIn, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
+import { NOT_LOGGED_IN_STDERR } from "./helpers/stand-in-copilot.ts";
 import { tempDir } from "./helpers/tmp.ts";
+import { PROPOSED_ARGS, SETTINGS, STORED_ROUTE } from "./probes/copilot-probes.ts";
 
 const NOW = new Date("2026-11-29T12:00:00Z");
 
@@ -289,8 +290,10 @@ test("ready spawns nothing: the program on PATH is looked at, never started", (t
   writeToken(home);
   assert.deepEqual(copilotReady(l, { PATH: bin }), { state: "ok", why: "" });
   assert.equal(existsSync(marker), false, "ready started copilot");
-  // The positive control: the same stand-in, started, touches the marker.
-  const ran = spawnSync(join(bin, "copilot"), ["-p", "x"], { cwd: tempDir(t), encoding: "utf8" });
+  // The positive control: the same stand-in, started (and logged in), touches the marker.
+  const copilotHomeDir = tempDir(t);
+  writeFileSync(join(copilotHomeDir, "config.json"), "{}\n");
+  const ran = spawnSync(join(bin, "copilot"), ["-p", "x"], { cwd: tempDir(t), env: { PATH: "/usr/bin:/bin", COPILOT_HOME: copilotHomeDir }, encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(existsSync(marker), true);
 });
@@ -406,10 +409,13 @@ const NEVER_FLAGS = [
 test("the routes are the gate's: the stored login (C3) and the role file named by a fixed prompt (C8)", () => {
   assert.equal(LOGIN_ROUTE, "stored");
   assert.equal(PROMPT_ROUTE, "no-custom-instructions");
-  assert.deepEqual(COPILOT_SECRET_ENV, []);
-  assert.equal(COPILOT_USAGE_FILE, "copilot-usage.json");
-  assert.equal(copilotHome("/t"), "/t/copilot-home");
-  assert.equal(copilotCache("/t"), "/t/copilot-cache");
+});
+
+test("the probe script's chosen routes are copilotArgs and copilotSettings, exactly", () => {
+  const r = COPILOT_RUN;
+  const run = { prompt: COPILOT_ROLE_PROMPT, model: r.modelId, effort: r.effort, runTmp: r.runTmp, sessionId: r.sessionId };
+  assert.deepEqual([...PROPOSED_ARGS(run, STORED_ROUTE), "--stream", "off"], copilotArgs(r));
+  assert.deepEqual({ ...SETTINGS, storeTokenPlaintext: true }, JSON.parse(copilotSettings()));
 });
 
 test("Copilot's argv, exactly, for the chosen routes", () => {
@@ -511,6 +517,8 @@ test("Copilot's homes are in the realpathed run temp, through a link", (t) => {
   assert.equal(control.COPILOT_HOME, join(real, "copilot-home"));
   assert.equal(control.COPILOT_CACHE_HOME, join(real, "copilot-cache"));
   assert.deepEqual(copilotStage(r, "P").map((f) => f.path), [join(real, "copilot-home/settings.json")]);
+  const args = copilotArgs(r);
+  assert.equal(args[args.indexOf("--usage-output-file") + 1], join(real, "copilot-usage.json"), "the usage file is spelled as the homes are");
 });
 
 test("the staged settings", () => {
@@ -600,4 +608,101 @@ test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the o
   const filled = copilotCheckEnv(l, { HOME: "/h" });
   assert.ok(filled.USER !== undefined && filled.USER.length > 0, "USER filled in from the account");
   assert.equal("PATH" in filled, false);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Copilot's outcome (Task 13): the recorded shapes of C2, C5, C6, C7; C16's limits unverified
+
+const COPILOT_FIXTURES = join(import.meta.dirname, "fixtures/copilot");
+const FIXTURE_SESSION = "00000000-0000-4000-8000-0000000000c6";
+const MAPPED = "claude-sonnet-5.5";
+
+const eventsOf = (name: string): string[] => readFileSync(join(COPILOT_FIXTURES, `${name}.jsonl`), "utf8").split("\n");
+const usageOf = (name: string): string => readFileSync(join(COPILOT_FIXTURES, `${name}.json`), "utf8");
+
+function copilotOutcome(log: string[], exit: number | null, o: { stderr?: string; usage?: string } = {}) {
+  return classifyCopilot({ exit, log, stderr: o.stderr ?? "", now: NOW, modelId: MAPPED, ...(o.usage !== undefined ? { usage: o.usage } : {}) });
+}
+
+const stateOf = (o: { state: string; reason: string }): [string, string] => [o.state, o.reason];
+
+/** `name`'s events with its `session.error` message replaced by `message`. */
+function withError(name: string, message: string): string[] {
+  return eventsOf(name).map((line) => {
+    if (!line.includes('"session.error"')) return line;
+    const e = JSON.parse(line) as { data: { message: string } };
+    e.data.message = message;
+    return JSON.stringify(e);
+  });
+}
+
+test("classifyCopilot reads each recorded shape", () => {
+  const done = { state: "done", reason: "success", sessionId: FIXTURE_SESSION, numTurns: 2 };
+  assert.deepEqual(copilotOutcome(eventsOf("success"), 0, { usage: usageOf("usage") }), { ...done, usage: { "premium-requests": 1 } });
+  assert.deepEqual(copilotOutcome(eventsOf("success"), 0), done, "no usage file, no usage");
+  assert.deepEqual(copilotOutcome(eventsOf("denied-tool"), 0), done, "a denied tool goes on (C14)");
+  assert.deepEqual(
+    copilotOutcome(eventsOf("success"), 0, { usage: usageOf("usage-other-models") }),
+    { ...done, usage: { "premium-requests": 1.33 }, otherModels: ["claude-haiku-4.5"] },
+  );
+
+  // C2 (d): a result-only stream with the stderr; C2 (b): a refused token's ending events.
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("not-logged-in"), 1, { stderr: NOT_LOGGED_IN_STDERR })), ["failed", "not-logged-in"]);
+  const refused = [
+    { type: "session.info", data: { infoType: "synthetic" } },
+    { type: "session.error", data: { errorType: "error", message: "Synthetic refusal." } },
+    { type: "assistant.idle", data: {} },
+    { type: "result", sessionId: FIXTURE_SESSION, exitCode: 1, usage: { premiumRequests: 0 } },
+  ].map((e) => JSON.stringify(e));
+  assert.deepEqual(stateOf(copilotOutcome(refused, 1)), ["failed", "not-logged-in"]);
+
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("model-missing"), 1)), ["failed", "model-unavailable"]);
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("effort-refused"), 1)), ["failed", "effort-unsupported"]);
+
+  // C16 is unverified: the words are the help's (spec 10.1).
+  const rate = copilotOutcome(eventsOf("rate-limit"), 1);
+  assert.deepEqual(stateOf(rate), ["stopped-limit", "usage-limit"]);
+  assert.equal(rate.resetsAt, undefined, "no time named, none read");
+  const timed = "You've hit your weekly rate limit, resets 3pm";
+  const timedOutcome = copilotOutcome(withError("rate-limit", timed), 1);
+  assert.ok(timedOutcome.resetsAt !== undefined);
+  assert.equal(timedOutcome.resetsAt, parseReset(timed, NOW));
+  const plan = copilotOutcome(eventsOf("plan-budget"), 1);
+  assert.deepEqual(stateOf(plan), ["stopped-limit", "usage-limit"]);
+  assert.ok(plan.resetsAt !== undefined);
+  assert.equal(plan.resetsAt, parseReset("Plan: 100% used, resets Dec 1, 12am", NOW));
+
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 0, { stderr: "sandbox_apply: Operation not permitted\n" })), ["failed", "nested-sandbox"]);
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2)), ["failed", "exit-2"]);
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), null)), ["failed", "killed"]);
+  assert.ok(!("costUsd" in copilotOutcome(eventsOf("success"), 0, { usage: usageOf("usage") })), "never a cost");
+
+  const badSession = eventsOf("success").map((line) => line.replaceAll(FIXTURE_SESSION, "not a session id!"));
+  assert.equal(copilotOutcome(badSession, 0).sessionId, undefined);
+});
+
+test("COPILOT_LIMIT_PATTERNS take the help's limit words (C16, unverified)", () => {
+  for (const text of [
+    "You've hit the rate limit for this model.",
+    "You've hit your session rate limit.",
+    "You’ve reached your weekly rate limit.",
+    "Plan: 100% used, resets Dec 1, 12am",
+  ]) {
+    assert.ok(COPILOT_LIMIT_PATTERNS.some((p) => p.test(text)), text);
+  }
+  assert.ok(!COPILOT_LIMIT_PATTERNS.some((p) => p.test('Execution failed: Model "x" is not available.')));
+});
+
+test("classifyCopilot: a cut log and a bad usage file never throw (Review Focus 4)", () => {
+  const events = eventsOf("success").filter((line) => line !== "");
+  const last = events.at(-1) ?? "";
+  const cut = [...events.slice(0, 3), "not json", ...events.slice(3, -1), "{ also not json", last.slice(0, Math.floor(last.length / 2))];
+  for (const exit of [null, 0, 1]) {
+    assert.deepEqual(stateOf(copilotOutcome(cut, exit)), ["failed", "no-result"], String(exit));
+  }
+  for (const usage of ["", "not json", '{"totalPremiumRequestCost": -1}', '{"totalPremiumRequestCost": "1"}', "[]", "null", '{"modelMetrics": "x"}']) {
+    const o = copilotOutcome(eventsOf("success"), 0, { usage });
+    assert.equal("usage" in o, false, usage);
+    assert.equal("otherModels" in o, false, usage);
+  }
 });
