@@ -114,7 +114,7 @@ factory-run --close <run-id> --abandoned
 ```
 
 - It closes a `failed`, `stopped` or `stopped-limit` run, and a `running` one whose runner is gone, which it records as `failed`, with reason `runner-gone`.
-- A Copilot run that ended before its processes were shown gone keeps its temp folder, login and all, and so does one whose own emptying of it hit a problem (`--leftovers` marks either `unscrubbed`). Closing it, once no process carries its marker, empties that folder first. It prints `scrubbed <path>` for the Copilot home and cache it removed, and `scrubbed <n> other entries of <folder>` for the rest, never their names. When anything is left after that, it refuses `scrub-incomplete` and records nothing, so the run can be closed again once the owner has dealt with it.
+- A Copilot run that ended before its processes were shown gone keeps its temp folder, login and all, and so does one whose own emptying of it, or removal of its folders, hit a problem (`--leftovers` marks either `unscrubbed`; what was moved aside to be removed waits in the run's `<id>.runner` folder). Closing it, once no process carries its marker, empties that folder first, clearing any flag or ACL the worker set; one emptying stops after 20,000 entries or 15 seconds, and says `scrub-unfinished`. It prints `scrubbed <path>` for the Copilot home and cache it removed, and `scrubbed <n> other entries of <folder>` for the rest, never their names. When anything is left after that, it refuses `scrub-incomplete`, naming where, and records nothing, so the run can be closed again once the owner has dealt with it.
 - A `done` run whose temp folder still holds something (`--leftovers` marks it `done unscrubbed`) is emptied the same way by `factory-run --close <run-id> --abandoned`, and its record stays as it is.
 - The emptying is a net, not a proof: a process that leaves the run's process group and hides its environment (an Apple binary shows none to `ps -E`) is not seen, and can write there after it.
 - It prints `run <id>: <state> (<reason>), handled: <how>` and exits 0. Closing a run again the same way prints the same, and first empties its temp folder again when something is there.
@@ -125,7 +125,7 @@ factory-run --close <run-id> --abandoned
 | `run-live` | The run may still live: its runner is alive, or can't be shown gone, or a process carries its marker, or `ps` failed. | Never close a live run. Wait for its completion notice, or deal with it as "process gone" says (below), then close it. |
 | `run-done` | The run ended `done`, and its temp folder holds nothing to empty. | Nothing to close: the briefing never lists it. |
 | `already-handled` | The run was closed the other way. | Leave it. If its record is wrong, tell the owner. |
-| `scrub-incomplete` | Its temp folder still holds something after the emptying (the message says why); nothing was recorded. | Tell the owner: it holds the run's login. Once they have dealt with it, close the run again. |
+| `scrub-incomplete` | Its temp folder, or its `<id>.runner` folder, still holds something after the emptying (the message says where and why; `scrub-unfinished` when it stopped at its bound); nothing was recorded. | Tell the owner: it holds the run's login. Once they have dealt with it, close the run again. |
 | `unknown-run` | No such run in `runs/`, or no such replacing run. | Fix the id. Start the replacing run first, then close the old one. |
 | `bad-run-record` | Its `run.json` can't be read, or names another run. | Tell the owner. |
 

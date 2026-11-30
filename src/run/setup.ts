@@ -94,11 +94,12 @@ export interface RunIo {
   /** What shows no process carries a run's marker before `--close` scrubs its run temp: `markerGone` unless a test sets it. */
   markerGone?: (runId: string) => WorkerGone | undefined;
   /**
-   * Called at two points of a run, so a test can make a fault happen there (by throwing):
-   * `login-reaped`, once the login step's reap gave its proof, and `worker-exited`, once the
-   * worker has exited, before its reap. Nothing unless a test sets it.
+   * Called at points of a run, so a test can make a fault happen there (by throwing, or by changing
+   * a file): `login-reaped`, once the login step's reap gave its proof, `worker-exited`, once the
+   * worker has exited, before its reap, and `close-scrubbed`, once `--close`'s scrub has run, before
+   * its last look. Nothing unless a test sets it.
    */
-  faultAt?: (at: "login-reaped" | "worker-exited") => void;
+  faultAt?: (at: "login-reaped" | "worker-exited" | "close-scrubbed") => void;
 }
 
 /** Everything a run needs, settled before anything is made. */

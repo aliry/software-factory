@@ -9,7 +9,7 @@ import type { CloseArgs } from "./args.ts";
 import { markerGone } from "./clone.ts";
 import { whyRunMayLive } from "./control.ts";
 import { runMarker } from "./profile.ts";
-import { readRunTemp, unscrubbed } from "./runtemp.ts";
+import { leftIn, readRunTemp, unscrubbed } from "./runtemp.ts";
 import type { RunTempRead } from "./runtemp.ts";
 import { withLock } from "./lock.ts";
 import type { RunIo } from "./setup.ts";
@@ -41,7 +41,8 @@ function toScrub(r: RunRecord, io: RunIo): boolean {
  * Empties the run temp of `r`, when its engine scrubs and something is left there, once its marker
  * is shown gone (`run-live` otherwise). It prints `scrubbed <path>` for each entry its engine names,
  * and `scrubbed <n> other entries of <run temp>` for the rest, whose names the worker chose. It
- * refuses `scrub-incomplete` when the scrub said a problem or left something.
+ * refuses `scrub-incomplete` when the scrub said a problem or left something (in the run temp, or
+ * aside in the runner-only folder: `leftIn`), naming where.
  */
 function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo): void {
   const paths = scrubPaths(r, io);
@@ -59,11 +60,14 @@ function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo):
   for (const path of named) io.stdout.write(`scrubbed ${path}\n`);
   const others = got.scrubbed.length - named.length;
   if (others > 0) io.stdout.write(`scrubbed ${others} other ${others === 1 ? "entry" : "entries"} of ${runTmp}\n`);
-  if (got.problems.length > 0 || unscrubbed(runTmp, r.clone)) {
+  io.faultAt?.("close-scrubbed");
+  const left = leftIn(runTmp, r.clone);
+  if (got.problems.length > 0 || left.length > 0) {
     const why = got.problems.length > 0 ? got.problems.join(", ") : "entries are left";
+    const where = left.length > 0 ? left.join(" and ") : runTmp;
     throw refuse(
       "scrub-incomplete",
-      `run ${r.id}'s run temp, ${runTmp}, still holds what the scrub could not remove (${why}): nothing was recorded; close the run again once that is dealt with`,
+      `run ${r.id}'s scrub could not remove what is left in ${where} (${why}): nothing was recorded; close the run again once that is dealt with`,
     );
   }
 }

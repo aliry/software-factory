@@ -427,6 +427,91 @@ test("--close: a marked process that appears between the liveness check and the 
   assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`);
 });
 
+/** A done Copilot run `id` whose clone and run temp are gone, its runner-only folder holding `aside` (a `scrub-*` or `remove-*`) with a token copy; returns the runner-only folder. */
+function doneWithAside(f: Factory, id: string, aside: string): string {
+  const runner = `${f.clone(id)}.runner`;
+  mkdirSync(join(runner, aside), { recursive: true });
+  writeFileSync(join(runner, aside, "copy"), `${SYNTHETIC_TOKEN}\n`);
+  put(join(f.workspace, "runs"), rec(id, { engine: "copilot", state: "done", reason: "success", pid: deadPid(), clone: f.clone(id) }));
+  return runner;
+}
+
+/** Clears every user flag and ACL a test set under `dir`, never following a link, and gives its folders mode 0700. */
+function unlockAll(dir: string): void {
+  if (!existsSync(dir)) return;
+  spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir]);
+  spawnSync("/bin/chmod", ["-R", "-N", dir]);
+  spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
+}
+
+test("--close of a done run with no run temp left but a scrub-* aside: refused while it can't be removed, naming where, then scrubbed", { skip: process.platform !== "darwin" }, async (t) => {
+  // Registered before the folders are made (hooks run in order); the finally below restores the mode too.
+  const locked: string[] = [];
+  t.after(() => locked.forEach(unlockAll));
+  const f = factory(t);
+  const runner = `${f.clone("r0001")}.runner`;
+  locked.push(runner);
+  doneWithAside(f, "r0001", "scrub-1-2-0");
+  const left = await runArgv(f, ["--leftovers"]);
+  assert.ok(left.stdout.includes("clone r0001 done unscrubbed\n"), left.stdout);
+  chmodSync(runner, 0o500);
+  let refused: Ran;
+  try {
+    refused = await close(f, "r0001", ["--abandoned"]);
+  } finally {
+    chmodSync(runner, 0o700);
+  }
+  assert.equal(refused.code, 65, refused.stderr);
+  assert.match(refused.stderr, /^factory-run: scrub-incomplete: run r0001's scrub could not remove what is left in \S+\.runner \(scrub-failed \(remove-failed\)\)/);
+  assert.ok(!refused.stderr.includes(".tmp"), "it named the run temp, which is gone");
+  assert.ok(existsSync(join(runner, "scrub-1-2-0")), "the aside is gone");
+  const shut = await runArgv(f, ["--leftovers"]);
+  assert.ok(shut.stdout.includes("clone r0001 done unscrubbed\n"), shut.stdout);
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.stdout, "run r0001: done (success), handled: -\n");
+  assert.equal(existsSync(runner), false);
+  const again = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(again.code, 65, again.stderr);
+  assert.match(again.stderr, /run-done/);
+});
+
+test("--close of a done run scrubs what a failed removal left aside (remove-*), its ACL cleared", { skip: process.platform !== "darwin" }, async (t) => {
+  const locked: string[] = [];
+  t.after(() => locked.forEach(unlockAll));
+  const f = factory(t);
+  const runner = `${f.clone("r0001")}.runner`;
+  locked.push(runner);
+  doneWithAside(f, "r0001", "remove-1-2-1");
+  spawnSync("/bin/chmod", ["+a", "everyone deny delete", join(runner, "remove-1-2-1/copy")]);
+  spawnSync("/bin/chmod", ["+a", "everyone deny delete_child", join(runner, "remove-1-2-1")]);
+  const left = await runArgv(f, ["--leftovers"]);
+  assert.ok(left.stdout.includes("clone r0001 done unscrubbed\n"), left.stdout);
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(closed.stdout, "run r0001: done (success), handled: -\n");
+  assert.equal(existsSync(runner), false);
+});
+
+test("--close never succeeds when something is left aside after its scrub said no problem", { skip: process.platform !== "darwin" }, async (t) => {
+  const f = factory(t);
+  const runner = doneWithAside(f, "r0001", "scrub-1-2-0");
+  // A hidden process writes a new aside once the scrub has run: only the last look can see it.
+  const raced = await runArgv(f, ["--close", "r0001", "--abandoned"], {
+    faultAt: (at) => {
+      if (at !== "close-scrubbed") return;
+      mkdirSync(join(runner, "scrub-9-9-0"), { recursive: true });
+      writeFileSync(join(runner, "scrub-9-9-0/copy"), `${SYNTHETIC_TOKEN}\n`);
+    },
+  });
+  assert.equal(raced.code, 65, raced.stderr);
+  assert.match(raced.stderr, /^factory-run: scrub-incomplete: run r0001's scrub could not remove what is left in \S+\.runner \(entries are left\)/);
+  assert.equal(raced.stdout, "");
+  const closed = await close(f, "r0001", ["--abandoned"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.equal(existsSync(runner), false);
+});
+
 test("--leftovers flags any non-empty run temp of an engine that scrubs, a scrub-* left beside the clone, and one it can't look at", { skip: process.platform !== "darwin" }, async (t) => {
   const f = factory(t);
   const runsDir = join(f.workspace, "runs");

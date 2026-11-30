@@ -117,6 +117,15 @@ function filesHolding(dir: string, text: string): string[] {
   return found.sort();
 }
 
+/** Clears every user flag, ACL and mode a test (or its worker) set under `dir`, never following a link, then removes it. */
+function unlockAndRemove(dir: string): void {
+  if (!existsSync(dir)) return;
+  spawnSync("/usr/bin/chflags", ["-R", "nouchg,nouappnd", dir]);
+  spawnSync("/bin/chmod", ["-R", "-N", dir]);
+  spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 /** The factory's runner sees `<bin>:/usr/bin:/bin` only, so no real `copilot` is on it. */
 function narrowPath(f: Factory): void {
   f.env.PATH = `${f.bin}:/usr/bin:/bin`;
@@ -1931,6 +1940,132 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(again.problems, ["usage-unread (not-regular)"]);
     assert.deepEqual(readdirSync(tmp), []);
     assert.deepEqual(readdirSync(runnerDir(clone)), ["branch.bundle"]);
+  });
+
+  // What a worker locks in its run temp, in its sandbox: an ACL on a token copy or on a folder
+  // holding one, and the immutable flag. The worker shows it was set (`locked`).
+  const LOCKS: Array<{ name: string; shell: string; shows: RegExp; keep: boolean[] }> = [
+    {
+      name: "a file ACL (deny delete) on a token copy",
+      shell: 'cp "$COPILOT_HOME/config.json" "$T/copy" && /bin/chmod +a "everyone deny delete" "$T/copy" && /bin/ls -le "$T/copy"',
+      shows: /deny delete/,
+      keep: [false, true],
+    },
+    {
+      name: "a folder ACL (deny delete_child) over a token copy",
+      shell: 'mkdir "$T/d" && cp "$COPILOT_HOME/config.json" "$T/d/copy" && /bin/chmod +a "everyone deny delete_child" "$T/d" && /bin/ls -led "$T/d"',
+      shows: /deny delete_child/,
+      keep: [false, true],
+    },
+    {
+      name: "the immutable flag (uchg) on a top-level token copy",
+      shell: 'cp "$COPILOT_HOME/config.json" "$T/copy" && /usr/bin/chflags uchg "$T/copy" && /bin/ls -lO "$T/copy"',
+      shows: /uchg/,
+      keep: [false],
+    },
+  ];
+  for (const lock of LOCKS) {
+    for (const keep of lock.keep) {
+      test(`${lock.name}${keep ? ", --keep" : ""}: the scrub clears it and leaves no token`, async (t) => {
+        const shell = `T=$(dirname "$COPILOT_HOME")\n{ ${lock.shell}; } > .factory-output/locked 2>&1`;
+        // Registered before the test's folders are made (hooks run in order, and the folders' own
+        // removal fails on a lock): whatever the worker locked is unlocked and removed first.
+        const locked: string[] = [];
+        t.after(() => locked.forEach(unlockAndRemove));
+        const f = onCopilot(t, { shell });
+        locked.push(f.worktreesRoot);
+        const r = await runIn(f, "builder", keep ? ["--keep"] : []);
+        assert.equal(r.code, 0, r.stderr);
+        assert.match(readFileSync(join(runDir(f, "r0001"), "output/locked"), "utf8"), lock.shows, "the worker set no lock");
+        assert.doesNotMatch(r.stderr, /scrub-failed|scrub-unfinished|remove-failed/);
+        assert.equal(record(f, "r0001").state, "done");
+        const places = join(f.worktreesRoot, PROJECT);
+        assert.deepEqual(filesHolding(places, SYNTHETIC_TOKEN), []);
+        const tmp = `${f.clone("r0001")}.tmp`;
+        if (keep) assert.deepEqual(readdirSync(tmp), []);
+        else assert.deepEqual(existsSync(places) ? readdirSync(places) : [], [], "the run's places are left");
+        const left = await runArgv(f, ["--leftovers"]);
+        assert.doesNotMatch(left.stdout, /unscrubbed/);
+      });
+    }
+  }
+
+  test("readRunTemp: an entry that comes during the scrub is scrubbed in the next round; one that keeps coming is scrub-unfinished", (t) => {
+    const root = join(tempDir(t), "worktrees");
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+    const o = { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] };
+    // Two late entries, each written while the round before was scrubbing: three rounds empty it.
+    let late = 0;
+    const twice = readRunTemp(noWorkerStarted(), {
+      ...o,
+      bounds: { onEntry: () => (late < 2 ? writeFileSync(join(tmp, `late-${late++}`), SYNTHETIC_TOKEN) : undefined) },
+    });
+    assert.deepEqual(twice.problems, []);
+    assert.deepEqual(twice.scrubbed, [join(tmp, "copilot-home"), join(tmp, "late-0"), join(tmp, "late-1")]);
+    assert.deepEqual(readdirSync(tmp), []);
+    // An entry written for every one scrubbed: after its rounds, the scrub says it is unfinished.
+    let n = 0;
+    writeFileSync(join(tmp, "copy"), SYNTHETIC_TOKEN);
+    const always = readRunTemp(noWorkerStarted(), { ...o, bounds: { onEntry: () => writeFileSync(join(tmp, `again-${n++}`), SYNTHETIC_TOKEN) } });
+    assert.deepEqual(always.problems, ["scrub-unfinished"]);
+    assert.equal(readdirSync(tmp).length, 1);
+  });
+
+  test("readRunTemp: the scrub stops at its entry cap or its deadline, says scrub-unfinished, and the next call goes on", (t) => {
+    const root = join(tempDir(t), "worktrees");
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    mkdirSync(clone, { recursive: true });
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    for (let i = 0; i < 50; i++) writeFileSync(join(tmp, `f${i}`), SYNTHETIC_TOKEN);
+    const o = { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] };
+    const capped = readRunTemp(noWorkerStarted(), { ...o, bounds: { entries: 10 } });
+    assert.deepEqual(capped.problems, ["scrub-unfinished"]);
+    assert.equal(capped.scrubbed.length, 10);
+    assert.equal(capped.scrubbed[0], join(tmp, "copilot-home"), "the named entries go first");
+    assert.equal(readdirSync(tmp).length, 41);
+    // A clock that moves a second each time it is read: the 5 s deadline comes after a few entries.
+    let clock = 0;
+    const late = readRunTemp(noWorkerStarted(), { ...o, bounds: { ms: 5000, now: () => (clock += 1000) } });
+    assert.deepEqual(late.problems, ["scrub-unfinished"]);
+    assert.ok(late.scrubbed.length > 0 && late.scrubbed.length < 10, String(late.scrubbed.length));
+    const rest = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(rest.problems, []);
+    assert.deepEqual(readdirSync(tmp), []);
+  });
+
+  test("readRunTemp: what a scrub or a removal left aside goes even with no run temp left, ACLs cleared, and then the empty runner-only folder; an ACL on the run temp is cleared", (t) => {
+    // Registered before the folders are made (hooks run in order): any ACL left is cleared and the folder removed.
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const root = join(tempDir(t), "worktrees");
+    locked.push(root);
+    const clone = join(root, "demo/r0001");
+    const tmp = `${clone}.tmp`;
+    const runner = runnerDir(clone);
+    mkdirSync(join(runner, "scrub-1-2-0"), { recursive: true });
+    mkdirSync(join(runner, "remove-1-2-1/copilot-home"), { recursive: true });
+    writeFileSync(join(runner, "scrub-1-2-0/copy"), SYNTHETIC_TOKEN);
+    writeFileSync(join(runner, "remove-1-2-1/copilot-home/config.json"), SYNTHETIC_TOKEN);
+    runOk("/bin/chmod", ["+a", "everyone deny delete", join(runner, "scrub-1-2-0/copy")]);
+    runOk("/bin/chmod", ["+a", "everyone deny delete_child", join(runner, "remove-1-2-1/copilot-home")]);
+    const o = { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] };
+    assert.deepEqual(readRunTemp(noWorkerStarted(), o), { scrubbed: [], problems: [] });
+    assert.equal(existsSync(runner), false, "the empty runner-only folder of a run with nothing else left is left");
+
+    // An ACL on the run temp itself (deny delete_child) is cleared once, and the scrub goes on.
+    mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+    writeFileSync(join(tmp, "copy"), SYNTHETIC_TOKEN);
+    runOk("/bin/chmod", ["+a", "everyone deny delete_child", tmp]);
+    const shut = readRunTemp(noWorkerStarted(), o);
+    assert.deepEqual(shut.problems, []);
+    assert.deepEqual(shut.scrubbed, [join(tmp, "copilot-home"), join(tmp, "copy")]);
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.doesNotMatch(runOk("/bin/ls", ["-led", tmp]).stdout, /deny/);
   });
 
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {

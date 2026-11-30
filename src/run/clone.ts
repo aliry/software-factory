@@ -239,15 +239,32 @@ function lchmod700(path: string): void {
   runOk("/bin/chmod", ["-h", "700", path], { env: { PATH: "/usr/bin:/bin" } });
 }
 
+/** The environment of the tools that unlock an entry. */
+const TOOL_ENV = { PATH: "/usr/bin:/bin" };
+
+/**
+ * Clears the user immutable and append-only flags and every ACL entry on `path` itself, never
+ * following it (`chflags -h`, `chmod -h -N`): an ACL such as `deny delete` stops a rename or a
+ * removal as a flag does, and its owner may always clear it. `chmod -N` opens the entry, so one
+ * its owner can't read (mode 000) gets mode `mode` first, and the ACL is cleared again.
+ */
+export function clearFlagsAndAcl(path: string, mode = "600"): void {
+  runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: TOOL_ENV });
+  if (run("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV }).status === 0) return;
+  runOk("/bin/chmod", ["-h", mode, path], { env: TOOL_ENV });
+  runOk("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
+}
+
 /**
  * Makes a real folder (lstat'd, never a link) of the worker's movable and changeable by its owner:
- * clears the user immutable and append-only flags on it (not below it) and sets mode 0700. macOS
- * won't rename a folder its owner can't write, nor anything flagged immutable.
+ * clears the user immutable and append-only flags and the ACL on it (not below it) and sets mode
+ * 0700. macOS won't rename a folder its owner can't write, nor anything flagged immutable or denied by an ACL.
  */
 export function unlock(path: string): void {
   if (!lstatOrNone(path)?.isDirectory()) return;
-  runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
+  runOk("/usr/bin/chflags", ["-h", "nouchg,nouappnd", path], { env: TOOL_ENV });
   lchmod700(path);
+  runOk("/bin/chmod", ["-h", "-N", path], { env: TOOL_ENV });
 }
 
 /** Wraps a file-system error from the worker's files (its modes or flags) as a FactoryError with `code`. */
@@ -737,19 +754,26 @@ function makeWritable(path: string, root: string): void {
 }
 
 /**
- * `rmSync`, and again after clearing the user immutable and append-only flags below `path`
- * (`chflags -R` follows no symlink) and making its folders writable (`path` is under `root`).
- * Throws `remove-failed` when that isn't enough.
+ * `rmSync`, and again after clearing the user immutable and append-only flags and the ACLs below
+ * `path` (`chflags -R` and `chmod -R` follow no symlink; a file's own, `-h`), making its folders
+ * writable (`path` is under `root`) and its entries readable by their owner. Throws `remove-failed` when that isn't enough.
  */
 export function removeTree(path: string, root: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
   } catch {
     try {
-      if (lstatOrNone(path)?.isDirectory()) {
-        run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: { PATH: "/usr/bin:/bin" } });
+      const st = lstatOrNone(path);
+      if (st?.isDirectory()) {
+        run("/usr/bin/chflags", ["-R", "nouchg,nouappnd", path], { env: TOOL_ENV });
+        // `chmod -N` can't open an entry of mode 000: the ACLs again once the modes let it.
+        run("/bin/chmod", ["-R", "-N", path], { env: TOOL_ENV });
+        makeWritable(path, root);
+        run("/bin/chmod", ["-R", "u+rw", path], { env: TOOL_ENV });
+        run("/bin/chmod", ["-R", "-N", path], { env: TOOL_ENV });
+      } else if (st) {
+        clearFlagsAndAcl(path);
       }
-      makeWritable(path, root);
       rmSync(path, { recursive: true, force: true });
     } catch (e) {
       throw asFactoryError(e, "remove-failed", `removing ${path}`);

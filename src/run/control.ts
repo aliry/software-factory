@@ -125,7 +125,7 @@ export function stopRun(args: StopArgs, io: RunIo): number {
 /**
  * `clone <id> <state>[ <handled>][ unscrubbed]` for a kept clone, from its run's record, or `clone
  * <id> no-record[ unscrubbed]`. `unscrubbed` says its engine scrubs (any engine, with no record)
- * and its run temp, `<dir>/<id>.tmp`, still holds something, or `<dir>/<id>.runner` a `scrub-*`
+ * and its run temp, `<dir>/<id>.tmp`, still holds something, or `<dir>/<id>.runner` a `scrub-*` or `remove-*`
  * entry, or either can't be looked at (`unscrubbed` in runtemp.ts): a run that ended without the
  * reap's proof, or whose scrub hit a problem, which `--close` scrubs.
  */
