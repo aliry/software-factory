@@ -1203,6 +1203,18 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     }
   });
 
+  test("a mapped id below the model's floor is refused at run time, before the run", async (t) => {
+    const f = factory(t);
+    narrowPath(f);
+    profileOf(f, ["roles.builder.engine: copilot"]);
+    // No table line names the id, so only the run's own floor check (`floorHolds`) can refuse it.
+    const engines = [claudeEngine, { ...copilotEngine, modelId: () => "claude-opus-0.test" }];
+    const r = await runIn(f, "builder", [], { engines });
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /^factory-run: model-below-floor: claude-opus-0\.test on copilot is below the floor for sonnet$/m);
+    assertNothingCreated(f);
+  });
+
   test("a listed id lacking the effort is refused before the run", async (t) => {
     const listed: Engine = { ...copilotEngine, effortsFor: () => ["low", "medium", "high"] };
     const engines = [claudeEngine, listed];

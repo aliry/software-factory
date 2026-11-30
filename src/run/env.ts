@@ -56,7 +56,7 @@ export function workerPathOf(
 
 /** The runner's own variables, which no engine's control may set: `PASSED_ENV`, `workerEnv`'s, and any `GIT_*`. */
 function runnersOwn(key: string, own: Record<string, string>): boolean {
-  return key in own || PASSED_ENV.some((k) => k === key) || key.startsWith("GIT_");
+  return Object.hasOwn(own, key) || PASSED_ENV.some((k) => k === key) || key.startsWith("GIT_");
 }
 
 /**

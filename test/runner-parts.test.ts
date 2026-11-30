@@ -300,9 +300,13 @@ test("workerEnv: an engine's control that would set one of the runner's own vari
   const runTmp = join(tempDir(t), "r0004.tmp");
   const spawnEnv = (control: Record<string, string>): Record<string, string> =>
     workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { runTmp, runId: "demo.r0004", l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control });
-  for (const key of ["FACTORY_RUN", "TMPDIR", "HOME", "PATH", "USER", "CI", "GIT_DIR", "GIT_CONFIG_GLOBAL", "XDG_CACHE_HOME"]) {
+  const own = ["FACTORY_RUN", "TMPDIR", "HOME", "PATH", "USER", "LANG", "TERM", "CI", "GIT_DIR", "GIT_CONFIG_GLOBAL", "XDG_CACHE_HOME"];
+  for (const key of own) {
     assert.throws(() => spawnEnv({ [key]: "/elsewhere" }), { code: "internal-error" }, key);
   }
+  // The parent has no LANG nor TERM, so only their being passed names makes them the runner's.
+  // An object's inherited names (`toString`) are no variable of the runner's.
+  for (const key of ["toString", "constructor"]) assert.equal(spawnEnv({ [key]: "1" })[key], "1", key);
   assert.equal(spawnEnv({ OTHER_CONTROL: "1" }).OTHER_CONTROL, "1");
 });
 
