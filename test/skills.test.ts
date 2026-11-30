@@ -1320,6 +1320,13 @@ const RUN_REFUSALS = [
   "unknown-run",
   "bad-run-record",
   "bad-plugin-manifest",
+  "unknown-engine",
+  "model-unmapped",
+  "effort-unsupported",
+  "engine-missing",
+  "engine-logged-out",
+  "engine-login-failed",
+  "model-unavailable",
 ];
 
 /** Every `.ts` file under src/, as one text. */
@@ -1390,6 +1397,34 @@ test("runs.md says what follows a timeout, how a live run is stopped, and a mode
   for (const rel of ["references/final-and-merge.md", "references/onboarding.md"]) {
     const says = coordinatorFile(rel).includes("which every run checks");
     assert.equal(says, false, `${rel} says every run checks the main checkout`);
+  }
+});
+
+test("runs.md says each engine's refusals and remedies, and that an engine's runs share its limit", () => {
+  const text = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "since that engine's runs share the limit",
+    "copilot-login",
+    "roles.<role>.engine",
+    "never ask for, read or relay a token",
+    // C16 was never observed: a Copilot run that waits on a limit ends `timeout` (T13's review).
+    "a limit message in a Copilot run's log",
+    // C10 (T11's review): only Copilot's added git entries go, never every GIT_*.
+    "never every `GIT_*`",
+    // T16's final security re-check: a needs: command is shown, never run, and its path checked first.
+    "`ls -ld`",
+    "names exactly the run's own folder",
+  ]) {
+    assert.ok(text.includes(anchor), `runs.md doesn't say ${anchor}`);
+  }
+  assert.equal(text.includes("since all runs share the limit"), false, "runs.md still says all runs share the limit");
+});
+
+test("learning.md: a role's engine is the owner's", () => {
+  const learning = coordinatorFile("references/learning.md");
+  const always = learning.slice(learning.indexOf("**Always the owner"), learning.indexOf("**Small changes follow"));
+  for (const key of ["`engine`", "`roles.<role>.engine`"]) {
+    assert.ok(always.includes(key), `learning.md's Always the owner list has no ${key}`);
   }
 });
 
