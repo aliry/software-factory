@@ -325,6 +325,8 @@ test("VERIFIED_COPILOT is the version docs/verified-cli.md's Copilot part names 
     assert.ok(part.split("\n").includes(h), h);
   }
   assert.ok(!doc.includes("github_pat_"), "no token prefix anywhere in the file");
+  assert.ok(!/gh[pousr]_/.test(doc), "no gh?_ token prefix anywhere in the file");
+  assert.ok(!doc.includes("/Users/"), "no real home path anywhere in the file");
 });
 
 test("Copilot's probe-free members", () => {
