@@ -244,7 +244,13 @@ test("workerEnv drops everything else", (t) => {
   };
   const workerClaudeDir = "/Users/someone/.config/software-factory/claude";
   const pluginRoot = "/Users/someone/.claude/plugins/cache/software-factory/0.1.0";
-  const env = workerSpawnEnv(parent, { runTmp, runId: "demo.r0001", l: { home: "/Users/someone", pluginRoot }, engines: ENGINES, control: claudeControl(workerClaudeDir, runTmp) });
+  const env = workerSpawnEnv(parent, {
+    runTmp,
+    runId: "demo.r0001",
+    l: { home: "/Users/someone", pluginRoot },
+    engines: ENGINES,
+    control: claudeControl(workerClaudeDir, runTmp),
+  });
 
   assert.deepEqual([...PASSED_ENV], ["HOME", "PATH", "LANG", "TERM", "USER"]);
   const expected = [...PASSED_ENV, ...CLAUDE_CONTROL_ENV, ...Object.keys(workerEnv({ runTmp }, "demo.r0001"))];
@@ -267,12 +273,16 @@ test("workerEnv drops everything else", (t) => {
 
 test("workerEnv: a variable the parent lacks is left out, but USER is filled in", (t) => {
   const runTmp = join(tempDir(t), "r0002.tmp");
-  const env = workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { runTmp, runId: "demo.r0002", l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) });
+  const env = workerSpawnEnv(
+    { HOME: "/h", PATH: "/bin" },
+    { runTmp, runId: "demo.r0002", l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) },
+  );
   assert.equal("LANG" in env, false);
   assert.equal("TERM" in env, false);
   assert.ok(env.USER && env.USER.length > 0);
   for (const runId of ["../x", "r0002"]) {
-    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, { runTmp, runId, l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) }), "bad-run-id", 65);
+    const o = { runTmp, runId, l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) };
+    throwsCode(() => workerSpawnEnv({ HOME: "/h" }, o), "bad-run-id", 65);
   }
 });
 
@@ -292,14 +302,20 @@ test("workerEnv: PATH loses every entry under the plugin root or ~/.claude, a li
     "/bin",
   ].join(":");
   const runTmp = join(tempDir(t), "r0003.tmp");
-  const env = workerSpawnEnv({ HOME: home, PATH }, { runTmp, runId: "demo.r0003", l: { home, pluginRoot }, engines: ENGINES, control: claudeControl("/w", runTmp) });
+  const env = workerSpawnEnv(
+    { HOME: home, PATH },
+    { runTmp, runId: "demo.r0003", l: { home, pluginRoot }, engines: ENGINES, control: claudeControl("/w", runTmp) },
+  );
   assert.equal(env.PATH, ["/usr/bin", join(home, ".claudette/bin"), "/bin"].join(":"));
 });
 
 test("workerEnv: an engine's control that would set one of the runner's own variables is refused", (t) => {
   const runTmp = join(tempDir(t), "r0004.tmp");
   const spawnEnv = (control: Record<string, string>): Record<string, string> =>
-    workerSpawnEnv({ HOME: "/h", PATH: "/bin" }, { runTmp, runId: "demo.r0004", l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control });
+    workerSpawnEnv(
+      { HOME: "/h", PATH: "/bin" },
+      { runTmp, runId: "demo.r0004", l: { home: "/h", pluginRoot: "/p" }, engines: ENGINES, control },
+    );
   const own = ["FACTORY_RUN", "TMPDIR", "HOME", "PATH", "USER", "LANG", "TERM", "CI", "GIT_DIR", "GIT_CONFIG_GLOBAL", "XDG_CACHE_HOME"];
   for (const key of own) {
     assert.throws(() => spawnEnv({ [key]: "/elsewhere" }), { code: "internal-error" }, key);
@@ -314,7 +330,10 @@ test("the worker's PATH loses entries under Copilot's private folders too", (t) 
   const home = tempDir(t);
   const PATH = ["/usr/bin", join(home, ".copilot/bin"), join(home, ".agents/bin"), join(home, ".agentsx/bin"), "/bin"].join(":");
   const runTmp = join(tempDir(t), "r0003.tmp");
-  const env = workerSpawnEnv({ HOME: home, PATH }, { runTmp, runId: "demo.r0003", l: { home, pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) });
+  const env = workerSpawnEnv(
+    { HOME: home, PATH },
+    { runTmp, runId: "demo.r0003", l: { home, pluginRoot: "/p" }, engines: ENGINES, control: claudeControl("/w", runTmp) },
+  );
   assert.equal(env.PATH, ["/usr/bin", join(home, ".agentsx/bin"), "/bin"].join(":"));
 });
 

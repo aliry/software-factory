@@ -123,8 +123,8 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
 
 /** `env` with a worker's `PATH` (`workerPathOf`): what an engine's setup lines check against. */
 function withWorkerPath(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (env.PATH === undefined) return { ...env };
-  return { ...env, PATH: workerPathOf(l, env, ENGINES) };
+  const PATH = workerPathOf(l, env, ENGINES);
+  return PATH === undefined ? { ...env } : { ...env, PATH };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
@@ -10,7 +10,8 @@ import type { Layout } from "../src/lib/paths.ts";
 import { claudeArgs, claudeEngine, classify } from "../src/engines/claude.ts";
 import { copilotEngine, copilotReady, copilotTokenFile, readCopilotToken } from "../src/engines/copilot.ts";
 import type { Engine, EngineRun, EngineSandbox } from "../src/engines/engine.ts";
-import { closedFolders, ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
+import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
+import { closedFoldersOf } from "../src/run/env.ts";
 import { sbplString } from "../src/run/profile.ts";
 import { factory, runIn, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
@@ -74,8 +75,19 @@ test("the Claude engine gives 0.2.0's values", () => {
   );
 });
 
-test("closedFolders: Claude's private folders, not its prefix entry", () => {
-  assert.deepEqual(closedFolders("/h", [claudeEngine]), ["/h/.claude", "/h/Library/Caches/claude-cli-nodejs"]);
+test("closedFoldersOf: Claude's private folders, not its prefix entry", () => {
+  assert.deepEqual(closedFoldersOf("/h", [claudeEngine]), ["/h/.claude", "/h/Library/Caches/claude-cli-nodejs"]);
+});
+
+test("claudeEngine's CLAUDE_CODE_TMPDIR is the run's temp folder realpathed, through a link", (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "real"));
+  symlinkSync(join(dir, "real"), join(dir, "link"));
+  const runTmp = join(dir, "link/r0001.tmp");
+  const r: EngineRun = { modelId: "opus", effort: "high", clone: "/w/c", runTmp, roleFile: "/w/c/role.md", sessionId: "s" };
+  const tmp = claudeEngine.controlEnv(r, layout({ HOME: "/h" })).CLAUDE_CODE_TMPDIR;
+  assert.equal(tmp, join(realpathSync(join(dir, "real")), "r0001.tmp"));
+  assert.notEqual(tmp, runTmp);
 });
 
 const RUN: EngineRun = {
