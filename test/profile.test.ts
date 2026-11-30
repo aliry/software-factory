@@ -438,11 +438,11 @@ test("synthetic rules: no readOnly block when it is empty; a denied, an execDeni
 
 test("an exec pattern that would break the profile's #\"…\" is refused, never escaped", (t) => {
   const sp = paths(tempDir(t));
-  for (const pattern of ['/a"b$', "/a\nb$", "/a\rb$", "/ab\\", "/ab\\\\\\"]) {
+  for (const pattern of ['/a"b$', "/a\nb$", "/a\rb$", "/a\0b$", "/ab\\", "/ab\\\\\\"]) {
     assert.throws(() => sandboxProfile(sp, synthetic({ execDenied: [pattern] })), { code: "internal-error" }, JSON.stringify(pattern));
   }
   // A backslash that escapes the next character is the pattern's own (Claude's `\.`).
-  assert.ok(sandboxProfile(sp, synthetic({ execDenied: ["/\\.local/x$", "/a\\\\$"] })).includes('(regex #"/\\.local/x$")'));
+  assert.ok(sandboxProfile(sp, synthetic({ execDenied: ["/\\.local/x$", "/a\\\\$", "/a\\\\"] })).includes('(regex #"/\\.local/x$")'));
   for (const engine of ENGINES) {
     assert.doesNotThrow(() => sandboxProfile(sp, synthetic({ execDenied: engine.execPatterns })), engine.name);
   }

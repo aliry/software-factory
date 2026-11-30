@@ -146,6 +146,10 @@ test("profileRules: refuses an engine whose allowBack reaches another engine's p
   assert.throws(() => profileRules(leaky(["/h/.own-denied/x"], ["/h/.own-denied"]), RUN, l, [claudeEngine, leaky([])]), {
     code: "internal-error",
   });
+  // Another engine's prefix entry alone (`~/.x.json*`): an allowBack of the folder that holds it undoes it.
+  const prefixOnly: Engine = { ...claudeEngine, name: "prefix-only", execPatterns: [], ownerPrivate: (h) => [join(h, ".x.json*")] };
+  assert.throws(() => profileRules(leaky(["/h"]), RUN, l, [leaky(["/h"]), prefixOnly]), { code: "internal-error" });
+  assert.doesNotThrow(() => profileRules(leaky(["/h/.y"]), RUN, l, [leaky(["/h/.y"]), prefixOnly]));
   // Its own private places are its own: Claude's log folder sits in Claude's cache.
   assert.doesNotThrow(() => profileRules(claudeEngine, RUN, l));
   assert.doesNotThrow(() => profileRules(leaky(["/h/.other/back"]), RUN, l, [claudeEngine, leaky([])]));

@@ -7,8 +7,8 @@ import { isWithin, layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { InitFailed, applyInit } from "./apply.ts";
 import { claudeEngine } from "../engines/claude.ts";
-import { closedFolders } from "../engines/index.ts";
-import { workerPath } from "../run/env.ts";
+import { ENGINES } from "../engines/index.ts";
+import { workerPathOf } from "../run/env.ts";
 import { superpowersInstalled, toolChecks } from "./checks.ts";
 import { checkPreviewWidth, initSettings, inspectRepo, planInit, targets } from "./plan.ts";
 import { previewFolder, previewLines } from "./preview.ts";
@@ -121,10 +121,10 @@ export function parseInitArgs(argv: string[]): InitArgs | CheckLoginArgs | GitPr
   };
 }
 
-/** `env` with a worker's `PATH` (`workerPath`): what an engine's setup lines check against. */
+/** `env` with a worker's `PATH` (`workerPathOf`): what an engine's setup lines check against. */
 function withWorkerPath(l: Layout, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (env.PATH === undefined) return { ...env };
-  return { ...env, PATH: workerPath(env.PATH, l.pluginRoot, closedFolders(l.home)) };
+  return { ...env, PATH: workerPathOf(l, env, ENGINES) };
 }
 
 /**

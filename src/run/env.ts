@@ -1,6 +1,9 @@
 import { userInfo } from "node:os";
 import { isAbsolute } from "node:path";
+import type { Engine } from "../engines/engine.ts";
+import { FactoryError } from "../lib/errors.ts";
 import { isWithin } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
 import { workerEnv } from "./profile.ts";
 
 /**
@@ -34,19 +37,54 @@ export function workerPath(path: string, pluginRoot: string, closed: readonly st
     .join(":");
 }
 
+/** Every engine's private folders of the owner's (`ownerPrivate`), without the prefix entries (a trailing `*`). */
+export function closedFoldersOf(home: string, engines: readonly Engine[]): string[] {
+  return engines.flatMap((e) => e.ownerPrivate(home)).filter((p) => !p.endsWith("*"));
+}
+
+/**
+ * A worker's `PATH`: `env`'s, less its entries under the plugin root and every engine's private
+ * folders (`workerPath`); undefined when `env` has none. The one place a worker's `PATH` is built.
+ */
+export function workerPathOf(
+  l: Pick<Layout, "home" | "pluginRoot">,
+  env: NodeJS.ProcessEnv,
+  engines: readonly Engine[],
+): string | undefined {
+  return env.PATH === undefined ? undefined : workerPath(env.PATH, l.pluginRoot, closedFoldersOf(l.home, engines));
+}
+
+/** The runner's own variables, which no engine's control may set: `PASSED_ENV`, `workerEnv`'s, and any `GIT_*`. */
+function runnersOwn(key: string, own: Record<string, string>): boolean {
+  return key in own || PASSED_ENV.some((k) => k === key) || key.startsWith("GIT_");
+}
+
 /**
  * The worker's whole environment, as `env -i` would leave it plus what the runner sets:
  * `passedEnv(parent)`, the sandbox profile's `workerEnv` (the run marker, the run's temp folder
  * and caches, git's isolation and the worker identity), and the engine's controls (`control`,
- * its `controlEnv`). Nothing else from `parent` reaches the worker, and `PATH` loses its entries
- * under the plugin root and each of `closed` (`workerPath`). `runId` is the marker's qualified id,
- * `runMarker(project, id)`; anything else throws `bad-run-id` (exit 65).
+ * its `controlEnv`). Nothing else from `parent` reaches the worker, and `PATH` is the worker's
+ * (`workerPathOf`, over `engines`). `runId` is the marker's qualified id, `runMarker(project, id)`;
+ * anything else throws `bad-run-id` (exit 65). A control that would set one of the runner's own
+ * variables (`FACTORY_RUN`, `TMPDIR`, `HOME`, `PATH`, any `GIT_*`, …) throws `internal-error`.
  */
 export function workerSpawnEnv(
   parent: NodeJS.ProcessEnv,
-  o: { runTmp: string; runId: string; pluginRoot: string; closed: readonly string[]; control: Record<string, string> },
+  o: {
+    runTmp: string;
+    runId: string;
+    l: Pick<Layout, "home" | "pluginRoot">;
+    engines: readonly Engine[];
+    control: Record<string, string>;
+  },
 ): Record<string, string> {
   const env = passedEnv(parent);
-  if (env.PATH !== undefined) env.PATH = workerPath(env.PATH, o.pluginRoot, o.closed);
-  return { ...env, ...workerEnv({ runTmp: o.runTmp }, o.runId), ...o.control };
+  const path = workerPathOf(o.l, parent, o.engines);
+  if (path !== undefined) env.PATH = path;
+  const own = { ...env, ...workerEnv({ runTmp: o.runTmp }, o.runId) };
+  const clash = Object.keys(o.control).filter((key) => runnersOwn(key, own));
+  if (clash.length > 0) {
+    throw new FactoryError("internal-error", `an engine's controls would set the runner's own ${clash.join(", ")}`);
+  }
+  return { ...own, ...o.control };
 }

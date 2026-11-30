@@ -32,6 +32,9 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     kind: plan.role.kind,
     model: plan.model,
     effort: plan.effort,
+    engine: plan.engine.name,
+    ...(plan.engineModel !== plan.model ? { engineModel: plan.engineModel } : {}),
+    ...(plan.fableFallback ? { fableFallback: true as const } : {}),
     timeoutMinutes: plan.timeoutMinutes,
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
     ...(args.work !== undefined ? { work: args.work } : {}),
@@ -180,7 +183,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const failures = alive ? [alive, ...got.failures] : got.failures;
     for (const failure of failures) r.warn(failure);
     const failure = failures[0];
-    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code, plan.engine, plan.model);
+    const { state: outcome, reason, ...details } = outcomeOf(p.runDir, worker.code, plan.engine, plan.engineModel);
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
     // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.

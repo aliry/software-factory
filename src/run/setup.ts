@@ -3,10 +3,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSyn
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { ALLOWED_MODEL, FABLE_MODEL, knownRoles, loadConfig, roleConfig, validate } from "../config/resolve.ts";
+import { ALLOWED_MODEL, FABLE_MODEL, fableImplements, knownRoles, loadConfig, roleConfig, tableKey, validate } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
 import type { Effective, Effort } from "../config/resolve.ts";
-import { closedFolders, engineNamed, ENGINES, profileRules } from "../engines/index.ts";
+import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
@@ -26,7 +26,7 @@ import {
   runnerDir,
   stageInputs,
 } from "./clone.ts";
-import { workerSpawnEnv } from "./env.ts";
+import { workerPathOf, workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
@@ -71,7 +71,7 @@ export interface RunIo {
   stderr: Writable;
   /** How long a minute of the time cap lasts, in ms: 60,000 unless a test sets it (R65). */
   minuteMs?: number;
-  /** The engines the sandbox knows of: `ENGINES` unless a test sets it. */
+  /** The engines the run knows of (its settings check, its engine, its sandbox): `ENGINES` unless a test sets it (R98). */
   engines?: readonly Engine[];
 }
 
@@ -83,10 +83,16 @@ export interface Plan {
   workspace: string;
   runsDir: string;
   role: RolePrompt;
+  /** The factory's name for the model sent (`opus`, say), after the Fable rule. */
   model: string;
+  /** The effort sent, after the Fable rule. */
   effort: Effort;
-  /** The worker's CLI. */
+  /** The worker's CLI: the role's engine. */
   engine: Engine;
+  /** The engine's own id for `model` (`modelId`): what the worker gets. */
+  engineModel: string;
+  /** True when the Fable rule moved the run to Opus at `xhigh` (spec 7). */
+  fableFallback: boolean;
   /** The worker's session id, made for this run. */
   sessionId: string;
   /** The run's time cap in minutes (`roleTimeout`, spec 5.1). */
@@ -183,6 +189,56 @@ function readText(path: string, code: string, what: string): string {
 }
 
 /**
+ * The model and effort a run sends, by the Fable rule (spec 7). The asked model is `--model`, else
+ * the role's resolved one: it must be of the floor (`model-below-floor`), and never Fable's on a
+ * builder (`fable-implements`). When it is Fable's and the engine has no Fable
+ * (`engines.<engine>.fable: none`), or no `--model` was given and the settings already moved the
+ * role, the run is Opus at `xhigh`, `--effort` set aside, with a note on stderr. Else the effort is
+ * `--effort`, else the role's.
+ */
+function withFableRule(
+  c: Effective,
+  args: RunArgs,
+  rc: { model: string; effort: Effort; fableFallback: boolean },
+  engine: Engine,
+  builders: readonly string[],
+  io: RunIo,
+): { model: string; effort: Effort; fableFallback: boolean } {
+  const asked = args.model ?? rc.model;
+  if (!ALLOWED_MODEL.test(asked)) throw refuse("model-below-floor", `model ${asked} is below the floor`);
+  if (fableImplements(args.role, asked, builders)) {
+    throw refuse("fable-implements", `model ${asked} on ${args.role}, a role of kind builder: Fable never implements`);
+  }
+  const noFable = FABLE_MODEL.test(asked) && c.values.get(`engines.${engine.name}.fable`)?.value === "none";
+  if (!noFable && (args.model !== undefined || !rc.fableFallback)) {
+    return { model: asked, effort: args.effort ?? rc.effort, fableFallback: false };
+  }
+  const aside = args.effort !== undefined ? `, --effort ${args.effort} set aside` : "";
+  io.stderr.write(`factory-run: fable is unavailable on ${engine.name}: opus at xhigh${aside}\n`);
+  return { model: noFable ? "opus" : asked, effort: "xhigh", fableFallback: true };
+}
+
+/**
+ * The engine's own id for `model` (`modelId`): none is `model-unmapped`, one outside the model's
+ * floor is `model-below-floor`, and one whose verified efforts (`effortsFor`) lack `effort` is
+ * `effort-unsupported`. A settings line's fault was reported first, as `bad-config` (`validate`);
+ * these are `--model`'s and `--effort`'s.
+ */
+function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
+  const id = engine.modelId(c, model);
+  if (id === undefined) {
+    const add = `add ${tableKey(engine.name, model)} to your profile (README, "The workers' login")`;
+    throw refuse("model-unmapped", `${model} has no line in the ${engine.name} table: ${add}`);
+  }
+  if (!engine.floorHolds(model, id)) throw refuse("model-below-floor", `${id} on ${engine.name} is below the floor for ${model}`);
+  const efforts = engine.effortsFor(id);
+  if (efforts !== undefined && !efforts.includes(effort)) {
+    throw refuse("effort-unsupported", `${id} on ${engine.name} takes ${efforts.join("|")}, not ${effort}`);
+  }
+  return id;
+}
+
+/**
  * Steps 1-5: a workspace `factory-init` made (`checkRegistered`, S13), at the plugin's migrations
  * (`checkUpgradeState`, R57), the settings, the repo the workspace recorded (`useRecordedRepo`,
  * before any git runs in it, whose path every later step uses: S11, S12), the role, the repo and the
@@ -195,12 +251,9 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   checkRegistered(loaded.workspace, l);
   // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
   checkUpgradeState(loaded.workspace, l.pluginRoot);
-  const problems = validate(
-    loaded,
-    knownRoles(loaded.workspace, l),
-    builderRoles(loaded.workspace, l.pluginRoot),
-    ENGINES,
-  );
+  const engines = io.engines ?? ENGINES;
+  const builders = builderRoles(loaded.workspace, l.pluginRoot);
+  const problems = validate(loaded, knownRoles(loaded.workspace, l), builders, engines);
   if (problems.length > 0) {
     io.stderr.write(problems.map((p) => `factory-run: ${p}\n`).join(""));
     throw refuse("bad-config", `${problems.length} problem(s) in the settings; factory-config check lists them`);
@@ -213,12 +266,14 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
   const rc = roleConfig(c, args.role);
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
-  const model = args.model ?? rc.model;
-  if (!ALLOWED_MODEL.test(model)) throw refuse("model-below-floor", `model ${model} is below the floor`);
-  if (role.kind === "builder" && FABLE_MODEL.test(model)) {
-    throw refuse("fable-implements", `model ${model} on ${args.role}, a role of kind builder: Fable never implements`);
+  const engine = engineNamed(rc.engine, engines);
+  const { model, effort, fableFallback } = withFableRule(c, args, rc, engine, builders, io);
+  const engineModel = mappedModel(c, engine, model, effort);
+  if (engine.ready) {
+    const state = engine.ready(l, { ...io.env, PATH: workerPathOf(l, io.env, engines) });
+    if (state.state === "no-program") throw refuse("engine-missing", state.why);
+    if (state.state !== "ok") throw refuse("engine-logged-out", state.why);
   }
-  const effort = args.effort ?? rc.effort;
   const timeoutMinutes = roleTimeout(c, args.role);
 
   const env = ownerGitEnv(io.env);
@@ -235,7 +290,6 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   // Step 5: what the run must leave as it is (the integrity check compares it after the run). The
   // workers' instruction files must hold no link (`workers-config-link`) and fit the walk's cap.
   const extraWritable = paths(c, "sandbox.writable");
-  const engine = engineNamed("claude");
   const workers = engine.workersFolder(l);
   const before = snapshot(repo, c.workspace, io.env, workers);
   if (before.workerConfigCapped) {
@@ -280,6 +334,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     model,
     effort,
     engine,
+    engineModel,
+    fableFallback,
     sessionId: randomUUID(),
     timeoutMinutes,
     base: base.stdout.trim(),
@@ -357,8 +413,8 @@ export function sandboxFor(
     env: workerSpawnEnv(io.env, {
       runTmp,
       runId: p.marker,
-      pluginRoot: plan.l.pluginRoot,
-      closed: closedFolders(plan.l.home, engines),
+      l: plan.l,
+      engines,
       control: plan.engine.controlEnv(r, plan.l),
     }),
   };
@@ -367,7 +423,7 @@ export function sandboxFor(
 /** The run placed at `p`, as its engine sees it, for a process working in `clone` with `runTmp` as its temp folder. */
 export function engineRun(plan: Plan, p: Placed, clone = p.clone, runTmp = p.runTmp): EngineRun {
   return {
-    modelId: plan.model,
+    modelId: plan.engineModel,
     effort: plan.effort,
     clone,
     runTmp,
@@ -391,6 +447,9 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `role: ${plan.role.name}`,
     `model: ${plan.model}`,
     `effort: ${plan.effort}`,
+    `engine: ${plan.engine.name}`,
+    `engine model: ${plan.engineModel}`,
+    ...(plan.fableFallback ? ["fable fallback: true"] : []),
     `base: ${plan.base}`,
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,

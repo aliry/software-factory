@@ -529,7 +529,7 @@ function settingProblem(
 }
 
 /** A builder (`kind: builder`) whose model is of Fable's form: `fable-implements`. */
-function fableImplements(role: string, model: string, builders: readonly string[]): boolean {
+export function fableImplements(role: string, model: string, builders: readonly string[]): boolean {
   return builders.includes(role) && FABLE_MODEL.test(model);
 }
 

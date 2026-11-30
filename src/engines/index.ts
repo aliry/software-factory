@@ -1,6 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { canonicalLoose, isWithin } from "../lib/paths.ts";
+import { closedFoldersOf } from "../run/env.ts";
 import { claudeEngine } from "./claude.ts";
 import { copilotEngine } from "./copilot.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -20,7 +21,7 @@ export function engineNamed(name: string, engines: readonly Engine[] = ENGINES):
 
 /** Every engine's private folders of the owner's (`ownerPrivate`), without the prefix entries (a trailing `*`). */
 export function closedFolders(home: string, engines: readonly Engine[] = ENGINES): string[] {
-  return engines.flatMap((e) => e.ownerPrivate(home)).filter((p) => !p.endsWith("*"));
+  return closedFoldersOf(home, engines);
 }
 
 /**

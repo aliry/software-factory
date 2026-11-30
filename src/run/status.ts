@@ -19,8 +19,16 @@ export interface RunRecord {
   clearance?: Clearance;
   /** The role's kind when the run started, which sets its parallel cap (older records lack it). */
   kind?: RoleKind;
+  /** The model sent, by the factory's name, after the Fable rule. */
   model: string;
+  /** The effort sent, after the Fable rule. */
   effort: string;
+  /** The worker's engine (older records lack it: Claude). */
+  engine?: string;
+  /** The engine's own id for `model`, when it differs from `model`. */
+  engineModel?: string;
+  /** Set when the Fable rule moved the run to Opus at `xhigh` (spec 7). */
+  fableFallback?: true;
   /** The run's time cap in minutes, set when it started (older records lack it: no cap shown). */
   timeoutMinutes?: number;
   milestone?: string;

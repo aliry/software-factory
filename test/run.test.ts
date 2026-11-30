@@ -9,7 +9,9 @@ import type { TestContext } from "node:test";
 import { run, runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
 import { claudeArgs, claudeEngine } from "../src/engines/claude.ts";
-import { closedFolders } from "../src/engines/index.ts";
+import { copilotEngine } from "../src/engines/copilot.ts";
+import type { Engine } from "../src/engines/engine.ts";
+import { ENGINES } from "../src/engines/index.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runnerDir } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
@@ -20,11 +22,12 @@ import { factoryRun } from "../src/run/main.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
 import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
-import { registerWorkspace } from "./helpers/factory.ts";
+import { registerWorkspace, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
 import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,6 +55,24 @@ function killListed(t: TestContext, file: string): void {
 /** A stack trace's frame line. */
 const TRACE = /\n\s+at /;
 const COMMIT = { path: "work.txt", content: "w\n" };
+
+/** Writes the owner's profile under the factory's HOME, a factory block of `lines`. */
+function profileOf(f: Factory, lines: string[]): void {
+  const file = layout({ HOME: f.home }).profileFile;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `# Profile\n\n\`\`\`factory\n${lines.join("\n")}\n\`\`\`\n`);
+}
+
+/** A Copilot table mapping `sonnet` and `opus` to synthetic ids no plan offers. */
+const COPILOT_TABLE = [
+  "engines.copilot.models.sonnet: claude-sonnet-0.test",
+  "engines.copilot.models.opus: claude-opus-0.test",
+];
+
+/** The factory's runner sees `<bin>:/usr/bin:/bin` only, so no real `copilot` is on it. */
+function narrowPath(f: Factory): void {
+  f.env.PATH = `${f.bin}:/usr/bin:/bin`;
+}
 
 /** Nothing of a run was made in the workspace or the worktrees (refs aside). */
 function assertNoRun(f: Factory): void {
@@ -189,8 +210,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const expected = workerSpawnEnv(f.env, {
       runTmp: `${clone}.tmp`,
       runId: runMarker(PROJECT, "r0001"),
-      pluginRoot: root,
-      closed: closedFolders(f.home),
+      l: { home: f.home, pluginRoot: root },
+      engines: ENGINES,
       control: claudeEngine.controlEnv(
         { modelId: "sonnet", effort: "high", clone, runTmp: `${clone}.tmp`, roleFile: promptFile, sessionId: "" },
         layout(f.env),
@@ -1072,5 +1093,186 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(stop.stderr, /^factory-run: run-not-live: /);
     const left = await argv(["--leftovers"]);
     assert.equal(left.code, 0, left.stderr);
+  });
+  test("each engine refusal comes before an id is claimed, and makes nothing", async (t) => {
+    const unknown = factory(t, {}, { lines: ["roles.builder.engine: nope"] });
+    const u = await runIn(unknown, "builder");
+    assert.equal(u.code, 65, u.stderr);
+    assert.ok(u.stderr.includes("factory-run: unknown-engine: roles.builder.engine = nope  (project)\n"), u.stderr);
+    assert.match(u.stderr, /^factory-run: bad-config: /m);
+    assertNothingCreated(unknown);
+
+    const f = factory(t);
+    narrowPath(f);
+    const onCopilot = ["roles.builder.engine: copilot"];
+    profileOf(f, onCopilot);
+    const unmapped = await runIn(f, "builder");
+    assert.equal(unmapped.code, 65, unmapped.stderr);
+    assert.ok(unmapped.stderr.includes("factory-run: model-unmapped: roles.builder.model = sonnet  (defaults)"), unmapped.stderr);
+    assert.match(unmapped.stderr, /^factory-run: bad-config: /m);
+    assertNothingCreated(f);
+
+    profileOf(f, [...onCopilot, ...COPILOT_TABLE]);
+    const full = await runIn(f, "builder", ["--model", "claude-opus-5-5"]);
+    assert.equal(full.code, 65, full.stderr);
+    const why = 'claude-opus-5-5 has no line in the copilot table: add engines.copilot.models.claude-opus-5-5 to your profile (README, "The workers\' login")';
+    assert.ok(full.stderr.includes(`factory-run: model-unmapped: ${why}\n`), full.stderr);
+    assertNothingCreated(f);
+
+    const missing = await runIn(f, "builder");
+    assert.equal(missing.code, 65, missing.stderr);
+    assert.match(missing.stderr, /^factory-run: engine-missing: no executable copilot on the workers' PATH$/m);
+    assertNothingCreated(f);
+
+    installStandIn(t, "copilot", {}, f.bin);
+    const noToken = await runIn(f, "builder");
+    assert.equal(noToken.code, 65, noToken.stderr);
+    assert.match(noToken.stderr, /^factory-run: engine-logged-out: no token file at /m);
+    assertNothingCreated(f);
+
+    writeToken(f.home, undefined, 0o644);
+    const open = await runIn(f, "builder");
+    assert.equal(open.code, 65, open.stderr);
+    assert.match(open.stderr, /^factory-run: engine-logged-out: .*chmod 600/m);
+    assertNothingCreated(f);
+
+    writeToken(f.home);
+    const unbuilt = await runIn(f, "builder");
+    assert.equal(unbuilt.code, 65, unbuilt.stderr);
+    assert.match(unbuilt.stderr, /^factory-run: engine-unbuilt: /m);
+    assert.ok(!unbuilt.stdout.includes(SYNTHETIC_TOKEN) && !unbuilt.stderr.includes(SYNTHETIC_TOKEN));
+    assertNothingCreated(f);
+  });
+
+  test("the Fable rule for a run", async (t) => {
+    const f = factory(t);
+    profileOf(f, ["engines.claude.fable: none"]);
+    const note = "factory-run: fable is unavailable on claude: opus at xhigh";
+    const moved = await runIn(f, "design-reviewer", ["--effort", "max"]);
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.ok(moved.stderr.includes(`${note}, --effort max set aside\n`), moved.stderr);
+    const raised = await runIn(f, "task-reviewer", ["--model", "fable", "--effort", "max"]);
+    assert.equal(raised.code, 0, raised.stderr);
+    assert.ok(raised.stderr.includes(`${note}, --effort max set aside\n`), raised.stderr);
+    for (const id of ["r0001", "r0002"]) {
+      const rec = record(f, id);
+      assert.deepEqual([rec.model, rec.effort, rec.fableFallback, rec.engine], ["opus", "xhigh", true, "claude"], id);
+      const argv = fakeRecord(f, id).argv;
+      assert.deepEqual([argv[argv.indexOf("--model") + 1], argv[argv.indexOf("--effort") + 1]], ["opus", "xhigh"], id);
+    }
+
+    const pinned = await runIn(f, "design-reviewer", ["--model", "opus", "--effort", "max"]);
+    assert.equal(pinned.code, 0, pinned.stderr);
+    assert.ok(!pinned.stderr.includes("fable is unavailable"), pinned.stderr);
+    const rec = record(f, "r0003");
+    assert.deepEqual([rec.model, rec.effort], ["opus", "max"]);
+    assert.equal("fableFallback" in rec, false);
+
+    const runs = readdirSync(join(f.workspace, "runs")).sort();
+    const builder = await runIn(f, "builder", ["--model", "fable"]);
+    assert.equal(builder.code, 65, builder.stderr);
+    assert.match(builder.stderr, /^factory-run: fable-implements: /m);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), runs);
+    assert.equal(existsSync(f.clone("r0004")), false);
+
+    // The dry run of a raise says it too (the CHANGELOG's `--model fable` run).
+    const dry = await runIn(f, "task-reviewer", ["--model", "fable", "--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    for (const want of ["model: opus", "effort: xhigh", "engine model: opus", "fable fallback: true"]) {
+      assert.ok(dry.stdout.includes(`\n${want}\n`), `${want}\n${dry.stdout}`);
+    }
+    assert.ok(dry.stderr.includes(`${note}\n`), dry.stderr);
+
+    // The old name moves the role the same way (spec 10.5 item 5).
+    const old = factory(t);
+    profileOf(old, ["models.fable: none"]);
+    const r = await runIn(old, "design-reviewer", ["--dry-run"]);
+    assert.equal(r.code, 0, r.stderr);
+    for (const want of ["model: opus", "effort: xhigh", "fable fallback: true"]) {
+      assert.ok(r.stdout.includes(`\n${want}\n`), `${want}\n${r.stdout}`);
+    }
+  });
+
+  test("a listed id lacking the effort is refused before the run", async (t) => {
+    const listed: Engine = { ...copilotEngine, effortsFor: () => ["low", "medium", "high"] };
+    const engines = [claudeEngine, listed];
+    const ready = (lines: string[]): Factory => {
+      const f = factory(t);
+      narrowPath(f);
+      profileOf(f, [...lines, ...COPILOT_TABLE]);
+      writeToken(f.home);
+      installStandIn(t, "copilot", {}, f.bin);
+      return f;
+    };
+    const f = ready(["roles.builder.engine: copilot"]);
+    const r = await runIn(f, "builder", ["--effort", "xhigh"], { engines });
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /^factory-run: effort-unsupported: claude-sonnet-0\.test on copilot takes low\|medium\|high, not xhigh$/m);
+    assertNothingCreated(f);
+
+    const g = ready(["roles.design-reviewer.engine: copilot", "engines.copilot.fable: none"]);
+    const moved = await runIn(g, "builder", [], { engines });
+    assert.equal(moved.code, 65, moved.stderr);
+    const line = "factory-run: effort-unsupported: roles.design-reviewer.effort = xhigh  (engines.copilot.fable@profile)";
+    assert.ok(moved.stderr.includes(line), moved.stderr);
+    assert.match(moved.stderr, /^factory-run: bad-config: /m);
+    assertNothingCreated(g);
+    // The settings check is io.engines': with the plugin's registry, which lists no efforts, it passes.
+    const plain = await runIn(g, "builder", ["--dry-run"]);
+    assert.equal(plain.code, 0, plain.stderr);
+  });
+
+  test("a Claude run records its engine, and checks no login and no program", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    narrowPath(f);
+    const dry = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.ok(dry.stdout.includes("\neffort: high\nengine: claude\nengine model: sonnet\nbase: "), dry.stdout);
+    assert.ok(!dry.stdout.includes("fable fallback"), dry.stdout);
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "done");
+    assert.equal(rec.engine, "claude");
+    assert.equal("engineModel" in rec, false);
+    assert.equal("fableFallback" in rec, false);
+  });
+
+  test("the engine's own model id goes to the worker, its outcome and the record", async (t) => {
+    const f = factory(t, { commit: COMMIT });
+    let seen: string | undefined;
+    const mapped: Engine = {
+      ...claudeEngine,
+      modelId: () => "claude-sonnet-0-test",
+      classify: (o) => {
+        seen = o.modelId;
+        return claudeEngine.classify(o);
+      },
+    };
+    const engines = [mapped, copilotEngine];
+    const dry = await runIn(f, "builder", ["--dry-run"], { engines });
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.ok(dry.stdout.includes("\nmodel: sonnet\n"), dry.stdout);
+    assert.ok(dry.stdout.includes("\nengine model: claude-sonnet-0-test\n"), dry.stdout);
+    const argvLine = dry.stdout.split("\n").find((l) => l.startsWith("argv: ")) ?? "";
+    assert.ok(argvLine.includes('"--model","claude-sonnet-0-test"'), argvLine);
+
+    const r = await runIn(f, "builder", [], { engines });
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.model, rec.engineModel, rec.engine], ["sonnet", "claude-sonnet-0-test", "claude"]);
+    const argv = fakeRecord(f, "r0001").argv;
+    assert.equal(argv[argv.indexOf("--model") + 1], "claude-sonnet-0-test");
+    assert.equal(seen, "claude-sonnet-0-test");
+  });
+
+  test("the worker's PATH drops an entry under Claude's cache folder", async (t) => {
+    const f = factory(t);
+    const cached = join(f.home, "Library/Caches/claude-cli-nodejs/bin");
+    mkdirSync(cached, { recursive: true });
+    f.env.PATH = `${f.bin}:${cached}:/usr/bin:/bin`;
+    const dry = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.ok(dry.stdout.includes(`\nenv: PATH=${f.bin}:/usr/bin:/bin\n`), dry.stdout);
   });
 });
