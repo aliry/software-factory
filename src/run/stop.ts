@@ -57,6 +57,7 @@ export class Stopper {
   /** True when a second signal killed the worker's group before its grace was over. */
   #killedEarly = false;
   #timers: NodeJS.Timeout[] = [];
+  #listeners: (() => void)[] = [];
   readonly #onSignal = (signal: NodeJS.Signals): void => {
     if (this.#signalled) return this.#hurry();
     this.#signalled = true;
@@ -78,6 +79,21 @@ export class Stopper {
    */
   capAfter(ms: number): void {
     this.#capMs = ms;
+  }
+
+  /**
+   * Calls `fn` once the run is stopped (at once if it is already), so a step before the worker (the
+   * login) can end. Returns a function that forgets `fn`.
+   */
+  onStop(fn: () => void): () => void {
+    if (this.#stop) {
+      fn();
+      return () => {};
+    }
+    this.#listeners.push(fn);
+    return () => {
+      this.#listeners = this.#listeners.filter((listener) => listener !== fn);
+    };
   }
 
   /** Why the run was stopped, if it was. */
@@ -131,6 +147,9 @@ export class Stopper {
     }
     if (this.#stop) return;
     this.#stop = stop;
+    const listeners = this.#listeners;
+    this.#listeners = [];
+    for (const listener of listeners) listener();
     if (this.#pgid !== undefined) this.#term();
   }
 

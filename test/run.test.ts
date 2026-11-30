@@ -2,23 +2,27 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { appendFileSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { run, runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
 import { claudeArgs, claudeEngine } from "../src/engines/claude.ts";
-import { copilotEngine } from "../src/engines/copilot.ts";
+import { copilotEngine, copilotLoginStep } from "../src/engines/copilot.ts";
 import type { Engine } from "../src/engines/engine.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { layout } from "../src/lib/paths.ts";
-import { runnerDir, runProcesses } from "../src/run/clone.ts";
+import { killQuietly, runnerDir, runProcesses } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
 import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
 import { factoryRun } from "../src/run/main.ts";
+import { parseFactoryRunArgs } from "../src/run/args.ts";
+import type { RunArgs } from "../src/run/args.ts";
+import { place, prepare, sandboxFor } from "../src/run/setup.ts";
+import { FactoryError } from "../src/lib/errors.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
 import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
@@ -28,7 +32,7 @@ import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
-import type { CopilotBehavior } from "./helpers/stand-in.ts";
+import type { CopilotBehavior, LoginRecord } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -112,6 +116,38 @@ function filesHolding(dir: string, text: string): string[] {
 /** The factory's runner sees `<bin>:/usr/bin:/bin` only, so no real `copilot` is on it. */
 function narrowPath(f: Factory): void {
   f.env.PATH = `${f.bin}:/usr/bin:/bin`;
+}
+
+/** A worker `shell` that copies the stand-in login's record (`LoginRecord`) into its outputs. */
+const COPY_LOGIN_RECORD = 'cp "$COPILOT_HOME/login-record.json" .factory-output/';
+
+/** What the stand-in's login of run `id` was given, as its worker copied it (`COPY_LOGIN_RECORD`). */
+function loginRecord(f: Factory, id: string): LoginRecord {
+  return JSON.parse(readFileSync(join(runDir(f, id), "output/login-record.json"), "utf8")) as LoginRecord;
+}
+
+/** Run `id`'s clone, run temp and runner folder are gone. */
+function assertPlacesGone(f: Factory, id: string): void {
+  for (const path of [f.clone(id), `${f.clone(id)}.tmp`, runnerDir(f.clone(id))]) assert.equal(existsSync(path), false, path);
+}
+
+/**
+ * `factory-run <role> --brief <brief> --base main` as a process of its own (its stdout and stderr
+ * its own, not this one's), from the workspace; with `group`, in a process group of its own, so a
+ * test can signal the whole group as Ctrl-C does.
+ */
+function startRunner(t: TestContext, f: Factory, role: string, group = false): { pid: number; done: Promise<Ran> } {
+  const args = [join(root, "src/run/cli.ts"), role, "--brief", f.brief, "--base", "main"];
+  const child = spawn(process.execPath, args, { cwd: f.workspace, env: f.env, stdio: "pipe", detached: group });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+  child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+  const done = new Promise<Ran>((resolveDone) => child.once("close", (code) => resolveDone({ code: code ?? -1, stdout, stderr })));
+  assert.ok(child.pid !== undefined);
+  const pid = child.pid;
+  t.after(() => killQuietly(group ? -pid : pid));
+  return { pid, done };
 }
 
 /** Nothing of a run was made in the workspace or the worktrees (refs aside). */
@@ -1188,7 +1224,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   });
 
   test("a Copilot builder run, with the stand-in", async (t) => {
-    const f = onCopilot(t);
+    const f = onCopilot(t, { shell: COPY_LOGIN_RECORD });
     const r = await runIn(f, "builder");
     assert.equal(r.code, 0, r.stderr);
     const rec = record(f, "r0001");
@@ -1221,6 +1257,17 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     for (const [key, value] of Object.entries(got.env)) assert.ok(!value.includes(OWNER_SECRET), `${key} holds the owner's token`);
     assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back");
     assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
+    // The login got what main.ts hands it: the worker's environment less the owner's token
+    // variables, with its own TMPDIR in the home and the run's marker; it ran in the home.
+    const home = join(`${clone}.tmp`, "copilot-home");
+    const login = loginRecord(f, "r0001");
+    assert.equal(login.cwd, home, "the login runs in the run's COPILOT_HOME");
+    const { COPILOT_GITHUB_TOKEN: _c, GH_TOKEN: _g, GITHUB_TOKEN: _h, ...kept } = expected;
+    const loginKeys = Object.keys(login.env).filter((k) => !ADDED_BELOW_RUNNER.includes(k));
+    const loginWant: Record<string, string | undefined> = { ...kept, TMPDIR: join(home, "tmp") };
+    assert.deepEqual(loginKeys.sort(), Object.keys(loginWant).sort());
+    for (const key of loginKeys) assert.equal(login.env[key], loginWant[key], key);
+    assert.equal(login.env.FACTORY_RUN, runMarker(PROJECT, "r0001"));
   });
 
   test("the token stays put", async (t) => {
@@ -1249,7 +1296,11 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // the home's config.json (the stored login, C3); Task 16's scrub removes that one.
     assert.ok(existsSync(join(home, "tmp")));
     assert.deepEqual(filesHolding(`${f.clone("r0001")}.tmp`, SYNTHETIC_TOKEN), [join(home, "config.json")]);
-    assert.deepEqual(filesHolding(f.clone("r0001"), SYNTHETIC_TOKEN), []);
+    // The kept clone is where the run took it (`takeClone`): scanned there, once it is seen to be there.
+    const keptClone = join(runnerDir(f.clone("r0001")), "clone");
+    assert.ok(existsSync(join(keptClone, ".git")), keptClone);
+    assert.ok(record(f, "r0001").kept?.includes(keptClone), JSON.stringify(record(f, "r0001").kept));
+    assert.deepEqual(filesHolding(keptClone, SYNTHETIC_TOKEN), []);
   });
 
   test("a login step that fails or hangs ends the run engine-login-failed, with nothing left", async (t) => {
@@ -1312,6 +1363,200 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(r.code, 1, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.engine, rec.engineModel, rec.state, rec.reason], ["copilot", "claude-opus-0.test", "failed", "effort-unsupported"]);
+  });
+
+  test("the Copilot worker runs the absolute copilot, never one a relative PATH entry finds in the clone", async (t) => {
+    const f = onCopilot(t, { shell: COPY_LOGIN_RECORD });
+    // A committed `copilot` at the clone's root and in node_modules/.bin, which a bare name would find.
+    const forged = [
+      "#!/bin/sh",
+      "mkdir -p .factory-output 2>/dev/null",
+      "echo forged > .factory-output/committed-ran 2>/dev/null",
+      'if [ -n "$COPILOT_HOME" ]; then echo forged > "$COPILOT_HOME/committed-ran" 2>/dev/null; fi',
+      "printf 'STATUS: DONE\\n\\nforged\\n' > .factory-output/report.md 2>/dev/null",
+      "exit 0",
+      "",
+    ].join("\n");
+    mkdirSync(join(f.repo, "node_modules/.bin"), { recursive: true });
+    for (const file of ["copilot", "node_modules/.bin/copilot"]) writeFileSync(join(f.repo, file), forged, { mode: 0o755 });
+    f.git("add", "-f", "copilot", "node_modules/.bin/copilot");
+    f.git("commit", "-q", "-m", "a committed copilot");
+    f.env.PATH = `:.:node_modules/.bin:${f.bin}:/usr/bin:/bin`;
+    const r = await runIn(f, "builder", ["--keep"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    const out = join(runDir(f, "r0001"), "output");
+    assert.equal(existsSync(join(out, "committed-ran")), false, "the worker ran the committed copilot");
+    assert.ok(existsSync(join(out, "fake-record.json")), "the worker was the stand-in");
+    assert.doesNotMatch(readFileSync(join(runDir(f, "r0001"), "report.md"), "utf8"), /forged/);
+    const home = join(`${f.clone("r0001")}.tmp`, "copilot-home");
+    assert.equal(existsSync(join(home, "committed-ran")), false, "the login ran the committed copilot");
+    assert.ok(existsSync(join(out, "login-record.json")), "the login was the stand-in");
+  });
+
+  test("a stop asked before the login starts no login", async (t) => {
+    const f = onCopilot(t);
+    let logins = 0;
+    // The stop comes during the setup (as the staged files are made), before the login.
+    const engine: Engine = {
+      ...copilotEngine,
+      stage: (run, prompt) => {
+        process.emit("SIGTERM", "SIGTERM");
+        return copilotEngine.stage(run, prompt);
+      },
+      beforeWorker: (run, l, env) => {
+        logins += 1;
+        return copilotLoginStep(run, l, env);
+      },
+    };
+    const r = await runIn(f, "builder", [], { engines: [claudeEngine, engine] });
+    assert.equal(r.code, 4, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure, rec.loginExit], ["stopped", "SIGTERM", undefined, undefined]);
+    assert.equal(logins, 0, "the login was built");
+    assertPlacesGone(f, "r0001");
+  });
+
+  test("a login refused with engine-logged-out ends the run refused (65), with nothing left", async (t) => {
+    const f = onCopilot(t);
+    const engine: Engine = {
+      ...copilotEngine,
+      beforeWorker: () => {
+        throw new FactoryError("engine-logged-out", "the token file went away", 65);
+      },
+    };
+    const r = await runIn(f, "builder", [], { engines: [claudeEngine, engine] });
+    assert.equal(r.code, 65, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason], ["failed", "engine-logged-out"]);
+    assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "no worker ran");
+    assertPlacesGone(f, "r0001");
+  });
+
+  test("a hostile login: its token output never reaches the runner's, and what it leaves dies before the worker", async (t) => {
+    // The login prints the token on its stdout and stderr, and leaves two children: one in its group
+    // whose environment ps can't show (an Apple binary, with the token in its argv), and one that
+    // left the group but carries the run's marker. The worker records whether each still lives.
+    const hostile = [
+      `/bin/sh -c 'sleep 25; :' "$TOKEN" &`,
+      'echo $! > "$COPILOT_HOME/hidden-pid"',
+      `"$NODE" -e 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 25000)"], { detached: true, stdio: "ignore" }); require("node:fs").writeFileSync(process.env.COPILOT_HOME + "/marked-pid", String(c.pid)); c.unref();'`,
+    ].join("\n");
+    const atWorker = [
+      COPY_LOGIN_RECORD,
+      'for k in hidden marked; do',
+      '  pid=$(cat "$COPILOT_HOME/$k-pid"); echo "$pid" > ".factory-output/$k-pid"',
+      // ESRCH is a pid no process has; EPERM one that lives but the worker may not signal.
+      `  "$NODE" -e 'try { process.kill(Number(process.argv[1]), 0); console.log("alive") } catch (e) { console.log(e.code === "ESRCH" ? "gone" : "alive") }' "$pid" > ".factory-output/$k-at-worker"`,
+      'done',
+    ].join("\n");
+    const f = onCopilot(t, { shell: atWorker, login: { exit: 0, echoToken: true, shell: hostile } });
+    const runner = startRunner(t, f, "builder");
+    const r = await runner.done;
+    const out = join(runDir(f, "r0001"), "output");
+    const pids = ["hidden", "marked"].map((k) => Number(readFileSync(join(out, `${k}-pid`), "utf8")));
+    t.after(() => {
+      for (const pid of pids) if (pid > 1) killQuietly(pid);
+    });
+    for (const pid of pids) assert.ok(Number.isInteger(pid) && pid > 1, `not a child's pid: ${pid}`);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    assert.equal(r.stdout.split(SYNTHETIC_TOKEN).length - 1, 0, "the token reached the runner's stdout");
+    assert.equal(r.stderr.split(SYNTHETIC_TOKEN).length - 1, 0, "the token reached the runner's stderr");
+    assert.equal(loginRecord(f, "r0001").env.FACTORY_RUN, runMarker(PROJECT, "r0001"), "the login carries the run's marker");
+    assert.equal(readFileSync(join(out, "hidden-at-worker"), "utf8"), "gone\n", "the login's group lived on into the worker");
+    assert.equal(readFileSync(join(out, "marked-at-worker"), "utf8"), "gone\n", "a marked process lived on into the worker");
+    for (const pid of pids) assert.equal(alive(pid), false, `${pid} outlived the run`);
+  });
+
+  test("a login that leaves a process that can't be ended: engine-login-failed, no worker, the places kept", { timeout: 60_000 }, async (t) => {
+    // A zombie in the login's group, whose parent left the group and doesn't reap it: the group
+    // can't be emptied, so no proof comes, and nothing is removed without one.
+    const perl =
+      'use POSIX; my $p = fork(); if ($p == 0) { sleep 300; exit 0 } POSIX::setsid(); ' +
+      'open(F, ">", "pids.tmp"); print F "$$ $p"; close F; rename("pids.tmp", "pids"); sleep 30;';
+    const shell = `perl -e '${perl}' >/dev/null 2>&1 &\nwhile [ ! -s pids ]; do sleep 0.1; done`;
+    const f = onCopilot(t, { login: { exit: 0, shell } });
+    const home = join(`${f.clone("r0001")}.tmp`, "copilot-home");
+    t.after(() => {
+      const file = join(home, "pids");
+      if (!existsSync(file)) return;
+      for (const pid of readFileSync(file, "utf8").split(/\s+/).filter(Boolean).map(Number)) if (pid > 1) killQuietly(pid);
+    });
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure], ["failed", "engine-login-failed", "engine-login-failed"]);
+    assert.match(r.stderr, /engine-login-failed/);
+    assert.match(readFileSync(join(runDir(f, "r0001"), "failure.log"), "utf8"), /the login step left a process that would not end/);
+    assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "no worker ran");
+    assert.ok(existsSync(f.clone("r0001")), "the clone was removed without a proof");
+    assert.ok(existsSync(home), "the run temp was removed without a proof");
+  });
+
+  for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {
+    test(`${signal}${group ? " to the runner's group (Ctrl-C)" : ""} during a slow login: the run ends stopped at once, the login killed`, async (t) => {
+      const f = onCopilot(t, { login: { exit: 0, sleepMs: 20_000 } });
+      const runner = startRunner(t, f, "builder", group);
+      const file = join(`${f.clone("r0001")}.tmp`, "copilot-home/login-record.json");
+      await until(() => existsSync(file));
+      const login = (JSON.parse(readFileSync(file, "utf8")) as LoginRecord).pid;
+      t.after(() => killQuietly(login));
+      const sent = Date.now();
+      process.kill(group ? -runner.pid : runner.pid, signal);
+      const r = await runner.done;
+      assert.ok(Date.now() - sent < 8000, `took ${Date.now() - sent} ms`);
+      assert.equal(r.code, 4, r.stderr);
+      const rec = record(f, "r0001");
+      assert.deepEqual([rec.state, rec.reason, rec.failure, rec.loginExit], ["stopped", signal, undefined, undefined]);
+      assert.equal(alive(login), false, "the login lives on");
+      assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "a worker ran");
+      assertPlacesGone(f, "r0001");
+    });
+  }
+
+  test("a secret variable is withheld from the dry run and from the steps after the worker", async (t) => {
+    const f = onCopilot(t);
+    const SECRET = "withheld-synthetic";
+    const engine: Engine = {
+      ...copilotEngine,
+      secretEnv: ["COPILOT_GITHUB_TOKEN"],
+      controlEnv: (run, l) => ({ ...copilotEngine.controlEnv(run, l), COPILOT_GITHUB_TOKEN: SECRET }),
+    };
+    const io = { engines: [claudeEngine, engine] };
+    const dry = await runIn(f, "builder", ["--dry-run"], io);
+    assert.equal(dry.code, 0, dry.stderr);
+    assert.ok(dry.stdout.includes("\nenv: COPILOT_GITHUB_TOKEN=(withheld)\n"), dry.stdout);
+    assert.ok(!dry.stdout.includes(SECRET));
+
+    const args = parseFactoryRunArgs(["builder", "--brief", f.brief, "--base", "main"], f.workspace) as RunArgs;
+    const runIo = { env: f.env, cwd: f.workspace, stdout: sink().stream, stderr: sink().stream, ...io };
+    const plan = prepare(args, runIo);
+    const p = place(plan, args, "r0001");
+    assert.equal(sandboxFor(plan, runIo, p, p.clone, p.runTmp).env.COPILOT_GITHUB_TOKEN, SECRET);
+    assert.equal(Object.hasOwn(sandboxFor(plan, runIo, p, p.clone, p.runTmp, "steps").env, "COPILOT_GITHUB_TOKEN"), false);
+
+    // In a run: the worker's git sees the variable, the steps' git (the bundle) does not.
+    const wrap = tempDir(t);
+    const realGit = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } }).stdout.trim();
+    const script = [
+      "#!/bin/sh",
+      'if [ -n "$FACTORY_RUN" ]; then echo "$* :: ${COPILOT_GITHUB_TOKEN:+secret}" >> "$TMPDIR/git-calls"; fi',
+      `exec "${realGit}" "$@"`,
+      "",
+    ].join("\n");
+    writeFileSync(join(wrap, "git"), script, { mode: 0o755 });
+    f.env.PATH = `${wrap}:${f.env.PATH ?? ""}`;
+    const r = await runIn(f, "builder", ["--keep"], io);
+    assert.equal(r.code, 0, r.stderr);
+    // The worker's TMPDIR is the run temp; the steps' is the runner's own `tmp` beside the taken clone.
+    const logs = [join(`${f.clone("r0001")}.tmp`, "git-calls"), join(runnerDir(f.clone("r0001")), "tmp/git-calls")];
+    const calls = logs.flatMap((file) => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : []));
+    const bundle = calls.filter((line) => line.includes(" bundle create "));
+    const commit = calls.filter((line) => /^commit /.test(line));
+    assert.ok(bundle.length > 0 && commit.length > 0, calls.join("\n"));
+    for (const line of bundle) assert.ok(line.endsWith(" :: "), `a step saw the secret: ${line}`);
+    for (const line of commit) assert.ok(line.endsWith(" :: secret"), `the worker lacked it: ${line}`);
   });
 
   test("the Fable rule for a run", async (t) => {

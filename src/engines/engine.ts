@@ -65,12 +65,19 @@ export interface LoginStep {
   argv: string[];
   env: Record<string, string>;
   stdin: string;
+  /** The folder it runs in: never the clone, whose committed files it must not find. */
+  cwd: string;
 }
 
 /** A worker's CLI: everything the runner, `factory-init` and the settings need to know of it. */
 export interface Engine {
   readonly name: string;
   readonly command: string;
+  /**
+   * The program the worker runs, by its absolute path, as found on `workerEnv`'s `PATH`; undefined
+   * when there is none. Without it the worker runs `command`, found by the sandboxed exec.
+   */
+  program?(workerEnv: NodeJS.ProcessEnv): string | undefined;
   readonly title: string;
   readonly verifiedVersion: string;
   /** Patterns of the program's real paths the sandbox lets the worker exec. */

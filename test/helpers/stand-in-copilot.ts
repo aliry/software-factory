@@ -6,10 +6,11 @@
  * subcommands, doing none of the shared work; a `-p` run does it, and exits with its fixture's
  * `exitCode` unless the behaviour's `exit` says otherwise.
  */
-import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CliOutput, CopilotBehavior } from "./stand-in.ts";
+import type { CliOutput, CopilotBehavior, LoginRecord } from "./stand-in.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -76,8 +77,23 @@ function plaintextStaged(h: string | undefined): boolean {
 function login(b: CopilotBehavior): number {
   const token = readFileSync(0, "utf8").replace(/\r?\n$/, "");
   const how = b.login ?? { exit: 0 };
-  if (how.sleepMs !== undefined) sleep(how.sleepMs);
   const h = home();
+  if (h !== undefined) {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+    const record: LoginRecord = { pid: process.pid, cwd: process.cwd(), env };
+    writeFileSync(join(h, "login-record.json.tmp"), `${JSON.stringify(record, null, 2)}\n`);
+    renameSync(join(h, "login-record.json.tmp"), join(h, "login-record.json"));
+  }
+  if (how.echoToken === true) {
+    print(1, `${token}\n`);
+    print(2, `${token}\n`);
+  }
+  if (how.shell !== undefined) {
+    const shellEnv = { ...process.env, NODE: process.execPath, TOKEN: token };
+    execFileSync("/bin/sh", ["-c", how.shell], { env: shellEnv, stdio: ["ignore", "inherit", "inherit"] });
+  }
+  if (how.sleepMs !== undefined) sleep(how.sleepMs);
   if (h === undefined || !plaintextStaged(h)) {
     print(2, "stand-in copilot: no storeTokenPlaintext: true in COPILOT_HOME's settings.json; the real login would use the Keychain\n");
     return 1;
@@ -95,15 +111,12 @@ function login(b: CopilotBehavior): number {
 /** A `-p` run that speaks: any but the silent stand-in's (`events: null`). */
 const prompted = (argv: string[], b: CopilotBehavior): boolean => argv.includes("-p") && b.events !== null;
 
-/** The `exitCode` of a fixture's last line (its `result`), or 0 when it names none. */
+/** The `exitCode` of a fixture's last line (its `result`), or 0 when it names none; a read or parse error throws. */
 function fixtureExit(name: string): number {
-  try {
-    const result: unknown = JSON.parse(split(fixture(name))[1]);
-    const code = typeof result === "object" && result !== null ? (result as { exitCode?: unknown }).exitCode : undefined;
-    return typeof code === "number" ? code : 0;
-  } catch {
-    return 0;
-  }
+  // A fixture that can't be read or parsed throws: a broken failure fixture must not pass as a success.
+  const result: unknown = JSON.parse(split(fixture(name))[1]);
+  const code = typeof result === "object" && result !== null ? (result as { exitCode?: unknown }).exitCode : undefined;
+  return typeof code === "number" ? code : 0;
 }
 
 const copilot: CliOutput<CopilotBehavior> = {

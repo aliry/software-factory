@@ -112,13 +112,23 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       r.warn(toFactoryError(e));
     }
   };
-  /** A failure before the worker started: what the run made is removed. */
-  const refused = (e: unknown): number => {
+  /**
+   * A failure before the worker started: what the run made is removed, given `proof` that nothing
+   * which ran in it is left (after a login step, its reap's).
+   */
+  const refused = (e: unknown, proof: WorkerGone = noWorkerStarted()): number => {
     const err = toFactoryError(e);
     r.warn(err);
-    if (owned) cleanUp(noWorkerStarted());
+    if (owned) cleanUp(proof);
     return r.end({ state: "failed", reason: err.code, ...kept() }, err.exitCode === 65 ? 65 : 1);
   };
+  /** A stop before the worker started: the places are removed only with `proof`. */
+  const endStopped = (stop: NonNullable<Stopper["stop"]>, proof: WorkerGone | undefined): number => {
+    if (proof) cleanUp(proof);
+    return r.end({ state: stop.state, reason: stop.reason, ...kept() });
+  };
+  /** The login step's reap: the proof that nothing it left is running. */
+  let loginGone: WorkerGone | undefined;
 
   try {
     writeFileSync(join(p.runDir, "brief.md"), plan.brief);
@@ -142,7 +152,15 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     // The engine's step before the worker (Copilot's per-run login), under the worker's profile,
     // then whatever it left is reaped. A failed login starts no worker.
     if (plan.engine.beforeWorker) {
-      const loginFailed = (err: FactoryError, proof: WorkerGone | undefined, loginExit?: string): number => {
+      // A stop that came during the setup builds no login step.
+      await turns();
+      const before = stopper.stop;
+      if (before) return endStopped(before, noWorkerStarted());
+      const loginFailed = async (err: FactoryError, proof: WorkerGone | undefined, loginExit?: string): Promise<number> => {
+        // A login cut short by a stop is the stop's.
+        await turns();
+        const stop = stopper.stop;
+        if (stop) return endStopped(stop, proof);
         r.warn(err);
         if (proof) cleanUp(proof);
         const exit = loginExit === undefined ? {} : { loginExit };
@@ -156,17 +174,26 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         if (err.code === "engine-login-failed") return loginFailed(err, noWorkerStarted());
         return refused(err);
       }
-      const login = runLoginStep(step, { profileFile: sandbox.profileFile, cwd: p.clone, marker: p.marker, timeoutMs: io.loginTimeoutMs });
-      let proof: WorkerGone | undefined;
+      const abort = new AbortController();
+      const forget = stopper.onStop(() => abort.abort());
+      let login: Awaited<ReturnType<typeof runLoginStep>>;
       try {
-        proof = reapMarked(p.marker, REAP_MS);
+        login = await runLoginStep(step, { profileFile: sandbox.profileFile, marker: p.marker, timeoutMs: io.loginTimeoutMs, signal: abort.signal });
+      } finally {
+        forget();
+      }
+      try {
+        loginGone =
+          login.pgid === undefined
+            ? reapMarked(p.marker, REAP_MS)
+            : await reapRunAsync(login.pgid, p.marker, REAP_MS, () => stopper.hurried);
       } catch (e) {
         r.warn(toFactoryError(e));
       }
       if (!login.ok) {
-        return loginFailed(new FactoryError("engine-login-failed", `the login step before the worker ended ${login.exit}`), proof, login.exit);
+        return loginFailed(new FactoryError("engine-login-failed", `the login step before the worker ended ${login.exit}`), loginGone, login.exit);
       }
-      if (!proof) {
+      if (!loginGone) {
         return loginFailed(new FactoryError("engine-login-failed", "the login step left a process that would not end"), undefined);
       }
     }
@@ -174,14 +201,17 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     // A stop asked during the setup (its signal is handled at this turn) starts no worker.
     await turns();
     const early = stopper.stop;
-    if (early) {
-      cleanUp(noWorkerStarted());
-      return r.end({ state: early.state, reason: early.reason, ...kept() });
-    }
+    if (early) return endStopped(early, loginGone ?? noWorkerStarted());
 
     // 8. The worker, in the sandbox, then the proof that nothing of it is left.
+    let argv: string[];
     try {
-      worker = await runWorker(workerArgv(plan, p), {
+      argv = workerArgv(plan, p, sandbox.env);
+    } catch (e) {
+      return refused(e, loginGone);
+    }
+    try {
+      worker = await runWorker(argv, {
         ...sandbox,
         cwd: p.clone,
         runDir: p.runDir,
@@ -189,11 +219,11 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         onExit: () => stopper.exited(),
       });
     } catch (e) {
-      return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`));
+      return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), loginGone);
     }
     if (worker.pid === undefined) {
       await worker.drain();
-      return refused(new FactoryError("spawn-failed", "the worker could not be started"));
+      return refused(new FactoryError("spawn-failed", "the worker could not be started"), loginGone);
     }
     let alive: FactoryError | undefined;
     /** True once the reap saw the second signal and cut its wait short. */

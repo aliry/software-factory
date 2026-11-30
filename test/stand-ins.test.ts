@@ -99,8 +99,9 @@ test("the stand-in copilot's login --with-token stores the token only where stor
     const copilotHome = tempDir(t);
     if (settings !== undefined) writeFileSync(join(copilotHome, "settings.json"), settings);
     const env = { PATH: "/usr/bin:/bin", HOME: tempDir(t), COPILOT_HOME: copilotHome };
-    const ran = spawnSync(join(bin, "copilot"), ["login", "--with-token"], { cwd: tempDir(t), env, input: `${SYNTHETIC_TOKEN}\n`, encoding: "utf8" });
-    return { ran, config: join(copilotHome, "config.json") };
+    const cwd = tempDir(t);
+    const ran = spawnSync(join(bin, "copilot"), ["login", "--with-token"], { cwd, env, input: `${SYNTHETIC_TOKEN}\n`, encoding: "utf8" });
+    return { ran, config: join(copilotHome, "config.json"), report: join(cwd, ".factory-output/report.md") };
   };
   const ok = login({ exit: 0 }, copilotSettings());
   assert.equal(ok.ran.status, 0, ok.ran.stderr);
@@ -110,6 +111,7 @@ test("the stand-in copilot's login --with-token stores the token only where stor
   const failed = login({ exit: 1 }, copilotSettings());
   assert.equal(failed.ran.status, 1);
   assert.equal(existsSync(failed.config), false);
+  assert.equal(existsSync(failed.report), false, "a failed login wrote a report");
 
   // Without the setting, the real login would write the owner's Keychain: the stand-in refuses.
   const noPlaintext = JSON.stringify({ ...(JSON.parse(copilotSettings()) as object), storeTokenPlaintext: false });
@@ -117,6 +119,7 @@ test("the stand-in copilot's login --with-token stores the token only where stor
     const r = login({ exit: 0 }, settings);
     assert.equal(r.ran.status, 1, what);
     assert.equal(existsSync(r.config), false, what);
+    assert.equal(existsSync(r.report), false, `${what}: a refused login wrote a report`);
   }
 });
 
@@ -147,4 +150,8 @@ test("the stand-in copilot exits with its fixture's exitCode unless told otherwi
   assert.equal(ran.status, 1, ran.stderr);
   const told = installStandIn(t, "copilot", { events: "model-missing", exit: 0 });
   assert.equal(spawnSync(join(told, "copilot"), ["-p", "x"], { cwd: repo, env: copilotEnv(t, home), encoding: "utf8" }).status, 0);
+  // A fixture whose result can't be parsed is no success.
+  const broken = installStandIn(t, "copilot", {});
+  writeFileSync(join(broken, "success.jsonl"), "{\n");
+  assert.notEqual(spawnSync(join(broken, "copilot"), ["-p", "x"], { cwd: repo, env: copilotEnv(t, home), encoding: "utf8" }).status, 0);
 });

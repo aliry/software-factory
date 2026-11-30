@@ -165,8 +165,9 @@ export function copilotStage(r: EngineRun, _prompt: string): StagedFile[] {
  *   Copilot writes `config.json`, its sessions and logs in its home) can't be renamed or removed,
  *   so neither can be moved aside and replaced by one holding other settings. The staged
  *   `settings.json` can't be written, removed or renamed onto (`COPILOT_READ_ONLY_STAGING`).
- *   Everything else in the home is the worker's own run's: the home is per run and scrubbed after
- *   it (S24).
+ *   Everything else in the home is the worker's own run's: the home is per run, and T16's scrub
+ *   is to empty the whole run temp after it (S24); until then what the login step or the worker
+ *   leaves in the run temp, or in the clone (both writable to them), stays there.
  * - Nothing of Claude's is open: not the workers' Claude folder, Claude's Keychain write or its
  *   version locks; every engine's `ownerPrivate` (S26) comes from `profileRules`.
  *
@@ -208,8 +209,8 @@ const SETTINGS_MAX_BYTES = 4096;
  * The stored route's login step (verified C3): `<copilot> login --with-token` in the run's own
  * home, the token on stdin and nowhere else. `env` is the worker's (`workerSpawnEnv`): the step
  * gets it, less the owner's token variables, with the controls, the run's homes and its own
- * `TMPDIR` in the home (made here, mode 0700, so nothing it leaves is anywhere but the home the
- * scrub empties). In order, it throws: `engine-logged-out` (65) with no token file usable, with
+ * `TMPDIR` in the home (made here, mode 0700). It runs in the home, never the clone. It can write
+ * the whole run temp and the clone, as the worker can; T16's scrub is to empty the run temp. In order, it throws: `engine-logged-out` (65) with no token file usable, with
  * the reader's `why`, never the file's text; `engine-missing` (65) with no executable `copilot` in
  * an absolute entry of `env`'s `PATH` (the program goes by that path, so the sandbox's view of
  * `PATH` can't swap it); and `engine-login-failed` (1) when the home's `settings.json` isn't a
@@ -241,6 +242,7 @@ export function copilotLoginStep(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv
     argv: [program, "login", "--with-token"],
     env: { ...passed, ...CONTROLS, ...homes, TMPDIR: tmp },
     stdin: `${read.token}\n`,
+    cwd: homes.COPILOT_HOME,
   };
 }
 
@@ -459,6 +461,7 @@ function unbuilt(): never {
 export const copilotEngine: Engine = {
   name: "copilot",
   command: "copilot",
+  program: copilotProgram,
   title: "GitHub Copilot CLI",
   verifiedVersion: VERIFIED_COPILOT,
   execPatterns: COPILOT_EXEC_PATTERNS,

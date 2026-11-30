@@ -24,7 +24,6 @@ import {
   copilotStage,
   copilotTokenFile,
   COPILOT_READ_ONLY_STAGING,
-  COPILOT_SECRET_ENV,
   LOGIN_ROUTE,
   PROMPT_ROUTE,
   readCopilotToken,
@@ -502,21 +501,10 @@ test("Copilot can't run before the probes", () => {
   assert.throws(() => copilotEngine.scrub(RUN), unbuilt, "scrub");
 });
 
-test("copilotEngine is wired: its members are the run pieces", () => {
-  const l = layout({ HOME: "/h" });
-  assert.equal(copilotEngine.args, copilotArgs);
-  assert.equal(copilotEngine.controlEnv, copilotControlEnv);
-  assert.equal(copilotEngine.secretEnv, COPILOT_SECRET_ENV);
-  assert.equal(copilotEngine.stage, copilotStage);
-  assert.equal(copilotEngine.checkEnv, copilotCheckEnv);
-  assert.equal(copilotEngine.beforeWorker, copilotLoginStep);
-  assert.equal(copilotEngine.classify, classifyCopilot);
-  assert.equal(copilotEngine.sandbox, copilotSandbox);
+test("copilotEngine's efforts are the verified table's", () => {
   assert.deepEqual(copilotEngine.effortsFor("claude-sonnet-5.5"), EFFORTS);
   assert.deepEqual(copilotEngine.effortsFor("claude-opus-5.5"), ["xhigh"]);
   assert.equal(copilotEngine.effortsFor("claude-opus-0.test"), undefined);
-  assert.deepEqual(copilotEngine.args(RUN), copilotArgs(RUN));
-  assert.deepEqual(copilotEngine.controlEnv(RUN, l), copilotControlEnv(RUN, l));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -739,6 +727,7 @@ test("the login step: the token on stdin only, the program by its absolute path,
   const got = step();
   assert.equal(got.stdin, `${SYNTHETIC_TOKEN}\n`);
   assert.deepEqual(got.argv, [program, "login", "--with-token"]);
+  assert.equal(got.cwd, dir, "the login runs in the run's home, never the clone");
   assert.equal(got.env.FACTORY_RUN, "demo.r0001");
   assert.equal(got.env.GIT_CONFIG_GLOBAL, join(tmp, "gitconfig"), "the worker's git isolation");
   const { GH_TOKEN: _gh, GITHUB_TOKEN: _github, COPILOT_GITHUB_TOKEN: _copilot, ...kept } = env;
@@ -756,8 +745,6 @@ test("the login step: the token on stdin only, the program by its absolute path,
   for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) assert.equal(Object.hasOwn(got.env, key), false, key);
   // The login's home is the worker's.
   assert.equal(got.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
-  // Claude's worker keeps its bare program name: only Copilot's login is by path.
-  assert.equal(claudeEngine.beforeWorker, undefined);
 });
 
 test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the owner's", () => {

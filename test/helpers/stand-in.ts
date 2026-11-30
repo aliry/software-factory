@@ -49,12 +49,22 @@ export interface CopilotBehavior extends StandInBehavior {
   /** What a logged-in `-p` run writes at `--usage-output-file`'s path: `<usage>.json` (`usage`); null writes none. */
   usage?: string | null;
   /**
-   * What `login --with-token` does (exit 0): it reads stdin, sleeps `sleepMs`, and with exit 0 writes
-   * the token to `<COPILOT_HOME>/config.json` in plain text (as C3 recorded). It refuses (exit 1,
-   * nothing written) unless `<COPILOT_HOME>/settings.json` holds `storeTokenPlaintext: true`: without
-   * it the real login would use the owner's Keychain.
+   * What `login --with-token` does (exit 0): it reads stdin, writes what it was given to
+   * `<COPILOT_HOME>/login-record.json` (`LoginRecord`, so a test also sees it has started), with
+   * `echoToken` prints the token on its stdout and stderr, runs `shell` (a `/bin/sh -c` script, in
+   * its cwd, with `$NODE` and the token in `$TOKEN`: a hostile login), sleeps `sleepMs`, and with
+   * exit 0 writes the token to `<COPILOT_HOME>/config.json` in plain text (as C3 recorded). It
+   * refuses (exit 1, no `config.json`) unless `<COPILOT_HOME>/settings.json` holds
+   * `storeTokenPlaintext: true`: without it the real login would use the owner's Keychain.
    */
-  login?: { exit: number; sleepMs?: number };
+  login?: { exit: number; sleepMs?: number; echoToken?: boolean; shell?: string };
+}
+
+/** What the stand-in `copilot`'s login writes to `<COPILOT_HOME>/login-record.json`. */
+export interface LoginRecord {
+  pid: number;
+  cwd: string;
+  env: Record<string, string>;
 }
 
 /** What a stand-in writes to `.factory-output/fake-record.json`. */

@@ -458,9 +458,18 @@ export function engineRun(plan: Plan, p: Placed, clone = p.clone, runTmp = p.run
   };
 }
 
-/** The worker's command line, its program first. */
-export function workerArgv(plan: Plan, p: Placed): string[] {
-  return [plan.engine.command, ...plan.engine.args(engineRun(plan, p))];
+/**
+ * The worker's command line, its program first: the engine's `program` on `env`'s `PATH` (its
+ * absolute path, so a relative `PATH` entry in the clone can't stand in for it), else its
+ * `command`. `engine-missing` (65) when the engine has a `program` and `env` holds none.
+ */
+export function workerArgv(plan: Plan, p: Placed, env: NodeJS.ProcessEnv): string[] {
+  const { engine } = plan;
+  const program = engine.program ? engine.program(env) : engine.command;
+  if (program === undefined) {
+    throw new FactoryError("engine-missing", `no executable ${engine.command} on the workers' PATH`, 65);
+  }
+  return [program, ...engine.args(engineRun(plan, p))];
 }
 
 /**
@@ -470,7 +479,7 @@ export function workerArgv(plan: Plan, p: Placed): string[] {
  */
 export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
   const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
-  const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), ...workerArgv(plan, p)];
+  const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), ...workerArgv(plan, p, env)];
   const lines = [
     `would run ${p.id} ${plan.role.name}`,
     `id: ${p.id}`,
