@@ -12,9 +12,12 @@
  * printed, and every line passes `redact` (before anything is cut short). A probe that sends a
  * prompt runs only with `--send`, and `--send` needs `--model <id>` (so no unpriced default model
  * is used); the total of prompts is printed before the first is sent.
- * Each run's folder is removed when its probe ends (C3's holds the token in plain text), on an
- * interrupt (Ctrl-C stops Copilot's whole process group, then the script exits 130), and at the
- * next start, which sweeps any run folder an earlier, killed run left behind.
+ * Stop the script with Ctrl-C: that stops Copilot's whole process group, removes the run folders
+ * and exits 130 (SIGTERM and SIGHUP, a closed terminal, do the same). Each run's folder is removed
+ * when its probe ends (C3's holds the token in plain text), on such an interrupt, and at the next
+ * start, which sweeps any run folder whose script is no longer alive (its `owner.pid`), so a
+ * second copy of the script never removes a live run's. Should the script be killed outright, the
+ * harness running Copilot sees its parent gone within about a second and kills Copilot's group.
  * Several probes rest on Copilot interfaces guessed from its docs, not verified (the hook format,
  * `--stream off`, the nesting of `ide.autoConnect`, `instruction list`, `config --repo`,
  * `config --list`, `mcp list`, `plugin …`): each prints a `caveat:` line under its result.
@@ -62,7 +65,8 @@ export const USAGE =
   "usage: node test/probes/copilot-probes.ts <probe>… [--model <id>] [--send] [--out <dir>]\n" +
   "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual\n" +
   "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
-  "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used";
+  "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
+  "  stop it with Ctrl-C: it then stops Copilot and removes its run folders";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -206,14 +210,14 @@ const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
 let runs = 0;
 const made: string[] = [];
 
-/** Thrown once an interrupt (SIGINT or SIGTERM) has reached the script, a command it ran, or the harness. */
+/** Thrown once an interrupt (SIGINT, SIGTERM or SIGHUP) has reached the script, a command it ran, or the harness. */
 class Interrupted extends Error {}
 
 let interrupted = false;
 
 /** Throws `Interrupted` when `signal` (a command's end) or an earlier signal says the owner interrupted. */
 function checkInterrupt(signal: string | null = null): void {
-  if (signal === "SIGINT" || signal === "SIGTERM") interrupted = true;
+  if (signal === "SIGINT" || signal === "SIGTERM" || signal === "SIGHUP") interrupted = true;
   if (interrupted) throw new Interrupted("interrupted");
 }
 
@@ -244,6 +248,7 @@ function newRun(o: ProbeOptions): ProbeRun {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const dir = realpathSync(mkdtempSync(join(root, "run-")));
   made.push(dir);
+  writeFileSync(join(dir, PID_FILE), `${process.pid}\n`);
   const repo = join(dir, "repo");
   const clone = join(dir, "clone");
   const tmp = join(dir, "tmp");
@@ -268,7 +273,24 @@ function removeRuns(): void {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 }
 
-/** Removes the run folders an earlier, killed run of the script left behind; returns how many. */
+const PID_FILE = "owner.pid";
+const NO_PID_GRACE_MS = 3600_000;
+
+/** Whether process `pid` is alive (one of another user's counts as alive). */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Removes the run folders an earlier, killed run of the script left behind: those whose
+ * `owner.pid` names a process no longer alive, and those with no pid file older than an hour.
+ * A live run's folder (another copy of the script running) is kept. Returns how many it removed.
+ */
 function sweepStaleRuns(l: Layout): number {
   const root = join(l.worktreesRoot, "copilot-probes");
   let names: string[];
@@ -277,9 +299,26 @@ function sweepStaleRuns(l: Layout): number {
   } catch {
     return 0;
   }
-  const stale = names.filter((n) => n.startsWith("run-"));
-  for (const n of stale) rmSync(join(root, n), { recursive: true, force: true });
-  return stale.length;
+  let removed = 0;
+  for (const n of names.filter((name) => name.startsWith("run-"))) {
+    const dir = join(root, n);
+    const read = readBounded(join(dir, PID_FILE), 64);
+    let stale: boolean;
+    if ("text" in read) {
+      const pid = Number(read.text.trim());
+      stale = !(Number.isInteger(pid) && pid > 0 && pidAlive(pid));
+    } else {
+      try {
+        stale = Date.now() - lstatSync(dir).mtimeMs > NO_PID_GRACE_MS;
+      } catch {
+        stale = false;
+      }
+    }
+    if (!stale) continue;
+    rmSync(dir, { recursive: true, force: true });
+    removed += 1;
+  }
+  return removed;
 }
 
 /** Stages `settings.json` in the run's home, with `extra` on top. */
@@ -448,9 +487,11 @@ interface Result {
 /*
  * The harness, run as `node -e`: it reads its spec (the environment, and so the token, included)
  * from stdin, so none of it is on a command line, starts the command in a process group of its
- * own, and prints one JSON result. An interrupt (SIGINT, SIGTERM) stops the command's whole group
- * (the group is not the terminal's, so Ctrl-C would not reach it) and the result is still printed;
- * when the command ends, what is left of its group is killed too.
+ * own, and prints one JSON result. An interrupt (SIGINT, SIGTERM, SIGHUP) stops the command's whole
+ * group (the group is not the terminal's, so Ctrl-C would not reach it) and the result is still
+ * printed; when the command ends, what is left of its group is killed too. It checks its parent
+ * (the script) about once a second: once the script is gone (killed outright, its event loop never
+ * ran a listener), it kills the command's group and exits, removing nothing.
  */
 const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
@@ -465,6 +506,13 @@ const group = (sig) => { try { if (child?.pid) process.kill(-child.pid, sig); } 
 const stop = () => { r.interrupted = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), 5000); };
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
+process.on("SIGHUP", stop);
+const parent = process.ppid;
+const orphaned = () => {
+  if (process.ppid !== parent) return true;
+  try { process.kill(parent, 0); return false; } catch (e) { return e.code !== "EPERM"; }
+};
+setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 1000).unref();
 child = spawn(s.argv[0], s.argv.slice(1), {
   cwd: s.cwd, env: s.env, detached: true,
   stdio: [s.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -652,8 +700,12 @@ function usageLines(run: ProbeRun): string[] {
   return [`usage file fields: ${shapeOf(JSON.stringify(v))}`, `modelMetrics ids: ${ids.join(", ") || "(none)"}`];
 }
 
-/** The usage file's request count: the sum of its numeric fields named for requests; undefined when it has none. */
-function requestCount(run: ProbeRun): number | undefined {
+/**
+ * The usage file's request count, from Copilot's own fields only: `totalUserRequests`, else the sum
+ * of `modelMetrics.<model id>.requests.count`; with `totalPremiumRequestCost` beside it. Undefined
+ * when the file holds none of them.
+ */
+function requestCount(run: ProbeRun): { count: number; premiumCost?: number } | undefined {
   const read = readBounded(join(run.tmp, "copilot-usage.json"), FILE_CAP);
   if (!("text" in read)) return undefined;
   let v: unknown;
@@ -662,40 +714,50 @@ function requestCount(run: ProbeRun): number | undefined {
   } catch {
     return undefined;
   }
-  let total: number | undefined;
-  const look = (x: unknown): void => {
-    if (Array.isArray(x)) x.forEach(look);
-    else if (isObject(x)) {
-      for (const [key, value] of Object.entries(x)) {
-        if (/request/i.test(key) && typeof value === "number") total = (total ?? 0) + value;
-        else look(value);
-      }
+  if (!isObject(v)) return undefined;
+  let byModel: number | undefined;
+  if (isObject(v.modelMetrics)) {
+    for (const m of Object.values(v.modelMetrics)) {
+      const n = isObject(m) && isObject(m.requests) ? m.requests.count : undefined;
+      if (typeof n === "number") byModel = (byModel ?? 0) + n;
     }
-  };
-  look(v);
-  return total;
+  }
+  const count = typeof v.totalUserRequests === "number" ? v.totalUserRequests : byModel;
+  const premiumCost = typeof v.totalPremiumRequestCost === "number" ? v.totalPremiumRequestCost : undefined;
+  if (count === undefined && premiumCost === undefined) return undefined;
+  return { count: count ?? 0, ...(premiumCost === undefined ? {} : { premiumCost }) };
 }
 
 /**
  * Whether a run was logged in, as far as its output shows: "yes" only on an assistant message or
- * a non-zero request count in the usage file; otherwise "undetermined" (an exit code alone can't
- * tell a refused login from a rejected flag or a sandbox denial). C2 cross-checks against (a) and (b).
+ * a non-zero request count (or premium cost) in the usage file; otherwise "undetermined" (an exit
+ * code alone can't tell a refused login from a rejected flag or a sandbox denial). C2 cross-checks
+ * against (a) and (b).
  */
 function authenticated(r: Result, run: ProbeRun): string {
   if (linesOf(r.stdout).some((line) => shapeOf(line).split(" ")[0] === "assistant.message")) return "yes (an assistant message came)";
-  const n = requestCount(run);
-  if (n !== undefined && n > 0) return `yes (the usage file counts ${n} request(s))`;
+  const usage = requestCount(run);
+  const n = usage?.count;
+  const cost = usage?.premiumCost === undefined ? "" : `, premium cost ${usage.premiumCost}`;
+  if (usage !== undefined && (usage.count > 0 || (usage.premiumCost ?? 0) > 0)) return `yes (the usage file counts ${usage.count} request(s)${cost})`;
   const why = n === undefined ? "no assistant message, no request count" : "no assistant message, the usage file counts 0 requests";
   return `undetermined (${exitOf(r)}; ${why})`;
 }
 
-/** A run's usual report: its exit, its event shapes, whether it authenticated, and the token's counts. */
-function report(o: ProbeOptions, run: ProbeRun, label: string, r: Result, withStderr = false): string[] {
+/**
+ * A run's usual report: its exit, its event shapes, whether it authenticated, and the token's
+ * counts. A `gate` run (C2(d)) says under an undetermined reading that it is no go.
+ */
+function report(o: ProbeOptions, run: ProbeRun, label: string, r: Result, withStderr = false, gate = false): string[] {
+  const auth = authenticated(r, run);
   return [
     `${label}: ${exitOf(r)}`,
     "events:",
     ...shapeCounts(r),
-    `authenticated: ${authenticated(r, run)}`,
+    `authenticated: ${auth}`,
+    ...(gate && auth.startsWith("undetermined")
+      ? ["  undetermined is NOT a go: read the stderr below by hand to see whether the login was refused"]
+      : []),
     ...(withStderr || r.exit !== 0 ? ["stderr:", ...excerpt(o, run, r.stderr)] : []),
     tokenCounts(o, run, r),
   ];
@@ -811,7 +873,7 @@ function c2(o: ProbeOptions): string[] {
   stageSettings(d);
   const dEnv = envOf(o, d, controls(d, ""));
   const inCopilot = runIn(d, [...copilotProfile(o, d), ...copilotArgv(o, d, ONE_LINE, STORED_ROUTE)], dEnv);
-  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot), crossCheck(signatureOf(o, d, inCopilot), sigA, sigB));
+  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot, true, true), crossCheck(signatureOf(o, d, inCopilot), sigA, sigB));
 
   const program = findProgram(dEnv.PATH);
   if (program === undefined) {
@@ -832,7 +894,7 @@ function c2(o: ProbeOptions): string[] {
   const argv = [...claudeProfile(o, e), copy, ...copilotArgv(o, e, ONE_LINE, STORED_ROUTE).slice(1)];
   const renamed = runIn(e, argv, claudeEnv);
   lines.push(
-    ...report(o, e, "(d) no token, a copy named copilot-renamed under a Claude worker's profile", renamed),
+    ...report(o, e, "(d) no token, a copy named copilot-renamed under a Claude worker's profile", renamed, true, true),
     crossCheck(signatureOf(o, e, renamed), sigA, sigB),
   );
   return lines;
@@ -1065,10 +1127,15 @@ const PROBE_NAMES = ["probe-server", "probe-server-github", "probe-plugin", "pro
 function c9(o: ProbeOptions): string[] {
   const lines = o.lines;
   const profiles = new Map<ProbeRun, string[]>();
-  const command = (run: ProbeRun, argv: string[], env: Record<string, string>, cwd = run.clone): Result => {
+  const profileOf = (run: ProbeRun): string[] => {
     if (!profiles.has(run)) profiles.set(run, copilotProfile(o, run));
-    return execute({ argv: [...(profiles.get(run) ?? []), "copilot", ...argv], env, cwd, timeoutMs: COMMAND_MS });
+    return profiles.get(run) ?? [];
   };
+  const command = (run: ProbeRun, argv: string[], env: Record<string, string>, cwd = run.clone): Result =>
+    execute({ argv: [...profileOf(run), "copilot", ...argv], env, cwd, timeoutMs: COMMAND_MS });
+  /** The control for a "not listed": whether `/bin/cat` can read `file` under the same profile. */
+  const readableUnder = (run: ProbeRun, file: string): boolean =>
+    execute({ argv: [...profileOf(run), "/bin/cat", file], env: { PATH: "/usr/bin:/bin" }, cwd: run.clone, timeoutMs: COMMAND_MS }).exit === 0;
   const output = (run: ProbeRun, r: Result): string[] => excerpt(o, run, `${r.stdout}\n${r.stderr}`, 40);
   lines.push("every command below runs under the probe profile");
 
@@ -1079,8 +1146,10 @@ function c9(o: ProbeOptions): string[] {
       mkdirSync(dirname(join(run.clone, file)), { recursive: true });
       writeFileSync(join(run.clone, file), `# probe instruction ${file}\n`);
     }
-    writeFileSync(join(run.dir, "CLAUDE.md"), "# probe ancestor instruction\n");
-    const scratch = join(run.dir, "scratch-home");
+    const ancestor = join(run.dir, "CLAUDE.md");
+    writeFileSync(ancestor, "# probe ancestor instruction\n");
+    // The scratch home sits in the run temp, which the profile lets Copilot read.
+    const scratch = join(run.tmp, "scratch-home");
     mkdirSync(join(scratch, ".agents/skills/probe-skill"), { recursive: true });
     writeFileSync(join(scratch, ".agents/skills/probe-skill/SKILL.md"), "---\nname: probe-skill\ndescription: a probe\n---\n");
     if (route === "b") writeFileSync(join(run.home, "copilot-instructions.md"), "# probe personal instruction\n");
@@ -1089,6 +1158,11 @@ function c9(o: ProbeOptions): string[] {
     const r = command(run, argv, env, join(run.clone, "sub"));
     lines.push(
       `route (${route}): copilot ${argv.join(" ")}, in <clone>/sub, HOME a scratch one: ${exitOf(r)}`,
+      `  readable under the profile: <clone>/AGENTS.md: ${yes(readableUnder(run, join(run.clone, "AGENTS.md")))}; ` +
+        `<run temp>/scratch-home/.agents/skills/probe-skill/SKILL.md: ${yes(readableUnder(run, join(scratch, ".agents/skills/probe-skill/SKILL.md")))}`,
+      readableUnder(run, ancestor)
+        ? "  <run>/CLAUDE.md (the clone's parent): yes"
+        : "  <run>/CLAUDE.md (the clone's parent): no; the profile hides it (as it hides a worker's clone's parents), so its absence below is the sandbox's doing, not Copilot's",
       caveat("`copilot instruction list`"),
       ...excerpt(o, run, `${r.stdout}\n${r.stderr}`.split(scratch).join("<scratch home>"), 40),
     );
@@ -1123,8 +1197,9 @@ function c9(o: ProbeOptions): string[] {
   mkdirSync(join(mcp.clone, ".github"), { recursive: true });
   writeFileSync(join(mcp.clone, ".github/mcp.json"), server("probe-server-github"));
   mkdirSync(join(mcp.clone, ".claude"), { recursive: true });
-  // A local marketplace inside the run, so honouring it fetches nothing from the network.
-  const market = join(mcp.dir, "probe-market");
+  // A local marketplace inside the clone (as a repo would carry one), so honouring it fetches
+  // nothing from the network and the profile lets Copilot read it.
+  const market = join(mcp.clone, "probe-market");
   mkdirSync(join(market, ".claude-plugin"), { recursive: true });
   mkdirSync(join(market, "probe-plugin/.claude-plugin"), { recursive: true });
   const marketJson = { name: "probe-market", owner: { name: "probe" }, plugins: [{ name: "probe-plugin", source: "./probe-plugin" }] };
@@ -1136,6 +1211,7 @@ function c9(o: ProbeOptions): string[] {
   };
   writeFileSync(join(mcp.clone, ".claude/settings.json"), `${JSON.stringify(claudeSettings)}\n`);
   const mcpEnv = envOf(o, mcp, controls(mcp, ""));
+  lines.push(`<clone>/probe-market/.claude-plugin/marketplace.json readable under the profile: ${yes(readableUnder(mcp, join(market, ".claude-plugin/marketplace.json")))}`);
   for (const argv of [["mcp", "list"], ["plugin", "list"], ["plugin", "marketplace", "list"]]) {
     const r = command(mcp, argv, mcpEnv);
     const text = `${r.stdout}\n${r.stderr}`;
@@ -1440,7 +1516,7 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 /**
  * Runs the named probes in order. Usage errors exit 64; an unusable token file (needed only with
  * `--send` and a probe that prompts) exits 65 before anything is started; a probe that fails
- * prints what it had and why, and the command exits 1; an interrupt (SIGINT, SIGTERM) stops the
+ * prints what it had and why, and the command exits 1; an interrupt (SIGINT, SIGTERM, SIGHUP) stops the
  * command running, prints what the probe had, removes the run folders and exits 130.
  */
 export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -1486,6 +1562,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
   const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
   try {
     const swept = sweepStaleRuns(l);
@@ -1533,6 +1610,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     removeRuns();
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
   }
 }
 

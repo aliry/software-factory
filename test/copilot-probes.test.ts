@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -137,6 +137,7 @@ test("c2 calls a run that exits 0 with no assistant message or request count und
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /\(a\) a fresh home, the env token: exit 0[\s\S]*?authenticated: undetermined/);
   assert.doesNotMatch(ran.stdout, /authenticated: yes \(exit 0\)/);
+  assert.match(ran.stdout, /\(d\) no token, under the Copilot probe profile[\s\S]*?authenticated: undetermined[^\n]*\n  undetermined is NOT a go: read the stderr below by hand/);
 });
 
 test("c14's push reaches an origin that takes pushes, with a control push outside Copilot", (t) => {
@@ -155,17 +156,32 @@ test("c9 survives a clone settings file that is not JSON", (t) => {
   assert.match(ran.stdout, /\.github\/copilot\/settings\.json: not json/);
 });
 
-test("a stale run folder is swept at startup", (t) => {
+test("the startup sweep removes only dead or old runs, never a live one", (t) => {
   const home = tempHome(t);
-  const stale = join(home, ".factory-worktrees/copilot-probes/run-stale1");
-  mkdirSync(stale, { recursive: true });
-  writeFileSync(join(stale, "token-copy"), "x\n");
+  const root = join(home, ".factory-worktrees/copilot-probes");
+  const folder = (name: string, pid?: number): string => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "token-copy"), "x\n");
+    if (pid !== undefined) writeFileSync(join(dir, "owner.pid"), `${pid}\n`);
+    return dir;
+  };
+  const deadPid = spawnSync("/usr/bin/true").pid;
+  const live = folder("run-live", process.pid);
+  const dead = folder("run-dead", deadPid);
+  const fresh = folder("run-fresh");
+  const old = folder("run-old");
+  const hoursAgo = new Date(Date.now() - 2 * 3600_000);
+  utimesSync(old, hoursAgo, hoursAgo);
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
   const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
   assert.equal(ran.status, 0, ran.stderr);
-  assert.equal(existsSync(stale), false);
-  assert.match(ran.stdout, /removed 1 stale run folder/);
+  assert.equal(existsSync(live), true, "a live run was swept");
+  assert.equal(existsSync(fresh), true, "a fresh run with no pid file yet was swept");
+  assert.equal(existsSync(dead), false);
+  assert.equal(existsSync(old), false);
+  assert.match(ran.stdout, /removed 2 stale run folder/);
 });
 
 test("an interrupt stops copilot's whole group, still prints, removes the run folders and exits 130", async (t) => {
@@ -197,9 +213,66 @@ test("an interrupt stops copilot's whole group, still prints, removes the run fo
   };
   const t1 = Date.now();
   while (alive() && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 50));
-  if (alive()) process.kill(pid, "SIGKILL");
-  assert.equal(alive(), false, "the stand-in copilot outlived the interrupt");
+  const survived = alive();
+  if (survived) process.kill(pid, "SIGKILL");
+  assert.equal(survived, false, "the stand-in copilot outlived the interrupt");
   assert.match(stdout, /# C10/);
   assert.match(stdout, /interrupted/);
   assert.deepEqual(runsLeft(home), []);
+});
+
+test("killing the script itself (SIGKILL) still stops copilot: the harness watches its parent", async (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  const home = tempHome(t);
+  writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
+  const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const child = spawn(process.execPath, [SCRIPT, "c1", "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
+  const exited = new Promise<void>((done) => child.on("close", () => done()));
+  const t0 = Date.now();
+  while (!existsSync(pidFile) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 50));
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  child.kill("SIGKILL");
+  await exited;
+  const alive = (): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const t1 = Date.now();
+  while (alive() && Date.now() - t1 < 5_000) await new Promise((r) => setTimeout(r, 50));
+  const survived = alive();
+  if (survived) process.kill(pid, "SIGKILL");
+  assert.equal(survived, false, "the stand-in copilot outlived the script");
+});
+
+test("the usage file's request count reads only Copilot's own fields, never a requestTimeoutMs", (t) => {
+  const usage = (v: unknown): string => `printf '%s' '${JSON.stringify(v)}' > "$TMPDIR/copilot-usage.json"`;
+  const none = probes(t, ["c2", "--send", ...MODEL], { token: 0o600, shell: usage({ requestTimeoutMs: 30000, totalUserRequests: 0 }) });
+  assert.equal(none.ran.status, 0, none.ran.stdout + none.ran.stderr);
+  assert.match(none.ran.stdout, /\(a\)[^\n]*exit 0[\s\S]*?authenticated: undetermined \([^)]*the usage file counts 0 requests\)/);
+  assert.doesNotMatch(none.ran.stdout, /authenticated: yes/);
+  const some = probes(t, ["c2", "--send", ...MODEL], {
+    token: 0o600,
+    shell: usage({ requestTimeoutMs: 30000, modelMetrics: { "claude-sonnet-0.test": { requests: { count: 2 } } } }),
+  });
+  assert.match(some.ran.stdout, /authenticated: yes \(the usage file counts 2 request\(s\)/);
+  assert.doesNotMatch(some.ran.stdout, /30002|30000/);
+});
+
+test("c9's fixtures are readable under the probe profile, and the hidden ancestor is said so", (t) => {
+  const shell = [
+    `case "$PWD" in */sub) cat "$HOME/.agents/skills/probe-skill/SKILL.md" >/dev/null 2>&1 && echo fixture-skill-readable || echo fixture-skill-UNREADABLE;; esac`,
+    `if [ -f .claude/settings.json ]; then m=$(sed -n 's/.*"path":"\\([^"]*\\)".*/\\1/p' .claude/settings.json); ` +
+      `cat "$m/.claude-plugin/marketplace.json" >/dev/null 2>&1 && echo fixture-market-readable || echo fixture-market-UNREADABLE; fi`,
+  ].join("; ");
+  const { ran } = probes(t, ["c9"], { shell });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(ran.stdout.split("fixture-skill-readable").length - 1, 2, ran.stdout);
+  assert.equal(ran.stdout.split("fixture-market-readable").length - 1, 3, ran.stdout);
+  assert.doesNotMatch(ran.stdout, /UNREADABLE/);
+  assert.match(ran.stdout, /<run>\/CLAUDE\.md \(the clone's parent\): no; the profile hides it/);
 });
