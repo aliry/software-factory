@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readBounded } from "../lib/bounded-read.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
-import { ensureRunnerDir, kindAt, lstatOrNone, moveIntoRunner, removeTree, runnerDir, StuckError, unlock } from "./clone.ts";
+import { ensureRunnerDir, kindAt, lstatOrNone, moveIntoRunner, removeTree, runnerDir, shellQuoted, StuckError, unlock } from "./clone.ts";
 import type { EntryKind, WorkerGone } from "./clone.ts";
 
 /** The largest usage file read, in bytes: the recorded ones are a few KiB. */
@@ -101,21 +101,35 @@ function escaped(s: string): string {
   return JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-/** `path` for a shell: in single quotes when it is printable ASCII with no `'`, else `escaped` (to be unescaped by hand). */
-function forShell(path: string): string {
-  return /^[\x20-\x26\x28-\x7e]*$/.test(path) ? `'${path}'` : escaped(path);
-}
+/** The name of an aside the runner made in its runner-only folder: `scrub-<pid>-<ms>-<n>`, or `remove-…` (`removeClone`). */
+const ASIDE_NAME = /^(scrub|remove)-\d+-\d+-\d+$/;
 
 /**
- * The scrub's problem for an entry it moved into the runner-only folder and can't remove
- * (`StuckError`), or a run temp it can't move: its path relative to the run temp it was in (`base`), escaped,
- * and what its owner can do by hand. A folder or a file needs its ACL cleared (`chmod -N`, which
- * may follow a link: by hand, once it is looked at); a link with an ACL of its own no tool of its
- * owner's clears, so it needs removing as root.
+ * The scrub's problem for an entry at `path` it can't remove (`StuckError`), in `unit`: the aside
+ * the runner made in its runner-only folder `runner` and moved it into, or the run temp `tmp` it
+ * can't move (`path` is `unit` then). No printed command carries a name the worker chose: the entry
+ * is shown only as data (its path relative to `unit`, escaped, said to be a name to read), and the
+ * command names `unit` alone, single-quoted (`shellQuoted`); none is printed for a `unit` the
+ * runner didn't make, or whose path is not plain printable text.
+ * - The run temp itself, a folder or a file: its ACL cleared as the owner (`/bin/chmod -N`, whose
+ *   path form the scrub never runs outside the runner-only folder).
+ * - Anything else (a link with an ACL of its own, which no stock tool clears, or an entry whose ACL
+ *   the path form left): the scrub, as the owner, has run every stock tool it may on it, there, so
+ *   the whole of `unit` needs removing as root (`/usr/bin/sudo /bin/rm -rf`, which follows no link).
  */
-function stuckProblem(code: string, path: string, kind: EntryKind, base: string): string {
-  const fix = kind === "folder" || kind === "file" ? `/bin/chmod -N ${forShell(path)} as the owner` : `sudo /bin/rm -f ${forShell(path)}`;
-  return `scrub-failed (${code}): ${escaped(relative(base, path) || ".")} is stuck (needs: ${fix})`;
+function stuckProblem(code: string, path: string, kind: EntryKind, unit: string, runner: string, tmp: string): string {
+  const made = unit === tmp || (dirname(unit) === runner && ASIDE_NAME.test(basename(unit)));
+  const asOwner = unit === tmp && (kind === "folder" || kind === "file");
+  const quoted = made ? shellQuoted(unit) : undefined;
+  const fix =
+    quoted === undefined
+      ? `no command printed: the path of that folder, ${escaped(unit)}, ${made ? "is not plain printable text" : "is not one the runner made"}; ${asOwner ? "its ACL needs clearing as the owner" : "it needs removing as root"}`
+      : asOwner
+        ? `needs: /bin/chmod -N ${quoted} as the owner`
+        : `needs: /usr/bin/sudo /bin/rm -rf ${quoted}`;
+  if (path === unit) return `scrub-failed (${code}): "." is stuck (${fix})`;
+  const name = escaped(relative(unit, path));
+  return `scrub-failed (${code}): the entry named ${name} (a name to read, never to run) is stuck in the folder it was moved aside into (${fix})`;
 }
 
 /** True when this process may write in the folder `dir`. */
@@ -198,9 +212,10 @@ export function unscrubbed(runTmp: string, clone: string): boolean {
  *   one at a time, the named ones first (`removeTree`, which may then run a command that follows a
  *   link): a surviving process can swap an entry of the run temp for a link at any instant, but not
  *   one of the runner-only folder. A run temp that can't be moved is `scrub-failed (<code>)`; an
- *   entry that can't be removed is `scrub-failed (<code>)` too, and one whose lock no tool clears
- *   (a `StuckError`) is named, by its path relative to the run temp, escaped, with what its owner
- *   can do by hand (the first `STUCK_SHOWN` of them; the rest are counted). The scrub goes on to the
+ *   entry that can't be removed is `scrub-failed (<code>)` too, and one whose lock no stock tool
+ *   clears (a `StuckError`) is named, by its path relative to the run temp, escaped, as a name to
+ *   read, with a command for its owner that names only the aside it is in, never a name the worker
+ *   chose (`stuckProblem`): the first `STUCK_SHOWN` of them; the rest are counted. The scrub goes on to the
  *   next entry; what is left stays aside. The run temp is moved again while something came in,
  *   at most `SCRUB_ROUNDS` times; something left then with no failure said is `scrub-unfinished`.
  * - The scrub stops after `SCRUB_MAX_ENTRIES` entries or `SCRUB_MAX_MS` (`bounds`), whatever is
@@ -254,7 +269,7 @@ export function readRunTemp(
     } catch (e) {
       if (stoppedAtDeadline(e)) cut = true;
       else if (!(e instanceof StuckError)) problems.add(`scrub-failed (${codeOf(e)})`);
-      else if (stuck++ < STUCK_SHOWN) problems.add(stuckProblem(e.code, e.path, e.kind, base));
+      else if (stuck++ < STUCK_SHOWN) problems.add(stuckProblem(e.code, e.path, e.kind, base, runner, tmp));
       return false;
     }
   };
@@ -353,7 +368,7 @@ export function readRunTemp(
     } catch (e) {
       // A lock on the run temp itself that no `-h` tool clears (`deny list` with `deny delete`), its
       // folder writable: named, with its remedy.
-      problems.add(locked(e) && writable(dirname(tmp)) ? stuckProblem(codeOf(e), tmp, kindOr(tmp), tmp) : `scrub-failed (${codeOf(e)})`);
+      problems.add(locked(e) && writable(dirname(tmp)) ? stuckProblem(codeOf(e), tmp, kindOr(tmp), tmp, runner, tmp) : `scrub-failed (${codeOf(e)})`);
       break;
     }
     try {

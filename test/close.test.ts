@@ -429,7 +429,7 @@ test("--close: a marked process that appears between the liveness check and the 
   assert.equal(readFileSync(join(tmp, "copilot-home/config.json"), "utf8"), `${SYNTHETIC_TOKEN}\n`);
 });
 
-test("--close of a run with an entry whose ACL no tool clears: refused, naming it by its path in the run temp, escaped, with its remedy; once dealt with, closed", { skip: process.platform !== "darwin" }, async (t) => {
+test("--close of a run with an entry whose ACL no stock tool clears: refused, naming it by its path in the run temp, escaped, with a command that names only its aside folder; once dealt with, closed", { skip: process.platform !== "darwin" }, async (t) => {
   // Registered before the folders are made (hooks run in order).
   const locked: string[] = [];
   t.after(() => locked.forEach(unlockAll));
@@ -445,7 +445,7 @@ test("--close of a run with an entry whose ACL no tool clears: refused, naming i
   assert.equal(refused.code, 65, refused.stderr);
   assert.match(
     refused.stderr,
-    /^factory-run: scrub-incomplete: run r0001's scrub could not remove what is left in \S+\.runner \(scrub-failed \(acl-not-cleared\): "copilot-home\/copy\\nrun r0001: failed \(runner-gone\), handled: abandoned" is stuck \(needs: \/bin\/chmod -N "\S+\.runner\/scrub-\d+-\d+-0\/copilot-home\/copy\\nrun r0001: failed \(runner-gone\), handled: abandoned" as the owner\)\): nothing was recorded/,
+    /^factory-run: scrub-incomplete: run r0001's scrub could not remove what is left in \S+\.runner \(scrub-failed \(acl-not-cleared\): the entry named "copilot-home\/copy\\nrun r0001: failed \(runner-gone\), handled: abandoned" \(a name to read, never to run\) is stuck in the folder it was moved aside into \(needs: \/usr\/bin\/sudo \/bin\/rm -rf '\S+\.runner\/scrub-\d+-\d+-0'\)\): nothing was recorded/,
   );
   assert.equal(refused.stderr.split("\n").length, 2, "a name the worker chose was printed raw");
   assert.equal(refused.stdout, "");

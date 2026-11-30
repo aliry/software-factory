@@ -38,7 +38,7 @@ import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts"
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { CopilotBehavior, LoginRecord } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
-import { aclCanary, addAcl, linkTrap, noAclClears, swapForLink, unlockTree } from "./helpers/acl.ts";
+import { aclCanary, aclOf, addAcl, linkTrap, noAclClears, swapForLink, unlockTree } from "./helpers/acl.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -122,6 +122,30 @@ function filesHolding(dir: string, text: string): string[] {
 function unlockAndRemove(dir: string): void {
   unlockTree(dir);
   rmSync(dir, { recursive: true, force: true });
+}
+
+/** `s` as a stuck line shows a name: as JSON, every character but printable ASCII as `\uXXXX`. */
+function shownAsData(s: string): string {
+  return JSON.stringify(s).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/** The command a problem line ends with, `(needs: <command>)`, or undefined when it prints none. */
+function neededIn(problem: string): string | undefined {
+  return /\(needs: (.*)\)$/s.exec(problem)?.[1];
+}
+
+/**
+ * What a printed `needs:` command does in `/bin/sh` and in zsh, run in the empty folder `jail`, its
+ * verb (`sudo rm`, `chmod -N`) replaced by `/bin/ls -d`, so it only names its argument: each shell's
+ * stdout, and what the folder holds after (where a `$(touch …)` would land).
+ */
+function shellsRun(command: string, jail: string): { out: string[]; made: string[] } {
+  const arg = command.replace(/^(\/usr\/bin\/sudo \/bin\/rm -rf|sudo \/bin\/rm -f|\/bin\/chmod -N) /, "").replace(/ as the owner$/, "");
+  const out = [["/bin/sh", "-c"], ["/bin/zsh", "-f", "-c"]].map(([shell = "", ...flags]) => {
+    const r = spawnSync(shell, [...flags, `/bin/ls -d ${arg}`], { cwd: jail, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+    return r.stdout;
+  });
+  return { out, made: readdirSync(jail) };
 }
 
 /** The factory's runner sees `<bin>:/usr/bin:/bin` only, so no real `copilot` is on it. */
@@ -1819,6 +1843,34 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(again.stderr, /run-done/);
   });
 
+  test("a clone the worker locked (deny list,delete) fails closed, bad-clone, with a command that names only the clone's own path; run by the owner, it clears that ACL", async (t) => {
+    // Registered before anything is made (hooks run in order): the worker's ACL is cleared again.
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const f = factory(t, { commit: COMMIT, shell: 'chmod +a "everyone deny list,delete" "$PWD"' });
+    locked.push(f.worktreesRoot);
+    const clone = f.clone("r0001");
+    const jail = join(tempDir(t), "jail");
+    mkdirSync(jail);
+    try {
+      const r = await runIn(f, "builder");
+      assert.equal(r.code, 1, r.stderr);
+      const rec = record(f, "r0001");
+      assert.deepEqual([rec.state, rec.reason, rec.failure], ["failed", "bad-clone", "bad-clone"]);
+      assert.match(aclOf(clone), /deny list,delete/);
+      const command = `/bin/chmod -N '${clone}' as the owner`;
+      const detail = readFileSync(join(runDir(f, "r0001"), "failure.log"), "utf8");
+      assert.ok(detail.includes(`bad-clone: moving the clone into the runner-only folder failed: EACCES (needs: ${command})\n`), detail);
+      assert.deepEqual(shellsRun(command, jail), { out: [`${clone}\n`, `${clone}\n`], made: [] });
+      // What the owner does by hand: the printed command, as the owner.
+      const owner = spawnSync("/bin/sh", ["-c", command.replace(/ as the owner$/, "")], { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+      assert.equal(owner.status, 0, owner.stderr);
+      assert.equal(aclOf(clone), "");
+    } finally {
+      unlockTree(f.worktreesRoot);
+    }
+  });
+
   test("the usage file is read once, and only as a regular file", { timeout: 90_000 }, async (t) => {
     const f = onCopilot(t);
     const r = await runIn(f, "builder");
@@ -2290,7 +2342,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(readdirSync(runnerDir(clone)), []);
   });
 
-  test("readRunTemp: an entry whose ACL no tool clears is named by its path in the run temp, escaped, with its remedy; past three, the rest are counted", (t) => {
+  test("readRunTemp: an entry whose ACL no stock tool clears is named by its path in the run temp, escaped, with a remedy that names only its aside folder; past three, the rest are counted", (t) => {
     t.after(() => {
       toolHook.before = undefined;
     });
@@ -2318,12 +2370,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(readdirSync(runner).length, 1);
     assert.match(aside, /^scrub-\d+-\d+-0$/);
     const at = join(runner, aside);
-    // The weird name's path, for a shell: escaped as JSON is, and its `\u202e` too.
-    const weirdAt = `"${join(at, "copilot-home")}/we\\nird'\\u202e"`;
+    // The names are data, escaped as JSON is (its `\u202e` too); the command names only the aside folder.
+    const stuckIn = (shown: string): string =>
+      `scrub-failed (acl-not-cleared): the entry named ${shown} (a name to read, never to run) is stuck in the folder it was moved aside into (needs: /usr/bin/sudo /bin/rm -rf '${at}')`;
     assert.deepEqual(got.problems, [
-      `scrub-failed (acl-not-cleared): "copilot-home/we\\nird'\\u202e" is stuck (needs: /bin/chmod -N ${weirdAt} as the owner)`,
-      `scrub-failed (acl-not-cleared): "a/f" is stuck (needs: /bin/chmod -N '${join(at, "a/f")}' as the owner)`,
-      `scrub-failed (acl-not-cleared): "b/f" is stuck (needs: /bin/chmod -N '${join(at, "b/f")}' as the owner)`,
+      stuckIn(`"copilot-home/we\\nird'\\u202e"`),
+      stuckIn(`"a/f"`),
+      stuckIn(`"b/f"`),
       "scrub-failed (stuck): 2 more stuck entries",
     ]);
     for (const problem of got.problems) assert.match(problem, /^[\x20-\x7e]*$/);
@@ -2333,6 +2386,99 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     unlockTree(runner);
     assert.deepEqual(readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] }).problems, []);
     assert.deepEqual(readdirSync(runner), []);
+  });
+
+  test("readRunTemp: no printed command carries a name the worker chose: it names only the aside folder, and run by a shell names that and runs nothing else; the name is shown only as escaped data", (t) => {
+    t.after(() => {
+      toolHook.before = undefined;
+    });
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const top = tempDir(t);
+    // `'` with `$(…)`, a backtick, `'` with a control character, a newline, `!`, and non-ASCII.
+    const names = [
+      "a'$(touch PWNED-dollar)",
+      "b'`touch PWNED-backtick`",
+      "d'\u0007$(touch PWNED-ctl)",
+      "n\n$(touch PWNED-newline)",
+      "e'!!$(touch PWNED-bang)!",
+      "\u00fc\u202e'$(touch PWNED-unicode)",
+    ];
+    noAclClears(t);
+    names.forEach((name, i) => {
+      const root = join(top, `worktrees-${i}`);
+      locked.push(root);
+      const jail = join(top, `jail-${i}`);
+      mkdirSync(jail);
+      const clone = join(root, "demo/r0001");
+      const tmp = `${clone}.tmp`;
+      mkdirSync(clone, { recursive: true });
+      mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+      // A link of the worker's with an ACL of its own (as one no stock tool clears), and a file.
+      symlinkSync("nowhere", join(tmp, "copilot-home", name));
+      addAcl(join(tmp, "copilot-home", name), "everyone deny delete");
+      writeFileSync(join(tmp, name), SYNTHETIC_TOKEN);
+      addAcl(join(tmp, name), "everyone deny delete");
+      const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+      const [aside = ""] = readdirSync(runnerDir(clone));
+      assert.match(aside, /^scrub-\d+-\d+-0$/);
+      const at = join(runnerDir(clone), aside);
+      assert.equal(got.problems.length, 2, got.problems.join("\n"));
+      for (const problem of got.problems) {
+        const command = neededIn(problem);
+        assert.ok(command !== undefined, problem);
+        const ran = shellsRun(command, jail);
+        assert.deepEqual(ran.made, [], `the printed command ran the worker's code: ${command}`);
+        assert.deepEqual(ran.out, [`${at}\n`, `${at}\n`], command);
+        for (const bit of ["PWNED", "touch", "$(", "`", "!", "\\u", "\n", "\u0007"]) assert.ok(!command.includes(bit), command);
+        assert.equal(command, `/usr/bin/sudo /bin/rm -rf '${at}'`);
+        assert.match(problem, /^[\x20-\x7e]*$/);
+      }
+      // The names, as data, labelled so.
+      const named = (rel: string): string =>
+        `scrub-failed (acl-not-cleared): the entry named ${shownAsData(rel)} (a name to read, never to run) is stuck in the folder it was moved aside into (needs: /usr/bin/sudo /bin/rm -rf '${at}')`;
+      assert.deepEqual(got.problems, [named(`copilot-home/${name}`), named(name)]);
+    });
+  });
+
+  test("readRunTemp: a stuck entry's command single-quotes the runner's own path, a ' in it as '\\'', and none is printed for a path that is not plain printable text", (t) => {
+    t.after(() => {
+      toolHook.before = undefined;
+    });
+    const locked: string[] = [];
+    t.after(() => locked.forEach(unlockAndRemove));
+    const top = tempDir(t);
+    noAclClears(t);
+    for (const [i, dir] of ["wt'$(touch PWNED)'", "wt\u00e9", "wt\u0007"].entries()) {
+      const root = join(top, dir);
+      locked.push(root);
+      const jail = join(top, `jail-${i}`);
+      mkdirSync(jail);
+      const clone = join(root, "demo/r0001");
+      const tmp = `${clone}.tmp`;
+      mkdirSync(clone, { recursive: true });
+      mkdirSync(join(tmp, "copilot-home"), { recursive: true });
+      writeFileSync(join(tmp, "copilot-home/config.json"), SYNTHETIC_TOKEN);
+      addAcl(join(tmp, "copilot-home/config.json"), "everyone deny delete");
+      const got = readRunTemp(noWorkerStarted(), { runTmp: tmp, clone, worktreesRoot: root, scrub: [join(tmp, "copilot-home")] });
+      const [aside = ""] = readdirSync(runnerDir(clone));
+      const at = join(runnerDir(clone), aside);
+      const [problem = ""] = got.problems;
+      assert.equal(got.problems.length, 1, got.problems.join("\n"));
+      assert.match(problem, /^[\x20-\x7e]*$/);
+      const shown = `scrub-failed (acl-not-cleared): the entry named "copilot-home/config.json" (a name to read, never to run) is stuck in the folder it was moved aside into`;
+      if (i === 0) {
+        const command = neededIn(problem) ?? "";
+        assert.equal(problem, `${shown} (needs: /usr/bin/sudo /bin/rm -rf '${at.replaceAll("'", "'\\''")}')`);
+        assert.deepEqual(shellsRun(command, jail), { out: [`${at}\n`, `${at}\n`], made: [] });
+      } else {
+        assert.equal(neededIn(problem), undefined, problem);
+        assert.equal(
+          problem,
+          `${shown} (no command printed: the path of that folder, ${shownAsData(at)}, is not plain printable text; it needs removing as root)`,
+        );
+      }
+    }
   });
 
   for (const [signal, group] of [["SIGTERM", false], ["SIGINT", true]] as const) {

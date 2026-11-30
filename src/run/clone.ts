@@ -309,6 +309,16 @@ function inRunner(path: string, runner: string): boolean {
 }
 
 /**
+ * `path` for a POSIX shell, in single quotes (where nothing expands: no `$(…)`, backtick, `$var`
+ * or `!`), a `'` in it written `'\''`; or undefined when it holds anything but printable ASCII (a
+ * control or a non-ASCII character), which no printed command carries. Only for a path the runner
+ * made: a printed command never carries a name a worker chose.
+ */
+export function shellQuoted(path: string): string | undefined {
+  return /^[\x20-\x7e]+$/.test(path) ? `'${path.replaceAll("'", "'\\''")}'` : undefined;
+}
+
+/**
  * An entry in the runner-only folder whose lock, an ACL no stock tool can clear (on a link, say),
  * stops its removal: where it is (`path`) and what it is (`kind`). Its code is why the lock stayed.
  */
@@ -363,7 +373,7 @@ export function moveIntoRunner(from: string, to: string): void {
  * process of the worker's that outlived the reap may swap an entry it can write next to for a link
  * at any instant, between any check and the command. Anywhere else it throws `acl-not-cleared`,
  * and the entry is left; in the runner-only folder, a `StuckError` (`acl-not-cleared`) when the
- * path form fails too, or can't be used (a link with an ACL of its own: no tool of its owner's clears it).
+ * path form fails too, or can't be used (a link with an ACL of its own: no stock tool clears it).
  */
 function clearAcl(path: string, runner: string, listed?: EntryKind): void {
   const r = tool("/bin/chmod", ["-h", "-N", path]);
@@ -463,7 +473,9 @@ function realFolder(path: string): string | undefined {
  * and planted a link. Anything else throws `bad-clone`, and nothing is touched. It is renamed
  * first (`moveIntoRunner`: a lock in the way is cleared on the folder itself, never through a
  * link), checked again there, and only then unlocked (`unlock`). A clone whose ACL no `-h` tool
- * clears (`deny list` with `deny delete`) can't be moved: `bad-clone`. Taking a clone that is
+ * clears (`deny list` with `deny delete`) can't be moved: `bad-clone`, with the command its owner
+ * may run (`needs: /bin/chmod -N '<clone>' as the owner`: the clone's own path, which the runner
+ * made, in a folder the worker can't write). Taking a clone that is
  * already taken (the clone path empty, the moved copy there) returns it again.
  */
 export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string): TakenClone {
@@ -482,7 +494,15 @@ export function takeClone(_gone: WorkerGone, dir: string, worktreesRoot: string)
     try {
       moveIntoRunner(origin, path);
     } catch (e) {
-      throw asFactoryError(e, "bad-clone", "moving the clone into the runner-only folder");
+      const err = asFactoryError(e, "bad-clone", "moving the clone into the runner-only folder");
+      // An ACL the `-h` tools can't clear (EACCES); a flag (EPERM) they clear before the rename is tried again.
+      if (!(err instanceof FactoryError) || (e as NodeJS.ErrnoException).code !== "EACCES") throw err;
+      const quoted = shellQuoted(origin);
+      const fix =
+        quoted === undefined
+          ? "no command printed: its path is not plain printable text; its ACL needs clearing as the owner"
+          : `needs: /bin/chmod -N ${quoted} as the owner`;
+      throw new FactoryError("bad-clone", `${err.message} (${fix})`);
     }
     if (!realFolder(path)) throw new FactoryError("bad-clone", `the clone was replaced as it was moved: ${path}`);
     try {
@@ -1028,7 +1048,7 @@ function batchStep(cmd: string, args: string[], left: () => number, path: string
  * `chflags -R` nor that follows a link), and removes it again, clearing what those could not reach
  * entry by entry. `left()` is the time it has left, in milliseconds: it is checked before each
  * entry and each of those steps, and caps each step; once it is spent the removal stops, leaving
- * the rest, `remove-unfinished`. Throws a `StuckError` for an entry whose ACL no tool clears, and
+ * the rest, `remove-unfinished`. Throws a `StuckError` for an entry whose ACL no stock tool clears, and
  * `remove-failed` when the locks can't be cleared otherwise.
  */
 export function removeTree(path: string, runner: string, left: () => number = () => Infinity): void {
