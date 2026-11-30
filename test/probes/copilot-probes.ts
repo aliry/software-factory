@@ -316,9 +316,11 @@ function openFolders(dir: string): void {
 
 /**
  * Removes `dir` (a folder under `root`); when that fails, opens its folders (`openFolders`) and
- * tries once more. Says which it could not remove, and why, and never throws.
+ * tries once more. Says which it could not remove, and why, through `safe` (as every line the
+ * script prints), and never throws. A folder it could not remove gets an `owner.pid` naming this
+ * script (dead by the next start), so each later sweep tries it again and names it again.
  */
-function removeFolder(root: string, dir: string): boolean {
+function removeFolder(root: string, dir: string, safe: (line: string) => string): boolean {
   try {
     rmSync(dir, { recursive: true, force: true });
     return true;
@@ -330,14 +332,19 @@ function removeFolder(root: string, dir: string): boolean {
     return true;
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code ?? "error";
-    process.stderr.write(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand (it may hold the run's copilot login)\n`);
+    process.stderr.write(`${safe(`copilot-probes: could not remove ${relative(root, dir)} (${code}): remove it by hand (it may hold the run's copilot login)`)}\n`);
+    try {
+      writeFileSync(join(dir, PID_FILE), `${process.pid}\n`);
+    } catch {
+      // untested: a folder that cannot take the pid file back is kept silently for an hour
+    }
     return false;
   }
 }
 
 /** Removes every run folder made so far, each attempted even when one before it could not be. */
-function removeRuns(): void {
-  for (const dir of made) removeFolder(dirname(dir), dir);
+function removeRuns(safe: (line: string) => string): void {
+  for (const dir of made) removeFolder(dirname(dir), dir, safe);
   made.length = 0;
 }
 
@@ -363,9 +370,10 @@ const ownFolder = (st: Stats): boolean => st.isDirectory() && !st.isSymbolicLink
  * not a positive integer) older than an hour. A live run's folder (another copy of the script
  * running) is kept, and so is anything under the root that is not a folder of the user's own. A
  * root that is a symlink, or not the user's, is not swept at all (`refused` says why, and the
- * script then exits 65 before any run). A folder it cannot remove is named and the rest still swept.
+ * script then exits 65 before any run). It goes in name order; a folder it cannot remove is named
+ * and the rest still swept.
  */
-function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
+function sweepStaleRuns(l: Layout, safe: (line: string) => string): { removed: number; refused?: string } {
   const root = join(l.worktreesRoot, "copilot-probes");
   let rootStat: Stats;
   try {
@@ -377,7 +385,7 @@ function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
   if (!ownFolder(rootStat)) return { removed: 0, refused: `not sweeping ${root}: it is not a folder of yours` };
   let names: string[];
   try {
-    names = readdirSync(root);
+    names = readdirSync(root).sort();
   } catch {
     return { removed: 0 };
   }
@@ -395,7 +403,7 @@ function sweepStaleRuns(l: Layout): { removed: number; refused?: string } {
     const pid = "text" in read && /^\d+$/.test(read.text.trim()) ? Number(read.text.trim()) : 0;
     const stale = pid > 0 ? !pidAlive(pid) : Date.now() - st.mtimeMs > NO_PID_GRACE_MS;
     if (!stale) continue;
-    if (removeFolder(root, dir)) removed += 1;
+    if (removeFolder(root, dir, safe)) removed += 1;
   }
   return { removed };
 }
@@ -1682,7 +1690,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   process.on("SIGINT", onSignal);
   const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
   try {
-    const sweep = sweepStaleRuns(l);
+    const sweep = sweepStaleRuns(l, safe);
     if (sweep.refused !== undefined) {
       process.stderr.write(`copilot-probes: ${safe(sweep.refused)}\n`);
       return 65;
@@ -1717,7 +1725,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
             lines = [head, ...o.lines, `the probe failed: ${e instanceof Error ? e.message : String(e)}`];
           }
         } finally {
-          removeRuns();
+          removeRuns(safe);
         }
       }
       const text = `${lines.map(safe).join("\n")}\n`;
@@ -1728,7 +1736,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     }
     return failed ? 1 : 0;
   } finally {
-    removeRuns();
+    removeRuns(safe);
     process.off("SIGINT", onSignal);
   }
 }

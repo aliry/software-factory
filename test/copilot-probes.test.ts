@@ -21,8 +21,11 @@ const SENTINEL = "SENTINEL-MODEL-TEXT-7f3a";
  * The probe script, run with a temp HOME and the stand-in copilot first on PATH, whose every start
  * touches `marker` and then runs `shell` (and does the rest of `b`).
  */
-function probes(t: TestContext, args: string[], o: { token?: number; shell?: string; b?: StandInBehavior; core?: number } = {}) {
-  const home = tempHome(t);
+function probes(t: TestContext, args: string[], o: { token?: number; shell?: string; b?: StandInBehavior; core?: number; unlock?: boolean } = {}) {
+  // With `unlock`, the HOME is unlocked after the run and in a hook registered before the HOME's own removal.
+  let home = "";
+  if (o.unlock === true) t.after(() => unlock(home));
+  home = tempHome(t);
   const marker = join(tempDir(t), "spawned");
   const shell = `touch '${marker}' 2>/dev/null; ${o.shell ?? "true"}`;
   const bin = installStandIn(t, "copilot", { ...o.b, shell });
@@ -30,7 +33,12 @@ function probes(t: TestContext, args: string[], o: { token?: number; shell?: str
   const out = join(tempDir(t), "out");
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
   const [program, argv] = o.core === undefined ? [process.execPath, [SCRIPT, ...args, "--out", out]] : underCoreLimit(o.core, [SCRIPT, ...args, "--out", out]);
-  const ran = spawnSync(program, argv, { env, encoding: "utf8", timeout: 120_000 });
+  let ran: SpawnSyncReturns<string>;
+  try {
+    ran = spawnSync(program, argv, { env, encoding: "utf8", timeout: 120_000 });
+  } finally {
+    if (o.unlock === true) unlock(home);
+  }
   return { ran, spawned: existsSync(marker), out, home, env };
 }
 
@@ -335,7 +343,7 @@ test("a run folder holding a read-only subfolder is still removed when its probe
   assert.deepEqual(runsLeft(home), []);
 });
 
-test("the sweep removes a read-only run, and names one it cannot remove and goes on with the rest", (t) => {
+test("the sweep removes a read-only run, names one it cannot remove (redacted) and goes on with the rest, then names it again at the next start", (t) => {
   // Registered before the temp HOME, so it runs before the HOME's removal (hooks run first-in first-out).
   let home = "";
   t.after(() => unlock(home));
@@ -349,26 +357,44 @@ test("the sweep removes a read-only run, and names one it cannot remove and goes
     writeFileSync(join(dir, "locked/f"), "x\n");
     return dir;
   };
-  const a = stale("run-a");
-  chmodSync(join(a, "locked"), 0o500);
-  const b = stale("run-b");
-  const c = stale("run-c");
+  // The sweep goes in name order: the one it cannot remove comes first. Its name holds the user's, which must not be printed.
+  const first = stale("run-1-someone");
+  const second = stale("run-2");
+  chmodSync(join(second, "locked"), 0o500);
+  const third = stale("run-3");
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const out = join(tempDir(t), "out");
+  const run = (): SpawnSyncReturns<string> =>
+    spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8", timeout: 120_000 });
   let ran: SpawnSyncReturns<string>;
+  let next: SpawnSyncReturns<string>;
   try {
-    assert.equal(spawnSync("/usr/bin/chflags", ["uchg", join(b, "locked/f")]).status, 0, "chflags uchg failed");
-    ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", out], { env, encoding: "utf8", timeout: 120_000 });
+    assert.equal(spawnSync("/usr/bin/chflags", ["uchg", join(first, "locked/f")]).status, 0, "chflags uchg failed");
+    ran = run();
+    next = run();
   } finally {
-    unlock(b);
+    unlock(home);
   }
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.equal(existsSync(a), false, "a run folder holding a mode-0500 subfolder was left");
-  assert.equal(existsSync(c), false, "the sweep stopped at a folder it could not remove");
-  assert.equal(existsSync(b), true);
-  assert.match(ran.stderr, /could not remove run-b \([A-Z]+\): remove it by hand \(it may hold the run's copilot login\)/);
+  assert.equal(existsSync(second), false, "a run folder holding a mode-0500 subfolder was left");
+  assert.equal(existsSync(third), false, "the sweep stopped at a folder it could not remove");
+  assert.equal(existsSync(first), true);
+  assert.match(ran.stderr, /could not remove run-1-<user> \([A-Z]+\): remove it by hand \(it may hold the run's copilot login\)/);
+  assert.doesNotMatch(ran.stderr, /someone/);
   assert.match(ran.stdout, /removed 2 stale run folder/);
+  assert.equal(next.status, 0, next.stdout + next.stderr);
+  assert.match(next.stderr, /could not remove run-1-<user> \([A-Z]+\)/, "the next start kept the folder silently");
+});
+
+test("the run folders a probe made are each removed when it ends, even after one that cannot be", (t) => {
+  // c9's first run (route a, the only one given --no-custom-instructions) makes an immutable file in its run temp.
+  const shell =
+    `if grep -q '"--no-custom-instructions"' .factory-output/fake-record.json; then ` +
+    `mkdir -p "$TMPDIR/locked" && touch "$TMPDIR/locked/f" && /usr/bin/chflags uchg "$TMPDIR/locked/f"; fi`;
+  const { ran, home } = probes(t, ["c9"], { shell, unlock: true });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(ran.stderr.match(/could not remove run-\S+ \([A-Z]+\): remove it by hand/g)?.length, 1, ran.stderr);
+  assert.equal(runsLeft(home).length, 1, `left: ${runsLeft(home).join(", ")}`);
 });
 
 test("the sweep's retry opens only real folders: a mode-0000 one goes, an outside file and folder keep their modes", (t) => {
