@@ -1376,7 +1376,8 @@ test("runs.md says what follows a timeout, how a live run is stopped, and a mode
     "Send it once",
     // The briefing's stuck runner (spec 5.1), and an account without Fable (spec 8.1).
     "running past its time limit",
-    "models.fable: none",
+    "engines.claude.fable: none",
+    "Opus at `xhigh`",
     // The run folder's sandbox profiles (Task 5).
     "`profile.sb`",
     "`steps.sb`",
@@ -1988,7 +1989,8 @@ test("the README, the changelog and the design say what 0.2.0 adds", () => {
   const readme = readRepo("README.md");
   for (const anchor of [
     "## Stopping, pausing and removing",
-    "models.fable: none",
+    "engines.claude.fable: none",
+    "Opus at `xhigh`",
     "acceptEdits",
     "factory-upgrade --dry-run",
     "git revert",

@@ -4,7 +4,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { builderRoles } from "../run/roles.ts";
 import { ENGINES } from "../engines/index.ts";
-import { SIZES, configNotes, knownRoles, loadConfig, shownValue, validate } from "./resolve.ts";
+import { SIZES, byKey, configNotes, knownRoles, loadConfig, shownValue, validate } from "./resolve.ts";
 import { readWindow } from "./window.ts";
 
 export const USAGE = "usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]";
@@ -47,17 +47,13 @@ export function parseConfigArgs(argv: string[]): ConfigArgs {
   throw usage(command === undefined ? "no command" : `bad arguments for ${command}`);
 }
 
-function byKey(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 /**
  * Runs one command and returns its exit code. `check` reports a settings file it can't load (bad
  * syntax, a duplicate, a key outside its layer) as one problem, and says on stderr that it stopped there.
  * It reports a malformed autonomy window, which the other commands ignore, as `bad-window:
  * autonomy-window:<line>` (R77). It notes each old level name after the problems (`note renamed-level:
- * …`) and each table id an enabled role uses with no verified efforts (`note effort-unverified: …`,
- * `configNotes`); a note alone exits 0.
+ * …`), each old key name (`note renamed-key: …`) and each table id an enabled role uses with no
+ * verified efforts (`note effort-unverified: …`), all from `configNotes`; a note alone exits 0.
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;

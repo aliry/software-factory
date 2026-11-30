@@ -291,6 +291,24 @@ test("the profile template sets autonomy, the code root and auto-resume, and sho
   );
   const roleLines = [...defaults].filter(([k]) => /^roles\.[a-z-]+\.(model|effort)$/.test(k));
   assert.deepEqual([...examples].sort(), roleLines.sort());
+  // The engine lines and the Copilot table, commented out, each after a line of prose.
+  const engineLines = [
+    "# engine: claude",
+    "# roles.builder.engine: copilot",
+    "# engines.claude.fable: available",
+    "# engines.copilot.fable: available",
+    "# engines.copilot.models.sonnet: <from the probes>",
+    "# engines.copilot.models.opus: <from the probes>",
+    "# engines.copilot.models.fable: <from the probes>",
+  ];
+  const lines = block.split("\n");
+  for (const line of engineLines) {
+    const at = lines.indexOf(line);
+    assert.ok(at > 0, `the template lacks ${line}`);
+    assert.match(lines[at - 1] ?? "", /^# [A-Z].*[.:]$/, `${line} has no line of prose before it`);
+  }
+  assert.ok(!/^# models\.fable/m.test(text), "the template still names models.fable");
+  assert.ok(!text.includes("at the same effort"), "the template still says the same effort");
 });
 
 test("profile created when absent; byte-identical when present", (t) => {

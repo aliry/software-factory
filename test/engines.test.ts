@@ -38,6 +38,7 @@ test("the Claude engine gives 0.2.0's values", () => {
   const c: Effective = {
     values: new Map(),
     renamed: [],
+    renamedKeys: [],
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,
@@ -240,6 +241,7 @@ function effective(l: Layout, values: [string, { value: string; source: string }
   return {
     values: new Map(values),
     renamed: [],
+    renamedKeys: [],
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,

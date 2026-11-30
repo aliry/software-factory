@@ -1,6 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { ALLOWED_MODEL, TABLE_ID } from "../config/resolve.ts";
+import { ALLOWED_MODEL, TABLE_ID, tableKey } from "../config/resolve.ts";
 import { readBounded } from "../lib/bounded-read.ts";
 import { FactoryError } from "../lib/errors.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -114,7 +114,7 @@ export const copilotEngine: Engine = {
   execPatterns: ["/copilot$"],
   modelTable: true,
   modelId: (c, model) => {
-    const line = c.values.get(`engines.copilot.models.${model}`);
+    const line = c.values.get(tableKey("copilot", model));
     return line?.source === "profile" ? line.value : undefined;
   },
   floorHolds: (model, id) => {

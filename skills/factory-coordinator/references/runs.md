@@ -188,7 +188,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
   ```
 
 - **`nested-sandbox`:** the runner was itself inside a sandbox, so it couldn't start the worker's. Tell the owner: it is how this session's Bash tool runs, which is their setting.
-- **A model that isn't available** to the workers' account, as `stderr.log` or `failure.log` says: never retry it on another model yourself. Tell the owner, and name the line that settles it for an account without Fable, which only they can add to their profile: `models.fable: none` turns every role on Fable to Opus, at the same effort.
+- **A model that isn't available** to the workers' account, as `stderr.log` or `failure.log` says: never retry it on another model yourself. Tell the owner, and name the line that settles it for an account without Fable, which only they can add to their profile: `engines.claude.fable: none` (the old name `models.fable: none` still works) runs every role on Fable on Opus at `xhigh`, whatever effort it had.
 - **`spawn-failed`, `no-result`, `killed`, `exit-<n>`, `is-error`, or a named code from Claude Code:** read `stderr.log` and `failure.log`. A one-off: start it again once ("Starting a run again", below). The same failure twice: tell the owner.
 - **A `failure` after the worker ended:** the work may be lost to the repo.
   - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`: the branch wasn't brought back. Start it again with the same brief, base and inputs.

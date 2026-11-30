@@ -14,8 +14,20 @@ autonomy: autonomous
 sandbox.code-root: ~/repos
 auto-resume: off
 
-# models.fable: available
-# Set it to none for an account without Fable: every role whose model would be Fable then runs on Opus, at the same effort.
+# The engine every role runs on, unless its own line says otherwise: claude (Claude Code) or copilot (GitHub Copilot CLI).
+# engine: claude
+# One role on another engine: here the builder on Copilot.
+# roles.builder.engine: copilot
+# Set it to none for an account without Fable on Claude Code: every role whose model would be Fable then runs on Opus at xhigh, whatever effort it had.
+# engines.claude.fable: available
+# The same for Copilot: none runs Copilot's Fable roles on Opus at xhigh.
+# engines.copilot.fable: available
+# Copilot's id for Sonnet, of Sonnet's family; only this profile can set it.
+# engines.copilot.models.sonnet: <from the probes>
+# Copilot's id for Opus, of Opus's family.
+# engines.copilot.models.opus: <from the probes>
+# Copilot's id for Fable, of Fable's family.
+# engines.copilot.models.fable: <from the probes>
 
 # Examples: remove the "# " of a line to pin it for every project.
 # roles.architect.model: opus

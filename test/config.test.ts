@@ -389,33 +389,6 @@ test("an old level name in a stage line passes check with a note, in the profile
   assert.deepEqual(careful, ["bad-value: stages.hardening.autonomy = careful  (project)"]);
 });
 
-test("models.fable: none turns every Fable role to Opus at the same effort", (t) => {
-  const available = load(t, VALID);
-  assert.deepEqual(entry(available, "models.fable"), { value: "available", source: "defaults" });
-  assert.deepEqual(entry(available, "roles.design-reviewer.model"), { value: "fable", source: "defaults" });
-
-  const c = load(t, VALID, ["models.fable: none"]);
-  assert.deepEqual(entry(c, "roles.design-reviewer.model"), { value: "opus", source: "models.fable@profile" });
-  assert.deepEqual(entry(c, "roles.design-reviewer.effort"), { value: "high", source: "defaults" });
-  for (const role of ["design-checker", "architecture-reviewer", "security-reviewer"]) {
-    assert.deepEqual(
-      roleConfig(c, role),
-      { name: role, enabled: true, model: "opus", effort: "high", engine: "claude", fableFallback: false },
-      role,
-    );
-  }
-  assert.deepEqual(entry(c, "roles.builder.model"), { value: "sonnet", source: "defaults" });
-  assert.deepEqual(entry(c, "roles.final-reviewer.model"), { value: "opus", source: "defaults" });
-  assert.deepEqual(problems(c), []);
-
-  const pinned = load(t, [...VALID, "roles.final-reviewer.model: claude-fable-5"], ["models.fable: none"]);
-  assert.deepEqual(entry(pinned, "roles.final-reviewer.model"), { value: "opus", source: "models.fable@profile" });
-  assert.deepEqual(entry(pinned, "roles.final-reviewer.effort"), { value: "xhigh", source: "defaults" });
-
-  const maybe = problems(load(t, [...VALID, "models.fable: maybe"]));
-  assert.deepEqual(maybe, ["bad-value: models.fable = maybe  (project)"]);
-});
-
 /** `d` as an autonomy window writes a time: `YYYY-MM-DD HH:MM`, local. */
 function localTime(d: Date): string {
   const two = (n: number): string => String(n).padStart(2, "0");
@@ -585,17 +558,16 @@ test("board.size takes only 3 or 5, and critical sets 5", (t) => {
   assert.deepEqual(problems(load(t, [...VALID, "board.size: 4"])), ["bad-value: board.size = 4  (project)"]);
 });
 
-test("with models.fable: none, every seat resolves to Opus at xhigh", (t) => {
-  const c = load(t, VALID, ["models.fable: none"]);
+test("with engines.claude.fable: none, every seat resolves to Opus at xhigh", (t) => {
+  const c = load(t, VALID, ["engines.claude.fable: none"]);
   for (const seat of ["board-product", "board-architecture", "board-risk"]) {
     assert.deepEqual(
       roleConfig(c, seat),
-      { name: seat, enabled: true, model: "opus", effort: "xhigh", engine: "claude", fableFallback: false },
+      { name: seat, enabled: true, model: "opus", effort: "xhigh", engine: "claude", fableFallback: seat !== "board-product" },
       seat,
     );
   }
-  assert.deepEqual(entry(c, "roles.board-architecture.model"), { value: "opus", source: "models.fable@profile" });
-  assert.deepEqual(entry(c, "roles.board-risk.model"), { value: "opus", source: "models.fable@profile" });
+  onFallback(c, ["board-architecture", "board-risk"], "engines.claude.fable@profile");
   assert.deepEqual(entry(c, "roles.board-product.model"), { value: "opus", source: "defaults" });
   assert.deepEqual(problems(c), []);
 });
@@ -1209,6 +1181,9 @@ test("a table line's id is of its model's family", (t) => {
     ["opus", "auto"],
     ["opus", "gpt-5"],
     ["haiku", "claude-haiku-4.5"],
+    ["sonnet", "claude-haiku-0.test"],
+    ["fable", "claude-opus-0.test"],
+    ["claude-sonnet-5", "claude-opus-0.test"],
   ] as const) {
     assert.deepEqual(
       lineProblems(model, id),
@@ -1281,4 +1256,218 @@ test("effort-unsupported and effort-unverified, by the mapped id", (t) => {
   const r = run(["check"], s.home, s.workspace);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(r.stdout, "note effort-unverified: engines.copilot.models.opus = claude-opus-0.test\n");
+});
+
+const FABLE_ROLES = ["design-checker", "design-reviewer", "architecture-reviewer", "security-reviewer"];
+
+/** `c`'s Fable roles are on Opus at xhigh from `source`, marked as the fallback. */
+function onFallback(c: Effective, roles: readonly string[], source: string): void {
+  for (const role of roles) {
+    assert.deepEqual(entry(c, `roles.${role}.model`), { value: "opus", source }, role);
+    assert.deepEqual(entry(c, `roles.${role}.effort`), { value: "xhigh", source }, role);
+    assert.equal(roleConfig(c, role).fableFallback, true, role);
+  }
+}
+
+test("engines.claude.fable: none puts every Fable role on Opus at xhigh, marked", (t) => {
+  const available = load(t, VALID);
+  assert.deepEqual(entry(available, "engines.claude.fable"), { value: "available", source: "defaults" });
+  assert.deepEqual(entry(available, "roles.design-reviewer.model"), { value: "fable", source: "defaults" });
+  assert.equal(roleConfig(available, "design-reviewer").fableFallback, false);
+
+  const c = load(t, VALID, ["engines.claude.fable: none"]);
+  onFallback(c, FABLE_ROLES, "engines.claude.fable@profile");
+  assert.deepEqual(roleConfig(c, "design-reviewer"), {
+    name: "design-reviewer",
+    enabled: true,
+    model: "opus",
+    effort: "xhigh",
+    engine: "claude",
+    fableFallback: true,
+  });
+  assert.deepEqual(roleConfig(c, "builder"), {
+    name: "builder",
+    enabled: true,
+    model: "sonnet",
+    effort: "high",
+    engine: "claude",
+    fableFallback: false,
+  });
+  assert.deepEqual(roleConfig(c, "task-reviewer"), {
+    name: "task-reviewer",
+    enabled: true,
+    model: "opus",
+    effort: "xhigh",
+    engine: "claude",
+    fableFallback: false,
+  });
+  assert.deepEqual(entry(c, "roles.builder.model"), { value: "sonnet", source: "defaults" });
+  assert.deepEqual(entry(c, "roles.task-reviewer.effort"), { value: "xhigh", source: "defaults" });
+  assert.deepEqual(problems(c), []);
+});
+
+test("a Fable role's pinned effort, stage line or full name doesn't survive the fallback", (t) => {
+  const off = "engines.claude.fable: none";
+  const source = "engines.claude.fable@profile";
+  for (const effort of ["max", "low"]) {
+    onFallback(load(t, VALID, [off, `roles.design-reviewer.effort: ${effort}`]), ["design-reviewer"], source);
+  }
+  const staged = load(t, VALID, [off, "stages.building.roles.security-reviewer.model: fable"]);
+  onFallback(staged, ["security-reviewer"], source);
+  const full = load(t, [...VALID, "roles.final-reviewer.model: claude-fable-5"], [off]);
+  onFallback(full, ["final-reviewer"], source);
+  // A stage line's effort counts no more than a pinned one.
+  const raised = load(t, VALID, [off, "stages.building.roles.design-checker.effort: max"]);
+  onFallback(raised, ["design-checker"], source);
+});
+
+test("models.fable is the old name of engines.claude.fable", (t) => {
+  const c = load(t, VALID, ["models.fable: none"]);
+  onFallback(c, FABLE_ROLES, "engines.claude.fable@profile");
+  assert.equal(entry(c, "models.fable"), undefined);
+  assert.deepEqual(entry(c, "engines.claude.fable"), { value: "none", source: "profile" });
+  assert.deepEqual(c.renamedKeys, [{ from: "models.fable", to: "engines.claude.fable", source: "profile" }]);
+
+  const s = setup(t, VALID, ["models.fable: none"]);
+  const check = run(["check"], s.home, s.workspace);
+  assert.deepEqual(
+    [check.status, check.stdout],
+    [0, "note renamed-key: models.fable → engines.claude.fable  (profile)\n"],
+    check.stderr,
+  );
+  const get = run(["get", "models.fable"], s.home, s.workspace);
+  assert.deepEqual([get.status, get.stdout, get.stderr], [1, "", "factory-config: not-set: models.fable\n"]);
+
+  const staged = setup(t, VALID, ["stages.building.models.fable: none"]);
+  const stagedCheck = run(["check"], staged.home, staged.workspace);
+  assert.deepEqual(
+    [stagedCheck.status, stagedCheck.stdout],
+    [0, "note renamed-key: stages.building.models.fable → stages.building.engines.claude.fable  (profile)\n"],
+    stagedCheck.stderr,
+  );
+  onFallback(loadConfig(staged.workspace, staged.l), FABLE_ROLES, "engines.claude.fable@stage:building@profile");
+
+  assert.throws(() => load(t, VALID, ["models.fable: none", "engines.claude.fable: none"]), {
+    code: "config-duplicate",
+    exitCode: 65,
+    message: "profile: models.fable and engines.claude.fable are the same setting",
+  });
+  assert.throws(
+    () => load(t, [...VALID, "stages.building.models.fable: none", "stages.building.engines.claude.fable: none"]),
+    {
+      code: "config-duplicate",
+      message: "project: stages.building.models.fable and stages.building.engines.claude.fable are the same setting",
+    },
+  );
+  const both = setup(t, VALID, ["models.fable: none", "engines.claude.fable: available"]);
+  const bothCheck = run(["check"], both.home, both.workspace);
+  assert.deepEqual(
+    [bothCheck.status, bothCheck.stdout],
+    [1, "config-duplicate: profile: models.fable and engines.claude.fable are the same setting\n"],
+  );
+
+  // Each name in its own layer: the later layer wins, as for any key.
+  const over = load(t, [...VALID, "engines.claude.fable: available"], ["models.fable: none"]);
+  assert.deepEqual(entry(over, "roles.design-reviewer.model"), { value: "fable", source: "defaults" });
+  assert.deepEqual(entry(over, "roles.design-reviewer.effort"), { value: "high", source: "defaults" });
+  assert.equal(roleConfig(over, "design-reviewer").fableFallback, false);
+  assert.deepEqual(configNotes(over, ENGINES), ["note renamed-key: models.fable → engines.claude.fable  (profile)"]);
+
+  assert.deepEqual(problems(load(t, [...VALID, "models.fable: maybe"])), [
+    "bad-value: engines.claude.fable = maybe  (project)",
+  ]);
+});
+
+test("Fable on Claude, none on Copilot", (t) => {
+  const c = load(t, VALID, [
+    "engines.copilot.fable: none",
+    "roles.design-reviewer.engine: copilot",
+    TABLE[0] ?? "",
+    TABLE[1] ?? "",
+  ]);
+  onFallback(c, ["design-reviewer"], "engines.copilot.fable@profile");
+  assert.equal(roleConfig(c, "design-reviewer").engine, "copilot");
+  assert.deepEqual(roleConfig(c, "security-reviewer"), {
+    name: "security-reviewer",
+    enabled: true,
+    model: "fable",
+    effort: "high",
+    engine: "claude",
+    fableFallback: false,
+  });
+  assert.deepEqual(problems(c), []);
+});
+
+test("the fallback's xhigh must be one the mapped Opus id takes", (t) => {
+  const verified: Engine = {
+    ...copilotEngine,
+    effortsFor: (id) => (id === "claude-opus-0.test" ? ["low", "medium", "high"] : undefined),
+  };
+  const c = load(t, VALID, ["engines.copilot.fable: none", "roles.design-reviewer.engine: copilot", TABLE[1] ?? ""]);
+  assert.deepEqual(problems(c, [claudeEngine, verified]), [
+    "effort-unsupported: roles.design-reviewer.effort = xhigh  (engines.copilot.fable@profile) — claude-opus-0.test on copilot takes low|medium|high",
+  ]);
+});
+
+test("a refused table id gets no effort note and isn't asked for its efforts", (t) => {
+  const asked: string[] = [];
+  const spy: Engine = {
+    ...copilotEngine,
+    effortsFor: (id) => {
+      asked.push(id);
+      return undefined;
+    },
+  };
+  for (const id of ["gpt-5", "claude-sonnet-0.test"]) {
+    const c = load(t, VALID, ["roles.task-reviewer.engine: copilot", `engines.copilot.models.opus: ${id}`]);
+    assert.deepEqual(problems(c, [claudeEngine, spy]), [
+      `model-below-floor: engines.copilot.models.opus = ${id}  (profile)`,
+    ]);
+    assert.deepEqual(configNotes(c, [claudeEngine, spy]), [], id);
+  }
+  assert.deepEqual(asked, []);
+});
+
+test("one fault, one line: an unknown role or a Fable builder on Copilot gets no model-unmapped", (t) => {
+  const porter = problems(
+    load(t, [...VALID, "roles.porter.model: opus", "roles.porter.effort: high"], ["engine: copilot", TABLE[0] ?? ""]),
+  );
+  assert.deepEqual(
+    porter.filter((p) => p.includes("porter")),
+    ["unknown-role: roles.porter.model = opus  (project)", "unknown-role: roles.porter.effort = high  (project)"],
+  );
+  const builder = problems(load(t, [...VALID, "roles.builder.model: fable"], ["roles.builder.engine: copilot"]));
+  assert.deepEqual(builder, ["fable-implements: roles.builder.model = fable  (project)"]);
+});
+
+test("model-table-outside-profile only for a table line that is otherwise fine", (t) => {
+  assert.deepEqual(problems(load(t, [...VALID, "engines.claude.models.opus: claude-opus-x"])), [
+    "unknown-key: engines.claude.models.opus = claude-opus-x  (project)",
+  ]);
+  assert.deepEqual(problems(load(t, [...VALID, "engines.nope.models.opus: claude-opus-x"])), [
+    "unknown-engine: engines.nope.models.opus = claude-opus-x  (project)",
+  ]);
+  assert.deepEqual(problems(load(t, [...VALID, "engines.copilot.models.opus: Claude Opus"])), [
+    "bad-value: engines.copilot.models.opus = Claude Opus  (project)",
+  ]);
+});
+
+test("a project line can't override the profile's table", (t) => {
+  const why =
+    " — it is honoured only from the owner's profile, ~/.config/software-factory/profile.md, never a stage line: " +
+    "the owner adds it there";
+  const profile = [TABLE[1] ?? ""];
+  for (const [line, source] of [
+    ["engines.copilot.models.opus: claude-opus-1.test", "project"],
+    ["stages.building.engines.copilot.models.opus: claude-opus-1.test", "stage:building@project"],
+  ] as const) {
+    const c = load(t, [...VALID, line], profile);
+    assert.deepEqual(
+      problems(c),
+      [`model-table-outside-profile: engines.copilot.models.opus = claude-opus-1.test  (${source})${why}`],
+      line,
+    );
+    const id = copilotEngine.modelId(c, "opus");
+    assert.ok(id === undefined || id === "claude-opus-0.test", `${line}: ${id ?? ""}`);
+  }
 });
