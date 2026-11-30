@@ -191,16 +191,15 @@ const SETTINGS: Record<string, unknown> = {
   includeCoAuthoredBy: false,
 };
 
+/** `v`'s boolean leaves, their names dotted, with their values. */
+function booleanLeaves(v: Record<string, unknown>, prefix = ""): [string, boolean][] {
+  return Object.entries(v).flatMap(([key, value]): [string, boolean][] =>
+    isObject(value) ? booleanLeaves(value, `${prefix}${key}.`) : typeof value === "boolean" ? [[`${prefix}${key}`, value]] : [],
+  );
+}
+
 /** The staged keys, dotted, with the value staged (`storeTokenPlaintext` on C3's route only). */
-const STAGED_KEYS: [string, boolean][] = [
-  ["remoteExport", false],
-  ["continueOnAutoMode", false],
-  ["autoUpdate", false],
-  ["memory", false],
-  ["ide.autoConnect", false],
-  ["includeCoAuthoredBy", false],
-  ["storeTokenPlaintext", true],
-];
+const STAGED_KEYS: [string, boolean][] = [...booleanLeaves(SETTINGS), ["storeTokenPlaintext", true]];
 
 const ONE_LINE = "Reply with the single word ok.";
 const LOWEST: Effort = EFFORTS[0] ?? "low";
@@ -807,6 +806,7 @@ function crossCheck(sig: string, a: string, b: string, gate = false): string {
 const caveat = (what: string): string => `  caveat: ${what} is a guess from Copilot's docs (unverified); an unknown-option or unknown-command error means the guess is wrong, not an answer`;
 
 /** The first executable `name` on `path`'s absolute entries. */
+// The same search as findGh (src/push/cli.ts) and runnable (src/engines/copilot.ts); neither is exported.
 function findProgram(path: string | undefined, name = "copilot"): string | undefined {
   for (const dir of (path ?? "").split(":")) {
     if (!isAbsolute(dir)) continue;
@@ -1303,11 +1303,16 @@ const PRIVACY_PRUNED = [
   "Library/Application Support/AddressBook",
 ];
 
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** `date`'s day in local time, as `YYYY-MM-DD`. */
+function localDay(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
 /** `date` as the unified log's `--start` takes it, in local time. */
 function logTime(date: Date): string {
-  const p = (n: number): string => String(n).padStart(2, "0");
-  const day = `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
-  return `${day} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
+  return `${localDay(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
 function c11(o: ProbeOptions): string[] {
@@ -1511,12 +1516,6 @@ const MANUAL = [
 // ---------------------------------------------------------------------------------------------
 // The command
 
-function today(): string {
-  const d = new Date();
-  const p = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
 function usageError(why: string): number {
   process.stderr.write(`copilot-probes: ${why}\n${USAGE}\n`);
   return 64;
@@ -1578,7 +1577,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     token = read.token;
   }
   const safe = (line: string): string => scrub({ l, token, user }, line);
-  const out = resolve(values.out ?? `./copilot-probes-${today()}`);
+  const out = resolve(values.out ?? `./copilot-probes-${localDay(new Date())}`);
   mkdirSync(out, { recursive: true });
 
   const onSignal = (): void => {

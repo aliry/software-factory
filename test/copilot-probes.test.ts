@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -63,10 +64,56 @@ test("without --send, a probe that prompts spawns nothing", (t) => {
 });
 
 test("a probe that runs no prompt starts copilot (the marker's positive control)", (t) => {
-  const { ran, spawned, out } = probes(t, ["c1"]);
+  const { ran, spawned, out, home } = probes(t, ["c1"]);
   assert.equal(ran.status, 0, ran.stderr);
   assert.equal(spawned, true, "the stand-in copilot never started");
   assert.ok(existsSync(join(out, "C1.txt")));
+  assert.deepEqual(runsLeft(home), []);
+});
+
+test("manual prints its steps, and starts nothing", (t) => {
+  const { ran, spawned, out } = probes(t, ["manual"]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(spawned, false, "the stand-in copilot was started");
+  for (const step of ["# MANUAL", "C4:", "C5:", "C12:", "C16:", "C14 (the hook format"]) assert.ok(ran.stdout.includes(step), `${step}\n${ran.stdout}`);
+  assert.ok(readFileSync(join(out, "manual.txt"), "utf8").includes("# MANUAL"));
+});
+
+/**
+ * How many prompts (`-p` runs) probe `name` starts with `--send`: each stand-in start given `-p`
+ * connects to a local port (a marker file outside the run could not be written under the probe
+ * profiles, which allow writes only to the run's own folders).
+ */
+async function promptsStarted(t: TestContext, name: string): Promise<number> {
+  let count = 0;
+  const server = createServer((socket) => {
+    count += 1;
+    socket.resume();
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  const home = tempHome(t);
+  writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
+  const connect = `require("node:net").connect(${port}, "127.0.0.1", function () { this.end(); })`;
+  const shell = `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi`;
+  const bin = installStandIn(t, "copilot", { shell });
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
+  const child = spawn(process.execPath, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
+  const code = await new Promise<number | null>((done) => child.on("close", done));
+  assert.equal(code, 0, name);
+  await new Promise((r) => setTimeout(r, 200));
+  return count;
+}
+
+test("each probe starts as many prompts as it declares (but c3, which reads the Keychain item's attributes)", async (t) => {
+  const names = [...PROBES.keys()].filter((name) => name !== "c3");
+  const started = await Promise.all(names.map((name) => promptsStarted(t, name)));
+  assert.deepEqual(
+    Object.fromEntries(names.map((name, i) => [name, started[i]])),
+    Object.fromEntries(names.map((name) => [name, PROBES.get(name)?.prompts])),
+  );
 });
 
 test("a probe that needs the token refuses an unusable token file, naming why", (t) => {
