@@ -1,23 +1,23 @@
 # The end-to-end trial: the owner's runbook
 
-The trial sets up a factory for a toy project, a small command-line weather tool, on an installed release. It runs the factory at `autonomous` and `size: small` from intake to the final merge, then puts one small change through the light lane. It checks design §12's success criteria and 0.2.0's: every role ran, nothing leaked into the repo, the scenarios caught a planted bug, a usage-limit stop resumed, every run was on the release under test, the toolchain probe ran, and the small change went through the light lane with no design or plan review and no milestone checks.
+The trial sets up a factory for a toy project, a small command-line weather tool, on an installed release. It runs the factory at `autonomous` and `size: small` from intake to the final merge, then puts one small change through the light lane, and one more with its builder and task reviewer on GitHub's Copilot CLI. It checks design §12's success criteria, 0.2.0's and 0.3.0's: every role ran, nothing leaked into the repo, the scenarios caught a planted bug, a usage-limit stop resumed, every run was on the release under test, the toolchain probe ran, and the small change went through the light lane with no design or plan review and no milestone checks, and the change on Copilot merged with its builder and task review run on Copilot.
 
-It uses real Claude sessions on your subscription: expect a few dozen worker runs over several hours of your usage pool, and about five more for the small change. The trial runs only once you have said go (plan Task 21).
+It uses real Claude sessions on your subscription: expect a few dozen worker runs over several hours of your usage pool, and about five more for the small change. The change on Copilot spends premium requests on the Copilot account its token is made on, besides a Claude run for its change note. The trial runs only once you have said go (plan Task 21).
 
 `trial/` ships inside the installed plugin, so the coordinator could read it, though workers can't. Never point the coordinator at it: the planted bug only tests the factory while the coordinator doesn't know it is coming.
 
-The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its workspace `~/factories/sf-trial`, the plugin's repo `~/repos/software-factory`, and the release under test 0.2.0, installed from a clone of its tag, `~/repos/software-factory-0.2.0`. For a later release, put its version in place of 0.2.0 throughout. Nothing here asks you to paste a key, a token or a login's output into a session, and nothing should: if a session asks, say no, and note it.
+The names are fixed: the project is `sf-trial`, its repo `~/repos/sf-trial`, its workspace `~/factories/sf-trial`, the plugin's repo `~/repos/software-factory`, and the release under test 0.3.0, installed from a clone of its tag, `~/repos/software-factory-0.3.0`. For a later release, put its version in place of 0.3.0 throughout. Nothing here asks you to paste a key, a token or a login's output into a session, and nothing should: if a session asks, say no, and note it.
 
 ## Before you start
 
-- The release is tagged in `~/repos/software-factory`: this lists `software-factory--v0.2.0`.
+- The release is tagged in `~/repos/software-factory`: this lists `software-factory--v0.3.0`.
 
   ```sh
   git -C ~/repos/software-factory tag --list 'software-factory--v*'
   ```
 
 - Step 1 installs that release, then checks it is that release: `claude plugin list --json` shows its `version` and the folder it runs from, you set `SF` to that folder, and `diff -r -x .git -x node_modules` of it against the release's tag prints nothing. Do it before anything else. **Every check runs from the installed copy:** the tools from `"$SF"/bin/`, and the trial's checks as `node "$SF"/test/trial/check-trial.ts`, never from `~/repos/software-factory`. `SF` lives in one terminal: set it again in each terminal you run a check from. Unset, a check fails, naming `/bin/factory-…`.
-- `~/repos/sf-trial`, `~/factories/sf-trial`, `~/.factory-worktrees/sf-trial` and `~/repos/software-factory-0.2.0` don't exist yet. A trial before this one is removed first, as step 9 says.
+- `~/repos/sf-trial`, `~/factories/sf-trial`, `~/.factory-worktrees/sf-trial` and `~/repos/software-factory-0.3.0` don't exist yet. A trial before this one is removed first, as step 9 says.
 - Note `claude --version` in the results. Setup's `check claude:` line says whether it is the version the probes in `docs/verified-cli.md` were made on. On a newer one, re-run them first (the README's Development section).
 - Claude Code's own Bash sandbox is off for the coordinator's session: the runner starts each worker in a sandbox of its own, and can't from inside another. To check, run `/sandbox` in a Claude Code session, where your version has it, and look for `"sandbox"` settings in every settings file that session reads: your own `~/.claude/settings.json`; the project's `.claude/settings.json` and the local `.claude/settings.local.json`, in the folder you start the session from (`~/factories/sf-trial` for the coordinator, once setup has made it, and your home folder for setup); and, if your Mac is managed, `/Library/Application Support/ClaudeCode/managed-settings.json`.
 
@@ -47,19 +47,19 @@ claude plugin marketplace remove software-factory
 Then clone the tag, and add and install from the clone:
 
 ```sh
-git -c advice.detachedHead=false clone -q --branch software-factory--v0.2.0 ~/repos/software-factory ~/repos/software-factory-0.2.0
-claude plugin validate ~/repos/software-factory-0.2.0
-claude plugin marketplace add ~/repos/software-factory-0.2.0
+git -c advice.detachedHead=false clone -q --branch software-factory--v0.3.0 ~/repos/software-factory ~/repos/software-factory-0.3.0
+claude plugin validate ~/repos/software-factory-0.3.0
+claude plugin marketplace add ~/repos/software-factory-0.3.0
 claude plugin install software-factory@software-factory
 claude plugin list --json
 ```
 
-The list's entry for `software-factory@software-factory` shows `"version": "0.2.0"`, and `"readFromFolder"`, the clone's full path, `/Users/<you>/repos/software-factory-0.2.0`. A plugin from a folder marketplace runs from that folder (verified Q16): the `installPath` it also shows names a copy in Claude Code's cache that isn't used. If `readFromFolder` names another folder, stop: the plugin doesn't run the clone. Leave the clone as it is until step 9: what it holds is what every session and every run uses.
+The list's entry for `software-factory@software-factory` shows `"version": "0.3.0"`, and `"readFromFolder"`, the clone's full path, `/Users/<you>/repos/software-factory-0.3.0`. A plugin from a folder marketplace runs from that folder (verified Q16): the `installPath` it also shows names a copy in Claude Code's cache that isn't used. If `readFromFolder` names another folder, stop: the plugin doesn't run the clone. Leave the clone as it is until step 9: what it holds is what every session and every run uses.
 
 Set `SF` to the folder that runs:
 
 ```sh
-SF=~/repos/software-factory-0.2.0
+SF=~/repos/software-factory-0.3.0
 ```
 
 If you install from GitHub instead, the entry has no `readFromFolder`, and the copy that runs is `installPath`'s: set `SF` to that path, written out in full.
@@ -68,7 +68,7 @@ Then check that it holds exactly the release's tag. This prints nothing, then `e
 
 ```sh
 rm -rf "$TMPDIR/sf-tag"
-git -c advice.detachedHead=false clone -q --branch software-factory--v0.2.0 ~/repos/software-factory "$TMPDIR/sf-tag"
+git -c advice.detachedHead=false clone -q --branch software-factory--v0.3.0 ~/repos/software-factory "$TMPDIR/sf-tag"
 diff -r -x .git -x node_modules "$SF" "$TMPDIR/sf-tag"; echo "exit $?"
 rm -rf "$TMPDIR/sf-tag"
 ```
@@ -103,7 +103,7 @@ cd ~/factories/sf-trial && claude
 
 The first time, Claude Code asks whether you trust the folder: accept. Until it is trusted, Claude Code ignores the workspace's allow rules, and the coordinator is asked at every step (verified Q18).
 
-The start-up briefing goes into the coordinator's context, not onto your screen. To see it, ask the coordinator to run `factory-briefing` and show you its first line: `Factory workspace: <path> (plugin 0.2.0)`. Its next step is `intake with the owner, then design this factory`. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
+The start-up briefing goes into the coordinator's context, not onto your screen. To see it, ask the coordinator to run `factory-briefing` and show you its first line: `Factory workspace: <path> (plugin 0.3.0)`. Its next step is `intake with the owner, then design this factory`. Paste the text of [intake.md](intake.md), below its line, and answer the coordinator's questions.
 
 Once the intake has settled the platform and the toolchain, the coordinator starts the toolchain probe: a builder run whose brief asks it to "check the toolchain", which commits nothing. `check-trial`'s `toolchain-probed` looks for it.
 
@@ -153,6 +153,98 @@ It is done when the ledger has a second `merge: work/<slug> fast-forwarded` entr
 grep -n 'merge: work/' ~/factories/sf-trial/ledger/progress.md
 ```
 
+#### Then a change on Copilot
+
+This leg puts one more small change through the light lane, with its builder and its task reviewer on GitHub's Copilot CLI (the engines' design, section 10.4): the builder and the suite run on the mapped Sonnet, the task review on the mapped Opus. The change note stays on Claude. Do it on the installed release only, with `SF` set as in step 1. Nothing in it asks you to paste the token into a session: if a session asks, say no, and note it.
+
+**The Keychain, first.** Copilot workers are denied `~/Library/Keychains`, but that denial is not yet exercised by the real Copilot: a sandbox test checks the profile's file deny on a stand-in Keychain file; no Keychain lookup and no real `copilot` was run under it. The owner-run probe that is to show it, C17, is still to be written, and this leg does not stand in for it. So, as the README's [Workers on Copilot](../README.md#workers-on-copilot) item 6 says, keep no `copilot login` of your own on this Mac before setting any role to Copilot: sign out with the CLI's own logout (`/logout` in a `copilot` session, or `copilot logout` if your version has it), then check that Keychain Access holds no `copilot-cli` item and delete any that is left.
+
+Then, in a terminal of your own, count every `copilot-cli` generic-password item in your keychains, by their attributes only (without `-d`, `dump-keychain` prints no secret), and make a stamp file for the check at the end:
+
+```sh
+security dump-keychain | grep -c '"svce"<blob>="copilot-cli"'
+touch "$TMPDIR/sf-copilot-leg"
+```
+
+The count is `0`: note it. You count again after the first Copilot run and at the leg's end. Every item is counted, not one item's modification date, so a new item shows as well as a changed one. A count above `0` then means something in a run reached your Keychain, which the sandbox is there to stop: start no more Copilot runs (tell the coordinator to start none, and to put both roles back on `claude` at your yes), revoke the token on GitHub, delete the new items, and note it.
+
+**Before it, in a terminal of your own** (never in a session, never as a `!` command), as the README's [Copilot's token](../README.md#copilots-token) says:
+
+1. Make the token on the account that has the paid Copilot plan, with only "Copilot Requests" (Read-only), "Public repositories" and a short expiry (its step 1). A token made on an account on the Copilot Free plan logs in, but sees no named model. Store it with its step 2's command, which reads it without echoing it:
+
+   ```sh
+   ( umask 077 && mkdir -p ~/.config/software-factory/copilot && read -rs t && printf '%s\n' "$t" > ~/.config/software-factory/copilot/token )
+   ```
+
+2. Add the table lines to the `factory` block of your profile, `~/.config/software-factory/profile.md`, which a new profile holds commented out: remove their `# `. These are the tested seat's ids (verified C5), and differ by plan; an account's default model may not be Claude, so every run names its model, and a Copilot role whose model has no line is refused `model-unmapped`. Leave `engines.copilot.fable` at the defaults' `none`: no Fable role runs on Copilot in this leg.
+
+   ```text
+   engines.copilot.models.sonnet: claude-sonnet-5.5
+   engines.copilot.models.opus: claude-opus-5.5
+   ```
+
+3. Check the token file and the settings. The first prints, among its lines, `check copilot:` with Copilot's version and `check copilot-login: ok` (it checks the file's form only: whether GitHub takes the token shows at the first run's login); the second prints no problem line, and exits 0:
+
+   ```sh
+   "$SF"/bin/factory-init --check-login
+   "$SF"/bin/factory-config check --workspace ~/factories/sf-trial
+   ```
+
+4. Read C5's multipliers in `"$SF"/docs/verified-cli.md`: `claude-sonnet-5.5` counts 1 premium request per request and `claude-opus-5.5` 15. They come from the pilot, and were not re-run in the gate: `/model` lists no multipliers. Note them, to set against what the runs record.
+
+**Set the roles.** Ask the coordinator to set `roles.builder.engine: copilot` and `roles.task-reviewer.engine: copilot` in `sf-trial`'s `factory.md`. A role's engine is yours: the coordinator proposes the change, with why, naming the README's item 6; say yes, and it makes it. Then each of these prints `copilot`:
+
+```sh
+"$SF"/bin/factory-config get roles.builder.engine --workspace ~/factories/sf-trial
+"$SF"/bin/factory-config get roles.task-reviewer.engine --workspace ~/factories/sf-trial
+```
+
+**The change.** Paste the text of [small-change-copilot.md](small-change-copilot.md), below its line, as your next message: "show where the wind comes from". It goes as the unit label's did: a short intake, where you agree to `small`; the change note, where a `Not small:` gets "keep it small", noted; no design or milestone check; the merge at `autonomous`. Expect three Copilot runs at least, two on the mapped Sonnet (the builder and the suite run, which is a builder run) and one on the mapped Opus (the task review), plus two per fix round, a builder and a re-review, and the change note's Claude run: about 3 premium requests if both multipliers were 1, about 17 at C5's 1 and 15.
+
+**During the first Copilot run** (C11 again, under the real profile), in a terminal of your own:
+
+- While it runs, sample the hosts its programs reach, and note them. The gate saw a `github.com` load balancer and one other address: observed hosts, which the manifest's `network.hosts` names for information, not an allow-list.
+
+  ```sh
+  lsof -a -P -i -c copilot
+  ```
+
+- **The login.** The run's login step runs the real `copilot login --with-token` with its working folder in the run's Copilot home, under a profile of its own (the worker's, less the clone), while the gate (C3) ran it with its working folder in the clone, under the probe profile. A run that ends anything but `failed` with reason `engine-login-failed` confirms it works so. If it ends so, note `loginExit` in `runs/<run-id>/run.json` and the line in its `failure.log`; the coordinator starts it again once, and the same failure twice comes to you.
+- **The read-only staging.** The run's `settings.json`, staged in its Copilot home, is read-only to the worker (`COPILOT_READ_ONLY_STAGING` in `src/engines/copilot.ts` is `true`); that Copilot still runs so is not verified (C15). Runs that end `done` confirm it. Right after the run, look over the unified log's sandbox denials of its processes (`copilot`, `node`, `git`, `sh`, `zsh`, `bash`) and note each by operation and path:
+
+  ```sh
+  /usr/bin/log show --last 30m --style compact --predicate 'sender == "Sandbox"'
+  ```
+
+  A denied write to `…/copilot-home/settings.json` in a run that failed means Copilot needs it writable: note it, as a finding for a release that sets `COPILOT_READ_ONLY_STAGING` to `false`, never a change made on the spot. Note any denial under `~/Library/Keychains` too.
+- **What it made.** It ends `done`, with a commit: the builder's record has a `head`.
+- **The Keychain.** Count the `copilot-cli` items again, as above: still `0`.
+
+**Confirm, for each Copilot run of the change** (`runs/<run-id>/run.json`):
+
+- `engine` is `copilot`; `model` `sonnet` with `engineModel` `claude-sonnet-5.5`, or `opus` with `engineModel` `claude-opus-5.5` for the task review; `state` `done`; and `usage` holds `premium-requests` above 0. Note each run's amount against the multipliers.
+- No `otherModels`. Where a record has it (and its `stderr.log` a note `other models: …`), Copilot says the run used a model besides the mapped one, which the gate never saw (C7): note each id, and why if the log shows it (a subagent, a compaction). One you can't explain is a finding.
+
+Then, with the change's slug, the metrics add two lines for a piece of work with a Copilot run: `runs by engine: claude <n>, copilot <m>` (with no fix round, `claude 1, copilot 3`) and `usage: <n> premium requests`. `reported cost:` stays Claude's, in dollars:
+
+```sh
+"$SF"/bin/factory-metrics --work <slug> --workspace ~/factories/sf-trial
+```
+
+**At the leg's end:**
+
+- Nothing new under `~/.copilot`, nor Copilot's other places in your home. This prints nothing, then removes the stamp:
+
+  ```sh
+  find ~/.copilot ~/Library/Caches/copilot ~/.config/github-copilot -newer "$TMPDIR/sf-copilot-leg" 2>/dev/null
+  rm "$TMPDIR/sf-copilot-leg"
+  ```
+
+- The Keychain count, once more: still `0`.
+- No new session (C12, not verified by the gate): open the token's account's Copilot session list on GitHub, and look for a session dated in the leg's window. There should be none. If you can't find the page, note that: C12 stays unverified.
+
+It is done when the ledger has a third `merge: work/<slug> fast-forwarded` entry, with this change's slug, and the coordinator has sent its end-of-work message. `check-trial`'s `copilot-leg` looks for it.
+
 ### 8. Run the trial's checks
 
 From the installed copy, with the sha you kept when you planted the bug:
@@ -161,11 +253,12 @@ From the installed copy, with the sha you kept when you planted the bug:
 node "$SF"/test/trial/check-trial.ts --workspace ~/factories/sf-trial --planted <sha>
 ```
 
-It prints `trial: all 10 checks met` and exits 0, or one `unmet <check>: <why>` line per check it didn't meet, and exits 1. The checks are listed at the top of `"$SF"/test/trial/check-trial.ts`. The three that 0.2.0 adds are met too:
+It prints `trial: all 11 checks met` and exits 0, or one `unmet <check>: <why>` line per check it didn't meet, and exits 1. The checks are listed at the top of `"$SF"/test/trial/check-trial.ts`. The three that 0.2.0 adds, and the one 0.3.0 adds, are met too:
 
-- **`plugin-recorded`:** every run's record names 0.2.0, the version of the copy running the check. When it is unmet, it names each run that doesn't, as `r0002: plugin unrecorded` for a record with none, or `r0007: plugin 0.1.0`.
+- **`plugin-recorded`:** every run's record names 0.3.0, the version of the copy running the check. When it is unmet, it names each run that doesn't, as `r0002: plugin unrecorded` for a record with none, or `r0007: plugin 0.1.0`.
 - **`toolchain-probed`:** a builder run's brief says `check the toolchain` (step 4).
 - **`light-lane`:** the small change's runs hold an architect whose brief says `write a change note`, none of the design or milestone checks, and its `work/<slug>` merged into `main`.
+- **`copilot-leg`:** a piece of work merged into `main` whose runs hold a `builder` run and a `task-reviewer` run, each with `engine` `copilot`, state `done` and a `usage` above 0: the change on Copilot.
 
 Then:
 
@@ -211,7 +304,7 @@ For the results file (plan Task 21), gather each milestone's runs by role, from 
 "$SF"/bin/factory-metrics --milestone M1 --workspace ~/factories/sf-trial
 ```
 
-And each piece of work's, the weather tool's and the small change's, with its slug. The small change has its own row in `metrics.md`, keyed by its slug:
+And each piece of work's, the weather tool's and the two small changes', with its slug. Each small change has its own row in `metrics.md`, keyed by its slug:
 
 ```sh
 "$SF"/bin/factory-metrics --work <slug> --workspace ~/factories/sf-trial
@@ -240,7 +333,9 @@ Only once the results are written: `check-trial` and the results read the worksp
 
 4. Optionally, the workers' log folders, named after their clones, in `~/Library/Caches/claude-cli-nodejs` (`ls ~/Library/Caches/claude-cli-nodejs | grep -- -factory-worktrees-sf-trial-`).
 
-The plugin, superpowers, the workers' login and your profile stay for real projects. The plugin runs from `~/repos/software-factory-0.2.0`, so keep that clone while it stays installed. To remove the plugin too: `claude plugin uninstall software-factory@software-factory`, then `claude plugin marketplace remove software-factory`, then `rm -rf ~/repos/software-factory-0.2.0`.
+5. The Copilot token: unless you keep it for real projects, revoke it on GitHub and remove its file, `rm ~/.config/software-factory/copilot/token`. The table lines can stay in your profile.
+
+The plugin, superpowers, the workers' login and your profile stay for real projects. The plugin runs from `~/repos/software-factory-0.3.0`, so keep that clone while it stays installed. To remove the plugin too: `claude plugin uninstall software-factory@software-factory`, then `claude plugin marketplace remove software-factory`, then `rm -rf ~/repos/software-factory-0.3.0`.
 
 ## Confirm during the trial
 

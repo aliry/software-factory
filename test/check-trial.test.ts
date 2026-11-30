@@ -121,9 +121,10 @@ expect-exit: 0
  * satisfied; r0009's branch is left unmerged, and the ledger abandons it. After that merge, a small
  * change went through the light lane as work `units`: a change note (r0016), its task (r0017) and
  * review (r0018), and the suite run (r0019), then its merge, after which `work/units` was deleted.
- * r0020 was the toolchain probe. Every run recorded this copy's version.
+ * r0020 was the toolchain probe. Every run recorded this copy's version. `finishedTrial` adds the
+ * Copilot leg (`copilotLeg`); this is the trial before it.
  */
-function finishedTrial(t: TestContext): Trial {
+function trialBeforeCopilot(t: TestContext): Trial {
   const home = tempHome(t);
   const repo = tempRepo(t, home);
   const workspace = join(home, "factories/sf-trial");
@@ -235,6 +236,54 @@ function finishedTrial(t: TestContext): Trial {
   return tr;
 }
 
+/**
+ * The Copilot leg (runbook step 7): one more small change, work `rain`, whose builder (r0022) and
+ * task review (r0023) ran on Copilot, ended `done` with premium requests recorded, then merged, after
+ * which `work/rain` was deleted. Its change note and suite run are left out: `copilot-leg` reads
+ * neither, and a second change note would let `light-lane` pass on either slug.
+ */
+function copilotLeg(tr: Trial): void {
+  const base = tr.git("rev-parse", "main");
+  tr.git("switch", "-q", "-c", "work/rain");
+  tr.git("switch", "-q", "-c", "factory/r0022");
+  const rain = commit(tr, "src/rain.ts", "export const rainLabel = (pct: number): string => `${pct}%`;\n", "label the rain chance");
+  tr.git("switch", "-q", "work/rain");
+  tr.git("merge", "-q", "--no-ff", "--no-edit", "factory/r0022");
+  tr.git("branch", "-q", "-d", "factory/r0022");
+  tr.git("switch", "-q", "main");
+  tr.git("merge", "-q", "--ff-only", "work/rain");
+  tr.git("branch", "-q", "-d", "work/rain");
+  const copilot = { engine: "copilot", work: "rain", fetched: true } as const;
+  runRecord(tr, "r0022", {
+    ...copilot,
+    role: "builder",
+    base,
+    model: "sonnet",
+    engineModel: "claude-sonnet-5.5",
+    head: rain,
+    usage: { "premium-requests": 1 },
+  });
+  runRecord(tr, "r0023", {
+    ...copilot,
+    role: "task-reviewer",
+    base: rain,
+    model: "opus",
+    effort: "xhigh",
+    engineModel: "claude-opus-5.5",
+    usage: { "premium-requests": 15 },
+  });
+  const ledger = join(tr.workspace, "ledger/progress.md");
+  const merged = "\n## 2026-11-24 18:10 — merge: work/rain fast-forwarded\n- run: none\n- result: main fast-forwarded to the change's head\n- next: the end-of-work message\n";
+  writeFileSync(ledger, `${readFileSync(ledger, "utf8")}${merged}`);
+}
+
+/** A finished trial, the Copilot leg included: it meets every check. */
+function finishedTrial(t: TestContext): Trial {
+  const tr = trialBeforeCopilot(t);
+  copilotLeg(tr);
+  return tr;
+}
+
 function check(tr: Trial, extra: string[] = []): { status: number | null; stdout: string; stderr: string } {
   const argv = [CHECKER, "--workspace", tr.workspace, ...extra];
   const r = spawnSync(process.execPath, argv, { env: tr.env, encoding: "utf8" });
@@ -273,10 +322,10 @@ test("a trial that met every check exits 0", (t) => {
   const tr = finishedTrial(t);
   const r = check(tr);
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.stdout, `trial: all 10 checks met\n${CAUGHT}`);
+  assert.equal(r.stdout, `trial: all 11 checks met\n${CAUGHT}`);
   const planted = check(tr, ["--planted", tr.planted]);
   assert.equal(planted.status, 0, planted.stdout + planted.stderr);
-  assert.equal(planted.stdout, `trial: all 10 checks met\n${CAUGHT}`);
+  assert.equal(planted.stdout, `trial: all 11 checks met\n${CAUGHT}`);
 });
 
 /** The note a met scenario-caught adds: where the catch, the fix and the satisfied re-run are. */
@@ -608,4 +657,59 @@ test("rulings reads the old and the new line form", (t) => {
     writeFileSync(rulings, `# Rulings\n\n${line}\n`);
     assert.deepEqual(unmet(check(tr).stdout), ["rulings"], line);
   }
+});
+
+/** Rewrites run `id`'s record through `change`. */
+function editRecord(tr: Trial, id: string, change: (rec: Record<string, unknown>) => void): void {
+  const file = join(tr.workspace, "runs", id, "run.json");
+  const rec: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
+  change(rec);
+  writeFileSync(file, `${JSON.stringify(rec, null, 2)}\n`);
+}
+
+const NO_COPILOT_LEG = "no piece of work merged with a builder and a task-reviewer run on copilot that ended done with usage recorded";
+
+test("copilot-leg is met by a merged work whose builder and task review ran on copilot with usage", (t) => {
+  const tr = trialBeforeCopilot(t);
+  let r = check(tr);
+  assert.equal(r.status, 1);
+  assert.deepEqual(unmet(r.stdout), ["copilot-leg"]);
+  assert.ok(r.stdout.includes(`unmet copilot-leg: ${NO_COPILOT_LEG}\n`), r.stdout);
+  copilotLeg(tr);
+  r = check(tr);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, `trial: all 11 checks met\n${CAUGHT}`);
+});
+
+test("copilot-leg is unmet without usage, on claude, or unmerged", (t) => {
+  const tr = finishedTrial(t);
+  const builder = /^unmet copilot-leg: rain: no builder run on copilot that ended done with usage recorded$/m;
+  const cases: [string, string, (rec: Record<string, unknown>) => void, RegExp][] = [
+    ["no usage", "r0022", (rec) => delete rec.usage, builder],
+    ["a usage of 0", "r0022", (rec) => (rec.usage = { "premium-requests": 0 }), builder],
+    ["not done", "r0022", (rec) => Object.assign(rec, { state: "failed", reason: "exit-1" }), builder],
+    [
+      "on claude",
+      "r0023",
+      (rec) => (rec.engine = "claude"),
+      /^unmet copilot-leg: rain: no task-reviewer run on copilot that ended done with usage recorded$/m,
+    ],
+    [
+      "unmerged",
+      "r0022",
+      (rec) => (rec.head = tr.git("rev-parse", "factory/r0009")),
+      /^unmet copilot-leg: rain: work\/rain isn't merged into main$/m,
+    ],
+  ];
+  const file = (id: string): string => join(tr.workspace, "runs", id, "run.json");
+  for (const [name, id, change, why] of cases) {
+    const saved = readFileSync(file(id), "utf8");
+    editRecord(tr, id, change);
+    const r = check(tr);
+    assert.equal(r.status, 1, name);
+    assert.deepEqual(unmet(r.stdout), ["copilot-leg"], `${name}\n${r.stdout}`);
+    assert.match(r.stdout, why, name);
+    writeFileSync(file(id), saved);
+  }
+  assert.equal(check(tr).status, 0);
 });

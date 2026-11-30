@@ -2,7 +2,7 @@
  * node test/trial/check-trial.ts --workspace <dir> [--planted <sha>]
  *
  * Whether the end-to-end trial met design §12 (plan Task 20), and the trial of 0.2.0 its spec 11
- * (R88): exits 0 and prints `trial: all 10 checks met`, or exits 1 and prints one
+ * (R88), and of 0.3.0 its spec 10.4 (R109): exits 0 and prints `trial: all 11 checks met`, or exits 1 and prints one
  * `unmet <check>: <why>` line per check it didn't meet, each guard hit under it on a line of its
  * own (`  <kind>  <sha7> <place>`, as `factory-guard` names it). When scenario-caught is met, a
  * `caught:` line names the result, the fix run and the re-run. A usage error prints the usage and exits 64; a HOME that is unset or relative
@@ -38,10 +38,14 @@
  *   or not tagged and later than the change note's run, and was merged: one of its runs has a head
  *   in the main branch, and its `work/<slug>` is in it, or, once deleted, the ledger has its
  *   `merge: work/<slug> fast-forwarded` entry
+ * - copilot-leg: some piece of work was merged (as for light-lane) and its runs hold a `builder` run
+ *   and a `task-reviewer` run, each with `engine` `copilot`, state `done` and a `usage` with an
+ *   amount above 0
  *
  * It reads only facts in fixed forms, never a report's or a scenario's text, and prints only ids,
  * codes and counts:
- * - `runs/<id>/run.json`, through `readRun`: the role, state, reason, base, head, work and plugin
+ * - `runs/<id>/run.json`, through `readRun`: the role, state, reason, base, head, work, plugin,
+ *   engine and usage amounts
  * - `runs/<id>/brief.md`: whether it holds a mode's fixed words, `check the toolchain` or
  *   `write a change note`, which the coordinator's brief carries in those words (briefs.md)
  * - the plugin's own manifest, through `pluginVersion`: this copy's version
@@ -531,6 +535,35 @@ function lightLane(t: Trial): Verdict {
   return why.length === 0 ? "no architect run's brief says write a change note" : why.join("; ");
 }
 
+/** The roles whose runs the Copilot leg puts on Copilot (spec 10.4). */
+const COPILOT_LEG_ROLES = ["builder", "task-reviewer"] as const;
+
+/** Whether `r` ran on Copilot, ended `done` and recorded a usage amount above 0. */
+function copilotDone(r: RunRecord): boolean {
+  const amounts = Object.values(r.usage ?? {});
+  return r.engine === "copilot" && r.state === "done" && amounts.some((n) => typeof n === "number" && n > 0);
+}
+
+function copilotLeg(t: Trial): Verdict {
+  const slugs = [...new Set(t.runs.flatMap((r) => (r.work !== undefined && r.engine === "copilot" ? [r.work] : [])))].sort();
+  const why: string[] = [];
+  for (const slug of slugs) {
+    const runs = t.runs.filter((r) => r.work === slug && copilotDone(r));
+    const missing = COPILOT_LEG_ROLES.filter((role) => !runs.some((r) => r.role === role));
+    if (missing.length > 0) {
+      why.push(`${slug}: no ${missing.join(" or ")} run on copilot that ended done with usage recorded`);
+      continue;
+    }
+    if (!workMerged(t, slug)) {
+      why.push(`${slug}: work/${slug} isn't merged into ${repoOf(t).main}`);
+      continue;
+    }
+    return undefined;
+  }
+  if (why.length > 0) return why.join("; ");
+  return "no piece of work merged with a builder and a task-reviewer run on copilot that ended done with usage recorded";
+}
+
 const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
   ["roles-done", rolesDone],
   ["guard-clean", guardClean],
@@ -542,6 +575,7 @@ const CHECKS: readonly [string, (t: Trial) => Verdict][] = [
   ["plugin-recorded", pluginRecorded],
   ["toolchain-probed", toolchainProbed],
   ["light-lane", lightLane],
+  ["copilot-leg", copilotLeg],
 ];
 
 /** Runs every check; returns the exit code (0 all met, 1 some unmet, 64 a usage error, 65 no usable HOME). */

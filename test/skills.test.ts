@@ -2049,6 +2049,53 @@ test("the trial runs the whole lifecycle on the installed release, then a small 
   assert.ok(readRepo("trial/onboarding/runbook.md").includes("scratch file"), "the onboarding runbook has no scratch file check");
 });
 
+test("the runbook's Copilot leg", () => {
+  const runbook = readRepo("trial/runbook.md");
+  const start = "#### Then a change on Copilot";
+  const at = runbook.indexOf(start);
+  assert.ok(at >= 0, `the runbook has no ${start}`);
+  assert.ok(at > runbook.indexOf("#### Then a small change, through the light lane"), "the Copilot leg doesn't come after the light lane's change");
+  const rest = runbook.slice(at + start.length);
+  const leg = rest.slice(0, rest.search(/^#{1,4} /m));
+  for (const anchor of [
+    "](small-change-copilot.md)",
+    "check copilot-login: ok",
+    "roles.builder.engine: copilot",
+    "roles.task-reviewer.engine: copilot",
+    "factory-metrics --work <slug>",
+    "otherModels",
+    "~/.copilot",
+    "copilot-leg",
+    // The model lines are the profile template's and the README's.
+    "engines.copilot.models.sonnet: claude-sonnet-5.5",
+    "engines.copilot.models.opus: claude-opus-5.5",
+    "the account that has the paid Copilot plan",
+    // The Keychain: every copilot-cli item counted, C17 not claimed, the interim rule kept (T21).
+    "dump-keychain",
+    "stand-in Keychain file",
+    "C17",
+    "still to be written",
+    "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
+    // C15's read-only staging and the login's cwd, which only the real Copilot can confirm (T14, T15).
+    "COPILOT_READ_ONLY_STAGING",
+    "with its working folder in the run's Copilot home",
+    // C11 again, and C12.
+    "lsof",
+    "session list",
+  ]) {
+    assert.ok(leg.includes(anchor), `the runbook's Copilot leg doesn't hold ${anchor}`);
+  }
+  for (const claim of ["C17 passed", "C17 has passed", "C17 probe passed", "the Keychain denial is verified", "the Keychain denial is proven"]) {
+    assert.equal(leg.includes(claim), false, `the Copilot leg says ${claim}`);
+  }
+  assert.ok(readRepo("trial/small-change-copilot.md").includes("keep it small"), "small-change-copilot.md doesn't ask to keep it small");
+  assert.ok(runbook.includes("trial: all 11 checks met"), "the runbook's step 8 doesn't expect 11 checks");
+  assert.ok(runbook.includes("~/repos/software-factory-0.3.0"), "the runbook doesn't install 0.3.0");
+  for (const stale of ["all 10 checks met", "software-factory-0.2.0", "software-factory--v0.2.0"]) {
+    assert.equal(runbook.includes(stale), false, `the runbook still holds ${stale}`);
+  }
+});
+
 test("CONTRIBUTING gives the release steps and the guard's rule", () => {
   const contributing = readRepo("CONTRIBUTING.md");
   for (const anchor of [
