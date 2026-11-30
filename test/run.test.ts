@@ -1119,6 +1119,16 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.ok(full.stderr.includes(`factory-run: model-unmapped: ${why}\n`), full.stderr);
     assertNothingCreated(f);
 
+    // A Fable model gets the advice factory-config check gives (tableAdvice).
+    profileOf(f, [...onCopilot, "roles.task-reviewer.engine: copilot", ...COPILOT_TABLE]);
+    const fable = await runIn(f, "task-reviewer", ["--model", "fable"]);
+    assert.equal(fable.code, 65, fable.stderr);
+    const fableWhy =
+      "fable has no line in the copilot table: add engines.copilot.models.fable to your profile, " +
+      "or set engines.copilot.fable: none to run it on Opus at xhigh";
+    assert.ok(fable.stderr.includes(`factory-run: model-unmapped: ${fableWhy}\n`), fable.stderr);
+    assertNothingCreated(f);
+
     const missing = await runIn(f, "builder");
     assert.equal(missing.code, 65, missing.stderr);
     assert.match(missing.stderr, /^factory-run: engine-missing: no executable copilot on the workers' PATH$/m);

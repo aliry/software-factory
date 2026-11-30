@@ -82,9 +82,29 @@ const TABLE_KEY = /^engines\.[a-z0-9-]+\.models\./;
 /** The source of a role's model or effort that the Fable rule moved (`withoutFable`, R100). */
 export const FALLBACK_SOURCE = /^engines\.[a-z0-9-]+\.fable@/;
 
+/** What the Fable rule runs a Fable role on when its engine has no Fable (spec 7). */
+export const FABLE_FALLBACK_MODEL = "opus";
+export const FABLE_FALLBACK_EFFORT: Effort = "xhigh";
+
 /** The key of `engine`'s model table line for `model`. */
 export function tableKey(engine: string, model: string): string {
   return `engines.${engine}.models.${model}`;
+}
+
+/** True when `model` is of Fable's form and `engines.<engine>.fable` is `none` (spec 7). */
+export function fableUnavailable(values: Effective["values"], engine: string, model: string): boolean {
+  return FABLE_MODEL.test(model) && values.get(`engines.${engine}.fable`)?.value === "none";
+}
+
+/**
+ * The advice for a model `engine` has no table line for: add the line, or, for a Fable model, set
+ * the engine's Fable to `none`. A run and `factory-config check` give the same text.
+ */
+export function tableAdvice(engine: string, model: string): string {
+  const add = `add ${tableKey(engine, model)} to your profile`;
+  return FABLE_MODEL.test(model)
+    ? `${add}, or set engines.${engine}.fable: none to run it on Opus at xhigh`
+    : `${add} (README, "The workers' login")`;
 }
 
 /** Keys (or any strings) in code-unit order. */
@@ -338,13 +358,13 @@ function renameKeys(layer: Layer, renamed: Effective["renamedKeys"]): Layer {
 function withoutFable(values: Values): void {
   for (const [key, { value }] of values) {
     const role = /^roles\.([^.]+)\.model$/.exec(key)?.[1];
-    if (role === undefined || !FABLE_MODEL.test(value)) continue;
+    if (role === undefined) continue;
     const engine = engineOf(values, role);
     const setting = values.get(`engines.${engine}.fable`);
-    if (setting?.value !== "none") continue;
+    if (setting === undefined || !fableUnavailable(values, engine, value)) continue;
     const source = `engines.${engine}.fable@${setting.source}`;
-    values.set(key, { value: "opus", source });
-    values.set(`roles.${role}.effort`, { value: "xhigh", source });
+    values.set(key, { value: FABLE_FALLBACK_MODEL, source });
+    values.set(`roles.${role}.effort`, { value: FABLE_FALLBACK_EFFORT, source });
   }
 }
 
@@ -613,11 +633,8 @@ export function validate(
     // An unknown role or a Fable builder is already reported, once, at its model line.
     if (!knownRoles.includes(role) || fableImplements(role, model.value, builders)) continue;
     if (id === undefined) {
-      const add = ` — add ${tableKey(engine.name, model.value)} to your profile`;
-      const hint = FABLE_MODEL.test(model.value)
-        ? `${add}, or set engines.${engine.name}.fable: none to run it on Opus at xhigh`
-        : `${add} (README, "The workers' login")`;
-      problems.push(`model-unmapped: roles.${role}.model = ${model.value}  (${model.source})${hint}`);
+      const hint = tableAdvice(engine.name, model.value);
+      problems.push(`model-unmapped: roles.${role}.model = ${model.value}  (${model.source}) — ${hint}`);
       continue;
     }
     const efforts = engine.effortsFor(id);

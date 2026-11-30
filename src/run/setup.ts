@@ -3,7 +3,18 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSyn
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { ALLOWED_MODEL, FABLE_MODEL, fableImplements, knownRoles, loadConfig, roleConfig, tableKey, validate } from "../config/resolve.ts";
+import {
+  ALLOWED_MODEL,
+  FABLE_FALLBACK_EFFORT,
+  FABLE_FALLBACK_MODEL,
+  fableImplements,
+  fableUnavailable,
+  knownRoles,
+  loadConfig,
+  roleConfig,
+  tableAdvice,
+  validate,
+} from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
 import type { Effective, Effort } from "../config/resolve.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
@@ -209,13 +220,14 @@ function withFableRule(
   if (fableImplements(args.role, asked, builders)) {
     throw refuse("fable-implements", `model ${asked} on ${args.role}, a role of kind builder: Fable never implements`);
   }
-  const noFable = FABLE_MODEL.test(asked) && c.values.get(`engines.${engine.name}.fable`)?.value === "none";
+  const noFable = fableUnavailable(c.values, engine.name, asked);
   if (!noFable && (args.model !== undefined || !rc.fableFallback)) {
     return { model: asked, effort: args.effort ?? rc.effort, fableFallback: false };
   }
   const aside = args.effort !== undefined ? `, --effort ${args.effort} set aside` : "";
-  io.stderr.write(`factory-run: fable is unavailable on ${engine.name}: opus at xhigh${aside}\n`);
-  return { model: noFable ? "opus" : asked, effort: "xhigh", fableFallback: true };
+  const to = `${FABLE_FALLBACK_MODEL} at ${FABLE_FALLBACK_EFFORT}`;
+  io.stderr.write(`factory-run: fable is unavailable on ${engine.name}: ${to}${aside}\n`);
+  return { model: noFable ? FABLE_FALLBACK_MODEL : asked, effort: FABLE_FALLBACK_EFFORT, fableFallback: true };
 }
 
 /**
@@ -227,8 +239,8 @@ function withFableRule(
 function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
   const id = engine.modelId(c, model);
   if (id === undefined) {
-    const add = `add ${tableKey(engine.name, model)} to your profile (README, "The workers' login")`;
-    throw refuse("model-unmapped", `${model} has no line in the ${engine.name} table: ${add}`);
+    const advice = tableAdvice(engine.name, model);
+    throw refuse("model-unmapped", `${model} has no line in the ${engine.name} table: ${advice}`);
   }
   if (!engine.floorHolds(model, id)) throw refuse("model-below-floor", `${id} on ${engine.name} is below the floor for ${model}`);
   const efforts = engine.effortsFor(id);
