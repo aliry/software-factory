@@ -119,3 +119,32 @@ test("the stand-in copilot's login --with-token stores the token only where stor
     assert.equal(existsSync(r.config), false, what);
   }
 });
+
+test("the stand-in copilot's --version and login are subcommands: no record, no commit, no shell", (t) => {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
+  const marker = join(tempDir(t), "shell-ran");
+  const bin = installStandIn(t, "copilot", { commit: { path: "a.txt", content: "a\n" }, shell: `touch "${marker}"`, version: VERIFIED_COPILOT });
+  const head = (): string => spawnSync("git", ["rev-parse", "HEAD"], { cwd: repo, env: gitEnv(home), encoding: "utf8" }).stdout;
+  const before = head();
+  const env = copilotEnv(t, home, { loggedIn: false });
+  writeFileSync(join(env.COPILOT_HOME ?? "", "settings.json"), copilotSettings());
+  const version = spawnSync(join(bin, "copilot"), ["--version"], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(version.status, 0, version.stderr);
+  const login = spawnSync(join(bin, "copilot"), ["login", "--with-token"], { cwd: repo, env, input: `${SYNTHETIC_TOKEN}\n`, encoding: "utf8" });
+  assert.equal(login.status, 0, login.stderr);
+  assert.ok(existsSync(join(env.COPILOT_HOME ?? "", "config.json")));
+  assert.equal(existsSync(join(repo, ".factory-output/fake-record.json")), false);
+  assert.equal(existsSync(marker), false, "the shell behaviour ran");
+  assert.equal(head(), before, "a commit was made");
+});
+
+test("the stand-in copilot exits with its fixture's exitCode unless told otherwise", (t) => {
+  const home = tempHome(t);
+  const repo = tempRepo(t, home);
+  const failing = installStandIn(t, "copilot", { events: "model-missing" });
+  const ran = spawnSync(join(failing, "copilot"), ["-p", "x"], { cwd: repo, env: copilotEnv(t, home), encoding: "utf8" });
+  assert.equal(ran.status, 1, ran.stderr);
+  const told = installStandIn(t, "copilot", { events: "model-missing", exit: 0 });
+  assert.equal(spawnSync(join(told, "copilot"), ["-p", "x"], { cwd: repo, env: copilotEnv(t, home), encoding: "utf8" }).status, 0);
+});

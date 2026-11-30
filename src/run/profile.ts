@@ -90,6 +90,59 @@ export function workerEnv(p: Pick<SandboxPaths, "runTmp">, runId: string): Recor
   };
 }
 
+/** Which of the places every worker is denied a `NeutralDeny` belongs to. */
+export type NeutralGroup = "workspace" | "factories" | "worktrees" | "factory-config" | "plugin" | "code-root" | "credentials";
+
+/** A place every worker is denied, whatever its engine: a folder, or one file (`literal`). */
+export interface NeutralDeny {
+  group: NeutralGroup;
+  path: string;
+  literal: boolean;
+}
+
+/**
+ * The places every worker's profile denies, whatever its engine, in the profile's order: the
+ * workspace (when given), the factories and worktrees folders, the factory's config folder, the
+ * plugin, the owner's code root (when given; the profile denies it for reads only, before the repo
+ * is read back), and the owner's credentials and histories. `profileRules` refuses an engine
+ * allowance that would undo one.
+ */
+export function neutralDenies(
+  p: Pick<Layout, "home" | "pluginRoot" | "factoriesRoot" | "worktreesRoot"> & { workspace?: string; codeRoot?: string },
+): NeutralDeny[] {
+  const folder = (group: NeutralGroup, path: string): NeutralDeny => ({ group, path, literal: false });
+  const home = (rel: string, literal = false): NeutralDeny => ({ group: "credentials", path: join(p.home, rel), literal });
+  return [
+    ...(p.workspace !== undefined ? [folder("workspace", p.workspace)] : []),
+    folder("factories", p.factoriesRoot),
+    folder("worktrees", p.worktreesRoot),
+    folder("factory-config", join(p.home, ".config/software-factory")),
+    folder("plugin", p.pluginRoot),
+    ...(p.codeRoot !== undefined ? [folder("code-root", p.codeRoot)] : []),
+    home(".ssh"),
+    home(".git-credentials", true),
+    home(".config/git/credentials"),
+    home(".gitconfig", true),
+    home(".config/git/config", true),
+    home(".config/gh"),
+    home(".netrc", true),
+    home(".aws"),
+    home(".config/gcloud"),
+    home(".azure"),
+    home(".kube"),
+    home(".docker/config.json", true),
+    home(".npmrc", true),
+    home(".pypirc", true),
+    home(".config/hub"),
+    home(".gnupg"),
+    home("Library/Application Support/Code/User/globalStorage"),
+    home("Library/Application Support/Claude"),
+    home(".zsh_history", true),
+    home(".bash_history", true),
+    home(".zsh_sessions"),
+  ];
+}
+
 /**
  * The worker's sandbox profile: the rules every worker gets, composed with its engine's (`rules`).
  * It is only usable together with `workerEnv`: it denies the owner's `~/.gitconfig` and
@@ -126,7 +179,6 @@ export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
   const real = (path: string): string => sbplString(realpathLoose(absolute(path)));
   const subpath = (path: string): string => `(subpath ${real(path)})`;
   const literal = (path: string): string => `(literal ${real(path)})`;
-  const home = (rel: string): string => join(p.home, rel);
   const tooWide = repoTooWide(p.repo, p);
   if (tooWide) throw new FactoryError("repo-too-wide", `the product repo can't be ${p.repo}: ${tooWide}`, 65);
   const aboveRepo = p.extraDenyRead.filter((dir) => isAbsolute(dir) && isWithin(p.repo, dir));
@@ -141,6 +193,9 @@ export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
     const target = realpathLoose(file);
     return [`(prefix ${sbplString(file)})`, ...(target === file ? [] : [literal(target)])];
   };
+  const neutral = neutralDenies(p);
+  const ofGroups = (groups: NeutralGroup[]): string[] =>
+    neutral.filter((d) => groups.includes(d.group)).map((d) => (d.literal ? literal(d.path) : subpath(d.path)));
   const { sandbox } = rules;
   const above = new Set<string>();
   for (const dir of [p.clone, p.runTmp, p.repo, ...sandbox.allowBack]) {
@@ -173,36 +228,12 @@ export function sandboxProfile(p: SandboxPaths, rules: ProfileRules): string {
       `(regex #"^/dev/fd/")`,
       literal("/dev/ptmx"),
     ]),
-    rule("deny file-read*", [subpath(p.codeRoot), ...aboveRepo.map(subpath)]),
+    rule("deny file-read*", [...ofGroups(["code-root"]), ...aboveRepo.map(subpath)]),
     `(allow file-read* ${subpath(p.repo)})`,
     rule("deny file-read* file-write*", [
-      subpath(p.workspace),
-      subpath(p.factoriesRoot),
-      subpath(p.worktreesRoot),
-      subpath(home(".config/software-factory")),
-      subpath(p.pluginRoot),
+      ...ofGroups(["workspace", "factories", "worktrees", "factory-config", "plugin"]),
       ...otherDenyRead.map(subpath),
-      subpath(home(".ssh")),
-      literal(home(".git-credentials")),
-      subpath(home(".config/git/credentials")),
-      literal(home(".gitconfig")),
-      literal(home(".config/git/config")),
-      subpath(home(".config/gh")),
-      literal(home(".netrc")),
-      subpath(home(".aws")),
-      subpath(home(".config/gcloud")),
-      subpath(home(".azure")),
-      subpath(home(".kube")),
-      literal(home(".docker/config.json")),
-      literal(home(".npmrc")),
-      literal(home(".pypirc")),
-      subpath(home(".config/hub")),
-      subpath(home(".gnupg")),
-      subpath(home("Library/Application Support/Code/User/globalStorage")),
-      subpath(home("Library/Application Support/Claude")),
-      literal(home(".zsh_history")),
-      literal(home(".bash_history")),
-      subpath(home(".zsh_sessions")),
+      ...ofGroups(["credentials"]),
       ...rules.ownerPrivate.flatMap(ownerPrivate),
       ...sandbox.denied.map(subpath),
     ]),

@@ -2,8 +2,9 @@
  * The stand-in `copilot`'s own output (see `stand-in-impl.ts`), in the shapes the owner's probes
  * recorded (`docs/verified-cli.md`, Copilot C1-C7): `--version`, `login --with-token`, and a `-p`
  * run's JSON events on stdout and its usage file, from the fixtures `installStandIn` copied beside
- * it. It imports nothing at run time (the type import is erased). Every start, these included, does
- * the shared work as before.
+ * it. It imports nothing at run time (the type import is erased). `--version` and the login are
+ * subcommands, doing none of the shared work; a `-p` run does it, and exits with its fixture's
+ * `exitCode` unless the behaviour's `exit` says otherwise.
  */
 import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -94,18 +95,32 @@ function login(b: CopilotBehavior): number {
 /** A `-p` run that speaks: any but the silent stand-in's (`events: null`). */
 const prompted = (argv: string[], b: CopilotBehavior): boolean => argv.includes("-p") && b.events !== null;
 
+/** The `exitCode` of a fixture's last line (its `result`), or 0 when it names none. */
+function fixtureExit(name: string): number {
+  try {
+    const result: unknown = JSON.parse(split(fixture(name))[1]);
+    const code = typeof result === "object" && result !== null ? (result as { exitCode?: unknown }).exitCode : undefined;
+    return typeof code === "number" ? code : 0;
+  } catch {
+    return 0;
+  }
+}
+
 const copilot: CliOutput<CopilotBehavior> = {
-  command: () => false,
+  // Subcommands do none of the shared work: no record, no commit, no shell.
+  command(argv, b) {
+    if (argv[0] === "--version") {
+      print(1, `GitHub Copilot CLI ${b.version ?? ""}.\n`);
+      process.exit(0);
+    }
+    if (argv[0] === "login" && argv.includes("--with-token")) process.exit(login(b));
+    return false;
+  },
   refuses: (argv, b) => prompted(argv, b) && !loggedIn(argv),
   start(argv, b) {
     if (prompted(argv, b) && loggedIn(argv)) print(1, split(fixture(`${b.events ?? "success"}.jsonl`))[0]);
   },
   end(argv, b) {
-    if (argv[0] === "--version") {
-      print(1, `GitHub Copilot CLI ${b.version ?? ""}.\n`);
-      return undefined;
-    }
-    if (argv[0] === "login" && argv.includes("--with-token")) return login(b);
     if (!prompted(argv, b)) return undefined;
     if (!loggedIn(argv)) {
       print(1, fixture("not-logged-in.jsonl"));
@@ -115,8 +130,9 @@ const copilot: CliOutput<CopilotBehavior> = {
     const usageFile = valueOf(argv, "--usage-output-file");
     const usage = b.usage === undefined ? "usage" : b.usage;
     if (usageFile !== undefined && usage !== null) writeFileSync(usageFile, fixture(`${usage}.json`));
-    print(1, split(fixture(`${b.events ?? "success"}.jsonl`))[1]);
-    return undefined;
+    const events = `${b.events ?? "success"}.jsonl`;
+    print(1, split(fixture(events))[1]);
+    return b.exit ?? fixtureExit(events);
   },
 };
 

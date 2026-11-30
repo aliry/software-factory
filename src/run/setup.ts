@@ -84,6 +84,8 @@ export interface RunIo {
   minuteMs?: number;
   /** The engines the run knows of (its settings check, its engine, its sandbox): `ENGINES` unless a test sets it (R98). */
   engines?: readonly Engine[];
+  /** How long the engine's login step before the worker may take, in ms: 60,000 unless a test sets it. */
+  loginTimeoutMs?: number;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -410,26 +412,38 @@ function sandboxPaths(plan: Plan, clone: string, runTmp: string): SandboxPaths {
   };
 }
 
-/** The profile and the environment for a process working in `clone` (the worker, or a step after it). */
+/**
+ * The profile and the environment for a process working in `clone`: the worker, or (`use`
+ * `"steps"`) a step after it, whose environment carries none of the engine's secret variables
+ * (`secretEnv`).
+ */
 export function sandboxFor(
   plan: Plan,
   io: RunIo,
   p: Placed,
   clone: string,
   runTmp: string,
+  use: "worker" | "steps" = "worker",
 ): { profile: string; env: Record<string, string> } {
   const engines = io.engines ?? ENGINES;
   const r = engineRun(plan, p, clone, runTmp);
+  const places = { workspace: plan.workspace, codeRoot: plan.codeRoot };
+  const env = workerSpawnEnv(io.env, {
+    runTmp,
+    runId: p.marker,
+    l: plan.l,
+    engines,
+    control: plan.engine.controlEnv(r, plan.l),
+  });
   return {
-    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp), profileRules(plan.engine, r, plan.l, engines)),
-    env: workerSpawnEnv(io.env, {
-      runTmp,
-      runId: p.marker,
-      l: plan.l,
-      engines,
-      control: plan.engine.controlEnv(r, plan.l),
-    }),
+    profile: sandboxProfile(sandboxPaths(plan, clone, runTmp), profileRules(plan.engine, r, plan.l, engines, places)),
+    env: use === "steps" ? withoutSecrets(plan.engine, env) : env,
   };
+}
+
+/** `env` without the engine's secret variables (`secretEnv`). */
+export function withoutSecrets(engine: Engine, env: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !engine.secretEnv.includes(key)));
 }
 
 /** The run placed at `p`, as its engine sees it, for a process working in `clone` with `runTmp` as its temp folder. */
@@ -449,7 +463,11 @@ export function workerArgv(plan: Plan, p: Placed): string[] {
   return [plan.engine.command, ...plan.engine.args(engineRun(plan, p))];
 }
 
-/** The dry run: what the run placed at `p` would do, printed, with nothing made. */
+/**
+ * The dry run: what the run placed at `p` would do, printed, with nothing made. The engine's
+ * staged files are named, never shown; a secret variable's value is `(withheld)`; the login step
+ * (`beforeWorker`) is never built, so nothing of the token is read.
+ */
 export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
   const { profile, env } = sandboxFor(plan, io, p, p.clone, p.runTmp);
   const argv = [SANDBOX_EXEC, "-f", join(p.runDir, PROFILE_FILE), ...workerArgv(plan, p)];
@@ -462,12 +480,13 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `engine: ${plan.engine.name}`,
     `engine model: ${plan.engineModel}`,
     ...(plan.fableFallback ? ["fable fallback: true"] : []),
+    ...plan.engine.stage(engineRun(plan, p), plan.prompt).map((f) => `staged: ${f.path}${f.readOnly ? " (read-only)" : ""}`),
     `base: ${plan.base}`,
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,
     `branch: ${plan.role.commits ? p.branch : `${p.branch} (made, never brought back: the role doesn't commit)`}`,
     ...plan.inputs.map((input) => `input: ${input}`),
-    ...Object.entries(env).map(([key, value]) => `env: ${key}=${value}`),
+    ...Object.entries(env).map(([key, value]) => `env: ${key}=${plan.engine.secretEnv.includes(key) ? "(withheld)" : value}`),
     `argv: ${JSON.stringify(argv)}`,
     "profile:",
   ];
@@ -563,6 +582,12 @@ export function makeClone(plan: Plan, p: Placed, io: RunIo): void {
   mkdirSync(p.runTmp, { mode: 0o700 });
   createClone({ repo: plan.repo, dir: p.clone, branch: p.branch, base: plan.base, env: io.env });
   stageInputs(p.clone, plan.prompt, plan.brief, plan.inputs, plan.inputSources);
+  // The engine's own files (Copilot's settings): new files, the owner's only; a read-only one is
+  // made so by the worker's profile, not its mode, so the runner can still remove it.
+  for (const file of plan.engine.stage(engineRun(plan, p), plan.prompt)) {
+    mkdirSync(dirname(file.path), { recursive: true, mode: 0o700 });
+    writeFileSync(file.path, file.text, { flag: "wx", mode: 0o600 });
+  }
   keepInputs(p.clone, p.runDir, plan.keptInputs);
 }
 

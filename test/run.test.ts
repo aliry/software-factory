@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -13,7 +13,7 @@ import { copilotEngine } from "../src/engines/copilot.ts";
 import type { Engine } from "../src/engines/engine.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { layout } from "../src/lib/paths.ts";
-import { runnerDir } from "../src/run/clone.ts";
+import { runnerDir, runProcesses } from "../src/run/clone.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
@@ -28,6 +28,7 @@ import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude, ADDED_BELOW_RUNNER } from "./helpers/fake-claude.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
+import type { CopilotBehavior } from "./helpers/stand-in.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -68,6 +69,45 @@ const COPILOT_TABLE = [
   "engines.copilot.models.sonnet: claude-sonnet-0.test",
   "engines.copilot.models.opus: claude-opus-0.test",
 ];
+
+/** C5's ids: what the owner's seat offers for `sonnet` and `opus`. */
+const C5_TABLE = ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-5.5"];
+
+/** What the owner's own GitHub token variables hold in the Copilot tests: no worker may see it. */
+const OWNER_SECRET = "owner-synthetic";
+
+/**
+ * A factory whose builder runs on Copilot: the profile's table (C5's by default), a token file, the
+ * stand-in copilot (committing `COMMIT`) on a narrow `PATH`, and the owner's GitHub token variables set.
+ */
+function onCopilot(
+  t: TestContext,
+  b: CopilotBehavior = {},
+  o: { lines?: string[]; table?: string[]; homeName?: string } = {},
+): Factory {
+  const f = factory(t, {}, o.homeName !== undefined ? { homeName: o.homeName } : {});
+  narrowPath(f);
+  profileOf(f, ["roles.builder.engine: copilot", ...(o.table ?? C5_TABLE), ...(o.lines ?? [])]);
+  writeToken(f.home);
+  installStandIn(t, "copilot", { commit: COMMIT, ...b }, f.bin);
+  Object.assign(f.env, { GH_TOKEN: OWNER_SECRET, GITHUB_TOKEN: OWNER_SECRET, COPILOT_GITHUB_TOKEN: OWNER_SECRET });
+  return f;
+}
+
+/** The files under `dir` (links not followed) whose bytes hold `text`, sorted. */
+function filesHolding(dir: string, text: string): string[] {
+  const found: string[] = [];
+  const walk = (path: string): void => {
+    const st = lstatSync(path);
+    if (st.isDirectory()) {
+      for (const name of readdirSync(path)) walk(join(path, name));
+    } else if (st.isFile() && readFileSync(path).includes(text)) {
+      found.push(path);
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return found.sort();
+}
 
 /** The factory's runner sees `<bin>:/usr/bin:/bin` only, so no real `copilot` is on it. */
 function narrowPath(f: Factory): void {
@@ -1145,13 +1185,133 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(open.code, 65, open.stderr);
     assert.match(open.stderr, /^factory-run: engine-logged-out: .*chmod 600/m);
     assertNothingCreated(f);
+  });
 
-    writeToken(f.home);
-    const unbuilt = await runIn(f, "builder");
-    assert.equal(unbuilt.code, 65, unbuilt.stderr);
-    assert.match(unbuilt.stderr, /^factory-run: engine-unbuilt: /m);
-    assert.ok(!unbuilt.stdout.includes(SYNTHETIC_TOKEN) && !unbuilt.stderr.includes(SYNTHETIC_TOKEN));
+  test("a Copilot builder run, with the stand-in", async (t) => {
+    const f = onCopilot(t);
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(f, "r0001");
+    assert.equal(rec.state, "done", JSON.stringify(rec));
+    assert.deepEqual([rec.engine, rec.model, rec.engineModel, rec.effort], ["copilot", "sonnet", "claude-sonnet-5.5", "high"]);
+    assert.equal(rec.loginExit, undefined);
+    const got = fakeRecord(f, "r0001");
+    const clone = f.clone("r0001");
+    const argv = got.argv;
+    const run = {
+      modelId: "claude-sonnet-5.5",
+      effort: "high" as const,
+      clone,
+      runTmp: `${clone}.tmp`,
+      roleFile: join(clone, ".factory-input/role.md"),
+      sessionId: argv[argv.indexOf("--session-id") + 1] ?? "",
+    };
+    assert.deepEqual(argv, copilotEngine.args(run));
+    assert.equal(got.cwd, clone);
+    const expected = workerSpawnEnv(f.env, {
+      runTmp: `${clone}.tmp`,
+      runId: runMarker(PROJECT, "r0001"),
+      l: { home: f.home, pluginRoot: root },
+      engines: ENGINES,
+      control: copilotEngine.controlEnv(run, layout(f.env)),
+    });
+    const keys = Object.keys(got.env).filter((k) => !ADDED_BELOW_RUNNER.includes(k));
+    assert.deepEqual(keys.sort(), Object.keys(expected).sort());
+    for (const key of Object.keys(expected)) assert.equal(got.env[key], expected[key], key);
+    for (const [key, value] of Object.entries(got.env)) assert.ok(!value.includes(OWNER_SECRET), `${key} holds the owner's token`);
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back");
+    assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
+  });
+
+  test("the token stays put", async (t) => {
+    const f = onCopilot(t);
+    const dry = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(dry.code, 0, dry.stderr);
+    const home = join(`${f.clone("r0001")}.tmp`, "copilot-home");
+    for (const want of ["engine: copilot", "engine model: claude-sonnet-5.5", `staged: ${join(home, "settings.json")} (read-only)`]) {
+      assert.ok(dry.stdout.includes(`\n${want}\n`), `${want}\n${dry.stdout}`);
+    }
+    assert.ok(dry.stdout.indexOf("\nstaged: ") > dry.stdout.indexOf("\nengine model: "), "staged after engine model");
+    assert.ok(!dry.stdout.includes("(withheld)"), "the stored route has no secret variable");
     assertNothingCreated(f);
+
+    const r = await runIn(f, "builder", ["--keep"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    const dir = runDir(f, "r0001");
+    const texts = [dry.stdout, dry.stderr, r.stdout, r.stderr, JSON.stringify(fakeRecord(f, "r0001").env)];
+    for (const name of ["run.json", "status", "failure.log"]) {
+      if (existsSync(join(dir, name))) texts.push(readFileSync(join(dir, name), "utf8"));
+    }
+    for (const text of texts) assert.ok(!text.includes(SYNTHETIC_TOKEN), text);
+    assert.equal(filesHolding(runDir(f, "r0001"), SYNTHETIC_TOKEN).length, 0, "nothing in the run folder holds the token");
+    // The login's own temp folder is in the home, and nothing in the run temp holds the token but
+    // the home's config.json (the stored login, C3); Task 16's scrub removes that one.
+    assert.ok(existsSync(join(home, "tmp")));
+    assert.deepEqual(filesHolding(`${f.clone("r0001")}.tmp`, SYNTHETIC_TOKEN), [join(home, "config.json")]);
+    assert.deepEqual(filesHolding(f.clone("r0001"), SYNTHETIC_TOKEN), []);
+  });
+
+  test("a login step that fails or hangs ends the run engine-login-failed, with nothing left", async (t) => {
+    const f = onCopilot(t, { login: { exit: 1 } });
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure, rec.loginExit], ["failed", "engine-login-failed", "engine-login-failed", "exit-1"]);
+    const log = join(runDir(f, "r0001"), "log.jsonl");
+    assert.ok(!existsSync(log) || readFileSync(log, "utf8") === "", "no worker ran");
+    assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "no worker ran");
+    for (const path of [f.clone("r0001"), `${f.clone("r0001")}.tmp`, runnerDir(f.clone("r0001"))]) {
+      assert.equal(existsSync(path), false, path);
+    }
+    assert.ok(!(r.stdout + r.stderr).includes(SYNTHETIC_TOKEN));
+
+    const g = onCopilot(t, { login: { exit: 0, sleepMs: 5000 } });
+    const started = Date.now();
+    const hung = await runIn(g, "builder", [], { loginTimeoutMs: 300 });
+    assert.equal(hung.code, 1, hung.stderr);
+    assert.ok(Date.now() - started < 4500, "the login was cut at its timeout");
+    const hungRec = record(g, "r0001");
+    assert.deepEqual([hungRec.state, hungRec.reason, hungRec.loginExit], ["failed", "engine-login-failed", "timeout"]);
+    assert.deepEqual(runProcesses(runMarker(PROJECT, "r0001")), []);
+    for (const path of [g.clone("r0001"), `${g.clone("r0001")}.tmp`, runnerDir(g.clone("r0001"))]) {
+      assert.equal(existsSync(path), false, path);
+    }
+  });
+
+  test("a login refused before it starts: the staged settings aren't copilotSettings()", async (t) => {
+    const f = onCopilot(t);
+    // The staged settings changed before the login: it fails closed, and starts nothing.
+    const changed: Engine = {
+      ...copilotEngine,
+      stage: (r, prompt) => copilotEngine.stage(r, prompt).map((file) => ({ ...file, text: file.text.replace('"memory": false', '"memory": true') })),
+    };
+    const r = await runIn(f, "builder", [], { engines: [claudeEngine, changed] });
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.failure], ["failed", "engine-login-failed", "engine-login-failed"]);
+    assert.ok(!existsSync(join(runDir(f, "r0001"), "output/fake-record.json")), "no worker ran");
+    assert.equal(existsSync(f.clone("r0001")), false);
+    assert.equal(existsSync(`${f.clone("r0001")}.tmp`), false);
+  });
+
+  test("a Copilot run with HOME at a quoted name (Review Focus 5)", async (t) => {
+    const f = onCopilot(t, {}, { homeName: 'Some "One"' });
+    assert.ok(f.home.endsWith('/Some "One"'), f.home);
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    assert.ok(hasRef(f, "refs/heads/factory/r0001"));
+  });
+
+  test("the stand-in's refused effort becomes the run's reason", async (t) => {
+    // An id of Opus's family that COPILOT_EFFORTS doesn't list: the run's own effort check passes it.
+    const table = ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-0.test"];
+    const f = onCopilot(t, { events: "effort-refused" }, { lines: ["roles.task-reviewer.engine: copilot"], table });
+    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "high"]);
+    assert.equal(r.code, 1, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.engine, rec.engineModel, rec.state, rec.reason], ["copilot", "claude-opus-0.test", "failed", "effort-unsupported"]);
   });
 
   test("the Fable rule for a run", async (t) => {

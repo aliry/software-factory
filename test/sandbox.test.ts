@@ -621,6 +621,9 @@ describe("the sandbox profile under sandbox-exec", { skip: process.platform !== 
     assertDenied(probe(profile, home, 'mv -f "$1" "$2"', join(p.runTmp, "planted.json"), settings), "renaming onto the settings");
     assertDenied(probe(profile, home, 'mv "$1" "$2"', dir, join(p.runTmp, "moved")), "renaming the home aside");
     assertDenied(probe(profile, home, 'rm -rf "$1"', dir), "removing the home");
+    // The run temp's own node too: moving it aside would take the home with it.
+    assertDenied(probe(profile, home, 'mv "$1" "$2"', p.runTmp, join(p.clone, "x")), "moving the run temp aside");
+    assert.ok(existsSync(settings));
     assert.equal(readFileSync(settings, "utf8"), staged);
     assertAllowed(read(profile, home, settings), "reading the staged settings");
     // What Copilot itself writes in its home (C3's login: config.json beside the settings).

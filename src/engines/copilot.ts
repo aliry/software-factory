@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { ALLOWED_MODEL, EFFORTS, TABLE_ID, tableKey } from "../config/resolve.ts";
 import type { Effort } from "../config/resolve.ts";
@@ -153,17 +153,20 @@ export function copilotStage(r: EngineRun, _prompt: string): StagedFile[] {
 /**
  * What a Copilot worker's profile adds to every worker's (spec 9.2, S24, S29): nothing writable
  * beyond the clone and the run temp, nothing allowed back, `~/Library/Keychains` denied read and
- * write, and its home's own node and its read-only staged files write-denied.
+ * write, and the run temp's and its home's own nodes and its read-only staged files write-denied.
  *
- * - The Keychains deny is the ONLY thing between a Copilot worker and the owner's `copilot-cli`
- *   Keychain item: neither the worker's own `copilot` (a nested start, C2 d) nor
- *   `/usr/bin/security` can read or rewrite it. It also leaves the worker no Keychain at all, so
- *   the per-run login stores the token in the run home's `config.json` (`storeTokenPlaintext`, C3).
- * - The home's node (a literal, so files inside it stay writable: Copilot writes `config.json`,
- *   its sessions and logs there) can't be renamed or removed, so the home can't be moved aside
- *   and replaced by one holding other settings. The staged `settings.json` can't be written,
- *   removed or renamed onto (`COPILOT_READ_ONLY_STAGING`). Everything else in the home is the
- *   worker's own run's: the home is per run and scrubbed after it (S24).
+ * - The Keychains deny is meant to be the one thing between a Copilot worker and the owner's
+ *   `copilot-cli` Keychain item: neither the worker's own `copilot` nor `/usr/bin/security` should
+ *   read or rewrite it. What is known: a fresh home does not consult the owner's stored login
+ *   (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh
+ *   home and cannot fail); the stop rule's positive control is the owner-run probe C17. The
+ *   per-run login stores the token in the run home's `config.json` (`storeTokenPlaintext`, C3).
+ * - The run temp's node and the home's node (literals, so files inside them stay writable:
+ *   Copilot writes `config.json`, its sessions and logs in its home) can't be renamed or removed,
+ *   so neither can be moved aside and replaced by one holding other settings. The staged
+ *   `settings.json` can't be written, removed or renamed onto (`COPILOT_READ_ONLY_STAGING`).
+ *   Everything else in the home is the worker's own run's: the home is per run and scrubbed after
+ *   it (S24).
  * - Nothing of Claude's is open: not the workers' Claude folder, Claude's Keychain write or its
  *   version locks; every engine's `ownerPrivate` (S26) comes from `profileRules`.
  *
@@ -175,7 +178,7 @@ export function copilotSandbox(r: EngineRun, l: Layout): EngineSandbox {
   return {
     writable: [],
     allowBack: [],
-    readOnly: { literals: [copilotHome(r.runTmp), ...staged.map((file) => file.path)], subpaths: [], except: [] },
+    readOnly: { literals: [r.runTmp, copilotHome(r.runTmp), ...staged.map((file) => file.path)], subpaths: [], except: [] },
     denied: [join(l.home, "Library/Keychains")],
   };
 }
@@ -195,17 +198,48 @@ export function copilotCheckEnv(_l: Layout, env: NodeJS.ProcessEnv): Record<stri
   return { ...passedEnv(env), ...CONTROLS };
 }
 
+/** The owner's GitHub token variables, which a login step's environment never carries. */
+const OWNER_TOKEN_ENV: readonly string[] = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+/** The largest staged `settings.json` the login step reads back, in bytes. */
+const SETTINGS_MAX_BYTES = 4096;
+
 /**
- * The stored route's login step (verified C3): `copilot login --with-token` in the run's own home,
- * the token on stdin and nowhere else; `env` is the worker's. No token file usable throws
- * `engine-logged-out` (65) with the reader's `why`, never the file's text.
+ * The stored route's login step (verified C3): `<copilot> login --with-token` in the run's own
+ * home, the token on stdin and nowhere else. `env` is the worker's (`workerSpawnEnv`): the step
+ * gets it, less the owner's token variables, with the controls, the run's homes and its own
+ * `TMPDIR` in the home (made here, mode 0700, so nothing it leaves is anywhere but the home the
+ * scrub empties). In order, it throws: `engine-logged-out` (65) with no token file usable, with
+ * the reader's `why`, never the file's text; `engine-missing` (65) with no executable `copilot` in
+ * an absolute entry of `env`'s `PATH` (the program goes by that path, so the sandbox's view of
+ * `PATH` can't swap it); and `engine-login-failed` (1) when the home's `settings.json` isn't a
+ * regular file (not a link) holding exactly `copilotSettings()`: without `storeTokenPlaintext`
+ * the real login would write the owner's Keychain.
  */
 export function copilotLoginStep(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv): LoginStep {
   const read = readCopilotToken(l);
   if (!("token" in read)) throw new FactoryError("engine-logged-out", read.why, 65);
+  const program = copilotProgram(env);
+  if (program === undefined) throw new FactoryError("engine-missing", "no executable copilot on the workers' PATH", 65);
+  const homes = runHomes(r.runTmp);
+  const settings = join(homes.COPILOT_HOME, "settings.json");
+  const staged = readBounded(settings, SETTINGS_MAX_BYTES);
+  if (!("text" in staged) || staged.text !== copilotSettings()) {
+    throw new FactoryError("engine-login-failed", `the run's ${settings} is not the staged settings`, 1);
+  }
+  const tmp = join(homes.COPILOT_HOME, "tmp");
+  try {
+    if (!lstatSync(tmp, { throwIfNoEntry: false })?.isDirectory()) mkdirSync(tmp, { mode: 0o700 });
+  } catch (e) {
+    throw new FactoryError("engine-login-failed", `can't make ${tmp}: ${(e as NodeJS.ErrnoException).code ?? String(e)}`, 1);
+  }
+  const passed: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !OWNER_TOKEN_ENV.includes(key)) passed[key] = value;
+  }
   return {
-    argv: ["copilot", "login", "--with-token"],
-    env: { ...copilotCheckEnv(l, env), ...runHomes(r.runTmp), TMPDIR: realpathLoose(r.runTmp) },
+    argv: [program, "login", "--with-token"],
+    env: { ...passed, ...CONTROLS, ...homes, TMPDIR: tmp },
     stdin: `${read.token}\n`,
   };
 }
@@ -274,14 +308,19 @@ function runnable(path: string): boolean {
   }
 }
 
+/** The first absolute entry of `env`'s `PATH` whose `copilot` is an executable file, by that path; else undefined. */
+export function copilotProgram(env: NodeJS.ProcessEnv): string | undefined {
+  const dirs = (env.PATH ?? "").split(":").filter((dir) => isAbsolute(dir));
+  return dirs.map((dir) => join(dir, "copilot")).find((path) => runnable(path));
+}
+
 /**
  * Whether Copilot workers could start: `no-program` unless an absolute entry of the workers'
- * `PATH` holds an executable `copilot`, then the token file's state (`readCopilotToken`). It
- * spawns nothing.
+ * `PATH` holds an executable `copilot` (`copilotProgram`), then the token file's state
+ * (`readCopilotToken`). It spawns nothing.
  */
 export function copilotReady(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness {
-  const dirs = (workerEnv.PATH ?? "").split(":").filter((dir) => isAbsolute(dir));
-  if (!dirs.some((dir) => runnable(join(dir, "copilot")))) {
+  if (copilotProgram(workerEnv) === undefined) {
     return { state: "no-program", why: "no executable copilot on the workers' PATH" };
   }
   const token = readCopilotToken(l);
@@ -383,8 +422,8 @@ export function classifyCopilot(o: Parameters<Engine["classify"]>[0]): Outcome {
   if (o.exit === 0 && (exitCode === undefined || exitCode === 0) && errors.length === 0) {
     return { state: "done", reason: "success", ...details };
   }
-  const said = [...errors, ...o.stderr.split("\n")];
-  const limit = said.find((text) => COPILOT_LIMIT_PATTERNS.some((p) => p.test(text)));
+  // The session's own errors only: stderr also carries the worker's tools' output, which a repo controls.
+  const limit = errors.find((text) => COPILOT_LIMIT_PATTERNS.some((p) => p.test(text)));
   if (limit !== undefined) {
     const resetsAt = parseReset(limit.trim(), o.now);
     return { state: "stopped-limit", reason: "usage-limit", ...(resetsAt ? { resetsAt } : {}), ...details };
@@ -395,7 +434,7 @@ export function classifyCopilot(o: Parameters<Engine["classify"]>[0]): Outcome {
   if (messages === 0 && ending.join(" ") === REFUSED_TOKEN_ENDING.join(" ")) return failed("not-logged-in");
   if (o.exit === null) return failed("killed");
   if (o.exit !== 0) return failed(`exit-${o.exit}`);
-  return failed(exitCode !== undefined && exitCode !== 0 ? `exit-${exitCode}` : "session-error");
+  return failed(exitCode !== undefined && Number.isInteger(exitCode) && exitCode > 0 ? `exit-${exitCode}` : "session-error");
 }
 
 /** The family (`sonnet`, `opus` or `fable`) of a factory model name, by alias or full name. */
@@ -407,15 +446,15 @@ function familyOf(model: string): string | undefined {
 /** The Copilot CLI version the owner's probes ran on (verified C1, `docs/verified-cli.md`). */
 export const VERIFIED_COPILOT = "1.0.117";
 
-/** What every member that needs the probes does until they are answered (R96). */
+/** What `scrub` does until Task 16 builds it (R96): a Copilot run's home is not yet emptied after it. */
 function unbuilt(): never {
   throw new FactoryError("engine-unbuilt", "Copilot runs wait for the probes (spec 10.6)", 65);
 }
 
 /**
- * GitHub Copilot CLI as an engine, by R96: the members that need no probe, and its sandbox (wired
- * here so the registry guard can check another engine's places against Copilot's `denied`). The
- * others throw `engine-unbuilt` (exit 65), so a Copilot run is refused before anything is made.
+ * GitHub Copilot CLI as an engine (spec 5.7, the gate's routes): its argv, controls, staged
+ * settings, sandbox, per-run login (`beforeWorker`) and outcome. Only `scrub` is still unbuilt and
+ * throws `engine-unbuilt` (exit 65); the usage file is not read yet (no `usageFile`).
  */
 export const copilotEngine: Engine = {
   name: "copilot",
@@ -432,11 +471,11 @@ export const copilotEngine: Engine = {
     const family = familyOf(model);
     return family !== undefined && COPILOT_FAMILY.exec(id)?.[1] === family;
   },
-  effortsFor: () => undefined,
-  args: unbuilt,
-  stage: unbuilt,
-  controlEnv: unbuilt,
-  secretEnv: [],
+  effortsFor: (id) => COPILOT_EFFORTS.get(id),
+  args: copilotArgs,
+  stage: copilotStage,
+  controlEnv: copilotControlEnv,
+  secretEnv: COPILOT_SECRET_ENV,
   sandbox: copilotSandbox,
   ownerPrivate: (home) => [
     join(home, ".copilot"),
@@ -445,9 +484,10 @@ export const copilotEngine: Engine = {
     join(home, ".agents"),
   ],
   workersFolder: () => undefined,
-  checkEnv: unbuilt,
+  checkEnv: copilotCheckEnv,
   setupLines: () => [],
   ready: copilotReady,
+  beforeWorker: copilotLoginStep,
   scrub: unbuilt,
-  classify: unbuilt,
+  classify: classifyCopilot,
 };

@@ -101,7 +101,7 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, step
   if (plan.role.commits) {
     step(() => {
       got.sandboxedSteps = true;
-      const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp);
+      const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp, "steps");
       const profileFile = stepsProfileFile(p.runDir, taken, sandbox.profile);
       const back = bringBranchBack(taken, {
         repo: plan.repo,

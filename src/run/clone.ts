@@ -45,7 +45,10 @@ const OUTPUT = ".factory-output";
 
 declare const goneBrand: unique symbol;
 
-/** Proof that no process of the run is left. Only `workerGone` and `noWorkerStarted` make one. */
+/**
+ * Proof that no process of the run is left. Only `workerGone`, `noWorkerStarted`, `reapMarked` and
+ * `markerGone` make one.
+ */
 export interface WorkerGone {
   readonly [goneBrand]: true;
 }
@@ -130,6 +133,30 @@ export function reapRun(pgid: number, runId: string, timeoutMs: number): WorkerG
     if (gone) return gone;
     pause(50);
   }
+}
+
+/**
+ * Ends every process carrying the run's marker (a step run before the worker, such as the login,
+ * which has no process group of the runner's): SIGKILLs each, every 50 ms, until none is left, and
+ * returns the proof. Throws `worker-alive` once `timeoutMs` has passed with one still there, and
+ * `bad-run-id` for a `runId` that isn't a qualified run id.
+ */
+export function reapMarked(runId: string, timeoutMs: number): WorkerGone {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const left = runProcesses(runId);
+    if (left.length === 0) return GONE;
+    if (Date.now() >= deadline) {
+      throw new FactoryError("worker-alive", `${left.length} process(es) of run ${runId} live on`);
+    }
+    for (const pid of left) killQuietly(pid);
+    pause(50);
+  }
+}
+
+/** The proof when no process carries the run's marker, else undefined; it kills nothing. */
+export function markerGone(runId: string): WorkerGone | undefined {
+  return runProcesses(runId).length === 0 ? GONE : undefined;
 }
 
 /**
@@ -235,7 +262,7 @@ export function runnerDir(clone: string): string {
 }
 
 /** Makes (or checks) the runner-only folder: a real folder, mode 0700. */
-function ensureRunnerDir(clone: string): string {
+export function ensureRunnerDir(clone: string): string {
   const dir = runnerDir(clone);
   if (!lstatOrNone(dir)) mkdirSync(dir, { mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new FactoryError("bad-runner-dir", `not a folder: ${dir}`);

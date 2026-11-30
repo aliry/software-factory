@@ -117,8 +117,12 @@ export interface Factory {
  * brief, and the test roles `builder` (open, commits) and `verifier` (hidden, no commits). `lines`
  * go in the factory block.
  */
-export function factory(t: TestContext, b: FakeBehavior = {}, o: { lines?: string[]; repo?: string } = {}): Factory {
-  const home = tempHome(t);
+export function factory(
+  t: TestContext,
+  b: FakeBehavior = {},
+  o: { lines?: string[]; repo?: string; homeName?: string } = {},
+): Factory {
+  const home = tempHome(t, o.homeName);
   const repo = o.repo ?? tempRepo(t, home);
   const workspace = join(home, "factories/demo");
   mkdirSync(join(workspace, "ledger"), { recursive: true });

@@ -18,8 +18,21 @@ const MODEL = ["--model", "claude-sonnet-0.test"];
 const SENTINEL = "SENTINEL-MODEL-TEXT-7f3a";
 
 /**
+ * `bin` (the stand-in's), its `copilot` shim made to run `hook` (a shell line) first for the
+ * subcommands the stand-in does no shared work for (`--version`, `login`). The shim stays one
+ * script that execs node, so a renamed copy of it runs as before.
+ */
+function withSubcommandHook(bin: string, hook: string): string {
+  const shim = join(bin, "copilot");
+  const [shebang, ...rest] = readFileSync(shim, "utf8").split("\n");
+  writeFileSync(shim, [shebang, `case "$1" in --version|login) ${hook} ;; esac`, ...rest].join("\n"));
+  return bin;
+}
+
+/**
  * The probe script, run with a temp HOME and the stand-in copilot first on PATH, whose every start
- * touches `marker` and then runs `shell` (and does the rest of `b`).
+ * touches `marker` and then runs `shell` (and does the rest of `b`): a subcommand's through
+ * `withSubcommandHook`, a prompt's through the stand-in's own `shell`.
  */
 function probes(
   t: TestContext,
@@ -33,7 +46,7 @@ function probes(
   const marker = join(tempDir(t), "spawned");
   const shell = `touch '${marker}' 2>/dev/null; ${o.shell ?? "true"}`;
   // The silent stand-in (`events: null`): these tests give the run's shapes through `shell`.
-  const bin = installStandIn(t, "copilot", { events: null, ...o.b, shell });
+  const bin = withSubcommandHook(installStandIn(t, "copilot", { events: null, ...o.b, shell }), shell);
   if (o.token !== undefined) writeToken(home, `${SYNTHETIC_TOKEN}\n`, o.token);
   const out = join(tempDir(t), "out");
   const env = { ...o.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
@@ -545,7 +558,8 @@ for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
     const pidFile = join(tempDir(t), "pid");
     const home = tempHome(t);
     writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
-    const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
+    // C1's `--version`: the stand-in does no shared work for it, so the hook records the pid and sleeps.
+    const bin = withSubcommandHook(installStandIn(t, "copilot", {}), `echo $$ 2>/dev/null > '${pidFile}' && exec /bin/sleep 60`);
     const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
     // Under a core limit of 0, so a SIGQUIT writes no core.
     const child = spawn(...underCoreLimit(0, [SCRIPT, "c1", "--out", join(tempDir(t), "out")]), { env, stdio: "ignore" });

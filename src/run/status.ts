@@ -71,6 +71,11 @@ export interface RunRecord {
   /** The code of a step after the worker (or of its reap) that failed, when one did. */
   failure?: string;
   /**
+   * How the engine's login step before the worker ended, when it failed (`engine-login-failed`):
+   * `timeout`, `spawn-failed`, `signal-<SIG>` or `exit-<n>`. Never anything the step printed.
+   */
+  loginExit?: string;
+  /**
    * The run's folders left in the worktrees (`--keep`, or a failure that leaves the worker's work
    * in them): the clone, where it is, and its temp folder.
    */

@@ -6,15 +6,17 @@ import { parseFactoryRunArgs, USAGE } from "./args.ts";
 import type { CloseArgs, LeftoversArgs, RunArgs, StopArgs } from "./args.ts";
 import { closeRun } from "./close.ts";
 import { leftovers, stopRun } from "./control.ts";
-import { noWorkerStarted, reapRun, reapRunAsync, removeClone } from "./clone.ts";
+import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
+import type { LoginStep } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
 import { printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
-import { sandboxFor, workerArgv } from "./setup.ts";
+import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
+import { runLoginStep } from "./login.ts";
 import type { Placed, Plan, RunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -135,6 +137,38 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
       sandbox = { profileFile: writeProfile(p.runDir, PROFILE_FILE, profile), env };
     } catch (e) {
       return refused(e);
+    }
+
+    // The engine's step before the worker (Copilot's per-run login), under the worker's profile,
+    // then whatever it left is reaped. A failed login starts no worker.
+    if (plan.engine.beforeWorker) {
+      const loginFailed = (err: FactoryError, proof: WorkerGone | undefined, loginExit?: string): number => {
+        r.warn(err);
+        if (proof) cleanUp(proof);
+        const exit = loginExit === undefined ? {} : { loginExit };
+        return r.end({ state: "failed", reason: "engine-login-failed", failure: "engine-login-failed", ...exit, ...kept() }, 1);
+      };
+      let step: LoginStep;
+      try {
+        step = plan.engine.beforeWorker(engineRun(plan, p), plan.l, withoutSecrets(plan.engine, sandbox.env));
+      } catch (e) {
+        const err = toFactoryError(e);
+        if (err.code === "engine-login-failed") return loginFailed(err, noWorkerStarted());
+        return refused(err);
+      }
+      const login = runLoginStep(step, { profileFile: sandbox.profileFile, cwd: p.clone, marker: p.marker, timeoutMs: io.loginTimeoutMs });
+      let proof: WorkerGone | undefined;
+      try {
+        proof = reapMarked(p.marker, REAP_MS);
+      } catch (e) {
+        r.warn(toFactoryError(e));
+      }
+      if (!login.ok) {
+        return loginFailed(new FactoryError("engine-login-failed", `the login step before the worker ended ${login.exit}`), proof, login.exit);
+      }
+      if (!proof) {
+        return loginFailed(new FactoryError("engine-login-failed", "the login step left a process that would not end"), undefined);
+      }
     }
 
     // A stop asked during the setup (its signal is handled at this turn) starts no worker.

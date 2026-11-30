@@ -11,6 +11,7 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { run, runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, collectOutputs, createClone, noWorkerStarted, ownerGitEnv, removeClone } from "../src/run/clone.ts";
 import { reapRun, runnerDir, runProcesses, stageInputs, takeClone, workerGone } from "../src/run/clone.ts";
+import { markerGone, reapMarked } from "../src/run/clone.ts";
 import type { TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
@@ -828,6 +829,24 @@ describe("the worker clone", () => {
     process.kill(pid, "SIGKILL");
     for (let i = 0; i < 100 && runProcesses(runId).length > 0; i++) await new Promise((r) => setTimeout(r, 20));
     assert.ok(workerGone(leader.pid!, runId));
+  });
+
+  test("reapMarked ends a marked process and returns a proof; markerGone gives none while one lives", async (t) => {
+    const runId = TEST_RUN;
+    const env = { PATH: "/usr/bin:/bin", ...workerEnv({ runTmp: tempDir(t) }, runId) };
+    // Node, not an Apple binary: `ps -E` shows no environment for those.
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore", env });
+    t.after(() => child.kill("SIGKILL"));
+    await once(child, "spawn");
+    for (let i = 0; i < 100 && runProcesses(runId).length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(runProcesses(runId), [child.pid]);
+    assert.equal(markerGone(runId), undefined);
+    const exited = once(child, "exit");
+    assert.ok(reapMarked(runId, 5000));
+    await exited;
+    assert.deepEqual(runProcesses(runId), []);
+    assert.ok(markerGone(runId));
+    assertCode(() => reapMarked(`${runId} x`, 100), "bad-run-id");
   });
 
   test("reapRun: ends the run's group and its marked escapees, then gives the proof", async (t) => {

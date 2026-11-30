@@ -40,7 +40,7 @@ export function claudeRules(p: SandboxPaths): ProfileRules {
   return profileRules(claudeEngine, runOf(p), layoutOf(p));
 }
 
-/** What `profileRules(copilotEngine, r, l)` gives a Copilot worker once Task 15 wires its sandbox. */
+/** What `profileRules(copilotEngine, r, l)` gives a Copilot worker. */
 export function copilotRules(r: EngineRun, l: Layout): ProfileRules {
   return {
     sandbox: copilotSandbox(r, l),

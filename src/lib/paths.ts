@@ -35,11 +35,18 @@ export function canonicalLoose(p: string): string {
   return join(canonicalLoose(parent), basename(p));
 }
 
-/** True when `path` is `folder` or inside it, after realpathing both (loosely), in their on-disk case. */
-export function isWithin(path: string, folder: string): boolean {
-  const p = canonicalLoose(path);
-  const f = canonicalLoose(folder);
+/** True when the path `p` is the folder `f` or inside it, both spelled alike. */
+function contains(p: string, f: string): boolean {
   return p === f || p.startsWith(f === "/" ? "/" : `${f}/`);
+}
+
+/**
+ * True when `path` is `folder` or inside it, after realpathing both (loosely): in their on-disk
+ * case, or with `fold`, as the file system and the sandbox compare names (`foldName`).
+ */
+export function isWithin(path: string, folder: string, o: { fold?: boolean } = {}): boolean {
+  const spell = (x: string): string => (o.fold === true ? foldName(canonicalLoose(x)) : canonicalLoose(x));
+  return contains(spell(path), spell(folder));
 }
 
 /**

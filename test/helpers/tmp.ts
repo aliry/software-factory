@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { TestContext } from "node:test";
@@ -20,10 +20,14 @@ export function tempDir(t: TestContext): string {
 /**
  * A temp HOME whose .gitconfig names a test identity, and turns off git's automatic maintenance:
  * a commit or merge would otherwise start a detached `git maintenance run --auto`, which can still
- * be repacking when the test removes its folder.
+ * be repacking when the test removes its folder. With `name`, HOME is a folder of that name in it.
  */
-export function tempHome(t: TestContext): string {
-  const home = tempDir(t);
+export function tempHome(t: TestContext, name?: string): string {
+  let home = tempDir(t);
+  if (name !== undefined) {
+    home = join(home, name);
+    mkdirSync(home);
+  }
   const config = "[user]\n\tname = Test\n\temail = test@example.invalid\n[maintenance]\n\tauto = false\n";
   writeFileSync(join(home, ".gitconfig"), config);
   return home;

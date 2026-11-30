@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
@@ -24,12 +24,13 @@ import {
   copilotStage,
   copilotTokenFile,
   COPILOT_READ_ONLY_STAGING,
+  COPILOT_SECRET_ENV,
   LOGIN_ROUTE,
   PROMPT_ROUTE,
   readCopilotToken,
   VERIFIED_COPILOT,
 } from "../src/engines/copilot.ts";
-import type { Engine, EngineRun, EngineSandbox } from "../src/engines/engine.ts";
+import type { Engine, EngineRun, EngineSandbox, LoginStep } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
 import { parseReset } from "../src/engines/reset.ts";
 import { closedFoldersOf, PASSED_ENV, workerSpawnEnv } from "../src/run/env.ts";
@@ -247,10 +248,45 @@ test("profileRules: compares places in any case, as the sandbox does", () => {
     [["/h/.Claude.JSON.backup"], []],
     [[], ["/h/library/keychains/x"]],
     [["/h/.Config/Software-Factory/Copilot/token"], []],
+    // Unicode folding, as the sandbox's: a long s is an s, and ß is ss.
+    [["/h/.config/ſoftware-factory/copilot/token"], []],
+    [[], ["/h/Library/Keychainſ/x"]],
+    [["/h/.ßh/id_ed25519"], []],
   ] as const) {
     const engine = cased([...allowBack], [...except]);
     assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, copilotEngine, engine]), { code: "internal-error" }, [...allowBack, ...except].join());
   }
+});
+
+test("profileRules: refuses an allowBack into a place every worker is denied, by its group", () => {
+  const l = layout({ HOME: "/h" });
+  const back = (allowBack: string[]): Engine => ({ ...other, sandbox: () => ({ ...OTHER_SANDBOX, allowBack }) });
+  const places = { workspace: "/w/space", codeRoot: "/c/code" };
+  for (const allowBack of [
+    ["/h/factories/x"],
+    ["/h/.factory-worktrees/other/r0002"],
+    ["/w/space/notes"],
+    ["/c/code/src"],
+    [join(l.pluginRoot, "roles")],
+    ["/h/.ssh/x"],
+    ["/h/.gitconfig"],
+    ["/h/.config/gh"],
+    ["/h/.netrc"],
+    ["/h/.docker/config.json"],
+  ]) {
+    const engine = back(allowBack);
+    assert.throws(() => profileRules(engine, RUN, l, [claudeEngine, engine], places), { code: "internal-error" }, allowBack[0]);
+  }
+  // The run's own clone and temp are in the worktrees folder, and its own.
+  for (const allowBack of [[join(RUN.clone, "x")], [join(RUN.runTmp, "x")]]) {
+    const engine = back(allowBack);
+    assert.doesNotThrow(() => profileRules(engine, RUN, l, [claudeEngine, engine], places), allowBack[0]);
+  }
+  // Without the places, the workspace and code root aren't known.
+  const outside = back(["/w/space/notes"]);
+  assert.doesNotThrow(() => profileRules(outside, RUN, l, [claudeEngine, outside]));
+  assert.doesNotThrow(() => profileRules(claudeEngine, RUN, l, ENGINES, places));
+  assert.doesNotThrow(() => profileRules(copilotEngine, RUN, l, ENGINES, places));
 });
 
 test("a dry run's profile holds every engine of io.engines: the other's program and private place", async (t) => {
@@ -453,7 +489,7 @@ test("copilotSandbox: nothing writable, the Keychains denied, its home and stage
   const staged = copilotStage(RUN, "");
   assert.ok(staged.every((file) => file.readOnly === COPILOT_READ_ONLY_STAGING));
   assert.deepEqual(sandbox.readOnly, {
-    literals: [copilotHome(RUN.runTmp), ...staged.map((file) => file.path)],
+    literals: [RUN.runTmp, copilotHome(RUN.runTmp), ...staged.map((file) => file.path)],
     subpaths: [],
     except: [],
   });
@@ -462,14 +498,25 @@ test("copilotSandbox: nothing writable, the Keychains denied, its home and stage
 });
 
 test("Copilot can't run before the probes", () => {
-  const l = layout({ HOME: "/h" });
   const unbuilt = { code: "engine-unbuilt", exitCode: 65, message: "Copilot runs wait for the probes (spec 10.6)" };
-  assert.throws(() => copilotEngine.args(RUN), unbuilt, "args");
-  assert.throws(() => copilotEngine.stage(RUN, "p"), unbuilt, "stage");
-  assert.throws(() => copilotEngine.controlEnv(RUN, l), unbuilt, "controlEnv");
-  assert.throws(() => copilotEngine.checkEnv(l, {}), unbuilt, "checkEnv");
-  assert.throws(() => copilotEngine.classify({ exit: 0, log: [], stderr: "", now: NOW, modelId: "x" }), unbuilt, "classify");
   assert.throws(() => copilotEngine.scrub(RUN), unbuilt, "scrub");
+});
+
+test("copilotEngine is wired: its members are the run pieces", () => {
+  const l = layout({ HOME: "/h" });
+  assert.equal(copilotEngine.args, copilotArgs);
+  assert.equal(copilotEngine.controlEnv, copilotControlEnv);
+  assert.equal(copilotEngine.secretEnv, COPILOT_SECRET_ENV);
+  assert.equal(copilotEngine.stage, copilotStage);
+  assert.equal(copilotEngine.checkEnv, copilotCheckEnv);
+  assert.equal(copilotEngine.beforeWorker, copilotLoginStep);
+  assert.equal(copilotEngine.classify, classifyCopilot);
+  assert.equal(copilotEngine.sandbox, copilotSandbox);
+  assert.deepEqual(copilotEngine.effortsFor("claude-sonnet-5.5"), EFFORTS);
+  assert.deepEqual(copilotEngine.effortsFor("claude-opus-5.5"), ["xhigh"]);
+  assert.equal(copilotEngine.effortsFor("claude-opus-0.test"), undefined);
+  assert.deepEqual(copilotEngine.args(RUN), copilotArgs(RUN));
+  assert.deepEqual(copilotEngine.controlEnv(RUN, l), copilotControlEnv(RUN, l));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -637,42 +684,80 @@ test("the staged settings", () => {
   assert.ok(!staged.some((f) => f.path.endsWith("copilot-instructions.md")), "route (a) stages no instructions file");
 });
 
-test("the login step: the token on stdin only, the program's login, nothing of the owner's", (t) => {
+test("the login step: the token on stdin only, the program by its absolute path, the worker's environment", (t) => {
   const home = tempDir(t);
   const l = layout({ HOME: home });
   const runTmp = join(tempDir(t), "r0001.tmp");
   const r = { ...COPILOT_RUN, runTmp };
-  const env = { HOME: home, PATH: "/usr/bin:/bin", USER: "someone", GH_TOKEN: "gho_owner", GITHUB_TOKEN: "ghp_owner", COPILOT_GITHUB_TOKEN: "x", COPILOT_MODEL: "gpt" };
+  const bin = tempDir(t);
+  const program = join(bin, "copilot");
+  writeFileSync(program, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // The worker's environment, as the runner gives it (`workerSpawnEnv`), with the owner's tokens
+  // added as a careless caller might: the step drops them.
+  const worker = workerSpawnEnv({ HOME: home, PATH: `rel:${bin}:/usr/bin:/bin`, USER: "someone" }, {
+    runTmp,
+    runId: "demo.r0001",
+    l,
+    engines: ENGINES,
+    control: copilotControlEnv(r, l),
+  });
+  const env = { ...worker, GH_TOKEN: "gho_owner", GITHUB_TOKEN: "ghp_owner", COPILOT_GITHUB_TOKEN: "x" };
 
-  const missing = (): unknown => copilotLoginStep(r, l, env);
-  assert.throws(missing, { code: "engine-logged-out", exitCode: 65, message: `no token file at ${copilotTokenFile(l)}` });
+  const step = (): LoginStep => copilotLoginStep(r, l, env);
+  assert.throws(step, { code: "engine-logged-out", exitCode: 65, message: `no token file at ${copilotTokenFile(l)}` });
   writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o644);
-  assert.throws(missing, (e: unknown) => {
+  assert.throws(step, (e: unknown) => {
     assert.ok(e instanceof Error && !e.message.includes(SYNTHETIC_TOKEN));
     return (e as { code?: string }).code === "engine-logged-out";
   });
-
   rmSync(copilotTokenFile(l));
   writeToken(home, `${SYNTHETIC_TOKEN}\r\n`);
-  const step = copilotLoginStep(r, l, env);
+
+  // Only an absolute PATH entry's regular executable counts: a relative entry's never does.
+  const relative = join(process.cwd(), "rel/copilot");
+  assert.equal(existsSync(relative), false);
+  assert.throws(() => copilotLoginStep(r, l, { ...env, PATH: "rel:/usr/bin:/bin" }), { code: "engine-missing", exitCode: 65 });
+
+  // The staged settings, exactly, or the login fails closed: missing, a link, or changed.
   const tmp = realpathLoose(runTmp);
-  assert.equal(step.stdin, `${SYNTHETIC_TOKEN}\n`);
-  assert.deepEqual(step.argv, ["copilot", "login", "--with-token"]);
-  assert.deepEqual(step.env, {
-    HOME: home,
-    PATH: "/usr/bin:/bin",
-    USER: "someone",
+  const dir = join(tmp, "copilot-home");
+  const settings = join(dir, "settings.json");
+  const failsClosed = { code: "engine-login-failed", exitCode: 1 };
+  assert.throws(step, failsClosed, "no settings.json");
+  mkdirSync(dir, { recursive: true });
+  const elsewhere = join(tempDir(t), "settings.json");
+  writeFileSync(elsewhere, copilotSettings());
+  symlinkSync(elsewhere, settings);
+  assert.throws(step, failsClosed, "a link");
+  rmSync(settings);
+  writeFileSync(settings, copilotSettings().replace('"memory": false', '"memory": true'));
+  assert.throws(step, failsClosed, "changed");
+  rmSync(settings);
+  writeFileSync(settings, copilotSettings());
+  assert.equal(existsSync(join(dir, "tmp")), false, "nothing made before the checks pass");
+
+  const got = step();
+  assert.equal(got.stdin, `${SYNTHETIC_TOKEN}\n`);
+  assert.deepEqual(got.argv, [program, "login", "--with-token"]);
+  assert.equal(got.env.FACTORY_RUN, "demo.r0001");
+  assert.equal(got.env.GIT_CONFIG_GLOBAL, join(tmp, "gitconfig"), "the worker's git isolation");
+  const { GH_TOKEN: _gh, GITHUB_TOKEN: _github, COPILOT_GITHUB_TOKEN: _copilot, ...kept } = env;
+  assert.deepEqual(got.env, {
+    ...kept,
     COPILOT_AUTO_UPDATE: "false",
     COPILOT_DISABLE_LOGIN_SHELL_ENV: "1",
     COPILOT_PLUGIN_DIR_ONLY: "true",
-    COPILOT_HOME: join(tmp, "copilot-home"),
+    COPILOT_HOME: dir,
     COPILOT_CACHE_HOME: join(tmp, "copilot-cache"),
-    TMPDIR: tmp,
+    TMPDIR: join(dir, "tmp"),
   });
-  assert.ok(!Object.values(step.env).some((v) => v.includes(SYNTHETIC_TOKEN)), "no token in the login's environment");
-  for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) assert.equal(Object.hasOwn(step.env, key), false, key);
+  assert.equal(statSync(join(dir, "tmp")).mode & 0o777, 0o700, "the login's temp folder, in the home");
+  assert.ok(!Object.values(got.env).some((v) => v.includes(SYNTHETIC_TOKEN)), "no token in the login's environment");
+  for (const key of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) assert.equal(Object.hasOwn(got.env, key), false, key);
   // The login's home is the worker's.
-  assert.equal(step.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
+  assert.equal(got.env.COPILOT_HOME, copilotControlEnv(r, l).COPILOT_HOME);
+  // Claude's worker keeps its bare program name: only Copilot's login is by path.
+  assert.equal(claudeEngine.beforeWorker, undefined);
 });
 
 test("copilotCheckEnv carries PASSED_ENV and the controls, nothing else of the owner's", () => {
@@ -775,6 +860,22 @@ test("classifyCopilot reads each recorded shape", () => {
 
   const badSession = eventsOf("success").map((line) => line.replaceAll(FIXTURE_SESSION, "not a session id!"));
   assert.equal(copilotOutcome(badSession, 0).sessionId, undefined);
+});
+
+test("classifyCopilot: a limit is the session's own words, and a result's exitCode is named only when a whole positive number", () => {
+  // The worker's own stderr (its tools' output) can't make a run a limit stop: only session.error.
+  const limitWords = "You've hit your weekly rate limit, resets 3pm\n";
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("model-missing"), 1, { stderr: limitWords })), ["failed", "model-unavailable"]);
+  const errored = (exitCode: number): string[] => [
+    ...eventsOf("success").filter((line) => line !== "" && !line.includes('"type":"result"')),
+    JSON.stringify({ type: "session.error", data: { errorType: "error", message: "Something else." } }),
+    JSON.stringify({ type: "result", sessionId: FIXTURE_SESSION, exitCode, usage: { premiumRequests: 0 } }),
+  ];
+  assert.deepEqual(stateOf(copilotOutcome(errored(3), 0)), ["failed", "exit-3"]);
+  for (const exitCode of [0.5, -1, 0]) {
+    assert.deepEqual(stateOf(copilotOutcome(errored(exitCode), 0)), ["failed", "session-error"], String(exitCode));
+  }
+  assert.deepEqual(stateOf(copilotOutcome(errored(3), 2)), ["failed", "exit-2"]);
 });
 
 test("COPILOT_LIMIT_PATTERNS take the help's limit words (C16, unverified)", () => {
