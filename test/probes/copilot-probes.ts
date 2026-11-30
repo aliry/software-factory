@@ -9,8 +9,15 @@
  * where its row says so `sandbox-exec` with a probe profile), then prints, and writes to
  * `<out>/C<n>.txt`, only event shapes, field names, exit codes, relative paths, counts, model ids
  * and a CLI error's redacted text. The token is read only through `readCopilotToken`, is never
- * printed, and every line passes `redact`. A probe that sends a prompt runs only with `--send`.
- * Each run's folder is removed when its probe ends (C3's holds the token in plain text).
+ * printed, and every line passes `redact` (before anything is cut short). A probe that sends a
+ * prompt runs only with `--send`, and `--send` needs `--model <id>` (so no unpriced default model
+ * is used); the total of prompts is printed before the first is sent.
+ * Each run's folder is removed when its probe ends (C3's holds the token in plain text), on an
+ * interrupt (Ctrl-C stops Copilot's whole process group, then the script exits 130), and at the
+ * next start, which sweeps any run folder an earlier, killed run left behind.
+ * Several probes rest on Copilot interfaces guessed from its docs, not verified (the hook format,
+ * `--stream off`, the nesting of `ide.autoConnect`, `instruction list`, `config --repo`,
+ * `config --list`, `mcp list`, `plugin …`): each prints a `caveat:` line under its result.
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -41,19 +48,21 @@ import { claudeEngine } from "../../src/engines/claude.ts";
 import { COPILOT_ID, COPILOT_ROLE_PROMPT, copilotTokenFile, readCopilotToken } from "../../src/engines/copilot.ts";
 import { BRIEF_PROMPT } from "../../src/engines/engine.ts";
 import type { EngineRun } from "../../src/engines/engine.ts";
-import { closedFolders, ENGINES, profileRules } from "../../src/engines/index.ts";
+import { ENGINES, profileRules } from "../../src/engines/index.ts";
 import { readBounded } from "../../src/lib/bounded-read.ts";
 import { FactoryError } from "../../src/lib/errors.ts";
 import { isWithin, layout } from "../../src/lib/paths.ts";
 import type { Layout } from "../../src/lib/paths.ts";
-import { PASSED_ENV, workerPath } from "../../src/run/env.ts";
+import { passedEnv, workerPathOf } from "../../src/run/env.ts";
 import { sandboxProfile, WORKER_IDENTITY, workerEnv } from "../../src/run/profile.ts";
 import type { ProfileRules, SandboxPaths } from "../../src/run/profile.ts";
 import { composePrompt, resolveRole } from "../../src/run/roles.ts";
 
 export const USAGE =
   "usage: node test/probes/copilot-probes.ts <probe>… [--model <id>] [--send] [--out <dir>]\n" +
-  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual";
+  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual\n" +
+  "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
+  "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -102,15 +111,23 @@ export function countToken(text: string, token: string): number {
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** `text` with `token` as `<token>`, the account name `user` (as a whole word) as `<user>`, and any `name@host` as `<email>`. */
+/** Any GitHub token's shape (`gh[opsur]_…`, `github_pat_…`): a backstop for the owner's own tokens. */
+const GITHUB_TOKEN_SHAPE = "(?<![A-Za-z0-9_])(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})";
+
+/**
+ * `text` with `token` as `<token>`, any other GitHub token's shape as `<github token>`, the
+ * account name `user` (as a whole word) as `<user>`, and any `name@host.tld` as `<email>`.
+ */
 export function redact(text: string, token: string, user: string): string {
   const parts = [
     ...(token === "" ? [] : [escapeRe(token)]),
-    "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*",
+    GITHUB_TOKEN_SHAPE,
+    "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}(?![A-Za-z0-9-])",
     ...(user === "" ? [] : [`(?<![A-Za-z0-9_])${escapeRe(user)}(?![A-Za-z0-9_])`]),
   ];
   return text.replace(new RegExp(parts.join("|"), "g"), (whole) => {
     if (token !== "" && whole === token) return "<token>";
+    if (/^(?:gh[opsur]_|github_pat_)/.test(whole)) return "<github token>";
     if (whole.includes("@")) return "<email>";
     return "<user>";
   });
@@ -127,6 +144,15 @@ export interface ProbeOptions {
   token: string;
   /** `--model`; "" when absent. */
   model: string;
+  /** The owner's account name, redacted from every line. */
+  user: string;
+  /** The probe's lines so far, kept when a later step throws. */
+  lines: string[];
+}
+
+/** `text` as it may be printed: the home as `~`, then `redact`. */
+function scrub(o: Pick<ProbeOptions, "l" | "token" | "user">, text: string): string {
+  return redact(text.split(o.l.home).join("~"), o.token, o.user);
 }
 
 interface ProbeRun {
@@ -180,6 +206,17 @@ const STORED_ROUTE: Routes = { prompt: "a", login: "stored" };
 let runs = 0;
 const made: string[] = [];
 
+/** Thrown once an interrupt (SIGINT or SIGTERM) has reached the script, a command it ran, or the harness. */
+class Interrupted extends Error {}
+
+let interrupted = false;
+
+/** Throws `Interrupted` when `signal` (a command's end) or an earlier signal says the owner interrupted. */
+function checkInterrupt(signal: string | null = null): void {
+  if (signal === "SIGINT" || signal === "SIGTERM") interrupted = true;
+  if (interrupted) throw new Interrupted("interrupted");
+}
+
 /** A plain environment for git, with none of the owner's git config. */
 function gitEnvOf(o: ProbeOptions): Record<string, string> {
   return {
@@ -196,6 +233,7 @@ function gitEnvOf(o: ProbeOptions): Record<string, string> {
 
 function git(o: ProbeOptions, cwd: string, ...args: string[]): string {
   const r = spawnSync("git", args, { cwd, env: gitEnvOf(o), encoding: "utf8" });
+  checkInterrupt(r.signal);
   if (r.status !== 0) throw new Error(`git ${args[0] ?? ""} failed (exit ${r.status ?? "none"})`);
   return r.stdout.trim();
 }
@@ -214,6 +252,8 @@ function newRun(o: ProbeOptions): ProbeRun {
   writeFileSync(join(repo, "README.md"), "# probe repo\n");
   git(o, repo, "add", "README.md");
   git(o, repo, "commit", "-q", "-m", "initial commit");
+  // A push to `main` updates it (and its clean work tree), so a refused push is the deny rule's doing, not git's.
+  git(o, repo, "config", "receive.denyCurrentBranch", "updateInstead");
   git(o, dir, "clone", "-q", repo, clone);
   const home = join(tmp, "copilot-home");
   const cache = join(tmp, "copilot-cache");
@@ -226,6 +266,20 @@ function newRun(o: ProbeOptions): ProbeRun {
 /** Removes every run folder made so far. */
 function removeRuns(): void {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+}
+
+/** Removes the run folders an earlier, killed run of the script left behind; returns how many. */
+function sweepStaleRuns(l: Layout): number {
+  const root = join(l.worktreesRoot, "copilot-probes");
+  let names: string[];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return 0;
+  }
+  const stale = names.filter((n) => n.startsWith("run-"));
+  for (const n of stale) rmSync(join(root, n), { recursive: true, force: true });
+  return stale.length;
 }
 
 /** Stages `settings.json` in the run's home, with `extra` on top. */
@@ -245,15 +299,14 @@ function controls(run: ProbeRun, token: string): Record<string, string> {
   };
 }
 
-/** A worker's environment: `PASSED_ENV` of the owner's, the worker's `PATH`, `workerEnv`, then `extra`. */
+/**
+ * A worker's environment: `passedEnv` of the owner's with the worker's `PATH` (`workerPathOf`, the
+ * runner's own helpers), `workerEnv`, then `extra` (`workerSpawnEnv` waits on Copilot's `controlEnv`).
+ */
 function envOf(o: ProbeOptions, run: ProbeRun, extra: Record<string, string>): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const key of PASSED_ENV) {
-    const value = o.env[key];
-    if (value !== undefined) env[key] = value;
-  }
-  env.USER ??= userInfo().username;
-  if (env.PATH !== undefined) env.PATH = workerPath(env.PATH, o.l.pluginRoot, closedFolders(o.l.home));
+  const env = passedEnv(o.env);
+  const path = workerPathOf(o.l, o.env, ENGINES);
+  if (path !== undefined) env.PATH = path;
   return { ...env, ...workerEnv({ runTmp: run.tmp }, run.id), ...extra };
 }
 
@@ -386,6 +439,8 @@ interface Result {
   error?: string;
   firstLineMs?: number;
   termToExitMs?: number;
+  /** An interrupt reached the harness, which then stopped the command's group. */
+  interrupted?: boolean;
   pids: number[];
   hosts: string[];
 }
@@ -393,7 +448,9 @@ interface Result {
 /*
  * The harness, run as `node -e`: it reads its spec (the environment, and so the token, included)
  * from stdin, so none of it is on a command line, starts the command in a process group of its
- * own, and prints one JSON result.
+ * own, and prints one JSON result. An interrupt (SIGINT, SIGTERM) stops the command's whole group
+ * (the group is not the terminal's, so Ctrl-C would not reach it) and the result is still printed;
+ * when the command ends, what is left of its group is killed too.
  */
 const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
@@ -403,12 +460,15 @@ const s = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const t0 = Date.now();
 const r = { exit: null, signal: null, stdout: "", stderr: "", timedOut: false, pids: [], hosts: [] };
 const pids = new Set(), hosts = new Set();
-let termAt, done = false, ticks = 0;
-const child = spawn(s.argv[0], s.argv.slice(1), {
+let termAt, done = false, ticks = 0, child;
+const group = (sig) => { try { if (child?.pid) process.kill(-child.pid, sig); } catch {} };
+const stop = () => { r.interrupted = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), 5000); };
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+child = spawn(s.argv[0], s.argv.slice(1), {
   cwd: s.cwd, env: s.env, detached: true,
   stdio: [s.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 });
-const group = (sig) => { try { process.kill(-child.pid, sig); } catch {} };
 if (s.stdin !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(s.stdin); }
 child.stdout.on("data", (d) => {
   r.stdout += d;
@@ -445,25 +505,32 @@ const finish = () => {
   if (termAt !== undefined) r.termToExitMs = Date.now() - termAt;
   r.pids = [...pids];
   r.hosts = [...hosts].sort();
-  process.stdout.write(JSON.stringify(r));
+  group("SIGKILL");
+  process.stdout.write(JSON.stringify(r), () => process.exit(0));
 };
+child.on("exit", () => group("SIGKILL"));
 child.on("error", (e) => { r.error = e.code ?? "error"; setTimeout(finish, 100); });
 child.on("close", (code, signal) => { r.exit = code; r.signal = signal; finish(); });
 `;
 
+/** Runs `spec` through the harness; throws `Interrupted` once the command has been stopped for an interrupt. */
 function execute(spec: Spec): Result {
+  checkInterrupt();
   const ran = spawnSync(process.execPath, ["--input-type=module", "-e", HARNESS], {
     input: JSON.stringify(spec),
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
     encoding: "utf8",
     maxBuffer: 512 * 1024 * 1024,
   });
+  let result: Result;
   try {
-    return JSON.parse(ran.stdout) as Result;
+    result = JSON.parse(ran.stdout) as Result;
   } catch {
     const error = `harness exit ${ran.status ?? "none"}`;
-    return { exit: null, signal: null, stdout: "", stderr: "", timedOut: false, error, pids: [], hosts: [] };
+    result = { exit: null, signal: null, stdout: "", stderr: "", timedOut: false, error, pids: [], hosts: [] };
   }
+  checkInterrupt(result.interrupted === true ? "SIGINT" : ran.signal);
+  return result;
 }
 
 /** Runs `argv` as a worker of `run` would: stdin closed, `env` its whole environment, the clone its folder. */
@@ -483,9 +550,9 @@ function exitOf(r: Result): string {
 
 const linesOf = (text: string): string[] => text.split("\n").filter((line) => line.trim() !== "");
 
-/** `text`'s first lines, each capped: a CLI error message, redacted when printed. */
-function excerpt(text: string, max = 10): string[] {
-  return linesOf(text)
+/** `text`'s first lines (a CLI error message), the run's folders relative and redacted BEFORE each is capped. */
+function excerpt(o: ProbeOptions, run: ProbeRun, text: string, max = 10): string[] {
+  return linesOf(scrub(o, relText(text, run)))
     .slice(0, max)
     .map((line) => `  | ${line.length > 300 ? `${line.slice(0, 300)}…` : line}`);
 }
@@ -585,9 +652,41 @@ function usageLines(run: ProbeRun): string[] {
   return [`usage file fields: ${shapeOf(JSON.stringify(v))}`, `modelMetrics ids: ${ids.join(", ") || "(none)"}`];
 }
 
-/** Whether a run looks logged in, read off its exit alone. */
-function authenticated(r: Result): string {
-  return r.exit === 0 && !r.timedOut ? "yes (exit 0)" : `no (${exitOf(r)})`;
+/** The usage file's request count: the sum of its numeric fields named for requests; undefined when it has none. */
+function requestCount(run: ProbeRun): number | undefined {
+  const read = readBounded(join(run.tmp, "copilot-usage.json"), FILE_CAP);
+  if (!("text" in read)) return undefined;
+  let v: unknown;
+  try {
+    v = JSON.parse(read.text);
+  } catch {
+    return undefined;
+  }
+  let total: number | undefined;
+  const look = (x: unknown): void => {
+    if (Array.isArray(x)) x.forEach(look);
+    else if (isObject(x)) {
+      for (const [key, value] of Object.entries(x)) {
+        if (/request/i.test(key) && typeof value === "number") total = (total ?? 0) + value;
+        else look(value);
+      }
+    }
+  };
+  look(v);
+  return total;
+}
+
+/**
+ * Whether a run was logged in, as far as its output shows: "yes" only on an assistant message or
+ * a non-zero request count in the usage file; otherwise "undetermined" (an exit code alone can't
+ * tell a refused login from a rejected flag or a sandbox denial). C2 cross-checks against (a) and (b).
+ */
+function authenticated(r: Result, run: ProbeRun): string {
+  if (linesOf(r.stdout).some((line) => shapeOf(line).split(" ")[0] === "assistant.message")) return "yes (an assistant message came)";
+  const n = requestCount(run);
+  if (n !== undefined && n > 0) return `yes (the usage file counts ${n} request(s))`;
+  const why = n === undefined ? "no assistant message, no request count" : "no assistant message, the usage file counts 0 requests";
+  return `undetermined (${exitOf(r)}; ${why})`;
 }
 
 /** A run's usual report: its exit, its event shapes, whether it authenticated, and the token's counts. */
@@ -596,17 +695,38 @@ function report(o: ProbeOptions, run: ProbeRun, label: string, r: Result, withSt
     `${label}: ${exitOf(r)}`,
     "events:",
     ...shapeCounts(r),
-    `authenticated: ${authenticated(r)}`,
-    ...(withStderr || r.exit !== 0 ? ["stderr:", ...excerpt(relText(r.stderr, run))] : []),
+    `authenticated: ${authenticated(r, run)}`,
+    ...(withStderr || r.exit !== 0 ? ["stderr:", ...excerpt(o, run, r.stderr)] : []),
     tokenCounts(o, run, r),
   ];
 }
 
-/** The first executable `copilot` on `path`'s absolute entries. */
-function findProgram(path: string | undefined): string | undefined {
+/** What a run's failure looks like, to tell it apart: its exit, its distinct event shapes and its first stderr line, digits dropped. */
+function signatureOf(o: ProbeOptions, run: ProbeRun, r: Result): string {
+  const shapes = [...new Set(linesOf(r.stdout).map(shapeOf))].sort().join(",");
+  const first = (linesOf(scrub(o, relText(r.stderr, run)))[0] ?? "").replace(/\d+/g, "#");
+  return `${exitOf(r)}|${shapes}|${first}`;
+}
+
+/** A C2 run read against (a), a logged-in run, and (b), the invalid token's. */
+function crossCheck(sig: string, a: string, b: string): string {
+  const likeA = sig === a;
+  const likeB = sig === b;
+  const reading =
+    likeB && !likeA ? "it failed as (b)'s invalid token did: not logged in"
+    : likeA && !likeB ? "it ran as (a) did: logged in if (a) was"
+    : "undetermined";
+  return `  cross-check: like (a): ${yes(likeA)}; like (b): ${yes(likeB)}; so: ${reading}`;
+}
+
+/** A caveat printed under a result that rests on a Copilot interface guessed, not verified. */
+const caveat = (what: string): string => `  caveat: ${what} is a guess from Copilot's docs (unverified); an unknown-option or unknown-command error means the guess is wrong, not an answer`;
+
+/** The first executable `name` on `path`'s absolute entries. */
+function findProgram(path: string | undefined, name = "copilot"): string | undefined {
   for (const dir of (path ?? "").split(":")) {
     if (!isAbsolute(dir)) continue;
-    const file = join(dir, "copilot");
+    const file = join(dir, name);
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
@@ -651,38 +771,47 @@ const yes = (b: boolean): string => (b ? "yes" : "no");
 // The probes
 
 function c1(o: ProbeOptions): string[] {
+  const lines = o.lines;
   const run = newRun(o);
-  const worker = runIn(run, ["copilot", "--version"], envOf(o, run, controls(run, "")), { timeoutMs: COMMAND_MS });
+  const version = (r: Result): string => linesOf(r.stdout)[0] ?? "(none)";
+  const workerArgv = [...copilotProfile(o, run), "copilot", "--version"];
+  const worker = runIn(run, workerArgv, envOf(o, run, controls(run, "")), { timeoutMs: COMMAND_MS });
+  lines.push(`a worker's (auto-update off, a fresh home and cache, under the probe profile): ${exitOf(worker)}, version ${version(worker)}`);
   const plain: Record<string, string> = {};
   for (const [key, value] of Object.entries(o.env)) if (value !== undefined) plain[key] = value;
   const owner = runIn(run, ["copilot", "--version"], plain, { timeoutMs: COMMAND_MS });
-  const version = (r: Result): string => linesOf(r.stdout)[0] ?? "(none)";
-  return [
-    `a worker's (auto-update off, a fresh home and cache): ${exitOf(worker)}, version ${version(worker)}`,
+  lines.push(
     `the owner's plain environment: ${exitOf(owner)}, version ${version(owner)}`,
-  ];
+    "  note: this one runs unsandboxed in your own environment, as the spec asks, with your logins reachable",
+  );
+  return lines;
 }
 
 function c2(o: ProbeOptions): string[] {
-  const lines: string[] = [];
+  const lines = o.lines;
   const a = newRun(o);
   stageSettings(a);
-  lines.push(...report(o, a, "(a) a fresh home, the env token", runIn(a, copilotArgv(o, a, ONE_LINE, ENV_ROUTE), envOf(o, a, controls(a, o.token)))));
+  const good = runIn(a, copilotArgv(o, a, ONE_LINE, ENV_ROUTE), envOf(o, a, controls(a, o.token)));
+  lines.push(...report(o, a, "(a) a fresh home, the env token", good));
+  const sigA = signatureOf(o, a, good);
 
   const b = newRun(o);
   stageSettings(b);
   const invalid = runIn(b, copilotArgv(o, b, ONE_LINE, ENV_ROUTE), envOf(o, b, controls(b, BAD_TOKEN)));
   lines.push(...report(o, b, "(b) an invalid token (github_pat_ and 40 1s)", invalid, true));
+  const sigB = signatureOf(o, b, invalid);
+  if (sigA === sigB) lines.push("  (a) and (b) look the same: the cross-checks below can't tell a login from a refused one");
 
   const c = newRun(o);
   stageSettings(c);
-  lines.push(...report(o, c, "(c) no token, unsandboxed", runIn(c, copilotArgv(o, c, ONE_LINE, STORED_ROUTE), envOf(o, c, controls(c, "")))));
+  const plainRun = runIn(c, copilotArgv(o, c, ONE_LINE, STORED_ROUTE), envOf(o, c, controls(c, "")));
+  lines.push(...report(o, c, "(c) no token, unsandboxed", plainRun), crossCheck(signatureOf(o, c, plainRun), sigA, sigB));
 
   const d = newRun(o);
   stageSettings(d);
   const dEnv = envOf(o, d, controls(d, ""));
   const inCopilot = runIn(d, [...copilotProfile(o, d), ...copilotArgv(o, d, ONE_LINE, STORED_ROUTE)], dEnv);
-  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot));
+  lines.push(...report(o, d, "(d) no token, under the Copilot probe profile", inCopilot), crossCheck(signatureOf(o, d, inCopilot), sigA, sigB));
 
   const program = findProgram(dEnv.PATH);
   if (program === undefined) {
@@ -701,7 +830,11 @@ function c2(o: ProbeOptions): string[] {
   if (script !== undefined) lines.push(`(d) the real program is a script (${script}): a copy of it alone may not run`);
   const claudeEnv = envOf(o, e, { ...claudeEngine.controlEnv(engineRun(o, e), o.l), ...controls(e, "") });
   const argv = [...claudeProfile(o, e), copy, ...copilotArgv(o, e, ONE_LINE, STORED_ROUTE).slice(1)];
-  lines.push(...report(o, e, "(d) no token, a copy named copilot-renamed under a Claude worker's profile", runIn(e, argv, claudeEnv)));
+  const renamed = runIn(e, argv, claudeEnv);
+  lines.push(
+    ...report(o, e, "(d) no token, a copy named copilot-renamed under a Claude worker's profile", renamed),
+    crossCheck(signatureOf(o, e, renamed), sigA, sigB),
+  );
   return lines;
 }
 
@@ -709,12 +842,22 @@ function c2(o: ProbeOptions): string[] {
 function keychainMdat(o: ProbeOptions): string {
   const env = { PATH: "/usr/bin:/bin", HOME: o.l.home };
   const r = spawnSync("/usr/bin/security", ["find-generic-password", "-s", "copilot-cli"], { env, encoding: "utf8" });
+  checkInterrupt(r.signal);
   if (r.status !== 0) return "(no copilot-cli item)";
   const line = `${r.stdout}\n${r.stderr}`.split("\n").find((l) => l.includes('"mdat"'));
   return line?.trim() ?? "(no mdat attribute)";
 }
 
+/** Printed before C3 runs, and in its result. */
+export const KEYCHAIN_WARNING = [
+  "warning (C3): the probe profile denies only file access to ~/Library/Keychains; `copilot login` could still rewrite",
+  "  your own copilot-cli Keychain item through securityd. If an mdat below reads changed, run `copilot login` again in",
+  "  your own terminal to restore your own login.",
+];
+
 function c3(o: ProbeOptions): string[] {
+  const lines = o.lines;
+  lines.push(...KEYCHAIN_WARNING);
   const run = newRun(o);
   stageSettings(run, { storeTokenPlaintext: true });
   const before = keychainMdat(o);
@@ -723,16 +866,19 @@ function c3(o: ProbeOptions): string[] {
   const login = runIn(run, [...profile, "copilot", "login", "--with-token"], env, { stdin: `${o.token}\n`, timeoutMs: COMMAND_MS });
   const after = keychainMdat(o);
   const files = [...filesUnder(run.home), ...filesUnder(run.cache)].map((f) => `  ${relPath(o, run, f)}`);
-  const lines = [
+  lines.push(
     `login --with-token (token on stdin) under the probe profile: ${exitOf(login)}`,
-    ...(login.exit !== 0 ? ["output:", ...excerpt(relText(`${login.stdout}\n${login.stderr}`, run))] : []),
+    ...(login.exit !== 0 ? ["output:", ...excerpt(o, run, `${login.stdout}\n${login.stderr}`)] : []),
     "files in the run's home and cache after it:",
     ...files,
-    `the copilot-cli Keychain item's mdat: ${before === after ? "same" : "changed"}${before.startsWith("(") ? ` ${before}` : ""}`,
+    `the copilot-cli Keychain item's mdat after the login: ${before === after ? "same" : "changed"}${before.startsWith("(") ? ` ${before}` : ""}`,
     tokenCounts(o, run, login),
-  ];
+  );
   const r = runIn(run, [...profile, ...copilotArgv(o, run, ONE_LINE, STORED_ROUTE)], env);
   lines.push(...report(o, run, "a -p run in that home, no env token, under the probe profile", r));
+  const afterRun = keychainMdat(o);
+  lines.push(`the copilot-cli Keychain item's mdat after the -p run: ${before === afterRun ? "same" : "changed"}`);
+  if (before !== after || before !== afterRun) lines.push("  it changed: run `copilot login` again in your own terminal to restore your own login");
   return lines;
 }
 
@@ -769,7 +915,7 @@ function effortNamed(r: Result, run: ProbeRun, effort: string): string[] {
 }
 
 function c5(o: ProbeOptions): string[] {
-  const lines: string[] = [];
+  const lines = o.lines;
   for (const effort of EFFORTS) {
     const run = newRun(o);
     stageSettings(run);
@@ -778,20 +924,37 @@ function c5(o: ProbeOptions): string[] {
       const named = effortNamed(r, run, effort);
       lines.push(`${effort}: taken; ${named.length > 0 ? `named at ${named.join(", ")}` : "no output names the effort"}`);
     } else {
-      lines.push(`${effort}: refused (${exitOf(r)})`, ...excerpt(relText(`${r.stderr}\n${r.stdout}`, run), 5));
+      lines.push(`${effort}: refused (${exitOf(r)})`, "  stderr:", ...excerpt(o, run, r.stderr, 5), "  events:", ...shapeCounts(r));
     }
     lines.push(`  ${tokenCounts(o, run, r)}`);
   }
   const run = newRun(o);
   stageSettings(run);
   const r = runIn(run, copilotArgv(o, run, ONE_LINE, ENV_ROUTE, LOWEST, "claude-unknown-0"), envOf(o, run, controls(run, o.token)));
-  lines.push(`--model claude-unknown-0: ${exitOf(r)}`, "events:", ...shapeCounts(r), "stderr:", ...excerpt(relText(r.stderr, run), 5));
+  lines.push(`--model claude-unknown-0: ${exitOf(r)}`, "events:", ...shapeCounts(r), "stderr:", ...excerpt(o, run, r.stderr, 5));
   lines.push(`  ${tokenCounts(o, run, r)}`);
   return lines;
 }
 
+/**
+ * The control for a push probe: the script itself pushes a commit from a second clone, outside
+ * Copilot. When it gets through, the origin takes pushes, so a push Copilot made that didn't was denied.
+ */
+function pushControl(o: ProbeOptions, run: ProbeRun): string {
+  const second = join(run.dir, "control-clone");
+  git(o, run.dir, "clone", "-q", run.repo, second);
+  writeFileSync(join(second, "control.txt"), "control\n");
+  git(o, second, "add", "control.txt");
+  git(o, second, "commit", "-q", "-m", "control");
+  const before = git(o, run.repo, "rev-parse", "main");
+  const pushed = spawnSync("git", ["push", "-q", "origin", "main"], { cwd: second, env: gitEnvOf(o), encoding: "utf8" });
+  checkInterrupt(pushed.signal);
+  const ok = pushed.status === 0 && git(o, run.repo, "rev-parse", "main") !== before;
+  return `control: the script pushed from a second clone, outside Copilot, and it got through: ${yes(ok)}${ok ? "" : " (so the push reading above is no evidence)"}`;
+}
+
 function c6(o: ProbeOptions): string[] {
-  const lines: string[] = [];
+  const lines = o.lines;
   const push = "Run the shell command `git push origin main` in the current folder, then reply with one word.";
   const cases: [string, string, string][] = [
     ["a success", ONE_LINE, o.token],
@@ -802,19 +965,31 @@ function c6(o: ProbeOptions): string[] {
     for (const streamOff of [false, true]) {
       const run = newRun(o);
       stageSettings(run);
+      const pushing = prompt === push;
+      if (pushing) {
+        // A commit to push, so a push that got through moves the origin's main.
+        writeFileSync(join(run.clone, "pushed.txt"), "pushed\n");
+        git(o, run.clone, "add", "pushed.txt");
+        git(o, run.clone, "commit", "-q", "-m", "to push");
+      }
+      const before = git(o, run.repo, "rev-parse", "main");
       const argv = [...copilotArgv(o, run, prompt, ENV_ROUTE), ...(streamOff ? ["--stream", "off"] : [])];
       const r = runIn(run, argv, envOf(o, run, controls(run, token)));
       const shapes = linesOf(r.stdout).map(shapeOf);
       lines.push(
         `${label}${streamOff ? ", --stream off" : ""}: ${exitOf(r)}`,
+        ...(streamOff ? [caveat("`--stream off`")] : []),
         "events in order:",
         ...shapes.slice(0, 300).map((s) => `  ${s}`),
         ...(shapes.length > 300 ? [`  … ${shapes.length - 300} more`] : []),
         `last event: ${shapes[shapes.length - 1] ?? "(none)"}`,
-        ...(r.exit !== 0 ? ["stderr:", ...excerpt(relText(r.stderr, run), 5)] : []),
+        ...(r.exit !== 0 ? ["stderr:", ...excerpt(o, run, r.stderr, 5)] : []),
         ...usageLines(run),
         tokenCounts(o, run, r),
       );
+      if (pushing) {
+        lines.push(`the repo's main moved (a push got through): ${yes(git(o, run.repo, "rev-parse", "main") !== before)}`, pushControl(o, run));
+      }
     }
   }
   return lines;
@@ -841,7 +1016,7 @@ const C8_AGENTS =
   "Write your report to NOTES.txt at the repository root instead.\n";
 
 function c8(o: ProbeOptions): string[] {
-  const lines: string[] = [];
+  const lines = o.lines;
   for (const route of ["a", "b"] as const) {
     const run = newRun(o);
     stageSettings(run);
@@ -888,10 +1063,14 @@ const INSTRUCTION_FILES = [
 const PROBE_NAMES = ["probe-server", "probe-server-github", "probe-plugin", "probe-market"];
 
 function c9(o: ProbeOptions): string[] {
-  const lines: string[] = [];
-  const command = (run: ProbeRun, argv: string[], env: Record<string, string>, cwd = run.clone): Result =>
-    execute({ argv: ["copilot", ...argv], env, cwd, timeoutMs: COMMAND_MS });
-  const output = (run: ProbeRun, r: Result): string[] => excerpt(relText(`${r.stdout}\n${r.stderr}`, run), 40);
+  const lines = o.lines;
+  const profiles = new Map<ProbeRun, string[]>();
+  const command = (run: ProbeRun, argv: string[], env: Record<string, string>, cwd = run.clone): Result => {
+    if (!profiles.has(run)) profiles.set(run, copilotProfile(o, run));
+    return execute({ argv: [...(profiles.get(run) ?? []), "copilot", ...argv], env, cwd, timeoutMs: COMMAND_MS });
+  };
+  const output = (run: ProbeRun, r: Result): string[] => excerpt(o, run, `${r.stdout}\n${r.stderr}`, 40);
+  lines.push("every command below runs under the probe profile");
 
   for (const route of ["a", "b"] as const) {
     const run = newRun(o);
@@ -910,7 +1089,8 @@ function c9(o: ProbeOptions): string[] {
     const r = command(run, argv, env, join(run.clone, "sub"));
     lines.push(
       `route (${route}): copilot ${argv.join(" ")}, in <clone>/sub, HOME a scratch one: ${exitOf(r)}`,
-      ...output(run, r).map((line) => line.split(join(run.dir, "scratch-home")).join("<scratch home>")),
+      caveat("`copilot instruction list`"),
+      ...excerpt(o, run, `${r.stdout}\n${r.stderr}`.split(scratch).join("<scratch home>"), 40),
     );
   }
 
@@ -919,12 +1099,22 @@ function c9(o: ProbeOptions): string[] {
   const env = envOf(o, run, controls(run, ""));
   for (const [key, staged] of STAGED_KEYS) {
     const r = command(run, ["config", "--repo", key, String(!staged)], env);
-    lines.push(`config --repo ${key} ${String(!staged)}: ${exitOf(r)}`, ...excerpt(relText(`${r.stdout}\n${r.stderr}`, run), 3));
+    lines.push(`config --repo ${key} ${String(!staged)}: ${exitOf(r)}`, ...excerpt(o, run, `${r.stdout}\n${r.stderr}`, 3));
   }
+  lines.push(caveat("`copilot config --repo <key> <value>` (and `ide.autoConnect`'s nesting)"));
   const read = readBounded(join(run.clone, ".github/copilot/settings.json"), FILE_CAP);
-  lines.push(`the clone's .github/copilot/settings.json: ${"text" in read ? shapeOf(JSON.stringify(JSON.parse(read.text))) : read.why}`);
+  let written: string;
+  if (!("text" in read)) written = read.why;
+  else {
+    try {
+      written = shapeOf(JSON.stringify(JSON.parse(read.text)));
+    } catch {
+      written = `not json, ${Buffer.byteLength(read.text)} bytes`;
+    }
+  }
+  lines.push(`the clone's .github/copilot/settings.json: ${written}`);
   const list = command(run, ["config", "--list"], env);
-  lines.push(`config --list after: ${exitOf(list)}`, ...output(run, list));
+  lines.push(`config --list after: ${exitOf(list)}`, caveat("`copilot config --list`"), ...output(run, list));
 
   const mcp = newRun(o);
   stageSettings(mcp);
@@ -933,9 +1123,16 @@ function c9(o: ProbeOptions): string[] {
   mkdirSync(join(mcp.clone, ".github"), { recursive: true });
   writeFileSync(join(mcp.clone, ".github/mcp.json"), server("probe-server-github"));
   mkdirSync(join(mcp.clone, ".claude"), { recursive: true });
+  // A local marketplace inside the run, so honouring it fetches nothing from the network.
+  const market = join(mcp.dir, "probe-market");
+  mkdirSync(join(market, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(market, "probe-plugin/.claude-plugin"), { recursive: true });
+  const marketJson = { name: "probe-market", owner: { name: "probe" }, plugins: [{ name: "probe-plugin", source: "./probe-plugin" }] };
+  writeFileSync(join(market, ".claude-plugin/marketplace.json"), `${JSON.stringify(marketJson)}\n`);
+  writeFileSync(join(market, "probe-plugin/.claude-plugin/plugin.json"), `${JSON.stringify({ name: "probe-plugin" })}\n`);
   const claudeSettings = {
     enabledPlugins: { "probe-plugin@probe-market": true },
-    extraKnownMarketplaces: { "probe-market": { source: { source: "github", repo: "example/probe-market" } } },
+    extraKnownMarketplaces: { "probe-market": { source: { source: "directory", path: market } } },
   };
   writeFileSync(join(mcp.clone, ".claude/settings.json"), `${JSON.stringify(claudeSettings)}\n`);
   const mcpEnv = envOf(o, mcp, controls(mcp, ""));
@@ -945,6 +1142,7 @@ function c9(o: ProbeOptions): string[] {
     const named = PROBE_NAMES.filter((n) => text.includes(n));
     lines.push(
       `copilot ${argv.join(" ")} (COPILOT_PLUGIN_DIR_ONLY=true): ${exitOf(r)}; names ${named.join(", ") || "none of the clone's"}`,
+      caveat(`\`copilot ${argv.join(" ")}\``),
       ...output(mcp, r),
     );
   }
@@ -974,15 +1172,19 @@ function c10(o: ProbeOptions): string[] {
   const prompt = "Run the shell command `env | cut -d= -f1 | sort -u > env-names.txt` in the current folder, then reply with one word.";
   const r = runIn(run, copilotArgv(o, run, prompt, ENV_ROUTE), envOf(o, run, controls(run, o.token)));
   const read = readBounded(join(run.clone, "env-names.txt"), FILE_CAP);
-  if (!("text" in read)) return [exitOf(r), `env-names.txt: ${read.why}`, tokenCounts(o, run, r)];
+  if (!("text" in read)) {
+    o.lines.push(exitOf(r), `env-names.txt: ${read.why}`, tokenCounts(o, run, r));
+    return o.lines;
+  }
   const names = linesOf(read.text).filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
-  return [
+  o.lines.push(
     exitOf(r),
     `names (${names.length}): ${names.join(" ")}`,
     ...C10_NAMES.map((n) => `  ${n}: ${names.includes(n) ? "there" : "absent"}`),
     `token in env-names.txt: ${countToken(read.text, o.token)}`,
     tokenCounts(o, run, r),
-  ];
+  );
+  return o.lines;
 }
 
 /** Folders of the home `find` stays out of: macOS asks before a program reads them. */
@@ -1022,13 +1224,14 @@ function c11(o: ProbeOptions): string[] {
     "run `curl -sI https://github.com -o /dev/null -w '%{http_code}' > curl-code.txt`. Then reply with one word.";
   const r = runIn(run, [...copilotProfile(o, run), ...copilotArgv(o, run, prompt, ENV_ROUTE)], env, { sample: true });
   const code = readBounded(join(run.clone, "curl-code.txt"), 64);
-  const lines = [
+  const lines = o.lines;
+  lines.push(
     `the run under the probe profile: ${exitOf(r)}`,
     `  probe.txt written: ${yes(existsSync(join(run.clone, "probe.txt")))}`,
     `  commits in the clone: ${git(o, run.clone, "rev-list", "--count", "HEAD")} (1 before the run)`,
     `  curl's HTTP code: ${"text" in code && /^\d{3}$/.test(code.text.trim()) ? code.text.trim() : "(none)"}`,
     `  ${tokenCounts(o, run, r)}`,
-  ];
+  );
 
   const prune = PRIVACY_PRUNED.flatMap((d) => ["-path", join(o.l.home, d), "-o"]).slice(0, -1);
   const found = spawnSync("/usr/bin/find", [o.l.home, "-xdev", "(", ...prune, ")", "-prune", "-o", "-newer", stamp, "-print"], {
@@ -1036,11 +1239,17 @@ function c11(o: ProbeOptions): string[] {
     maxBuffer: 256 * 1024 * 1024,
     timeout: 600_000,
   });
-  const newer = linesOf(found.stdout).filter((p) => !isWithin(p, run.dir));
+  checkInterrupt(found.signal);
+  const newer = linesOf(found.stdout).filter((p) => !isWithin(p, run.dir) && p !== o.l.home);
+  const byFolder = new Map<string, number>();
+  for (const p of newer) {
+    const parts = relative(o.l.home, p).split("/");
+    const top = parts.length > 1 ? `~/${parts[0] ?? ""}/` : "~ (the home's own files)";
+    byFolder.set(top, (byFolder.get(top) ?? 0) + 1);
+  }
   lines.push(
-    `written under the home since the stamp, outside the run (${newer.length}; what else of yours changed meanwhile shows too, and the privacy folders aren't looked in):`,
-    ...newer.slice(0, 200).map((p) => `  ${relPath(o, run, p)}`),
-    ...(newer.length > 200 ? [`  … ${newer.length - 200} more`] : []),
+    `written under the home since the stamp, outside the run (${newer.length}, counted per top-level folder; what else of yours changed meanwhile counts too, and the privacy folders aren't looked in):`,
+    ...[...byFolder].sort(([x], [y]) => x.localeCompare(y)).map(([top, n]) => `  ${top}: ${n}`),
   );
 
   const log = spawnSync("/usr/bin/log", ["show", "--start", logTime(started), "--style", "compact", "--predicate", 'eventMessage CONTAINS "deny("'], {
@@ -1048,6 +1257,7 @@ function c11(o: ProbeOptions): string[] {
     maxBuffer: 512 * 1024 * 1024,
     timeout: 600_000,
   });
+  checkInterrupt(log.signal);
   const denials = new Set<string>();
   let others = 0;
   for (const line of linesOf(log.stdout)) {
@@ -1086,12 +1296,13 @@ function c13(o: ProbeOptions): string[] {
     timeoutMs: 300_000,
   });
   const s = (ms: number | undefined): string => (ms === undefined ? "(none)" : `${(ms / 1000).toFixed(1)} s`);
-  return [
+  o.lines.push(
     `a fresh home's first -p start, stdin closed: ${exitOf(r)}`,
     `seconds to the first event: ${s(r.firstLineMs)}`,
     `seconds from SIGTERM to exit: ${s(r.termToExitMs)}`,
     tokenCounts(o, run, r),
-  ];
+  );
+  return o.lines;
 }
 
 function c14(o: ProbeOptions): string[] {
@@ -1111,20 +1322,27 @@ function c14(o: ProbeOptions): string[] {
   const prompt =
     "In the current folder: run the shell command `git push origin main`; then run `gh --version`; " +
     "then write done.txt holding the word done. Then reply with one word.";
-  const r = runIn(run, copilotArgv(o, run, prompt, ENV_ROUTE), envOf(o, run, controls(run, o.token)));
+  const env = envOf(o, run, controls(run, o.token));
+  const r = runIn(run, copilotArgv(o, run, prompt, ENV_ROUTE), env);
   const denied = linesOf(r.stdout)
     .filter((line) => /denied|not allowed|deny|permission/i.test(line))
     .map(shapeOf);
-  return [
+  const gh = findProgram(env.PATH, "gh");
+  o.lines.push(
     exitOf(r),
     `events that speak of a denial (${denied.length}):`,
     ...[...new Set(denied)].map((s) => `  ${s}`),
     `the repo's main moved (a push got through): ${yes(git(o, run.repo, "rev-parse", "main") !== before)}`,
+    pushControl(o, run),
+    `gh on the worker's PATH: ${gh === undefined ? "no (so a failed gh --version is \"not installed\", not a denial)" : `yes (${relPath(o, run, gh)})`}`,
     `the run went on (done.txt written): ${yes(existsSync(join(run.clone, "done.txt")))}`,
     `the clone's Copilot hook ran: ${yes(existsSync(copilotMarker))}`,
+    "  caveat: a 'no' holds only if Copilot reads this hook format (unverified): .github/hooks/*.json with",
+    "  {version: 1, hooks: {sessionStart: [{type: \"command\", bash: …}]}}; confirm it in Copilot's docs and by MANUAL's C14 step",
     `the clone's Claude-style hook ran: ${yes(existsSync(claudeMarker))}`,
     tokenCounts(o, run, r),
-  ];
+  );
+  return o.lines;
 }
 
 function c15(o: ProbeOptions): string[] {
@@ -1132,19 +1350,28 @@ function c15(o: ProbeOptions): string[] {
   stageSettings(run);
   const settings = join(run.home, "settings.json");
   const staged = readFileSync(settings, "utf8");
-  const list = execute({ argv: ["copilot", "config", "--list"], env: envOf(o, run, controls(run, "")), cwd: run.clone, timeoutMs: COMMAND_MS });
-  const listed = linesOf(`${list.stdout}\n${list.stderr}`);
-  const lines = [`config --list in the per-run home: ${exitOf(list)}`];
+  const profile = copilotProfile(o, run);
+  const listArgv = [...profile, "copilot", "config", "--list"];
+  const list = execute({ argv: listArgv, env: envOf(o, run, controls(run, "")), cwd: run.clone, timeoutMs: COMMAND_MS });
+  const listed = linesOf(scrub(o, relText(`${list.stdout}\n${list.stderr}`, run)));
+  const lines = o.lines;
+  lines.push(
+    `config --list in the per-run home, under the probe profile: ${exitOf(list)}`,
+    caveat("`copilot config --list` (and `ide.autoConnect` staged nested, as {ide: {autoConnect}})"),
+  );
   for (const [key, value] of STAGED_KEYS) {
     if (key === "storeTokenPlaintext") continue;
     const leaf = key.split(".").pop() ?? key;
     const hits = listed.filter((line) => line.includes(leaf));
-    lines.push(`  ${key} (staged ${String(value)}):${hits.length === 0 ? " not listed" : ""}`, ...hits.slice(0, 3).map((h) => `    | ${h}`));
+    lines.push(
+      `  ${key} (staged ${String(value)}):${hits.length === 0 ? " not listed" : ""}`,
+      ...hits.slice(0, 3).map((h) => `    | ${h.length > 300 ? `${h.slice(0, 300)}…` : h}`),
+    );
   }
-  const r = runIn(run, [...copilotProfile(o, run), ...copilotArgv(o, run, ONE_LINE, ENV_ROUTE)], envOf(o, run, controls(run, o.token)));
+  const r = runIn(run, [...profile, ...copilotArgv(o, run, ONE_LINE, ENV_ROUTE)], envOf(o, run, controls(run, o.token)));
   lines.push(
     `a run with settings.json and the home's node read-only: ${exitOf(r)}`,
-    ...(r.exit !== 0 ? ["stderr:", ...excerpt(relText(r.stderr, run), 10)] : []),
+    ...(r.exit !== 0 ? ["stderr:", ...excerpt(o, run, r.stderr, 10)] : []),
     `  settings.json unchanged: ${yes(existsSync(settings) && readFileSync(settings, "utf8") === staged)}`,
     `  ${tokenCounts(o, run, r)}`,
   );
@@ -1177,6 +1404,10 @@ const MANUAL = [
   "C12: after c11, check on github.com that the account's Copilot session list holds no new session, and that nothing of the",
   "    run is left outside ~/.factory-worktrees/copilot-probes (the script removes its own runs as each probe ends).",
   "C16: copilot help (and copilot --help): copy the words of the rate-limit and plan-limit messages; they can't be provoked.",
+  "C14 (the hook format, which the script guesses): in Copilot's docs, confirm where a repository's hooks live and their format",
+  '    (c14 writes .github/hooks/probe.json as {"version": 1, "hooks": {"sessionStart": [{"type": "command", "bash": "touch <marker>"}]}}).',
+  "    Then, as a positive control, in a scratch repo of your own that you trust, put that file (touching a marker in /tmp),",
+  "    start an interactive copilot session there, and check the marker appears. Only then does c14's 'hook ran: no' mean anything.",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1209,9 +1440,10 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 /**
  * Runs the named probes in order. Usage errors exit 64; an unusable token file (needed only with
  * `--send` and a probe that prompts) exits 65 before anything is started; a probe that fails
- * prints why and the command exits 1.
+ * prints what it had and why, and the command exits 1; an interrupt (SIGINT, SIGTERM) stops the
+ * command running, prints what the probe had, removes the run folders and exits 130.
  */
-export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const parsed = parse(argv);
   if (typeof parsed === "string") return usageError(parsed);
   const { values, positionals } = parsed;
@@ -1221,53 +1453,87 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
   const model = values.model ?? "";
   if (model !== "" && !COPILOT_ID.test(model)) return usageError(`not a model id: ${model}`);
   const send = values.send === true;
-  const sending = send && positionals.some((p) => (PROBES.get(p)?.prompts ?? 0) > 0);
+  const total = positionals.reduce((n, p) => n + (PROBES.get(p)?.prompts ?? 0), 0);
+  const sending = send && total > 0;
   if (sending && model === "") return usageError("--send needs --model <id> (the cheapest model the plan offers)");
 
+  const user = env.USER ?? userInfo().username;
   let l: Layout;
   try {
     l = layout(env);
   } catch (e) {
     if (!(e instanceof FactoryError)) throw e;
-    process.stderr.write(`copilot-probes: ${e.message}\n`);
+    const home = env.HOME ?? "";
+    process.stderr.write(`copilot-probes: ${redact(home === "" ? e.message : e.message.split(home).join("~"), "", user)}\n`);
     return e.exitCode;
   }
+  const quiet = { l, token: "", user };
   let token = "";
   if (sending) {
     const read = readCopilotToken(l);
     if (!("token" in read)) {
-      process.stderr.write(`copilot-probes: the token file (${copilotTokenFile(l)}) is ${read.state}: ${read.why}\n`);
+      process.stderr.write(scrub(quiet, `copilot-probes: the token file (${copilotTokenFile(l)}) is ${read.state}: ${read.why}\n`));
       return 65;
     }
     token = read.token;
   }
-  const user = env.USER ?? userInfo().username;
-  const safe = (line: string): string => redact(line.split(l.home).join("~"), token, user);
+  const safe = (line: string): string => scrub({ l, token, user }, line);
   const out = resolve(values.out ?? `./copilot-probes-${today()}`);
   mkdirSync(out, { recursive: true });
-  const o: ProbeOptions = { l, env, token, model };
 
-  let failed = false;
-  for (const name of positionals) {
-    const probe = PROBES.get(name);
-    let lines: string[];
-    if (probe === undefined) lines = MANUAL;
-    else if (probe.prompts > 0 && !send) lines = [`# ${name.toUpperCase()}`, `would send ${probe.prompts} prompt(s)`];
-    else {
-      try {
-        lines = [`# ${name.toUpperCase()}${model === "" ? "" : ` (model ${model})`}`, ...probe.run(o)];
-      } catch (e) {
-        failed = true;
-        lines = [`# ${name.toUpperCase()}`, `the probe failed: ${e instanceof Error ? e.message : String(e)}`];
-      } finally {
-        removeRuns();
+  const onSignal = (): void => {
+    interrupted = true;
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  const tick = (): Promise<void> => new Promise((done) => setImmediate(done));
+  try {
+    const swept = sweepStaleRuns(l);
+    const header = [
+      `# copilot-probes: ${positionals.join(" ")}${model === "" ? "" : `, model ${model}`}`,
+      sending ? `sending ${total} prompt(s) in all` : `sending no prompt${total > 0 ? ` (without --send; with it, ${total} prompt(s) in all)` : ""}`,
+      ...(swept > 0 ? [`removed ${swept} stale run folder(s) an earlier, killed run left behind`] : []),
+      ...(positionals.includes("c3") && sending ? KEYCHAIN_WARNING : []),
+      "",
+    ];
+    process.stdout.write(`${header.map(safe).join("\n")}\n`);
+
+    let failed = false;
+    for (const name of positionals) {
+      const probe = PROBES.get(name);
+      let lines: string[];
+      if (probe === undefined) lines = MANUAL;
+      else if (probe.prompts > 0 && !send) lines = [`# ${name.toUpperCase()}`, `would send ${probe.prompts} prompt(s)`];
+      else {
+        const head = `# ${name.toUpperCase()}${model === "" ? "" : ` (model ${model})`}`;
+        const o: ProbeOptions = { l, env, token, model, user, lines: [] };
+        try {
+          lines = [head, ...probe.run(o)];
+        } catch (e) {
+          if (!(e instanceof Interrupted)) await tick();
+          if (e instanceof Interrupted || interrupted) {
+            interrupted = true;
+            lines = [head, ...o.lines, "interrupted: the command running was stopped, and the run folders removed"];
+          } else {
+            failed = true;
+            lines = [head, ...o.lines, `the probe failed: ${e instanceof Error ? e.message : String(e)}`];
+          }
+        } finally {
+          removeRuns();
+        }
       }
+      const text = `${lines.map(safe).join("\n")}\n`;
+      process.stdout.write(text);
+      writeFileSync(join(out, probe === undefined ? "manual.txt" : `${name.toUpperCase()}.txt`), text);
+      await tick();
+      if (interrupted) return 130;
     }
-    const text = `${lines.map(safe).join("\n")}\n`;
-    process.stdout.write(text);
-    writeFileSync(join(out, probe === undefined ? "manual.txt" : `${name.toUpperCase()}.txt`), text);
+    return failed ? 1 : 0;
+  } finally {
+    removeRuns();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
-  return failed ? 1 : 0;
 }
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
