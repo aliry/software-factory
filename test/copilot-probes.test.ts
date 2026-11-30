@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ const SENTINEL = "SENTINEL-MODEL-TEXT-7f3a";
  * The probe script, run with a temp HOME and the stand-in copilot first on PATH, whose every start
  * touches `marker` and then runs `shell` (and does the rest of `b`).
  */
-function probes(t: TestContext, args: string[], o: { token?: number; shell?: string; b?: StandInBehavior } = {}) {
+function probes(t: TestContext, args: string[], o: { token?: number; shell?: string; b?: StandInBehavior; core?: number } = {}) {
   const home = tempHome(t);
   const marker = join(tempDir(t), "spawned");
   const shell = `touch '${marker}' 2>/dev/null; ${o.shell ?? "true"}`;
@@ -29,8 +29,19 @@ function probes(t: TestContext, args: string[], o: { token?: number; shell?: str
   if (o.token !== undefined) writeToken(home, `${SYNTHETIC_TOKEN}\n`, o.token);
   const out = join(tempDir(t), "out");
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const ran = spawnSync(process.execPath, [SCRIPT, ...args, "--out", out], { env, encoding: "utf8", timeout: 120_000 });
+  const [program, argv] = o.core === undefined ? [process.execPath, [SCRIPT, ...args, "--out", out]] : underCoreLimit(o.core, [SCRIPT, ...args, "--out", out]);
+  const ran = spawnSync(program, argv, { env, encoding: "utf8", timeout: 120_000 });
   return { ran, spawned: existsSync(marker), out, home, env };
+}
+
+/** Node run with `args` under a soft core limit of `core`, through `/bin/sh`'s `exec` (so the pid is node's). */
+const underCoreLimit = (core: number, args: string[]): [string, string[]] => ["/bin/sh", ["-c", `ulimit -c ${core}; exec "$0" "$@"`, process.execPath, ...args]];
+
+/** Clears every immutable flag under `dir` (one of the test's own temp folders) and makes it all readable and writable again. */
+function unlock(dir: string): void {
+  if (dir === "" || !existsSync(dir)) return;
+  spawnSync("/usr/bin/chflags", ["-R", "nouchg", dir]);
+  spawnSync("/bin/chmod", ["-R", "u+rwX", dir]);
 }
 
 /** The run folders left under the temp HOME. */
@@ -151,6 +162,18 @@ test("redact masks GitHub token shapes as a backstop, and an email needs a lette
     redact(`x ${owner} y ${pat} z @github/copilot@0.0.1 a@b.example`, SYNTHETIC_TOKEN, "someone"),
     "x <github token> y <github token> z @github/copilot@0.0.1 <email>",
   );
+});
+
+test("--send refuses a soft core limit above 0 before it reads the token, and passes at 0", (t) => {
+  const refused = probes(t, ["c10", "--send", ...MODEL], { token: 0o644, core: 1 });
+  assert.equal(refused.ran.status, 65, refused.ran.stdout + refused.ran.stderr);
+  assert.match(refused.ran.stderr, /run it with `ulimit -c 0`: a core dump from Ctrl-\\ would hold the token/);
+  assert.doesNotMatch(refused.ran.stderr, /chmod 600/, "the token file was read before the core limit was checked");
+  assert.equal(refused.ran.stdout, "");
+  assert.equal(refused.spawned, false, "the stand-in copilot was started");
+  const passed = probes(t, ["c10", "--send", ...MODEL], { token: 0o600, core: 0 });
+  assert.equal(passed.ran.status, 0, passed.ran.stdout + passed.ran.stderr);
+  assert.equal(passed.spawned, true);
 });
 
 test("--send needs --model, and spawns nothing without it", (t) => {
@@ -313,7 +336,10 @@ test("a run folder holding a read-only subfolder is still removed when its probe
 });
 
 test("the sweep removes a read-only run, and names one it cannot remove and goes on with the rest", (t) => {
-  const home = tempHome(t);
+  // Registered before the temp HOME, so it runs before the HOME's removal (hooks run first-in first-out).
+  let home = "";
+  t.after(() => unlock(home));
+  home = tempHome(t);
   const root = join(home, ".factory-worktrees/copilot-probes");
   const deadPid = spawnSync("/usr/bin/true").pid;
   const stale = (name: string): string => {
@@ -326,12 +352,17 @@ test("the sweep removes a read-only run, and names one it cannot remove and goes
   const a = stale("run-a");
   chmodSync(join(a, "locked"), 0o500);
   const b = stale("run-b");
-  spawnSync("/usr/bin/chflags", ["uchg", join(b, "locked/f")]);
   const c = stale("run-c");
   const bin = installStandIn(t, "copilot", {});
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-  const ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", join(tempDir(t), "out")], { env, encoding: "utf8" });
-  spawnSync("/usr/bin/chflags", ["-R", "nouchg", b]);
+  const out = join(tempDir(t), "out");
+  let ran: SpawnSyncReturns<string>;
+  try {
+    assert.equal(spawnSync("/usr/bin/chflags", ["uchg", join(b, "locked/f")]).status, 0, "chflags uchg failed");
+    ran = spawnSync(process.execPath, [SCRIPT, "c6", "--out", out], { env, encoding: "utf8", timeout: 120_000 });
+  } finally {
+    unlock(b);
+  }
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(existsSync(a), false, "a run folder holding a mode-0500 subfolder was left");
   assert.equal(existsSync(c), false, "the sweep stopped at a folder it could not remove");
@@ -403,7 +434,8 @@ for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
     writeToken(home, `${SYNTHETIC_TOKEN}\n`, 0o600);
     const bin = installStandIn(t, "copilot", { shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
     const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone" };
-    const child = spawn(process.execPath, [SCRIPT, "c1", "--out", join(tempDir(t), "out")], { env, stdio: "ignore" });
+    // Under a core limit of 0, so a SIGQUIT writes no core.
+    const child = spawn(...underCoreLimit(0, [SCRIPT, "c1", "--out", join(tempDir(t), "out")]), { env, stdio: "ignore" });
     const exited = new Promise<void>((done) => child.on("close", () => done()));
     const pid = await pidIn(pidFile);
     child.kill(signal);
@@ -419,7 +451,7 @@ for (const signal of ["SIGKILL", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) {
 
 /** The probe script's harness, run as the script runs it, its spec on stdin; resolves to its stdout once it ends. */
 function harness(spec: Record<string, unknown>): { h: ChildProcess; out: Promise<string> } {
-  const h = spawn(process.execPath, ["--input-type=module", "-e", HARNESS], { stdio: ["pipe", "pipe", "ignore"] });
+  const h = spawn(...underCoreLimit(0, ["--input-type=module", "-e", HARNESS]), { stdio: ["pipe", "pipe", "ignore"] });
   let stdout = "";
   h.stdout?.on("data", (d: Buffer) => (stdout += d.toString()));
   const out = new Promise<string>((done) => h.on("close", () => done(stdout)));

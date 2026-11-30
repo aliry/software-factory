@@ -17,8 +17,9 @@
  * would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and
  * remove the run folders under ~/.factory-worktrees/copilot-probes by hand.
  * A SIGINT sent to the script's pid alone (not Ctrl-C) is honoured only when the current probe
- * ends; to stop at once use Ctrl-C or `kill <pid>`. Ctrl-\ ends it at once but writes a core dump
- * holding the token if your shell allows cores (`ulimit -c`); prefer Ctrl-C. Ctrl-Z is not
+ * ends; to stop at once use Ctrl-C or `kill <pid>`. Ctrl-\ ends it at once, and a core dump it
+ * wrote would hold the token, so `--send` refuses to start (exit 65, before the token is read)
+ * unless the soft core limit is 0: run it with `ulimit -c 0`; prefer Ctrl-C. Ctrl-Z is not
  * supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C. A closed terminal
  * leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you
  * remove ~/.factory-worktrees/copilot-probes/run-* by hand.
@@ -77,7 +78,7 @@ export const USAGE =
   "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
   "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.\n" +
   "  a SIGINT sent to the script's pid alone (not Ctrl-C) is honoured only when the current probe ends; to stop at once use Ctrl-C or `kill <pid>`.\n" +
-  "  Ctrl-\\ ends it at once but writes a core dump holding the token if your shell allows cores (`ulimit -c`); prefer Ctrl-C.\n" +
+  "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
   "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; use `fg` or Ctrl-C.\n" +
   "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.";
 
@@ -1589,9 +1590,10 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 }
 
 /**
- * Runs the named probes in order. Usage errors exit 64; an unusable token file (needed only with
- * `--send` and a probe that prompts), or a run-folder root the sweep refuses (a symlink, or not a
- * folder of the user's), exits 65 before anything is started; a probe that fails
+ * Runs the named probes in order. Usage errors exit 64; `--send` under a soft core limit other
+ * than 0 (checked before the token is read), an unusable token file (needed only with `--send`
+ * and a probe that prompts), or a run-folder root the sweep refuses (a symlink, or not a folder of
+ * the user's), exits 65 before anything is started; a probe that fails
  * prints what it had and why, and the command exits 1; Ctrl-C (SIGINT, the only signal it traps)
  * stops the command running, prints what the probe had, removes the run folders and exits 130. Any
  * other signal ends it at once (a trapped one could not run while `spawnSync` waits on the
@@ -1610,6 +1612,14 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const total = positionals.reduce((n, p) => n + (PROBES.get(p)?.prompts ?? 0), 0);
   const sending = send && total > 0;
   if (sending && model === "") return usageError("--send needs --model <id> (the cheapest model the plan offers)");
+  if (send) {
+    const core = spawnSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8" });
+    const limit = core.status === 0 ? core.stdout.trim() : "unknown";
+    if (limit !== "0") {
+      process.stderr.write(`copilot-probes: --send under a core limit of ${limit}: run it with \`ulimit -c 0\`: a core dump from Ctrl-\\ would hold the token\n`);
+      return 65;
+    }
+  }
 
   const user = env.USER ?? userInfo().username;
   let l: Layout;
