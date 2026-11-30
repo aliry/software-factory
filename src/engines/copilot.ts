@@ -31,13 +31,17 @@ export function copilotTokenFile(l: Layout): string {
  * The workers' Copilot token (R111), or why there is none usable: a missing file is `missing`;
  * a link, anything but a regular file of the owner's with no group or other bit, a file larger
  * than 4 KiB, or one that isn't one line holding a fine-grained token is `unusable`. One trailing
- * `\n` or `\r\n` is dropped first. A `why` never holds any of the file's text.
+ * `\n` or `\r\n` is dropped first. A `why` never holds any of the file's text. `getuid` is the
+ * reader's own uid (a test fakes it).
  */
-export function readCopilotToken(l: Layout): { token: string } | { state: "missing" | "unusable"; why: string } {
+export function readCopilotToken(
+  l: Layout,
+  getuid: () => number | undefined = () => process.getuid?.(),
+): { token: string } | { state: "missing" | "unusable"; why: string } {
   const file = copilotTokenFile(l);
   const unusable = (why: string): { state: "unusable"; why: string } => ({ state: "unusable", why });
   const read = readBounded(file, TOKEN_MAX_BYTES, (st) => {
-    if (st.uid !== process.getuid?.()) return "the token file is not yours";
+    if (st.uid !== getuid()) return "the token file is not yours";
     const mode = st.mode & 0o777;
     if ((mode & 0o077) !== 0) return `the token file can be read by others (mode 0${mode.toString(8).padStart(3, "0")}): chmod 600 it`;
     return undefined;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { EFFORTS } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
@@ -239,6 +239,29 @@ test("ready: the program on the workers' PATH, then the token file, never its te
   const linked = tempDir(t);
   symlinkSync(join(standIn, "copilot"), join(linked, "copilot"));
   assert.deepEqual(copilotReady(l, { PATH: linked }), { state: "ok", why: "" });
+});
+
+test("the token reader refuses a token file that isn't the reader's own, by its uid", (t) => {
+  const home = tempDir(t);
+  const l = layout({ HOME: home });
+  writeToken(home);
+  const uid = process.getuid?.() ?? 0;
+  assert.deepEqual(readCopilotToken(l, () => uid + 1), { state: "unusable", why: "the token file is not yours" });
+  assert.deepEqual(readCopilotToken(l, () => uid), { token: SYNTHETIC_TOKEN });
+});
+
+test("ready spawns nothing: the program on PATH is looked at, never started", (t) => {
+  const home = tempDir(t);
+  const l = layout({ HOME: home });
+  const marker = join(tempDir(t), "spawned");
+  const bin = installStandIn(t, "copilot", { shell: `touch '${marker}'` });
+  writeToken(home);
+  assert.deepEqual(copilotReady(l, { PATH: bin }), { state: "ok", why: "" });
+  assert.equal(existsSync(marker), false, "ready started copilot");
+  // The positive control: the same stand-in, started, touches the marker.
+  const ran = spawnSync(join(bin, "copilot"), ["-p", "x"], { cwd: tempDir(t), encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(existsSync(marker), true);
 });
 
 function effective(l: Layout, values: [string, { value: string; source: string }][]): Effective {
