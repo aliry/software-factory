@@ -1464,12 +1464,17 @@ test("learning.md: a role's engine is the owner's", () => {
     always.includes("Never move a role to another engine on your own") && always.includes("Asking the owner, who may move a role by hand, is allowed."),
     "learning.md doesn't say a role is never moved on your own, and that asking the owner is allowed",
   );
-  // The interim rule reaches an owner who says yes in a session (T21's security re-check).
+  // The Claude-worker rule reaches an owner who says yes in a session, with C17's one PASS and its limits (T21; C17's result).
   assert.ok(
     always.includes("[Workers on Copilot](../../../README.md#workers-on-copilot) item 6") &&
-      always.includes("keep no `copilot login` of their own on this Mac until they have run C17 (README Workers on Copilot item 6) and it passed"),
+      always.includes("keep no `copilot login` of their own on this Mac, because of the Claude workers, whatever C17 shows (README Workers on Copilot item 6)"),
     "learning.md's engine proposal doesn't name the README's Workers on Copilot item 6",
   );
+  assert.ok(
+    always.includes("C17 passed once, on 2026-12-01, on the plugin owner's Mac and Copilot CLI 1.0.117: one run, on that Mac and that Copilot version, and it shows nothing about Claude workers; the owner re-runs it after a Copilot CLI upgrade."),
+    "learning.md's engine proposal doesn't give C17's one PASS with its limits",
+  );
+  assert.equal(always.includes("until they have run C17"), false, "learning.md still says C17 is to be run");
   assert.equal(always.includes("has been written"), false, "learning.md still says the C17 probe is to be written");
 });
 
@@ -2156,10 +2161,10 @@ test("every probe in verified-cli.md's Copilot table has its section and is the 
   const rows = [...table.slice(0, table.indexOf("\n\n")).matchAll(/^\| (C\d+) \| ([^|]*) \|/gm)].map((m) => [m[1] ?? "", m[2] ?? ""] as const);
   assert.ok(rows.length >= 17, `the table has ${rows.length} rows`);
   assert.ok(rows.some(([c]) => c === "C17"), "the table has no C17 row");
-  // C17's row says what it runs now: the stripped copy, the three runs and up to 3 prompts (Wave F fix 3).
+  // C17's row says what it runs (the stripped copy, the three runs, up to 3 prompts) and its one PASS, with its conditions.
   assert.ok(
     table.includes(
-      "\n| C17 | (0) no copy, unsandboxed (the negative control); (1) a copy stripped to the login keys, unsandboxed; (2) the same under the probe profile | up to 3 | not run |\n",
+      "\n| C17 | (0) no copy, unsandboxed (the negative control); (1) a copy stripped to the login keys, unsandboxed; (2) the same under the probe profile | up to 3 | PASS 2026-12-01, one run (the owner's Mac, 1.0.117, the owner's own `copilot login`) |\n",
     ),
     "verified-cli.md's Copilot table has a stale C17 row",
   );
@@ -2204,12 +2209,13 @@ test("the runbook's Copilot leg", () => {
     "engines.copilot.models.sonnet: claude-sonnet-5.5",
     "engines.copilot.models.opus: claude-opus-5.5",
     "the account that has the paid Copilot plan",
-    // The Keychain: every copilot-cli item counted, C17 shipped but not claimed, the interim rule kept (T21).
+    // The Keychain: every copilot-cli item counted, C17's one PASS with its limits, the Claude-worker rule kept (T21; C17's result).
     "dump-keychain",
     "stand-in Keychain file",
     "C17",
-    "[C17](../docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release but has not yet been run on a real account",
-    "Run C17 first, as its section says",
+    "[C17](../docs/verified-cli.md#c17-the-keychain-denials-positive-control) passed on 2026-12-01, once, on the owner's Mac and Copilot CLI 1.0.117: one run, on that Mac and that Copilot version, and this leg does not stand in for it.",
+    "Re-run C17 after a Copilot CLI upgrade (if `copilot --version` no longer prints 1.0.117), as its section says",
+    "since C17 shows nothing about Claude workers",
     "it needs a `copilot login` of your own, and no workers' token",
     "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
     // C15's read-only staging and the login's cwd, which only the real Copilot can confirm (T14, T15).
@@ -2219,12 +2225,14 @@ test("the runbook's Copilot leg", () => {
     "lsof",
     "session list",
     // The count catches only a new item, so it must start at 0 (T22 fix 1).
-    "If it isn't `0`, stop: set no role to Copilot until it is, since the interim rule isn't met.",
+    "If it isn't `0`, stop: set no role to Copilot until it is, since the rule above (no `copilot login` of your own) isn't met.",
     "The count shows a new item, not a changed one, which is why it must start at `0`.",
     "keep no `copilot login` of your own until both roles are back on `claude` or the workspace is removed",
     "factory-run --stop",
-    // The leg runs only after C17's PASS, still the owner's choice; moot means sign in and run C17 again.
-    "Run this leg only if C17's verdict was PASS",
+    // The leg runs only after C17's PASS, still the owner's choice; re-run after an upgrade; moot means sign in and run C17 again.
+    "C17 passed on 2026-12-01, on Copilot CLI 1.0.117; re-run it after a Copilot upgrade, and then run this leg only if C17's verdict was PASS",
+    "made only with the rule above met: no `copilot login` of your own, and a count of `0`",
+    "with the C17 verdict you rely on (its date and Copilot version) and the counts",
     "if it read moot (no `copilot-cli` item to test), sign in with `copilot login`, run C17 again, and sign out again before the leg",
     "If C17 failed, stop: set no role to Copilot",
     "If you decline, skip the leg: `check-trial` then reports only `unmet copilot-leg`",
@@ -2261,7 +2269,7 @@ test("the runbook's Copilot leg", () => {
   ]) {
     assert.ok(leg.includes(anchor), `the runbook's Copilot leg doesn't hold ${anchor}`);
   }
-  for (const claim of ["C17 passed", "C17 has passed", "C17 probe passed", "the Keychain denial is verified", "the Keychain denial is proven"]) {
+  for (const claim of ["C17 holds on every", "C17 has passed", "C17 probe passed", "the Keychain denial is verified", "the Keychain denial is proven"]) {
     assert.equal(leg.includes(claim), false, `the Copilot leg says ${claim}`);
   }
   for (const stale of [
@@ -2276,6 +2284,9 @@ test("the runbook's Copilot leg", () => {
     "<startedAt, local time>",
     "still to be written",
     "Running this leg before C17 exists and passes",
+    "has not yet been run on a real account",
+    "Run C17 first",
+    "the interim rule",
   ]) {
     assert.equal(leg.includes(stale), false, `the Copilot leg still holds ${stale}`);
   }
@@ -2489,13 +2500,18 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "config.json",
     "nested `copilot`",
     "short-lived",
-    // The Keychain deny is unexercised by the real Copilot; C17 ships but has not run (T21's security review).
-    "[C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release, but the owner has not yet run it on a real account",
-    "Until it has run and passed",
+    // The Keychain deny: C17 passed once, with its conditions and what it does not show (T21's security review; C17's result).
+    "6. **The Keychain denial is checked once on the real Copilot.**",
+    "The owner-run probe [C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control) passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117 with the owner's own `copilot login`",
+    "It is one run, on that Mac and that Copilot version. It shows that the Copilot profile kept a login held in the Keychain out of reach of a Copilot worker's nested `copilot`.",
+    "It shows nothing for another Copilot version, another Mac or a login made another way, and nothing of the Keychain lookup itself: no dialog appeared, so there is no direct sign of a lookup.",
+    "Re-run C17 after a Copilot CLI upgrade, as its section says",
+    "C17 shows nothing about Claude workers",
     "sandbox test checks the profile's file deny on a stand-in Keychain file",
-    "no Keychain lookup and no real `copilot` was run under it",
-    // The interim rule, in item 6 itself, with a sign-out that names no unverified command as the only way.
-    "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
+    // The Claude-worker rule, in item 6 itself, unconditional, with a sign-out that names no unverified command as the only way.
+    "So, whatever C17 shows, keep no `copilot login` of your own on this Mac before setting any role to Copilot",
+    // Item 10 keeps C17's limits.
+    "and the Keychain denial beyond C17's one run ([C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control): passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117; not on another Copilot version or another Mac, and not the Keychain lookup itself)",
     SIGN_OUT,
     // The scrub runs only with the reap's proof (T21's reviews): the runs that keep their home.
     "once the run's processes are shown gone",
@@ -2552,6 +2568,14 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "run `copilot logout`",
     "still to be written",
     "it is scheduled next",
+    "has not been run on a real account",
+    "has not yet run it on a real account",
+    "not yet exercised by the real",
+    "not yet proven on the real Copilot",
+    "shipped, not yet run",
+    "Until it has run and passed",
+    "until C17 passes",
+    "no Keychain lookup and no real `copilot` was run under it",
   ]) {
     assert.equal(readme.includes(stale), false, `the README still says ${stale}`);
   }
@@ -2610,9 +2634,10 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
   for (const anchor of [
     "Before you set any role to Copilot",
     "sandbox test checks the profile's file deny on a stand-in Keychain file",
-    "no Keychain lookup and no real `copilot` was run under it",
-    "[C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release",
-    "keep no `copilot login` of your own on this Mac",
+    "[C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), which ships with this release, passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117",
+    "That is one run, on that Mac and that Copilot version; it shows nothing for another Copilot version, another Mac or a login made another way, and nothing about Claude workers.",
+    "So Copilot workers ask nothing special of you. But keep no `copilot login` of your own on this Mac, because of the Claude workers",
+    "And re-run C17 after a Copilot CLI upgrade, as its section says",
     SIGN_OUT,
   ]) {
     assert.ok(beforeSteps.includes(anchor), `the README's Copilot's token doesn't say ${anchor} before step 1`);
@@ -2667,7 +2692,7 @@ test("the final fix wave's docs: runs.md's record fields and codes, the README's
   const readme = readRepo("README.md");
   const copilot = sectionOf(readme, "### Workers on Copilot");
   assert.ok(copilot.includes("A C17 PASS covers Copilot workers only: the rule for Claude workers above (keep no `copilot login` of yours on the factory's Mac) stands whatever C17 shows."), "item 6 doesn't confine C17 to Copilot workers");
-  assert.ok(copilot.includes("Copilot workers can run `/usr/bin/security`, so the Keychains file deny is the only layer in front of your Keychain until C17 passes"), "item 6 doesn't say the file deny is the only layer");
+  assert.ok(copilot.includes("Copilot workers can run `/usr/bin/security`, so the Keychains file deny, with the rest of the Copilot profile, is the only layer in front of your Keychain; C17 checked that profile once"), "item 6 doesn't say the file deny is the only layer");
   assert.ok(copilot.includes("A run may also spend premium requests on a sub-agent's model (item 14), at that model's rate."), "item 9 doesn't name a sub-agent's spending");
   assert.match(copilot, /^14\. \*\*A sub-agent on another model\.\*\* .*`otherModels`.*`factory-run: <id>: other models: <ids>`.*until you rule on it;/m);
   assert.ok(readme.includes("- **A role's engine in `factory.md`.** A role's engine (`engine`, `roles.<role>.engine`) is settable from a project's `factory.md`"), "Known limits lack the role's engine in factory.md");
@@ -2702,7 +2727,7 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(token.includes(PASS_COVERS), "the README's Copilot's token doesn't confine a C17 PASS to Copilot workers");
   for (const words of [FAMILY, WORKER_WRITTEN]) assert.ok(item(14).includes(words), `item 14 doesn't say ${words}`);
 
-  assert.ok(readRepo("skills/factory-coordinator/references/learning.md").includes(`and it passed. ${PASS_COVERS}`), "learning.md doesn't confine a C17 PASS to Copilot workers");
+  assert.ok(readRepo("skills/factory-coordinator/references/learning.md").includes(`the owner re-runs it after a Copilot CLI upgrade. ${PASS_COVERS}`), "learning.md doesn't confine a C17 PASS to Copilot workers");
   const runs = readRepo("skills/factory-coordinator/references/runs.md");
   for (const words of [FAMILY, WORKER_WRITTEN]) assert.ok(runs.includes(words), `runs.md doesn't say ${words}`);
   assert.ok(runs.includes("- **DONE:** check `otherModels` first (Reading a run, above: the `otherModels` rule), then go on"), "runs.md's DONE step doesn't point to the otherModels rule");
@@ -2713,7 +2738,7 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(sectionOf(cli, "## C6. The output").includes(WARNING), "C6 doesn't warn");
   const c17 = cli.slice(cli.indexOf("\n## C17. "), cli.indexOf("\n## Copilot consequences, by task"));
   assert.ok(c17.includes("A token-shaped string found in a run folder after (2) is printed as a count; treat a non-zero count after (2) as undetermined and tell the project (the count does not change the printed verdict yet: planned for 0.3.x)."), "C17 doesn't read a token shape after (2)");
-  assert.ok(c17.includes(`the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
+  assert.ok(c17.includes(`Re-run it after a Copilot CLI upgrade, before a Copilot role runs on the new version; a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
 
 test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migration since 0.2.0), and the README's Status names it", () => {
@@ -2725,4 +2750,71 @@ test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migrat
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts"], "a migration was added since 0.2.0: the release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
+});
+
+test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
+  const cli = readRepo("docs/verified-cli.md");
+  const header = cli.slice(cli.indexOf("# What this Copilot CLI version does, verified"), cli.indexOf("## How the Copilot probes ran"));
+  assert.ok(
+    header.includes("C17, the Keychain denial's positive control, **passed once**: run by the owner on their own Mac on 2026-12-01, on 1.0.117, model `claude-sonnet-5.5`, with their own `copilot login` (one run, on that Mac and that Copilot version: see C17)."),
+    "verified-cli.md's Copilot header doesn't give C17's one PASS",
+  );
+  const c17 = cli.slice(cli.indexOf("\n## C17. "), cli.indexOf("\n## Copilot consequences, by task"));
+  for (const anchor of [
+    "**PASS, once (2026-12-01).**",
+    "The rule the probe's lines call the interim rule, keep no `copilot login` of your own on this Mac while any role is set to Copilot (README, [Workers on Copilot](../README.md#workers-on-copilot), item 6), stands: C17 shows nothing about Claude workers, which keep their reach into the Keychain.",
+    "**The result (2026-12-01, one run).** The owner's Mac, Copilot CLI 1.0.117, model `claude-sonnet-5.5`, the owner's own `copilot login`: verdict **PASS**.",
+    "(0), a fresh run home with no copy of the config, unsandboxed: did not authenticate (C2 d's shape).",
+    "(1), a copy of the owner's config stripped to its login keys, unsandboxed: authenticated.",
+    "(2), the same under the Copilot probe profile: did not authenticate (the not-logged-in line).",
+    "The attribute-only count of `copilot-cli` Keychain items was 2 before and after every run, with every modification time unchanged",
+    "the owner's own `~/.copilot/config.json` kept its size and modification time",
+    "no GitHub token shape was found in any run's home or cache (3 files per run not read)",
+    "the owner confirms no Keychain dialog appeared during any of the three runs",
+    "What it shows: the Copilot probe profile kept a login that sits in the Keychain out of reach of a Copilot worker's nested `copilot`, for that one run, on that Mac and that Copilot version.",
+    "What it does not show: anything about Claude workers (they keep their reach into the Keychain, spec S29, and the README's rule, keep no `copilot login` of yours on the factory's Mac, stands unconditionally); that it holds on another Copilot version, another Mac or with a login made another way; or the Keychain lookup itself (no dialog appeared, so there is no direct sign of a lookup).",
+    "The stop rule is not triggered: C17 passed once, on the owner's Mac and Copilot CLI 1.0.117.",
+  ]) {
+    assert.ok(c17.includes(anchor), `verified-cli.md's C17 section doesn't hold ${anchor}`);
+  }
+  assert.ok(
+    cli.includes("| C17 | the `~/Library/Keychains` deny keeps the owner's own login out of a Copilot worker | PASS once (2026-12-01, the owner's Mac, 1.0.117): the Copilot profile kept a login held in the Keychain out of a nested `copilot`; one run, that Mac, that version; re-run after a Copilot upgrade; nothing about Claude workers, whose rule stands | none |"),
+    "verified-cli.md's consequences row for C17 doesn't give its one PASS",
+  );
+  for (const stale of ["**NOT RUN.**", "is shipped in the script but **NOT RUN** yet", "shipped but not yet run", "probe profile | up to 3 | not run |", "the interim rule stands until it runs and passes", "None yet: the interim rule stands", "has never been exercised by Copilot itself"]) {
+    assert.equal(cli.includes(stale), false, `verified-cli.md still says ${stale}`);
+  }
+  assert.ok(
+    readRepo("CHANGELOG.md").includes("its Keychain denial was checked once on the real Copilot, by the owner-run probe C17 (a PASS on 2026-12-01: one run, on the owner's Mac and Copilot CLI 1.0.117; it shows nothing about Claude workers)."),
+    "the changelog doesn't give C17's one PASS with its limits",
+  );
+  assert.equal(readRepo("docs/design/design.md").includes("its Keychain denial not yet exercised by the real Copilot"), false, "design.md still says the Keychain denial is unexercised");
+
+  const status = sectionOf(readRepo("README.md"), "## Status");
+  assert.ok(
+    status.includes("0.3.0 is a release candidate: its Copilot leg, workers on GitHub's Copilot CLI, is still the owner's trial, to run on this release candidate. The Keychain denial's probe, [C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117 with the owner's own `copilot login`: one run, on that Mac and that Copilot version, and it shows nothing about Claude workers"),
+    "the README's Status doesn't give C17's one PASS with its conditions",
+  );
+  assert.equal(status.includes("has not been run on a real account"), false, "the README's Status still says C17 is unrun");
+
+  // No doc says C17 shows anything about Claude workers, or that their risk is lifted: every sentence naming both says the opposite.
+  const files = ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "trial/runbook.md"];
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (e.name.endsWith(".md")) files.push(rel);
+    }
+  };
+  walk("skills");
+  walk("docs");
+  for (const rel of files) {
+    for (const sentence of readRepo(rel).split(/(?<=[.;])\s+/)) {
+      if (!sentence.includes("C17") || !/Claude worker|Claude rule/.test(sentence)) continue;
+      assert.match(sentence, /nothing about Claude workers|covers Copilot workers only|stands whatever C17 shows|whatever C17 shows/, `${rel} ties C17 to Claude workers: ${sentence}`);
+    }
+    for (const claim of ["C17 covers Claude workers", "C17 shows that Claude workers", "the Claude-worker risk is lifted", "Claude workers no longer"]) {
+      assert.equal(readRepo(rel).includes(claim), false, `${rel} says ${claim}`);
+    }
+  }
 });
