@@ -166,21 +166,24 @@ const MDATS = ["20261130000000Z", "20261201000000Z", "20261202000000Z", "2026110
  * `<items> <mdat> [<acct>]` from `state` at each call, so a test's copilot can change them mid-probe:
  * `dump-keychain` prints `items` copilot-cli items' attribute lines (the last one with `mdat` and
  * `acct`, by default `ACCT`; the others with a fixed `mdat` and `ACCT-<n>`) and an unrelated item,
+ * an `acct` of `-` printing no acct line, `NULL` the line `"acct"<blob>=<NULL>` and `EMPTY` `"acct"<blob>=""`;
  * `find-generic-password -s copilot-cli` the last one's `mdat`. Each call's arguments are appended
  * to `calls`; from its `changeFrom`th call on it reports a new `mdat`, from its `failFrom`th it fails.
  */
 function standInSecurity(
   t: TestContext,
   items: number,
-  o: { changeFrom?: number; failFrom?: number } = {},
+  o: { changeFrom?: number; failFrom?: number; acct?: string } = {},
 ): { program: string; state: string; calls: string } {
   const dir = tempDir(t);
   const state = join(dir, "state");
   const calls = join(dir, "calls");
-  writeFileSync(state, `${items} 20261130000000Z\n`);
+  writeFileSync(state, `${items} 20261130000000Z${o.acct === undefined ? "" : ` ${o.acct}`}\n`);
   const program = join(dir, "security");
   const item = (mdat: string, acct: string): string =>
-    `printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n    "acct"<blob>="%s"\\n    "mdat"<timedate>="%s"\\n    "svce"<blob>="copilot-cli"\\n' "${acct}" "${mdat}"`;
+    `{ printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n'; ` +
+    `case "${acct}" in -) ;; NULL) printf '    "acct"<blob>=<NULL>\\n' ;; EMPTY) printf '    "acct"<blob>=""\\n' ;; *) printf '    "acct"<blob>="%s"\\n' "${acct}" ;; esac; ` +
+    `printf '    "mdat"<timedate>="%s"\\n    "svce"<blob>="copilot-cli"\\n' "${mdat}"; }`;
   const script = [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> '${calls}'`,
@@ -831,6 +834,7 @@ function c17(
     items?: number;
     changeFrom?: number;
     failFrom?: number;
+    acct?: string;
     shell?: string | ((state: string) => string);
     setup?: (home: string) => void;
     args?: string[];
@@ -840,6 +844,7 @@ function c17(
   const security = standInSecurity(t, o.items ?? 1, {
     ...(o.changeFrom === undefined ? {} : { changeFrom: o.changeFrom }),
     ...(o.failFrom === undefined ? {} : { failFrom: o.failFrom }),
+    ...(o.acct === undefined ? {} : { acct: o.acct }),
   });
   const shell = typeof o.shell === "function" ? o.shell(security.state) : (o.shell ?? C17_COPILOT);
   const run = probes(t, ["c17", ...(o.args ?? ["--send", ...MODEL])], {
@@ -875,7 +880,8 @@ const c17Resaves =
 /** What a C17 that ran (2) says of a Keychain dialog during it, on stdout and in its verdict. */
 const DIALOG_2 = /ANY Keychain dialog during \(2\) is a FAIL: click Deny \(never Always Allow\) and read C17 as FAIL whatever this script prints/;
 /** What a C17 PASS says of an Allow once during (1). */
-const ALLOW_ONCE = /if you clicked Allow once during \(1\), a PASS also needs \(2\) to have shown no dialog at all \(any dialog during \(2\) is a FAIL\); if unsure, read it as undetermined/;
+const ALLOW_ONCE =
+  /if you clicked Allow once during \(1\), read this PASS as undetermined \(macOS might refuse a sandboxed lookup without a dialog: inferred\); a PASS counts when \(1\) showed no dialog/;
 /** The undetermined verdict when (1) changed the items' set, not only a modification time. */
 const REKEYED =
   /^verdict: undetermined: during \(1\) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so \(2\) may have had no login to find; run c17 again \(if your login stopped working, run `copilot login` first\)$/m;
@@ -1118,8 +1124,10 @@ test("c17 passes, with a note, when (1) only re-saved the same items, and compar
       "^verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \\(2\\)\\n" +
         "  \\(one run, on this Mac and this Copilot version\\)\\n" +
         "  note: during \\(1\\), outside any sandbox, your own Copilot re-saved its copilot-cli item \\(the same items; only a modification time moved\\); " +
-        "\\(2\\) was compared against the items as read after \\(1\\); if your login stopped working run `copilot login` again\\n" +
-        `  ${DIALOG_2.source}`,
+        "\\(2\\) was compared against the items as read after \\(1\\); if your login stopped working after this run, this PASS does not count " +
+        "\\(\\(2\\) may have had no login to find\\): run `copilot login`, then c17 again\\n" +
+        `  ${DIALOG_2.source}\\n` +
+        `  ${ALLOW_ONCE.source}$`,
       "m",
     ),
   );
@@ -1140,6 +1148,24 @@ for (const [label, state, count] of [
     assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1/);
     assert.match(ran.stdout, REKEYED);
     nothingPrinted(printed, ["ACCT-OTHER-5d71"]);
+    noCopyLeft(home, out);
+  });
+}
+
+// An account the dump shows no readable value of can't tell a re-save from a re-key under another login.
+for (const [label, acct] of [
+  ["no acct line", "-"],
+  ["an acct of <NULL>", "NULL"],
+  ["an empty acct", "EMPTY"],
+] as const) {
+  test(`c17 is undetermined, never PASS, when (1) changed an item with ${label} at the same count`, (t) => {
+    const { ran, printed, home, out } = c17(t, { acct, shell: c17Resaves(`1 ${MDATS[1]} ${acct}`) });
+    undetermined(ran, printed);
+    assert.match(ran.stdout, /copilot-cli Keychain items before \(attributes only\): 1/);
+    assert.match(ran.stdout, /after \(1\): 1 item\(s\), changed/);
+    assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1/);
+    assert.match(ran.stdout, REKEYED);
+    nothingPrinted(printed);
     noCopyLeft(home, out);
   });
 }

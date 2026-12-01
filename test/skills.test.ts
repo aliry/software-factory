@@ -2156,6 +2156,13 @@ test("every probe in verified-cli.md's Copilot table has its section and is the 
   const rows = [...table.slice(0, table.indexOf("\n\n")).matchAll(/^\| (C\d+) \| ([^|]*) \|/gm)].map((m) => [m[1] ?? "", m[2] ?? ""] as const);
   assert.ok(rows.length >= 17, `the table has ${rows.length} rows`);
   assert.ok(rows.some(([c]) => c === "C17"), "the table has no C17 row");
+  // C17's row says what it runs now: the stripped copy, the three runs and up to 3 prompts (Wave F fix 3).
+  assert.ok(
+    table.includes(
+      "\n| C17 | (0) no copy, unsandboxed (the negative control); (1) a copy stripped to the login keys, unsandboxed; (2) the same under the probe profile | up to 3 | not run |\n",
+    ),
+    "verified-cli.md's Copilot table has a stale C17 row",
+  );
   const manual = PROBES_MANUAL.join("\n");
   for (const [c, what] of rows) {
     assert.ok(doc.includes(`\n## ${c}. `), `verified-cli.md has no ${c} section`);
@@ -2561,8 +2568,10 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "Up to 3 prompts, on your plan.",
     "the same items (by each item's account and service, compared in memory and never printed), only a modification time moved",
     "during (1) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so (2) may have had no login to find",
-    "if you clicked Allow once during (1), a PASS also needs (2) to have shown no dialog at all",
-    "A PASS is strongest when (1) ran with no Keychain dialog at all.",
+    // Wave F fix 3: an unreadable account, a login that stopped working, and an Allow once during (1).
+    "if you clicked Allow once during (1), read this PASS as undetermined (macOS might refuse a sandboxed lookup without a dialog: inferred); a PASS counts when (1) showed no dialog",
+    "so (2) most likely still had a login to find (the probe cannot read the secret; a login that stopped working voids the PASS)",
+    "An item with no readable account (no `acct` line, `<NULL>` or empty) in either reading cannot show the same items, so a change during (1) then reads undetermined.",
   ]) {
     assert.ok(c17.includes(anchor), `verified-cli.md's C17 section doesn't hold ${anchor}`);
   }
@@ -2574,6 +2583,9 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "Two prompts at most",
     "no item changed during either run",
     "It copies that file into a fresh run home",
+    "a PASS also needs (2) to have shown no dialog at all",
+    "A PASS is strongest when",
+    "so (2) still had a login to find",
   ]) {
     assert.equal(c17.includes(stale), false, `verified-cli.md's C17 section still holds ${stale}`);
   }

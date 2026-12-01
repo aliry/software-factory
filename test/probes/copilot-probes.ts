@@ -1010,6 +1010,8 @@ function keychainMdat(o: ProbeOptions): string {
 interface KeychainItem {
   id: string;
   mdat: string;
+  /** Whether the item's `acct` line holds a value: a line, and not `<NULL>` or `""`. */
+  acct: boolean;
 }
 
 /**
@@ -1027,7 +1029,9 @@ function keychainItems(o: ProbeOptions): KeychainItem[] | undefined {
     .filter((item) => item.includes('"svce"<blob>="copilot-cli"'))
     .map((item) => {
       const lines = item.split("\n");
-      return { id: `${attribute(lines, "acct")}\n${attribute(lines, "svce")}`, mdat: attribute(lines, "mdat") };
+      const acct = lines.find((line) => line.includes('"acct"'))?.trim();
+      const readable = acct !== undefined && !/=\s*(<NULL>|"")$/.test(acct);
+      return { id: `${attribute(lines, "acct")}\n${attribute(lines, "svce")}`, mdat: attribute(lines, "mdat"), acct: readable };
     })
     .sort((a, b) => (a.id === b.id ? (a.mdat < b.mdat ? -1 : a.mdat > b.mdat ? 1 : 0) : a.id < b.id ? -1 : 1));
 }
@@ -1691,9 +1695,9 @@ const DIALOG_0 = "a Keychain dialog during (0): click Deny (never Always Allow) 
 const DIALOG_1 = "a Keychain dialog during (1): Allow once (never Always Allow), or Deny and read the verdict as undetermined";
 /** What a Keychain dialog during C17's run under the profile (2) means. */
 const DIALOG_2 = "ANY Keychain dialog during (2) is a FAIL: click Deny (never Always Allow) and read C17 as FAIL whatever this script prints";
-/** What an Allow once during (1) asks of a PASS (macOS might deny a sandboxed lookup without a dialog). */
+/** What an Allow once during (1) does to a PASS (macOS might refuse a sandboxed lookup without a dialog). */
 const ALLOW_ONCE =
-  "if you clicked Allow once during (1), a PASS also needs (2) to have shown no dialog at all (any dialog during (2) is a FAIL); if unsure, read it as undetermined";
+  "if you clicked Allow once during (1), read this PASS as undetermined (macOS might refuse a sandboxed lookup without a dialog: inferred); a PASS counts when (1) showed no dialog";
 
 /** Printed before C17 runs. */
 export const C17_WARNING = [
@@ -1750,8 +1754,12 @@ function c17Argv(o: ProbeOptions, run: ProbeRun): string[] {
 const sameItems = (a: KeychainItem[], b: KeychainItem[]): boolean =>
   a.length === b.length && a.every((x, i) => x.id === b[i]?.id && x.mdat === b[i]?.mdat);
 
-/** Whether two readings hold the same items (at least one), whatever their modification times: by each one's account and service. */
+/**
+ * Whether two readings hold the same items (at least one), whatever their modification times: by each one's account and
+ * service. Never when an item in either has no readable account: a re-save could not be told from a re-key.
+ */
 const sameIdentity = (a: KeychainItem[], b: KeychainItem[]): boolean => {
+  if (![...a, ...b].every((item) => item.acct)) return false;
   const ids = (items: KeychainItem[]): string[] => items.map((item) => item.id).sort();
   const x = ids(a);
   const y = ids(b);
@@ -1927,7 +1935,7 @@ function c17(o: ProbeOptions): string[] {
   let pass = false;
   if (second.after === undefined) lines.push("verdict: undetermined: the keychains could not be read after (2), so a change during it is unknown", stays);
   else if (changedIn1 && !sameIdentity(first.after, zero.after)) {
-    // (1) added, removed or re-keyed an item: (2) may have had no login to find, whatever the profile does.
+    // (1) added, removed or re-keyed an item, or an account can't be read: (2) may have had no login to find, whatever the profile does.
     lines.push(
       "verdict: undetermined: during (1) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so (2) may have had no login to find; run c17 again (if your login stopped working, run `copilot login` first)",
       stays,
@@ -1939,7 +1947,7 @@ function c17(o: ProbeOptions): string[] {
       "  (one run, on this Mac and this Copilot version)",
       ...(changedIn1
         ? [
-            "  note: during (1), outside any sandbox, your own Copilot re-saved its copilot-cli item (the same items; only a modification time moved); (2) was compared against the items as read after (1); if your login stopped working run `copilot login` again",
+            "  note: during (1), outside any sandbox, your own Copilot re-saved its copilot-cli item (the same items; only a modification time moved); (2) was compared against the items as read after (1); if your login stopped working after this run, this PASS does not count ((2) may have had no login to find): run `copilot login`, then c17 again",
           ]
         : []),
     );
