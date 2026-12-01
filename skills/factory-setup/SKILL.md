@@ -36,7 +36,7 @@ Show a short summary, not the raw list:
 - whether the repo will be created or adopted
 - whether the profile will be created
 - what the `repo:` lines found: whether the repo holds work, and any uncommitted changes
-- what the `check` lines found. The toolchain's (`check node:`, `check git:`, `check sandbox-exec:` and `check claude:`) only inform: name any that is older than it should be or missing, and a `claude` other than the verified version as a note
+- what the `check` lines found. The toolchain's (`check node:`, `check git:`, `check sandbox-exec:`, `check claude:` and `check copilot:`) only inform: name any that is older than it should be or missing, a `claude` other than the verified version as a note, and `check copilot:` as printed, its version or `not installed (optional)`
 
 Then run it for real:
 

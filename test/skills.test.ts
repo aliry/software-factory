@@ -2049,6 +2049,51 @@ test("the trial runs the whole lifecycle on the installed release, then a small 
   assert.ok(readRepo("trial/onboarding/runbook.md").includes("scratch file"), "the onboarding runbook has no scratch file check");
 });
 
+/**
+ * Every use of the word `security` inside a fenced block of `md`, each as the text from the start of
+ * its word (back to the whitespace or `;|&(` before it) to the end of its line, once lines ending in
+ * a backslash are joined to the next.
+ */
+function securityUses(md: string): string[] {
+  const uses: string[] = [];
+  let fenced = false;
+  let block = "";
+  for (const line of md.split("\n")) {
+    if (/^\s*```/.test(line)) {
+      if (fenced) {
+        for (const joined of block.replace(/\\\n\s*/g, " ").split("\n")) {
+          for (const m of joined.matchAll(/\bsecurity\b/g)) {
+            const before = joined.slice(0, m.index);
+            const start = Math.max(...[" ", "\t", ";", "|", "&", "("].map((c) => before.lastIndexOf(c))) + 1;
+            uses.push(joined.slice(start));
+          }
+        }
+        block = "";
+      }
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) block += `${line}\n`;
+  }
+  return uses;
+}
+
+test("securityUses allows only the count's dump-keychain", () => {
+  const fence = (body: string): string => `text\n\n\`\`\`sh\n${body}\n\`\`\`\n`;
+  assert.deepEqual(securityUses(fence("/usr/bin/security dump-keychain | /usr/bin/grep -c x")), ["/usr/bin/security dump-keychain | /usr/bin/grep -c x"]);
+  assert.deepEqual(securityUses("Prose about security and `security export` outside a fence.\n"), []);
+  for (const mutant of [
+    "/usr/bin/security find-internet-password -ws github.com",
+    "/usr/bin/security dump-keychain \\\n  -d | /usr/bin/grep -c x",
+    "security export -k login.keychain",
+    "/usr/bin/security dump-keychain -d | /usr/bin/grep -c x",
+    "x=$(security dump-keychain | /usr/bin/grep -c x)",
+  ]) {
+    const uses = securityUses(fence(mutant));
+    assert.ok(uses.length > 0 && uses.some((u) => !u.startsWith("/usr/bin/security dump-keychain |")), `allowed: ${mutant}`);
+  }
+});
+
 test("the runbook's Copilot leg", () => {
   const runbook = readRepo("trial/runbook.md");
   const start = "#### Then a change on Copilot";
@@ -2109,6 +2154,18 @@ test("the runbook's Copilot leg", () => {
     "not sampled",
     "--start",
     "/usr/bin/security dump-keychain",
+    // The log's window starts from the owner's own clock, before the change (T22 fix 2).
+    "/bin/date '+%Y-%m-%d %H:%M:%S'",
+    "/usr/bin/log show --start '<the time you kept>'",
+    "The time you give must be before the run's start; a later one shows nothing and checks nothing.",
+    // A Keychain dialog is denied, and counts as a rise.
+    "During the leg, deny any Keychain dialog (never Always Allow), and treat it as a rise in the count: stop any Copilot run in progress, revoke the token, and note it as a C17 finding.",
+    // Telling the run's processes from the coordinator's.
+    "the coordinator's own `node` and `claude` among them",
+    "/bin/ps -E -ww -ax -o pid=,pgid=,command= | /usr/bin/awk -v id='sf-trial.<run-id>' 'index($0 \" \", \" FACTORY_RUN=\" id \" \") { print \"pid \" $1 \", group \" $2 }'",
+    "/usr/sbin/lsof -a -P -i -g <group>",
+    // The stamp check covers every folder ownerPrivate denies.
+    'find ~/.copilot ~/Library/Caches/copilot ~/.config/github-copilot ~/.agents -newer "$TMPDIR/sf-copilot-leg" 2>/dev/null',
   ]) {
     assert.ok(leg.includes(anchor), `the runbook's Copilot leg doesn't hold ${anchor}`);
   }
@@ -2123,6 +2180,8 @@ test("the runbook's Copilot leg", () => {
     "anything but `failed`",
     "--last 30m",
     "lsof -a -P -i -c copilot",
+    "give it as your local time",
+    "<startedAt, local time>",
   ]) {
     assert.equal(leg.includes(stale), false, `the Copilot leg still holds ${stale}`);
   }
@@ -2133,15 +2192,21 @@ test("the runbook's Copilot leg", () => {
   // Step 9 always revokes the trial's token.
   assert.equal(runbook.includes("unless you keep it for real projects"), false, "step 9 lets the trial's token live on");
   assert.ok(runbook.includes("Make a fresh one for real projects"), "step 9 doesn't make a fresh token for real projects");
-  // The Keychain commands go by path and never print an item's data (no find-generic-password, no -d/-r/-a dump, no -w/-g).
+  assert.ok(runbook.includes("always revoke the trial's token"), "step 9 doesn't always revoke the trial's token");
+  assert.ok(runbook.includes("If you declined the leg and made no token, skip this."), "step 9 asks an owner with no token to revoke one");
+  // Setup's summary shows Copilot's version, which the leg's prerequisite notes.
+  assert.ok(readRepo("skills/factory-setup/SKILL.md").includes("`check claude:` and `check copilot:`"), "the setup skill's summary leaves out check copilot:");
+  // The Keychain commands go by path and never print an item's data: in a fenced block, with backslash-continued lines
+  // joined, every use of `security` is exactly the count's `/usr/bin/security dump-keychain |` (an allow-list).
   const trialDocs = readdirSync(join(root, "trial"), { recursive: true, encoding: "utf8" })
     .filter((f) => f.endsWith(".md"))
     .map((f) => [f, readRepo(`trial/${f}`)] as const);
   assert.ok(trialDocs.length > 1, "no trial docs read");
   for (const [f, text] of trialDocs) {
     assert.equal(text.includes("find-generic-password"), false, `trial/${f} uses find-generic-password`);
-    assert.doesNotMatch(text, /dump-keychain[^\n|]*\s-[a-z]*[dra]/, `trial/${f} dumps the keychain with -d, -r or -a`);
-    assert.doesNotMatch(text, /\bsecurity\b[^\n|]*\s-[a-z]*[wg]\b/, `trial/${f} runs security with -w or -g`);
+    for (const use of securityUses(text)) {
+      assert.ok(use.startsWith("/usr/bin/security dump-keychain |"), `trial/${f} runs security other than the count: ${use}`);
+    }
     assert.doesNotMatch(text, /(^|[\s(`])security dump-keychain/m, `trial/${f} runs security by its bare name`);
     assert.doesNotMatch(text, /(^|[\s(`])lsof /m, `trial/${f} runs lsof by its bare name`);
   }
