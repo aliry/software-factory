@@ -16,6 +16,7 @@ import { checkRegistered } from "../config/repo-record.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { outline, readPlan, taskText } from "./read.ts";
+import { checkDependencies } from "./task-lines.ts";
 
 export const USAGE = "usage: factory-plan check <plan> | task <plan> <n> --out <file>";
 
@@ -138,7 +139,8 @@ function writeOut(file: string, text: string): void {
 /**
  * Runs one command and returns its exit code. `check` prints the plan's outline; `task` writes Task
  * `<n>`'s text to `--out`, a file in the workspace's `briefs/` (`confinedOut`), and prints
- * `task <n>: <lines> lines`. Both exit 0, 65 on a refusal (the plan's: R71's codes, `out-outside`
+ * `task <n>: <lines> lines`. Both exit 0, 65 on a refusal (the plan's: R71's codes, and for `check`
+ * the `dependency-*` ones of `checkDependencies`; `out-outside`
  * for an `--out` anywhere else, checked before anything is read, or a symlink, pipe or linked file there,
  * `workspace-unregistered` for `task` run in a workspace `factory-init` didn't make, or `bad-file`
  * for a file that can't be read or written), 64 on a usage error.
@@ -163,7 +165,9 @@ export function main(argv: string[]): number {
       throw new FactoryError("bad-file", `can't read the plan (${code})`, 65);
     }
     if (args.command === "check") {
-      process.stdout.write(outline(readPlan(text)));
+      const plan = readPlan(text);
+      checkDependencies(plan, text);
+      process.stdout.write(outline(plan));
       return 0;
     }
     const task = taskText(text, args.n);
