@@ -4,7 +4,18 @@ import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { builderRoles } from "../run/roles.ts";
 import { ENGINES } from "../engines/index.ts";
-import { SIZES, byKey, configNotes, knownRoles, loadConfig, shownValue, validate } from "./resolve.ts";
+import {
+  CAP_KEYS,
+  SIZES,
+  byKey,
+  configNotes,
+  honouredCap,
+  knownRoles,
+  loadConfig,
+  shownValue,
+  validate,
+} from "./resolve.ts";
+import type { CapKey, Effective } from "./resolve.ts";
 import { readWindow } from "./window.ts";
 
 export const USAGE = "usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]";
@@ -47,13 +58,31 @@ export function parseConfigArgs(argv: string[]): ConfigArgs {
   throw usage(command === undefined ? "no command" : `bad arguments for ${command}`);
 }
 
+function capKey(key: string): CapKey | undefined {
+  return CAP_KEYS.find((k) => k === key);
+}
+
+/**
+ * A key's value and source as `show` and `get` print them: a cap is the one the runner honours
+ * (`honouredCap`, R123), its source the ceiling's with `, clamped` when the ceiling won; any other key
+ * as it resolved.
+ */
+function shown(c: Effective, key: string): { value: string; source: string } | undefined {
+  const entry = c.values.get(key);
+  const cap = capKey(key);
+  if (entry === undefined || cap === undefined) return entry;
+  const honoured = honouredCap(c, cap);
+  return honoured.clamped ? { value: String(honoured.value), source: `${honoured.source}, clamped` } : entry;
+}
+
 /**
  * Runs one command and returns its exit code. `check` reports a settings file it can't load (bad
  * syntax, a duplicate, a key outside its layer) as one problem, and says on stderr that it stopped there.
  * It reports a malformed autonomy window, which the other commands ignore, as `bad-window:
  * autonomy-window:<line>` (R77). It notes each old level name after the problems (`note renamed-level:
  * …`), each old key name (`note renamed-key: …`) and each table id an enabled role uses with no
- * verified efforts (`note effort-unverified: …`), all from `configNotes`; a note alone exits 0.
+ * verified efforts (`note effort-unverified: …`) and the parallel notes, all from `configNotes`; a note
+ * alone exits 0. `show` and `get` print a cap the runner clamps as it honours it (R123).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
@@ -70,14 +99,14 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): numb
     if (args.command === "show") {
       const keys = [...c.values.keys()].sort(byKey);
       const lines = keys.map((key) => {
-        const entry = c.values.get(key);
+        const entry = shown(c, key);
         return `${key} = ${shownValue(key, entry?.value ?? "")}  (${entry?.source ?? ""})`;
       });
       process.stdout.write(lines.map((line) => `${line}\n`).join(""));
       return 0;
     }
     if (args.command === "get") {
-      const entry = c.values.get(args.key ?? "");
+      const entry = shown(c, args.key ?? "");
       if (!entry) {
         process.stderr.write(`factory-config: not-set: ${args.key ?? ""}\n`);
         return 1;
