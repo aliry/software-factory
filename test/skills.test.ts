@@ -2087,6 +2087,8 @@ function securityUses(md: string): string[] {
         code(block);
         block = "";
       } else {
+        code(indented);
+        indented = "";
         prose(paragraph);
         paragraph = "";
       }
@@ -2117,7 +2119,8 @@ function securityUses(md: string): string[] {
       blank = false;
     }
   }
-  code(fence !== "" ? block : indented);
+  code(block);
+  code(indented);
   prose(paragraph);
   return uses;
 }
@@ -2140,6 +2143,7 @@ test("securityUses allows only the count's dump-keychain", () => {
     "text\n\n    /usr/bin/security dump-keychain -d\n",
     "Run <code>/usr/bin/security export -k login.keychain</code> now.\n",
     "text\n\n```sh\n/usr/bin/security dump-keychain -d\n",
+    "text\n\n    /usr/bin/security dump-keychain -d\n```sh\necho never closed\n",
   ]) {
     const uses = securityUses(mutant);
     assert.ok(uses.length > 0 && uses.some((u) => !u.startsWith("/usr/bin/security dump-keychain |")), `allowed: ${mutant}`);
@@ -2545,15 +2549,32 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
   for (const anchor of [
     "none of its `--allow-all-tools`, `--allow-all-paths` or `--allow-all-urls` flags, with the `shell` and `write` tools denied",
     "it can write anything you can, and rewrite its own Keychain item",
-    "Never click Always Allow. A dialog during (1): Allow once, or Deny and read the verdict as undetermined. Any Keychain dialog during (2): click Deny and read C17 as FAIL whatever the script prints",
+    "Never click Always Allow. A dialog during (0): click Deny and read the verdict as undetermined. A dialog during (1): Allow once, or Deny and read the verdict as undetermined. Any Keychain dialog during (2): click Deny and read C17 as FAIL whatever the script prints",
     "(1) failed for another reason (a model id, the network, a timeout, no `copilot` found, a dialog you denied: run it again; this says nothing of the denial)",
-    "an item changed during (1) (your own Copilot changed its item outside any sandbox: if your login stopped working run `copilot login` again)",
     "after any other kill the copy stays under `~/.factory-worktrees/copilot-probes` until the next start sweeps it",
     "No Keychain login to protect is not the same as no login of your own",
+    // Wave F fix 2: the stripped copy, the negative control (0), PASS through a re-save only, and an Allow once during (1).
+    "keeps only `logged_in_users`, `last_logged_in_user` and their camelCase forms (`loggedInUsers`, `lastLoggedInUser`)",
+    "`disableAllHooks: true`",
+    "(0) unsandboxed, in a fresh run home with no copy of your config",
+    "(1) could authenticate without the copy (another store or an environment login): C17 cannot attribute the result to the Keychain",
+    "Up to 3 prompts, on your plan.",
+    "the same items (by each item's account and service, compared in memory and never printed), only a modification time moved",
+    "during (1) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so (2) may have had no login to find",
+    "if you clicked Allow once during (1), a PASS also needs (2) to have shown no dialog at all",
+    "A PASS is strongest when (1) ran with no Keychain dialog at all.",
   ]) {
     assert.ok(c17.includes(anchor), `verified-cli.md's C17 section doesn't hold ${anchor}`);
   }
-  for (const stale of ["removes the copy with its run.", "the first one's modification time", "the interim rule is already met", "keeps the deny"]) {
+  for (const stale of [
+    "removes the copy with its run.",
+    "the first one's modification time",
+    "the interim rule is already met",
+    "keeps the deny",
+    "Two prompts at most",
+    "no item changed during either run",
+    "It copies that file into a fresh run home",
+  ]) {
     assert.equal(c17.includes(stale), false, `verified-cli.md's C17 section still holds ${stale}`);
   }
   // "What a run can be handed" says what each flag takes.

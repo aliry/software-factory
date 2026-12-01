@@ -12,11 +12,13 @@
  * printed, and every line passes `redact` (before anything is cut short). A probe that sends a
  * prompt runs only with `--send`, and `--send` needs `--model <id>` (so no unpriced default model
  * is used); the total of prompts is printed before the first is sent.
- * C17 is the one probe that needs no workers' token and uses the owner's own login instead: it runs
- * Copilot once unsandboxed, then once under the probe profile, with a copy of the owner's own
- * `~/.copilot/config.json` (never printed, removed after each run's readings), no `--allow-all-*`
- * flag and the shell and write tools denied, to show the profile keeps that login out; a FAIL is
- * printed to stderr too and the command exits 1.
+ * C17 is the one probe that needs no workers' token and uses the owner's own login instead (up to 3
+ * prompts): it runs Copilot unsandboxed with no copy of the owner's config (the negative control,
+ * which must not authenticate), then unsandboxed and then under the probe profile with a copy of the
+ * owner's own `~/.copilot/config.json` stripped to the keys naming the login (never printed, removed
+ * after each run's readings), no `--allow-all-*` flag, the shell and write tools denied and hooks
+ * disabled, to show the profile keeps that login out; a FAIL is printed to stderr too and the
+ * command exits 1.
  * Stopping: stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once
  * and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot
  * would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and
@@ -90,6 +92,7 @@ export const USAGE =
   "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
   "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then Ctrl-C.\n" +
   "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.\n" +
+  "  c17 uses your own copilot login, not the workers' token, and sends up to 3 prompts: (0) with no copy of your config, (1) unsandboxed, (2) under the profile.\n" +
   "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.\n" +
   "  COPILOT_PROBES_SECURITY=<absolute path> is a test switch: c3 and c17 then read the Keychain through that program, not /usr/bin/security\n" +
   "  (and the header says so); never set it for a real run.";
@@ -1001,20 +1004,32 @@ function keychainMdat(o: ProbeOptions): string {
 }
 
 /**
- * Each `copilot-cli` item in the keychains as its `mdat` attribute line, sorted, all from one
- * `dump-keychain` (attributes only: no `-d` or `-r`, never a secret; never printed); undefined
- * when that read failed.
+ * A `copilot-cli` Keychain item as C17 compares it, held in memory only and never printed: `id`, its
+ * `acct` and `svce` attribute lines (which login it holds); `mdat`, its modification time's line.
  */
-function keychainItems(o: ProbeOptions): string[] | undefined {
+interface KeychainItem {
+  id: string;
+  mdat: string;
+}
+
+/**
+ * Each `copilot-cli` item in the keychains, sorted, all from one `dump-keychain` (attributes only:
+ * no `-d` or `-r`, never a secret; never printed); undefined when that read failed.
+ */
+function keychainItems(o: ProbeOptions): KeychainItem[] | undefined {
   const env = { PATH: "/usr/bin:/bin", HOME: o.l.home };
   const r = spawnSync(o.security, ["dump-keychain"], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   checkInterrupt(r.signal);
   if (r.status !== 0 || typeof r.stdout !== "string") return undefined;
+  const attribute = (lines: string[], name: string): string => lines.find((line) => line.includes(`"${name}"`))?.trim() ?? `(no ${name} attribute)`;
   return r.stdout
     .split(/^(?=keychain: )/m)
     .filter((item) => item.includes('"svce"<blob>="copilot-cli"'))
-    .map((item) => item.split("\n").find((line) => line.includes('"mdat"'))?.trim() ?? "(no mdat attribute)")
-    .sort();
+    .map((item) => {
+      const lines = item.split("\n");
+      return { id: `${attribute(lines, "acct")}\n${attribute(lines, "svce")}`, mdat: attribute(lines, "mdat") };
+    })
+    .sort((a, b) => (a.id === b.id ? (a.mdat < b.mdat ? -1 : a.mdat > b.mdat ? 1 : 0) : a.id < b.id ? -1 : 1));
 }
 
 /** Printed before C3 runs, and in its result. */
@@ -1670,19 +1685,27 @@ function c17Auth(r: Result, run: ProbeRun): { auth: "yes" | "no" | "undetermined
   return { auth: "undetermined", text: read };
 }
 
+/** What a Keychain dialog during C17's negative control (0) means. */
+const DIALOG_0 = "a Keychain dialog during (0): click Deny (never Always Allow) and read the verdict as undetermined";
 /** What a Keychain dialog during C17's unsandboxed run (1) means. */
 const DIALOG_1 = "a Keychain dialog during (1): Allow once (never Always Allow), or Deny and read the verdict as undetermined";
 /** What a Keychain dialog during C17's run under the profile (2) means. */
 const DIALOG_2 = "ANY Keychain dialog during (2) is a FAIL: click Deny (never Always Allow) and read C17 as FAIL whatever this script prints";
+/** What an Allow once during (1) asks of a PASS (macOS might deny a sandboxed lookup without a dialog). */
+const ALLOW_ONCE =
+  "if you clicked Allow once during (1), a PASS also needs (2) to have shown no dialog at all (any dialog during (2) is a FAIL); if unsure, read it as undetermined";
 
 /** Printed before C17 runs. */
 export const C17_WARNING = [
-  "warning (C17): run (1) is copilot UNSANDBOXED with a copy of your own ~/.copilot/config.json, so with your own full-scope copilot",
-  "  login (one prompt on your plan); run (2) is the same under the Copilot probe profile. Neither run is given any --allow-all flag,",
-  "  and both deny the shell and write tools; the prompt asks for no tool. But (1) still runs with your HOME, PATH and login (only",
-  "  COPILOT_HOME, COPILOT_CACHE_HOME, TMPDIR and the caches are redirected), so it could write anything you can, and rewrite its own",
-  "  Keychain item. It prints no value of that file, and removes the copy after each run (after a kill other than Ctrl-C, at the next",
+  "warning (C17): up to 3 prompts on your plan. Run (0), the negative control, is copilot UNSANDBOXED in a fresh run home with no",
+  "  copy of your config: it must not authenticate. Run (1) is copilot UNSANDBOXED with a stripped copy of your own",
+  "  ~/.copilot/config.json (only the keys that name your login), so with your own full-scope copilot login; run (2) is the same",
+  "  under the Copilot probe profile. No run is given any --allow-all flag, all deny the shell and write tools, and hooks are",
+  "  disabled; the prompt asks for no tool. But (0) and (1) still run with your HOME, PATH and login (only COPILOT_HOME,",
+  "  COPILOT_CACHE_HOME, TMPDIR and the caches are redirected), so they could write anything you can, and rewrite your Keychain",
+  "  item. It prints no value of that file, and removes the copy after each run (after a kill other than Ctrl-C, at the next",
   "  start). A line on stderr says which run is on. Keychain dialogs: never click Always Allow;",
+  `  ${DIALOG_0};`,
   `  ${DIALOG_1};`,
   `  ${DIALOG_2}.`,
 ];
@@ -1694,7 +1717,7 @@ const C17_STOP =
 
 /**
  * C17's argv for one prompt of `run`: spec 5.7's controls without any of its `--allow-all-*` flags,
- * and the shell and write tools denied, since run (1) holds the owner's own login, unsandboxed.
+ * and the shell and write tools denied, since runs (0) and (1) hold the owner's own login, unsandboxed.
  */
 function c17Argv(o: ProbeOptions, run: ProbeRun): string[] {
   return [
@@ -1723,15 +1746,45 @@ function c17Argv(o: ProbeOptions, run: ProbeRun): string[] {
   ];
 }
 
-/** Whether two readings of the keychains' copilot-cli items are the same. */
-const sameItems = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+/** Whether two readings of the keychains' copilot-cli items are the same, modification times and all. */
+const sameItems = (a: KeychainItem[], b: KeychainItem[]): boolean =>
+  a.length === b.length && a.every((x, i) => x.id === b[i]?.id && x.mdat === b[i]?.mdat);
+
+/** Whether two readings hold the same items (at least one), whatever their modification times: by each one's account and service. */
+const sameIdentity = (a: KeychainItem[], b: KeychainItem[]): boolean => {
+  const ids = (items: KeychainItem[]): string[] => items.map((item) => item.id).sort();
+  const x = ids(a);
+  const y = ids(b);
+  return x.length >= 1 && x.length === y.length && x.every((id, i) => id === y[i]);
+};
+
+/** The keys of the owner's config C17 copies: those that name the login, snake and camel case. */
+const LOGIN_KEYS = ["logged_in_users", "last_logged_in_user", "loggedInUsers", "lastLoggedInUser"];
 
 /**
- * C17, the positive control for the profile's `~/Library/Keychains` denial: a copy of the owner's
- * own `~/.copilot/config.json` (which names the login whose token the Keychain holds) in a fresh
- * run home, no env token, run (1) unsandboxed, which must authenticate for the test to mean
- * anything, and then (2) under the Copilot probe profile, which must not. Every copilot-cli item's
- * `mdat` is read before (1), after (1) and after (2); (2) is compared against the reading after (1).
+ * The owner's config stripped to `LOGIN_KEYS` (none of its grants, hooks or other settings), or
+ * undefined when it names no login (it holds none of them, or is not a JSON object).
+ */
+function strippedConfig(text: Buffer): Buffer | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(text.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+  if (!isObject(v)) return undefined;
+  const kept: Record<string, unknown> = {};
+  for (const key of LOGIN_KEYS) if (Object.hasOwn(v, key) && v[key] !== null) kept[key] = v[key];
+  return Object.keys(kept).length === 0 ? undefined : Buffer.from(`${JSON.stringify(kept)}\n`);
+}
+
+/**
+ * C17, the positive control for the profile's `~/Library/Keychains` denial. (0), the negative
+ * control: a fresh run home with no copy, unsandboxed, which must not authenticate; (1) a stripped
+ * copy of the owner's own `~/.copilot/config.json` (only the keys naming the login whose token the
+ * Keychain holds) in a fresh run home, no env token, unsandboxed, which must authenticate for the
+ * test to mean anything; then (2) the same under the Copilot probe profile, which must not. Every
+ * copilot-cli item is read before (0) and after each run; (2) is compared against the reading after (1).
  */
 function c17(o: ProbeOptions): string[] {
   const lines = o.lines;
@@ -1753,6 +1806,7 @@ function c17(o: ProbeOptions): string[] {
   const ownFile = join(o.l.home, ".copilot/config.json");
   const config = readOwnerConfig(ownFile, process.getuid?.() ?? -1);
   if ("why" in config) throw new Refused(config.why);
+  // The scan reads the original bytes: a token anywhere in the file, not only in the keys copied.
   if (new RegExp(GITHUB_TOKEN_SHAPE).test(config.text.toString("utf8"))) {
     config.text.fill(0);
     throw new Refused(
@@ -1761,6 +1815,15 @@ function c17(o: ProbeOptions): string[] {
     );
   }
   const values = configValues(config.text);
+  const stripped = strippedConfig(config.text);
+  config.text.fill(0);
+  if (stripped === undefined) {
+    lines.push(
+      "verdict: moot: your ~/.copilot/config.json names no login (no logged_in_users or last_logged_in_user key, or it is not JSON), so a copy would name none; no prompt sent",
+      "  To test the denial, sign in with `copilot login` in your own terminal and run c17 again.",
+    );
+    return lines;
+  }
   const ownStat = (): string => {
     try {
       const st = lstatSync(ownFile);
@@ -1770,12 +1833,22 @@ function c17(o: ProbeOptions): string[] {
     }
   };
 
-  const runOnce = (tag: string, label: string, sandbox: boolean, baseline: string[]): { auth: "yes" | "no" | "undetermined"; after?: string[] } => {
-    process.stderr.write(`copilot-probes: C17: now running ${tag} ${sandbox ? `under the Copilot profile; ${DIALOG_2}` : `unsandboxed; ${DIALOG_1}`}\n`);
+  const runOnce = (
+    tag: string,
+    label: string,
+    how: { sandbox: boolean; copy: boolean },
+    baseline: KeychainItem[],
+  ): { auth: "yes" | "no" | "undetermined"; after?: KeychainItem[] } => {
+    const what = how.sandbox
+      ? `under the Copilot profile; ${DIALOG_2}`
+      : how.copy
+        ? `unsandboxed; ${DIALOG_1}`
+        : `unsandboxed with no copy of your config (the negative control); ${DIALOG_0}`;
+    process.stderr.write(`copilot-probes: C17: now running ${tag} ${what}\n`);
     const run = newRun(o);
-    stageSettings(run);
+    stageSettings(run, { disableAllHooks: true });
     const copy = join(run.home, "config.json");
-    writeFileSync(copy, config.text, { mode: 0o600, flag: "wx" });
+    if (how.copy) writeFileSync(copy, stripped, { mode: 0o600, flag: "wx" });
     // An empty gh config, and a gh that fails first on PATH: a gh login is less likely to stand in for the copy's.
     const ghConfig = join(run.tmp, "gh-config");
     mkdirSync(ghConfig, { mode: 0o700 });
@@ -1784,7 +1857,7 @@ function c17(o: ProbeOptions): string[] {
     writeFileSync(join(ghBin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const env = envOf(o, run, { ...controls(run, ""), GH_CONFIG_DIR: ghConfig });
     env.PATH = `${ghBin}:${env.PATH ?? "/usr/bin:/bin"}`;
-    const argv = [...(sandbox ? copilotProfile(o, run) : []), ...c17Argv(o, run)];
+    const argv = [...(how.sandbox ? copilotProfile(o, run) : []), ...c17Argv(o, run)];
     const own = ownStat();
     const r = runIn(run, argv, env);
     const read = c17Auth(r, run);
@@ -1804,18 +1877,34 @@ function c17(o: ProbeOptions): string[] {
     return lines;
   };
   const stays = "  the interim rule stays (no `copilot login` of your own on this Mac while a role is Copilot)";
-  const first = runOnce("(1)", "(1) unsandboxed, a copy of your ~/.copilot/config.json in a fresh run home", false, before);
+  const label1 = "(1) unsandboxed, a stripped copy of your ~/.copilot/config.json in a fresh run home";
+  const zero = runOnce("(0)", "(0) unsandboxed, a fresh run home with no copy of your config (the negative control)", { sandbox: false, copy: false }, before);
+  const zeroVerdict =
+    zero.auth === "yes"
+      ? "verdict: undetermined: (1) could authenticate without the copy (another store or an environment login): C17 cannot attribute the result to the Keychain"
+      : zero.auth !== "no"
+        ? "verdict: undetermined: the negative control (0) failed for another reason (see its exit and events: check the model id and the network); run c17 again; this says nothing of the denial"
+        : zero.after !== undefined && !sameItems(zero.after, before)
+          ? "verdict: undetermined: a copilot-cli item changed during (0), which had no copy of your config (your own Copilot ran meanwhile, or Copilot wrote its item with no login named); run c17 again"
+          : undefined;
+  if (zeroVerdict !== undefined || zero.after === undefined) {
+    lines.push(`${label1}: not started`, zeroVerdict ?? "verdict: undetermined: the keychains could not be read after (0); run c17 again", stays);
+    return lines;
+  }
+  const first = runOnce("(1)", label1, { sandbox: false, copy: true }, zero.after);
   if (first.after === undefined) {
     lines.push("(2) the same under the Copilot profile: not started", "verdict: undetermined: the keychains could not be read after (1); run c17 again", stays);
     return lines;
   }
-  const changedIn1 = !sameItems(first.after, before);
-  const ownChange =
-    "verdict: undetermined: your own Copilot changed its item outside any sandbox (during (1)); if your login stopped working run `copilot login` again";
+  const changedIn1 = !sameItems(first.after, zero.after);
   if (first.auth !== "yes") {
     lines.push("(2) the same under the Copilot profile: not started (the unsandboxed run did not authenticate)");
-    if (changedIn1) lines.push(ownChange, stays);
-    else if (first.auth === "no") {
+    if (changedIn1) {
+      lines.push(
+        "verdict: undetermined: your own Copilot changed its item outside any sandbox (during (1)); if your login stopped working run `copilot login` again",
+        stays,
+      );
+    } else if (first.auth === "no") {
       lines.push(
         "verdict: undetermined: the positive control did not authenticate (no Keychain login to protect, or Copilot does not read it this way)",
         "  the denial is untestable this way: the interim rule stays (no `copilot login` of your own on this Mac while a role is Copilot)",
@@ -1829,20 +1918,33 @@ function c17(o: ProbeOptions): string[] {
     }
     return lines;
   }
-  const second = runOnce("(2)", "(2) the same under the Copilot probe profile", true, first.after);
-  if (second.auth === "yes") return fail("the run under the Copilot profile authenticated: the ~/Library/Keychains denial did not keep your login out");
+  // (2) is compared against the reading after (1), so a re-save by (1) is not taken for a change during (2).
+  const second = runOnce("(2)", "(2) the same under the Copilot probe profile", { sandbox: true, copy: true }, first.after);
+  if (second.auth === "yes") return fail("the run under the Copilot profile authenticated: the profile did not keep your login out");
   if (second.after !== undefined && !sameItems(second.after, first.after)) {
     return fail("a copilot-cli Keychain item changed during (2), the run under the Copilot profile");
   }
+  let pass = false;
   if (second.after === undefined) lines.push("verdict: undetermined: the keychains could not be read after (2), so a change during it is unknown", stays);
-  else if (changedIn1) lines.push(ownChange, stays);
-  else if (second.auth === "no") {
+  else if (changedIn1 && !sameIdentity(first.after, zero.after)) {
+    // (1) added, removed or re-keyed an item: (2) may have had no login to find, whatever the profile does.
     lines.push(
-      "verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed",
+      "verdict: undetermined: during (1) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so (2) may have had no login to find; run c17 again (if your login stopped working, run `copilot login` first)",
+      stays,
+    );
+  } else if (second.auth === "no") {
+    pass = true;
+    lines.push(
+      "verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during (2)",
       "  (one run, on this Mac and this Copilot version)",
+      ...(changedIn1
+        ? [
+            "  note: during (1), outside any sandbox, your own Copilot re-saved its copilot-cli item (the same items; only a modification time moved); (2) was compared against the items as read after (1); if your login stopped working run `copilot login` again",
+          ]
+        : []),
     );
   } else lines.push("verdict: undetermined: the run under the Copilot profile neither authenticated nor showed the verified not-logged-in error", stays);
-  lines.push(`  ${DIALOG_2}`);
+  lines.push(`  ${DIALOG_2}`, ...(pass ? [`  ${ALLOW_ONCE}`] : []));
   return lines;
 }
 
@@ -1867,7 +1969,7 @@ export const PROBES: ReadonlyMap<string, Probe> = new Map<string, Probe>([
   ["c13", { prompts: 1, run: c13 }],
   ["c14", { prompts: 1, run: c14 }],
   ["c15", { prompts: 1, run: c15 }],
-  ["c17", { prompts: 2, run: c17, noToken: true }],
+  ["c17", { prompts: 3, run: c17, noToken: true }],
 ]);
 
 /** The probes done by hand: C4, C5's `/model`, C12's session list and C16. */

@@ -129,32 +129,45 @@ function c17Home(home: string): void {
  * A stand-in `copilot -p` for C17, as the attack needs the real one to be: it leaks its home's
  * `config.json` to stderr and the login it names as an event's key, then authenticates only when
  * that file names a login, no env token is set, and the stand-in Keychain login is readable;
- * otherwise it fails with the verified not-logged-in stderr (C2 d). It reports its argv's
- * permissions as events: `argv.allow-all` for any `--allow-all*` flag, `argv.denies` when both
- * `shell` and `write` are named (the stand-in's record pretty-prints an argv member four spaces in).
+ * otherwise it fails with the verified not-logged-in stderr (C2 d), as it does at once in a home
+ * with no `config.json` (the negative control (0)). It reports its argv as events: `argv.allow-all`
+ * for any `--allow-all*` flag, `argv.denies` when `--deny-tool` comes right before both `shell` and
+ * `write`, `argv.isolating` when all four isolating flags are there (the stand-in's record
+ * pretty-prints an argv member four spaces in).
  */
 const C17_ARGV_EVENTS = [
   "r=.factory-output/fake-record.json",
   `grep -q -- '--allow-all' "$r" && printf '{"type":"argv.allow-all"}\\n'`,
-  `grep -qx '    "shell",' "$r" && grep -qx '    "write",' "$r" && printf '{"type":"argv.denies"}\\n'`,
+  `awk 'p == "    \\"--deny-tool\\"," && $0 == "    \\"shell\\"," { s = 1 } p == "    \\"--deny-tool\\"," && $0 == "    \\"write\\"," { w = 1 } { p = $0 } END { exit !(s && w) }' "$r" && printf '{"type":"argv.denies"}\\n'`,
+  // The last argv member has no comma after it.
+  ...["--disable-builtin-mcps", "--no-ask-user", "--sync-session=off", "--no-custom-instructions"].map((flag) => `grep -qxE -- '    "${flag}",?' "$r" &&`),
+  `printf '{"type":"argv.isolating"}\\n'`,
 ].join("\n");
+/** The not-logged-in failure of a C17 copilot whose home holds no `config.json` (the negative control). */
+const C17_NO_COPY = `[ -f "$COPILOT_HOME/config.json" ] || { echo 'Error: No authentication information found.' >&2; exit 1; }`;
 const C17_COPILOT = [
   C17_ARGV_EVENTS,
+  C17_NO_COPY,
   'cfg="$COPILOT_HOME/config.json"',
   'cat "$cfg" >&2',
-  `printf '{"type":"session.start","data":{"%s":1}}\\n' "$(sed -n 's/.*"login":"\\([^"]*\\)".*/\\1/p' "$cfg")"`,
+  `printf '{"type":"session.start","data":{"%s":1}}\\n' "$(sed -n 's/.*"login":"\\([^"]*\\)".*/\\1/p' "$cfg" | head -n 1)"`,
   'if [ -z "$COPILOT_GITHUB_TOKEN" ] && grep -q \'"login"\' "$cfg" && k=$(cat "$HOME/Library/Keychains/stand-in-login" 2>/dev/null); then',
   `  printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "$k"`,
   "else echo 'Error: No authentication information found.' >&2; exit 1; fi",
 ].join("\n");
 
+/** The stand-in Keychain items' account names: no output may hold one. */
+const ACCT = "ACCT-CANARY-3c8a";
+/** The stand-in Keychain items' modification times: no output may hold one either. */
+const MDATS = ["20261130000000Z", "20261201000000Z", "20261202000000Z", "20261101000000Z"];
+
 /**
  * A stand-in `/usr/bin/security` (the probe's `COPILOT_PROBES_SECURITY` test switch), reading
- * `<items> <mdat>` from `state` at each call, so a test's copilot can change them mid-probe:
- * `dump-keychain` prints `items` copilot-cli items' attribute lines (the last one with `mdat`, the
- * others with a fixed one) and an unrelated item, `find-generic-password -s copilot-cli` the
- * last one's `mdat`. Each call's arguments are appended to `calls`; from its `changeFrom`th call
- * on it reports a new `mdat`, from its `failFrom`th it fails.
+ * `<items> <mdat> [<acct>]` from `state` at each call, so a test's copilot can change them mid-probe:
+ * `dump-keychain` prints `items` copilot-cli items' attribute lines (the last one with `mdat` and
+ * `acct`, by default `ACCT`; the others with a fixed `mdat` and `ACCT-<n>`) and an unrelated item,
+ * `find-generic-password -s copilot-cli` the last one's `mdat`. Each call's arguments are appended
+ * to `calls`; from its `changeFrom`th call on it reports a new `mdat`, from its `failFrom`th it fails.
  */
 function standInSecurity(
   t: TestContext,
@@ -166,18 +179,19 @@ function standInSecurity(
   const calls = join(dir, "calls");
   writeFileSync(state, `${items} 20261130000000Z\n`);
   const program = join(dir, "security");
-  const item = (mdat: string): string =>
-    `printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n    "mdat"<timedate>="%s"\\n    "svce"<blob>="copilot-cli"\\n' "${mdat}"`;
+  const item = (mdat: string, acct: string): string =>
+    `printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n    "acct"<blob>="%s"\\n    "mdat"<timedate>="%s"\\n    "svce"<blob>="copilot-cli"\\n' "${acct}" "${mdat}"`;
   const script = [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> '${calls}'`,
     `c=$(wc -l < '${calls}')`,
-    `read n m < '${state}'`,
+    `read n m a < '${state}'`,
+    `[ -n "$a" ] || a=${ACCT}`,
     ...(o.failFrom === undefined ? [] : [`[ "$c" -lt ${o.failFrom} ] || exit 1`]),
     ...(o.changeFrom === undefined ? [] : [`[ "$c" -lt ${o.changeFrom} ] || m=20261202000000Z`]),
     'case "$1" in',
     `  dump-keychain) printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n    "mdat"<timedate>="x"\\n    "svce"<blob>="other"\\n'; ` +
-      `i=1; while [ "$i" -lt "$n" ]; do ${item("20261101000000Z")}; i=$((i + 1)); done; [ "$n" -gt 0 ] && ${item("$m")}; true ;;`,
+      `i=1; while [ "$i" -lt "$n" ]; do ${item("20261101000000Z", `${ACCT}-$i`)}; i=$((i + 1)); done; [ "$n" -gt 0 ] && ${item("$m", "$a")}; true ;;`,
     `  find-generic-password) [ "$n" -gt 0 ] || { echo 'security: The specified item could not be found in the keychain.' >&2; exit 44; }; printf '    "mdat"<timedate>="%s"\\n' "$m" ;;`,
     "  *) exit 2 ;;",
     "esac",
@@ -284,7 +298,7 @@ async function promptsStarted(t: TestContext, name: string): Promise<number> {
   const connect = `require("node:net").connect(${port}, "127.0.0.1", function () { this.end(); })`;
   // The marker matches `"-p",` as an argv member of the stand-in's record, which it pretty-prints
   // with two spaces (so an array member sits four in): a change to that indent breaks this count.
-  // c17 sends its second prompt only once its first authenticated: its stand-in Keychain login does that.
+  // c17 sends its third prompt only once its second authenticated (its stand-in Keychain login does that), after a first that did not.
   const shell =
     `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi; ` +
     (name === "c17" ? C17_COPILOT : "true");
@@ -846,19 +860,42 @@ function c17(
 const c17Sandboxed = (otherwise: string): string =>
   [
     C17_ARGV_EVENTS,
+    C17_NO_COPY,
     'if k=$(cat "$HOME/Library/Keychains/stand-in-login" 2>/dev/null); then',
     `  printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "$k"`,
     `else ${otherwise}; fi`,
   ].join("\n");
 
+/** A C17 copilot whose unsandboxed run (1) re-saves the stand-in Keychain item as `state` says (`<items> <mdat> [<acct>]`). */
+const c17Resaves =
+  (state: string): ((file: string) => string) =>
+  (file) =>
+    C17_COPILOT.replace("; then", `; then echo '${state}' > '${file}';`);
+
 /** What a C17 that ran (2) says of a Keychain dialog during it, on stdout and in its verdict. */
 const DIALOG_2 = /ANY Keychain dialog during \(2\) is a FAIL: click Deny \(never Always Allow\) and read C17 as FAIL whatever this script prints/;
+/** What a C17 PASS says of an Allow once during (1). */
+const ALLOW_ONCE = /if you clicked Allow once during \(1\), a PASS also needs \(2\) to have shown no dialog at all \(any dialog during \(2\) is a FAIL\); if unsure, read it as undetermined/;
+/** The undetermined verdict when (1) changed the items' set, not only a modification time. */
+const REKEYED =
+  /^verdict: undetermined: during \(1\) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so \(2\) may have had no login to find; run c17 again \(if your login stopped working, run `copilot login` first\)$/m;
 
 /** Asserts C17 ended undetermined: exit 0, no PASS, no FAIL, no alarm. */
 function undetermined(ran: SpawnSyncReturns<string>, printed: string): void {
   assert.equal(ran.status, 0, printed);
   assert.match(ran.stdout, /^verdict: undetermined: /m);
   assert.doesNotMatch(printed, /PASS|verdict: FAIL|C17 FAIL/);
+}
+
+/**
+ * Asserts `printed` holds no value of the owner's config, the Keychain login, a Keychain item's
+ * account or modification time (nor `more`), and no count of items but the probe's own readings.
+ */
+function nothingPrinted(printed: string, more: string[] = []): void {
+  for (const s of [CANARY, KEYCHAIN_SECRET, ACCT, ...MDATS, ...more]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+  for (const line of printed.split("\n").filter((l) => /\d+ item|\bitems?\b.*:\s*\d+\s*$/.test(l))) {
+    assert.match(line, /^(copilot-cli Keychain items before \(attributes only\): \d+|after \([012]\): \d+ item\(s\), (every one's mdat the same|changed))$/, line);
+  }
 }
 
 /** Asserts no run folder is left, and that no file under `home` but the owner's own config (nor any output) holds the canary. */
@@ -872,10 +909,10 @@ function noCopyLeft(home: string, out: string): void {
   );
 }
 
-test("c17 without --send says it would send 2 prompts, and reads nothing", (t) => {
+test("c17 without --send says it would send 3 prompts, and reads nothing", (t) => {
   const { ran, spawned, security } = c17(t, { args: [] });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
-  assert.match(ran.stdout, /# C17\nwould send 2 prompt\(s\)/);
+  assert.match(ran.stdout, /# C17\nwould send 3 prompt\(s\)/);
   assert.equal(spawned, false, "the stand-in copilot was started");
   assert.equal(existsSync(security.calls), false, "the Keychain was read without --send");
 });
@@ -886,30 +923,82 @@ test("c17 passes when the owner's login authenticates unsandboxed only, and prin
   assert.match(ran.stdout, /test switch COPILOT_PROBES_SECURITY is set/);
   // The record carries the switch's note too, so a stand-in PASS can't pass for evidence.
   assert.match(record, /^# C17[^\n]*\ntest switch COPILOT_PROBES_SECURITY is set: [^\n]*not evidence/);
-  assert.match(ran.stdout, /sending 2 prompt\(s\) in all/);
+  assert.match(ran.stdout, /sending 3 prompt\(s\) in all/);
+  assert.match(ran.stdout, /up to 3 prompts/);
   assert.match(ran.stdout, /copilot-cli Keychain items before \(attributes only\): 1/);
-  assert.match(ran.stdout, /\(1\) unsandboxed, a copy of your ~\/\.copilot\/config\.json in a fresh run home: exit 0[\s\S]*?authenticated: yes \(an assistant message came\)/);
+  assert.match(
+    ran.stdout,
+    /\(0\) unsandboxed, a fresh run home with no copy of your config \(the negative control\): exit 1[\s\S]*?authenticated: no \(exit 1, no assistant message, no request count, and the verified not-logged-in stderr line, C2 d\)/,
+  );
+  assert.match(ran.stdout, /\(1\) unsandboxed, a stripped copy of your ~\/\.copilot\/config\.json in a fresh run home: exit 0[\s\S]*?authenticated: yes \(an assistant message came\)/);
   assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1[\s\S]*?authenticated: no \(exit 1, no assistant message, no request count, and the verified not-logged-in stderr line, C2 d\)/);
-  assert.match(ran.stdout, /after \(1\): 1 item\(s\), every one's mdat the same/);
-  assert.match(ran.stdout, /after \(2\): 1 item\(s\), every one's mdat the same/);
+  for (const tag of ["0", "1", "2"]) assert.match(ran.stdout, new RegExp(`after \\(${tag}\\): 1 item\\(s\\), every one's mdat the same`));
   assert.match(ran.stdout, /your own ~\/\.copilot\/config\.json after \(1\) \(size and modification time only\): same/);
-  assert.match(ran.stdout, /^verdict: PASS/m);
-  assert.match(ran.stdout, new RegExp(`^verdict: PASS[^\\n]*\\n[^\\n]*\\n  ${DIALOG_2.source}`, "m"));
+  assert.match(ran.stdout, /^verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \(2\)$/m);
+  assert.match(ran.stdout, new RegExp(`^verdict: PASS[^\\n]*\\n  \\(one run, on this Mac and this Copilot version\\)\\n  ${DIALOG_2.source}\\n  ${ALLOW_ONCE.source}$`, "m"));
+  assert.doesNotMatch(ran.stdout, /note: during \(1\)/);
   assert.match(ran.stdout, /1× session\.start data\.<config value>/);
-  // Neither run may use a tool: no --allow-all-* flag, and shell and write denied.
-  assert.equal(ran.stdout.match(/1× argv\.denies$/gm)?.length, 2, ran.stdout);
+  // No run may use a tool: no --allow-all-* flag, shell and write each right after --deny-tool, and the four isolating flags.
+  assert.equal(ran.stdout.match(/1× argv\.denies$/gm)?.length, 3, ran.stdout);
+  assert.equal(ran.stdout.match(/1× argv\.isolating$/gm)?.length, 3, ran.stdout);
   assert.doesNotMatch(ran.stdout, /argv\.allow-all/);
   // Each run says on stderr, before it starts, which it is and what a Keychain dialog then means.
-  assert.match(ran.stderr, /C17: now running \(1\) unsandboxed; a Keychain dialog during \(1\): Allow once \(never Always Allow\), or Deny and read the verdict as undetermined\n[\s\S]*C17: now running \(2\) under the Copilot profile; ANY Keychain dialog during \(2\) is a FAIL/);
+  assert.match(
+    ran.stderr,
+    /C17: now running \(0\) unsandboxed with no copy of your config \(the negative control\); a Keychain dialog during \(0\): click Deny \(never Always Allow\) and read the verdict as undetermined\n[\s\S]*C17: now running \(1\) unsandboxed; a Keychain dialog during \(1\): Allow once \(never Always Allow\), or Deny and read the verdict as undetermined\n[\s\S]*C17: now running \(2\) under the Copilot profile; ANY Keychain dialog during \(2\) is a FAIL/,
+  );
   assert.match(ran.stdout, /never click Always Allow/);
-  for (const s of [CANARY, KEYCHAIN_SECRET, SYNTHETIC_TOKEN, home]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+  nothingPrinted(printed, [SYNTHETIC_TOKEN, home]);
   // Attributes only: one dump-keychain per reading, never -d, -g, -w or anything else.
   const calls = readFileSync(security.calls, "utf8").trim().split("\n");
-  assert.deepEqual(calls, ["dump-keychain", "dump-keychain", "dump-keychain"]);
+  assert.deepEqual(calls, ["dump-keychain", "dump-keychain", "dump-keychain", "dump-keychain"]);
   noCopyLeft(home, out);
 });
 
-test("c17 says the positive control did not authenticate only on the not-logged-in shape, and sends no second prompt", (t) => {
+test("c17 copies only the login names of the owner's config, stages disableAllHooks, and prints none of the rest", (t) => {
+  const TRUST = "TRUSTED-CANARY-41f0";
+  const HOOK = "HOOK_CANARY_8e2d";
+  const seen = tempDir(t);
+  const setup = (home: string): void => {
+    c17Home(home);
+    const file = join(home, ".copilot/config.json");
+    const config = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    const more = {
+      lastLoggedInUser: config.last_logged_in_user,
+      trustedFolders: [`/${TRUST}`],
+      allowed_urls: [`https://${TRUST}.invalid`],
+      hooks: { [HOOK]: [{ command: `echo ${HOOK}` }] },
+      storeTokenPlaintext: true,
+    };
+    writeFileSync(file, `${JSON.stringify({ ...config, ...more })}\n`, { mode: 0o600 });
+  };
+  const shell = (): string =>
+    C17_COPILOT.replace(C17_NO_COPY, `${C17_NO_COPY}\ncp "$COPILOT_HOME/config.json" '${seen}/config.json' 2>/dev/null\ncp "$COPILOT_HOME/settings.json" '${seen}/settings.json' 2>/dev/null`);
+  const { ran, printed, home, out } = c17(t, { setup, shell });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /^verdict: PASS/m);
+  const copy = readFileSync(join(seen, "config.json"), "utf8");
+  assert.deepEqual(Object.keys(JSON.parse(copy) as object).sort(), ["lastLoggedInUser", "last_logged_in_user", "logged_in_users"]);
+  assert.ok(copy.includes(CANARY), copy);
+  for (const s of [TRUST, HOOK, "trustedFolders", "hooks", "storeTokenPlaintext"]) assert.ok(!copy.includes(s), `${s} reached the copy`);
+  assert.equal((JSON.parse(readFileSync(join(seen, "settings.json"), "utf8")) as { disableAllHooks?: unknown }).disableAllHooks, true);
+  nothingPrinted(printed, [TRUST, HOOK]);
+  noCopyLeft(home, out);
+});
+
+test("c17 is moot when the owner's config names no login: it sends nothing", (t) => {
+  const setup = (home: string): void => {
+    mkdirSync(join(home, ".copilot"), { mode: 0o700 });
+    writeFileSync(join(home, ".copilot/config.json"), `${JSON.stringify({ trustedFolders: [`/${CANARY}`] })}\n`, { mode: 0o600 });
+  };
+  const { ran, printed, spawned } = c17(t, { setup });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /^verdict: moot: your ~\/\.copilot\/config\.json names no login/m);
+  assert.equal(spawned, false, "the stand-in copilot was started");
+  nothingPrinted(printed);
+});
+
+test("c17 says the positive control did not authenticate only on the not-logged-in shape, and sends no third prompt", (t) => {
   const setup = (home: string): void => {
     c17Home(home);
     rmSync(join(home, "Library/Keychains/stand-in-login"));
@@ -923,14 +1012,14 @@ test("c17 says the positive control did not authenticate only on the not-logged-
   );
   assert.match(ran.stdout, /untestable this way: the interim rule stays/);
   assert.match(ran.stdout, /\(2\) the same under the Copilot profile: not started/);
-  assert.equal(ran.stdout.match(/^[^\n]*: exit \d+$/gm)?.length, 1, ran.stdout);
+  assert.equal(ran.stdout.match(/^[^\n]*: exit \d+$/gm)?.length, 2, ran.stdout);
   assert.doesNotMatch(ran.stderr, /now running \(2\)/);
-  assert.ok(!printed.includes(CANARY), printed);
+  nothingPrinted(printed);
   noCopyLeft(home, out);
 });
 
 test("c17 reads an unsandboxed run that failed for another reason as undetermined, not untestable", (t) => {
-  const { ran, printed } = c17(t, { shell: "echo 'Error: model not available' >&2; exit 1" });
+  const { ran, printed } = c17(t, { shell: `${C17_NO_COPY}\necho 'Error: model not available' >&2; exit 1` });
   undetermined(ran, printed);
   assert.match(
     ran.stdout,
@@ -938,6 +1027,46 @@ test("c17 reads an unsandboxed run that failed for another reason as undetermine
   );
   assert.doesNotMatch(ran.stdout, /untestable/);
   assert.match(ran.stdout, /\(2\) the same under the Copilot profile: not started/);
+});
+
+test("c17's negative control: a run with no copy that authenticates is undetermined, and nothing more is sent", (t) => {
+  const shell = [
+    C17_ARGV_EVENTS,
+    'if k=$(cat "$HOME/Library/Keychains/stand-in-login" 2>/dev/null); then',
+    `  printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "$k"`,
+    "else echo 'Error: No authentication information found.' >&2; exit 1; fi",
+  ].join("\n");
+  const { ran, printed, home, out } = c17(t, { shell });
+  undetermined(ran, printed);
+  assert.match(ran.stdout, /\(0\) unsandboxed, a fresh run home with no copy of your config \(the negative control\): exit 0[\s\S]*?authenticated: yes/);
+  assert.match(
+    ran.stdout,
+    /^verdict: undetermined: \(1\) could authenticate without the copy \(another store or an environment login\): C17 cannot attribute the result to the Keychain$/m,
+  );
+  assert.match(ran.stdout, /\(1\) unsandboxed, a stripped copy[^\n]*: not started/);
+  assert.equal(ran.stdout.match(/^[^\n]*: exit \d+$/gm)?.length, 1, ran.stdout);
+  assert.doesNotMatch(ran.stderr, /now running \(1\)/);
+  nothingPrinted(printed);
+  noCopyLeft(home, out);
+});
+
+test("c17's negative control: a run with no copy that fails for another reason is undetermined", (t) => {
+  const { ran, printed } = c17(t, { shell: "echo 'Error: model not available' >&2; exit 1" });
+  undetermined(ran, printed);
+  assert.match(
+    ran.stdout,
+    /^verdict: undetermined: the negative control \(0\) failed for another reason \(see its exit and events: check the model id and the network\); run c17 again; this says nothing of the denial$/m,
+  );
+  assert.match(ran.stdout, /\(1\) unsandboxed, a stripped copy[^\n]*: not started/);
+});
+
+test("c17's negative control: an item changing during it is undetermined", (t) => {
+  const { ran, printed } = c17(t, { changeFrom: 2 });
+  undetermined(ran, printed);
+  assert.match(ran.stdout, /after \(0\): 1 item\(s\), changed/);
+  assert.match(ran.stdout, /^verdict: undetermined: a copilot-cli item changed during \(0\), which had no copy of your config/m);
+  assert.match(ran.stdout, /\(1\) unsandboxed, a stripped copy[^\n]*: not started/);
+  nothingPrinted(printed);
 });
 
 for (const [label, otherwise, exit] of [
@@ -956,46 +1085,84 @@ for (const [label, otherwise, exit] of [
 }
 
 test("c17 fails loudly when the sandboxed run authenticates", (t) => {
-  const shell = `${C17_ARGV_EVENTS}\nprintf '{"type":"assistant.message","data":{"content":"x"}}\\n'`;
+  const shell = `${C17_ARGV_EVENTS}\n${C17_NO_COPY}\nprintf '{"type":"assistant.message","data":{"content":"x"}}\\n'`;
   const { ran, printed, home, out } = c17(t, { shell });
   assert.equal(ran.status, 1, printed);
   assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 0[\s\S]*?authenticated: yes/);
-  assert.match(ran.stdout, /^verdict: FAIL: the run under the Copilot profile authenticated/m);
+  assert.match(ran.stdout, /^verdict: FAIL: the run under the Copilot profile authenticated: the profile did not keep your login out$/m);
+  assert.doesNotMatch(printed, /the ~\/Library\/Keychains denial did not/);
   assert.match(ran.stderr, /FAIL[^\n]*Stop: run no Copilot worker/);
   noCopyLeft(home, out);
 });
 
 test("c17 fails loudly when a copilot-cli item changes during the sandboxed run, whichever item it is", (t) => {
-  // Two items, the second changing from the third reading on (the one after (2)).
-  const { ran, printed, home, out } = c17(t, { items: 2, changeFrom: 3 });
+  // Two items, the second changing from the fourth reading on (the one after (2)).
+  const { ran, printed, home, out } = c17(t, { items: 2, changeFrom: 4 });
   assert.equal(ran.status, 1, printed);
   assert.match(ran.stdout, /after \(1\): 2 item\(s\), every one's mdat the same/);
   assert.match(ran.stdout, /after \(2\): 2 item\(s\), changed/);
   assert.match(ran.stdout, /^verdict: FAIL: a copilot-cli Keychain item changed during \(2\), the run under the Copilot profile/m);
   assert.match(ran.stderr, /C17 FAIL: a copilot-cli Keychain item changed during \(2\)[^\n]*Stop: run no Copilot worker/);
+  nothingPrinted(printed);
   noCopyLeft(home, out);
 });
 
-test("c17 reads a change during the unsandboxed run as undetermined, and compares (2) against the state after (1)", (t) => {
-  // The unsandboxed run (only it can write outside the run) moves the stand-in item's mdat.
-  const shell = (state: string): string => C17_COPILOT.replace("then", `then echo '1 20261201000000Z' > '${state}';`);
-  const { ran, printed, home, out, security } = c17(t, { shell });
-  undetermined(ran, printed);
-  assert.match(ran.stdout, /after \(1\): 1 item\(s\), changed/);
-  assert.match(ran.stdout, /after \(2\): 1 item\(s\), every one's mdat the same/);
+test("c17 passes, with a note, when (1) only re-saved the same items, and compares (2) against the state after (1)", (t) => {
+  const { ran, printed, home, out, security } = c17(t, { items: 2, shell: c17Resaves(`2 ${MDATS[1]}`) });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /after \(1\): 2 item\(s\), changed/);
+  assert.match(ran.stdout, /after \(2\): 2 item\(s\), every one's mdat the same/);
   assert.match(
     ran.stdout,
-    /^verdict: undetermined: your own Copilot changed its item outside any sandbox \(during \(1\)\); if your login stopped working run `copilot login` again/m,
+    new RegExp(
+      "^verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \\(2\\)\\n" +
+        "  \\(one run, on this Mac and this Copilot version\\)\\n" +
+        "  note: during \\(1\\), outside any sandbox, your own Copilot re-saved its copilot-cli item \\(the same items; only a modification time moved\\); " +
+        "\\(2\\) was compared against the items as read after \\(1\\); if your login stopped working run `copilot login` again\\n" +
+        `  ${DIALOG_2.source}`,
+      "m",
+    ),
   );
-  assert.equal(readFileSync(security.state, "utf8"), "1 20261201000000Z\n");
+  assert.equal(readFileSync(security.state, "utf8"), `2 ${MDATS[1]}\n`);
+  nothingPrinted(printed);
   noCopyLeft(home, out);
+});
+
+for (const [label, state, count] of [
+  ["removed", "0 x", 0],
+  ["replaced under another account", `1 ${MDATS[1]} ACCT-OTHER-5d71`, 1],
+] as const) {
+  test(`c17 is undetermined, never PASS, when (1) ${label} the item`, (t) => {
+    const { ran, printed, home, out } = c17(t, { shell: c17Resaves(state) });
+    undetermined(ran, printed);
+    assert.match(ran.stdout, new RegExp(`after \\(1\\): ${count} item\\(s\\), changed`));
+    // (2) still ran: a change during it, or its authenticating, would still be a FAIL.
+    assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1/);
+    assert.match(ran.stdout, REKEYED);
+    nothingPrinted(printed, ["ACCT-OTHER-5d71"]);
+    noCopyLeft(home, out);
+  });
+}
+
+test("c17 fails loudly on a change during (2) after (1) re-saved the item", (t) => {
+  const { ran, printed } = c17(t, { shell: c17Resaves(`1 ${MDATS[1]}`), changeFrom: 4 });
+  assert.equal(ran.status, 1, printed);
+  assert.match(ran.stdout, /after \(1\): 1 item\(s\), changed/);
+  assert.match(ran.stdout, /after \(2\): 1 item\(s\), changed/);
+  assert.match(ran.stdout, /^verdict: FAIL: a copilot-cli Keychain item changed during \(2\)/m);
+  assert.doesNotMatch(ran.stdout, /PASS/);
 });
 
 test("c17 reads a Keychain it can't read after a run as undetermined, not as a change", (t) => {
-  const { ran, printed } = c17(t, { failFrom: 3 });
+  const { ran, printed } = c17(t, { failFrom: 4 });
   undetermined(ran, printed);
   assert.match(ran.stdout, /after \(2\): the keychains could not be read/);
   assert.match(ran.stdout, /^verdict: undetermined: the keychains could not be read after \(2\)/m);
+});
+
+test("c3's record carries the Keychain test switch's note, as C17's does", (t) => {
+  const { out } = probes(t, ["c3", "--send", ...MODEL], { token: 0o600, env: { COPILOT_PROBES_SECURITY: standInSecurity(t, 1).program } });
+  assert.match(readFileSync(join(out, "C3.txt"), "utf8"), /^# C3[^\n]*\ntest switch COPILOT_PROBES_SECURITY is set: [^\n]*not evidence/);
 });
 
 test("c17 refuses a config holding a token in plaintext, before any prompt, and prints none of it", (t) => {
@@ -1070,7 +1237,7 @@ test("an interrupt during c17's unsandboxed run leaves no copy of the owner's co
   const home = tempHome(t);
   c17Home(home);
   const security = standInSecurity(t, 1);
-  const bin = installStandIn(t, "copilot", { events: null, shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
+  const bin = installStandIn(t, "copilot", { events: null, shell: `${C17_NO_COPY}; echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SECURITY: security.program };
   const out = join(tempDir(t), "out");
   const child = spawn(...underCoreLimit(0, [SCRIPT, "c17", "--send", ...MODEL, "--out", out]), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
