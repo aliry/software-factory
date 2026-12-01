@@ -2163,6 +2163,14 @@ test("every probe in verified-cli.md's Copilot table has its section and is the 
     ),
     "verified-cli.md's Copilot table has a stale C17 row",
   );
+  // C17's section says the probe tolerates the real config's whole-line `//` comments, and what a moot with items left means.
+  const c17Section = doc.slice(doc.indexOf("\n## C17. "));
+  for (const sentence of [
+    "The real `~/.copilot/config.json` starts with whole-line `//` comment lines; the probe drops those lines (only lines whose first non-space characters are `//`) before it reads the rest as JSON, and accepts nothing else that is not JSON.",
+    "A config that names no login while `copilot-cli` items remain says how many remain and that the interim rule is NOT met: remove them in Keychain Access (or sign in with `copilot login` and run C17 again).",
+  ]) {
+    assert.ok(c17Section.includes(sentence), `verified-cli.md's C17 section lacks: ${sentence}`);
+  }
   const manual = PROBES_MANUAL.join("\n");
   for (const [c, what] of rows) {
     assert.ok(doc.includes(`\n## ${c}. `), `verified-cli.md has no ${c} section`);

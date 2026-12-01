@@ -1674,14 +1674,29 @@ export function readOwnerConfig(file: string, uid: number): { text: Buffer } | {
   }
 }
 
+/**
+ * The owner's config parsed as JSON once every whole-line `//` comment is dropped (the real file starts
+ * with such lines); undefined when it still does not parse. Nothing else non-JSON is accepted, and a
+ * `//` inside a line is left as it is: a JSON string cannot span lines, so a dropped line is never a string's.
+ */
+function parseConfig(text: Buffer): { v: unknown } | undefined {
+  const json = text
+    .toString("utf8")
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .join("\n");
+  try {
+    return { v: JSON.parse(json) };
+  } catch {
+    return undefined;
+  }
+}
+
 /** The values a config holds (its string leaves, however short, and its keys that are not plain names). */
 function configValues(text: Buffer): string[] {
-  let v: unknown;
-  try {
-    v = JSON.parse(text.toString("utf8"));
-  } catch {
-    return [];
-  }
+  const parsed = parseConfig(text);
+  if (parsed === undefined) return [];
+  const v = parsed.v;
   const found = new Set<string>();
   const walk = (x: unknown): void => {
     if (typeof x === "string" && x !== "") found.add(x);
@@ -1802,15 +1817,10 @@ const LOGIN_KEYS = ["logged_in_users", "last_logged_in_user", "loggedInUsers", "
 
 /**
  * The owner's config stripped to `LOGIN_KEYS` (none of its grants, hooks or other settings), or
- * undefined when it names no login (it holds none of them, or is not a JSON object).
+ * undefined when it names no login (it holds none of them, or is not a JSON object once its whole-line `//` comments are dropped).
  */
 function strippedConfig(text: Buffer): Buffer | undefined {
-  let v: unknown;
-  try {
-    v = JSON.parse(text.toString("utf8"));
-  } catch {
-    return undefined;
-  }
+  const v = parseConfig(text)?.v;
   if (!isObject(v)) return undefined;
   const kept: Record<string, unknown> = {};
   for (const key of LOGIN_KEYS) if (Object.hasOwn(v, key) && v[key] !== null) kept[key] = v[key];
@@ -1857,10 +1867,14 @@ function c17(o: ProbeOptions): string[] {
   const stripped = strippedConfig(config.text);
   config.text.fill(0);
   if (stripped === undefined) {
-    lines.push(
-      "verdict: moot: your ~/.copilot/config.json names no login (no logged_in_users or last_logged_in_user key, or it is not JSON), so a copy would name none; no prompt sent",
-      "  To test the denial, sign in with `copilot login` in your own terminal and run c17 again.",
-    );
+    const moot =
+      "verdict: moot: your ~/.copilot/config.json names no login (no logged_in_users or last_logged_in_user key, or it is not JSON), so a copy would name none; no prompt sent";
+    // An item left in the keychains is a login of the owner's own, which the interim rule asks them not to keep.
+    if (before.length > 0) {
+      lines.push(
+        `${moot}; ${before.length} copilot-cli Keychain item(s) remain: the interim rule is NOT met: remove them in Keychain Access (or sign in with \`copilot login\` and run c17 again)`,
+      );
+    } else lines.push(moot, "  To test the denial, sign in with `copilot login` in your own terminal and run c17 again.");
     return lines;
   }
   const ownStat = (): string => {

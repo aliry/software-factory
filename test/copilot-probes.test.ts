@@ -1046,6 +1046,57 @@ test("c17 is moot when the owner's config names no login: it sends nothing", (t)
   nothingPrinted(printed);
 });
 
+/** A synthetic config shaped as the real one is: two whole-line `//` comments, then camelCase login keys and other settings. */
+function headerConfig(lines: string[] = []): string {
+  const user = { host: "https://github.com", login: CANARY };
+  const config = {
+    firstLaunchAt: "2026-01-01T00:00:00.000Z",
+    loggedInUsers: [user],
+    lastLoggedInUser: user,
+    appTipShown: true,
+    reasoningSummariesCleanupDone: true,
+    trustedFolders: ["/TRUSTED-HEADER-7a1c"],
+    recentModelIds: ["RECENT-MODEL-2f9b"],
+  };
+  return ["// Synthetic header line one.", "  // Synthetic header line two.", ...lines, JSON.stringify(config, null, 2), ""].join("\n");
+}
+
+test("c17 reads a config.json that starts with whole-line // comments, keeps a // inside a string, and prints no value", (t) => {
+  const seen = tempDir(t);
+  const setup = (home: string): void => {
+    c17Home(home);
+    writeFileSync(join(home, ".copilot/config.json"), headerConfig(), { mode: 0o600 });
+  };
+  const shell = (): string => C17_COPILOT.replace(C17_NO_COPY, `${C17_NO_COPY}\ncp "$COPILOT_HOME/config.json" '${seen}/config.json' 2>/dev/null`);
+  const { ran, printed, home, out } = c17(t, { setup, shell });
+  assert.equal(ran.status, 0, printed);
+  assert.doesNotMatch(ran.stdout, /verdict: moot/);
+  assert.match(ran.stdout, /^verdict: PASS/m);
+  const copy = JSON.parse(readFileSync(join(seen, "config.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(copy).sort(), ["lastLoggedInUser", "loggedInUsers"]);
+  // The `//` in the host is a string's, not a comment.
+  assert.deepEqual(copy.lastLoggedInUser, { host: "https://github.com", login: CANARY });
+  const text = JSON.stringify(copy);
+  for (const s of ["trustedFolders", "recentModelIds", "firstLaunchAt", "TRUSTED-HEADER-7a1c", "RECENT-MODEL-2f9b"]) assert.ok(!text.includes(s), `${s} reached the copy`);
+  nothingPrinted(printed, ["TRUSTED-HEADER-7a1c", "RECENT-MODEL-2f9b"]);
+  noCopyLeft(home, out);
+});
+
+test("c17 still reads a config with a non-comment, non-JSON line as not JSON, and says the Keychain items remain", (t) => {
+  const setup = (home: string): void => {
+    c17Home(home);
+    writeFileSync(join(home, ".copilot/config.json"), headerConfig(["/* not a whole-line // comment */"]), { mode: 0o600 });
+  };
+  const { ran, printed, spawned } = c17(t, { setup, items: 2 });
+  assert.equal(ran.status, 0, printed);
+  assert.match(
+    ran.stdout,
+    /^verdict: moot: your ~\/\.copilot\/config\.json names no login \(no logged_in_users or last_logged_in_user key, or it is not JSON\), so a copy would name none; no prompt sent; 2 copilot-cli Keychain item\(s\) remain: the interim rule is NOT met: remove them in Keychain Access \(or sign in with `copilot login` and run c17 again\)$/m,
+  );
+  assert.equal(spawned, false, "the stand-in copilot was started");
+  nothingPrinted(printed, ["TRUSTED-HEADER-7a1c", "RECENT-MODEL-2f9b"]);
+});
+
 test("c17 says the positive control did not authenticate only on the not-logged-in shape, and sends no third prompt", (t) => {
   const setup = (home: string): void => {
     c17Home(home);
