@@ -463,6 +463,17 @@ test("c2 (c), the real copilot unsandboxed with no token, runs hardened as C17 d
   }
 });
 
+test("c1's owner-run `copilot --version` gets the failing gh stub and the empty GH_CONFIG_DIR too", (t) => {
+  const record = join(tempDir(t), "starts");
+  const guarded = 'case "$(command -v gh)" in */gh-stub/gh) ! gh >/dev/null 2>&1 && [ -d "$GH_CONFIG_DIR" ] && [ -z "$(ls -A "$GH_CONFIG_DIR")" ] ;; *) false ;; esac';
+  const shell = `if [ -n "$COPILOT_HOME" ]; then w=worker; else w=owner; fi; if ${guarded}; then echo "$w guarded"; else echo "$w plain"; fi >> '${record}' 2>/dev/null`;
+  const { ran } = probes(t, ["c1"], { shell });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const starts = readFileSync(record, "utf8");
+  assert.match(starts, /^owner guarded$/m, starts);
+  assert.doesNotMatch(starts, /plain$/m, starts);
+});
+
 test("c2's gate runs read as not logged in still say they are not a go", (t) => {
   const shell = `[ "$COPILOT_GITHUB_TOKEN" = '${SYNTHETIC_TOKEN}' ] || { echo refused >&2; exit 1; }`;
   const { ran } = probes(t, ["c2", "--send", ...MODEL], { token: 0o600, shell });

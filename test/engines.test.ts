@@ -889,6 +889,10 @@ test("classifyCopilot: a finished run stays done whatever its stderr says (a rep
   // A failed run with Copilot's events: the stderr words are the tools', so no nested-sandbox and no not-logged-in.
   assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2, { stderr: "sandbox_apply: Operation not permitted\n" })), ["failed", "exit-2"]);
   assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2, { stderr: NOT_LOGGED_IN_STDERR })), ["failed", "exit-2"]);
+  // Events but no result event: Copilot ran, so a stderr naming sandbox_apply is still not nested-sandbox.
+  const noResult = eventsOf("success").filter((line) => !line.includes('"type":"result"'));
+  assert.ok(noResult.length > 0 && noResult.length < eventsOf("success").length, "the fixture has a result event to drop");
+  assert.deepEqual(stateOf(copilotOutcome(noResult, 1, { stderr: "sandbox_apply: Operation not permitted\n" })), ["failed", "no-result"]);
   // C2 (d)'s shape needs a non-zero exit: an exit 0 with the line is not read as logged out.
   assert.deepEqual(stateOf(copilotOutcome(eventsOf("not-logged-in"), 0, { stderr: NOT_LOGGED_IN_STDERR })), ["failed", "exit-1"]);
 });

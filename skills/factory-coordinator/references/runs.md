@@ -140,7 +140,7 @@ factory-run --close <run-id> --abandoned
   - `engine`: the engine the worker ran on (absent: Claude), and `engineModel`: that engine's own id for the model, when it differs from `model`
   - `fableFallback`: `true` when the Fable rule moved the run to Opus at `xhigh` (absent otherwise)
   - `usage`: the usage counts the engine reported besides a cost, numbers only, such as a Copilot run's `premium-requests` (absent when none was reported)
-  - `otherModels`: the other models the engine says the run used, by their ids, sorted (absent when none); the run's stderr notes them too, as `factory-run: <id>: other models: <ids>`. A run whose `otherModels` names an id outside the role's model family (anything not `claude-<family>-…` of the role's model, as `claude-opus-…` is for `opus`) is not accepted as that role's run until the owner rules: tell them, with the ids. Copilot's own background models, if any are ever listed by C7, are noted only.
+  - `otherModels`: the other models the engine says the run used, by their ids, sorted (absent when none); the run's stderr notes them too, as `factory-run: <id>: other models: <ids>`. A run whose `otherModels` names an id outside the role's model family (anything not `claude-<family>-…` of the role's model, as `claude-opus-…` is for `opus`) is not accepted as that role's run until the owner rules: tell them, with the ids. Copilot's own background models, if any are ever listed by C7, are noted only. Both `usage` and `otherModels` come from a usage file the worker can rewrite before the reap, so they are the run's own account of itself, confirmed by the account's usage on GitHub: an absent `otherModels` proves nothing.
   - `workerStatus`: the report's STATUS, or `missing`
   - `head` and `fetched`: the branch's commit, once it is back in the repo
   - `resetsAt`
@@ -179,7 +179,7 @@ The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
 
 Adapted from superpowers' subagent-driven-development (`references/handling-reports.md`):
 
-- **DONE:** go on to the next step: a task review after a builder, triage after a reviewer.
+- **DONE:** check `otherModels` first (Reading a run, above: the `otherModels` rule), then go on to the next step: a task review after a builder, triage after a reviewer.
 - **DONE_WITH_CONCERNS:** read the concerns first.
   - Concerns about correctness or scope: settle them before the review, with a new run whose brief says what to change.
   - Observations ("this file is getting large"): note them in the ledger and go on.

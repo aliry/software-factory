@@ -370,7 +370,7 @@ The guard, preflight's check of what an open role is handed, the clearances, the
 - On a kept Copilot run whose runner couldn't prove its worker gone, the run's temp folder holds the token in plain text until `factory-run --close` removes it.
 - Copilot may clamp an effort a model lacks without saying so, unless the probes found an output that names it.
 - Copilot's deny rules are a layer, not a boundary; it has no classifier like Claude Code's auto mode.
-- A plan with additional paid usage keeps spending past its budget: set a budget on GitHub. An organization policy that requires Copilot's own sandbox stops every Copilot run (`nested-sandbox`).
+- A plan with additional paid usage keeps spending past its budget: set a budget on GitHub. An organization policy that requires Copilot's own sandbox likely stops every run: `nested-sandbox` when Copilot fails before any event; otherwise a failed run whose stderr.log names `sandbox_apply` (unverified).
 - Whatever the probes leave unverified.
 
 ## 10. Testing and the build

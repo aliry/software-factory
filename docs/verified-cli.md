@@ -727,6 +727,9 @@ The token's occurrences were counted after every prompt run in the log, stderr, 
 
 - **(a) a fresh home with only the env token** (`COPILOT_GITHUB_TOKEN`): exit 0, an assistant message came. The events, in order: `session.start`, `session.mcp_servers_loaded`, `session.tools_updated`, `instruction.update`, `user.message`, `assistant.turn_start`, `model.call_start`, `assistant.message_start`, `assistant.message_delta`, `model.call_finished`, `assistant.message`, `model.call_final_result`, `assistant.turn_end`, `session.usage_checkpoint`, …, `result`.
 - **(b) an invalid token** (the fine-grained prefix and 40 `1`s): exit **1**; the events end `session.info`, `session.error`, `assistant.idle`, `result`; no assistant message; the usage file counts 0 requests; stderr was empty.
+
+  **Warning.** These two probes, C2 (b) and C6, run the real copilot unsandboxed with every tool allowed and a deliberately invalid token: run them only with no copilot login of your own on this Mac (the interim rule); hardening them as C17 was is planned for 0.3.x.
+
 - **(c) no token, outside the sandbox, a fresh `COPILOT_HOME`, on a Mac with the owner's own `copilot login`**: exit **1**, the same shape as (b). The owner's stored login is **not** used from a fresh `COPILOT_HOME`. That run was given spec 5.7's `--allow-all-*` flags; the script now runs (c) hardened as C17's runs are, so a re-run no longer allows all tools: no `--allow-all-tools`, `--allow-all-paths` or `--allow-all-urls`, the `shell` and `write` tools denied, `--disable-builtin-mcps`, `--no-ask-user`, `--sync-session=off`, `--no-custom-instructions`, `disableAllHooks: true` staged, an empty `GH_CONFIG_DIR` and a `gh` that fails first on `PATH`. Every other run of the script, sandboxed or not, gets that empty `GH_CONFIG_DIR` and failing `gh` too, so the owner's `gh` login stays out of it.
 - **(d) no token, under the Copilot probe profile**, and **a copy named `copilot-renamed` under a Claude worker's profile** (where the Keychain is readable): both exit **1**, stderr:
 
@@ -786,6 +789,8 @@ From the pilot (2026-11-29, the owner's stored login, not re-run in the gate): t
 - **C2 (b)'s failure:** exit **1**; `session.info`, then `session.error` (`data.errorType`, `data.message`), then `assistant.idle`, then `result`.
 - **A denied `git push`:** exit **0**; the run goes on (C14).
 - **`--stream off` is accepted**: each case above gave the same exit and the same ending event with it.
+
+**Warning.** These two probes, C2 (b) and C6, run the real copilot unsandboxed with every tool allowed and a deliberately invalid token: run them only with no copilot login of your own on this Mac (the interim rule); hardening them as C17 was is planned for 0.3.x.
 
 The session id is `result.sessionId` (and `session.start.data.sessionId`). No turns count was seen in `result`.
 
@@ -886,7 +891,9 @@ It reads every `copilot-cli` item's account, service and modification time from 
 - **Undetermined:** (0) authenticated ((1) could authenticate without the copy (another store or an environment login): C17 cannot attribute the result to the Keychain); (0) failed for another reason, or an item changed during it; (1) did not authenticate, as C2 (d)'s not-logged-in shape (there is no Keychain login to protect, or Copilot does not read it this way: the denial is untestable this way, and the interim rule stays); (1) failed for another reason (a model id, the network, a timeout, no `copilot` found, a dialog you denied: run it again; this says nothing of the denial); an item changed during an unauthenticated (1) (your own Copilot changed its item outside any sandbox: if your login stopped working run `copilot login` again); during (1) your own Copilot added, removed or re-keyed a copilot-cli item outside any sandbox, so (2) may have had no login to find, or changed an item when an item with no readable account is in either reading (run it again; if your login stopped working, run `copilot login` first); the keychains could not be read after a run; or (2) neither authenticated nor showed the not-logged-in error.
 - **Moot:** no `copilot-cli` item to begin with, or a config that names no login: no prompt is sent. No Keychain login to protect is not the same as no login of your own (a token in plaintext in `~/.copilot/config.json`, or one in your shell's environment, is one too). To test the denial, sign in with `copilot login` and run it again.
 
-**Consequence (spec 9.2; the gate's stop rule).** None yet: the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule.
+**A token shape after (2).** A token-shaped string found in a run folder after (2) is printed as a count; treat a non-zero count after (2) as undetermined and tell the project (the count does not change the printed verdict yet: planned for 0.3.x).
+
+**Consequence (spec 9.2; the gate's stop rule).** None yet: the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule. A C17 PASS covers Copilot workers only; the Claude rule (README, Pushing with another app's token) stands whatever C17 shows.
 
 ## Copilot consequences, by task
 

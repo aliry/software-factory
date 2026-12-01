@@ -2661,7 +2661,7 @@ test("the final fix wave's docs: runs.md's record fields and codes, the README's
   assert.ok(copilot.includes("A C17 PASS covers Copilot workers only: the rule for Claude workers above (keep no `copilot login` of yours on the factory's Mac) stands whatever C17 shows."), "item 6 doesn't confine C17 to Copilot workers");
   assert.ok(copilot.includes("Copilot workers can run `/usr/bin/security`, so the Keychains file deny is the only layer in front of your Keychain until C17 passes"), "item 6 doesn't say the file deny is the only layer");
   assert.ok(copilot.includes("A run may also spend premium requests on a sub-agent's model (item 14), at that model's rate."), "item 9 doesn't name a sub-agent's spending");
-  assert.match(copilot, /^14\. \*\*A sub-agent on another model\.\*\* .*`otherModels`.*`factory-run: <id>: other models: <ids>`.*until you rule on it\.$/m);
+  assert.match(copilot, /^14\. \*\*A sub-agent on another model\.\*\* .*`otherModels`.*`factory-run: <id>: other models: <ids>`.*until you rule on it;/m);
   assert.ok(readme.includes("- **A role's engine in `factory.md`.** A role's engine (`engine`, `roles.<role>.engine`) is settable from a project's `factory.md`"), "Known limits lack the role's engine in factory.md");
 
   assert.match(readRepo("templates/profile.md"), /^# engines\.copilot\.fable: available\n# engines\.copilot\.models\.fable: <id>$/m);
@@ -2675,4 +2675,35 @@ test("the final fix wave's docs: runs.md's record fields and codes, the README's
   assert.ok(c17.includes("(`verdict: PASS: the Copilot profile kept the login out: …`)"), "C17 doesn't quote the PASS line");
   assert.ok(c17.includes("It shows the whole Copilot profile kept the login out, not that the Keychains deny alone did"), "C17 credits the Keychains deny alone");
   assert.ok(c17.includes("`GitHub token shapes in (1)'s run home and cache (a count only): <n>`, never a value"), "C17 doesn't name the token-shape count");
+});
+
+test("the final tail's docs say only what the evidence shows", () => {
+  const PASS_COVERS = "A C17 PASS covers Copilot workers only; the Claude rule (README, Pushing with another app's token) stands whatever C17 shows.";
+  const FAMILY = "A run whose `otherModels` names an id outside the role's model family (anything not `claude-<family>-…` of the role's model, as `claude-opus-…` is for `opus`) is not accepted as that role's run until";
+  const WORKER_WRITTEN = "Both `usage` and `otherModels` come from a usage file the worker can rewrite before the reap, so they are the run's own account of itself, confirmed by the account's usage on GitHub: an absent `otherModels` proves nothing.";
+  const SANDBOX = "likely stops every run: `nested-sandbox` when Copilot fails before any event; otherwise a failed run whose stderr.log names `sandbox_apply` (unverified)";
+
+  const readme = readRepo("README.md");
+  const copilot = sectionOf(readme, "### Workers on Copilot");
+  assert.match(copilot, /^7\. .*each effort was taken \(exit 0\); the effort used is named at `session\.start\.data\.reasoningEffort`; C5 records no comparison with the one sent\./m);
+  assert.equal(copilot.includes("no clamp was seen"), false, "item 7 still says no clamp was seen");
+  const item = (n: number): string => copilot.split("\n").find((line) => line.startsWith(`${n}. `)) ?? "";
+  assert.ok(item(9).includes(SANDBOX), "item 9 still says the policy stops every run as nested-sandbox");
+  assert.ok(readRepo("docs/design/2026-11-29-engines-and-copilot.md").includes(SANDBOX), "the design still says the policy stops every run as nested-sandbox");
+  const token = readme.slice(readme.indexOf("Before you set any role to Copilot"), readme.indexOf("1. **Make a fine-grained personal access token**"));
+  assert.ok(token.includes(PASS_COVERS), "the README's Copilot's token doesn't confine a C17 PASS to Copilot workers");
+  for (const words of [FAMILY, WORKER_WRITTEN]) assert.ok(item(14).includes(words), `item 14 doesn't say ${words}`);
+
+  assert.ok(readRepo("skills/factory-coordinator/references/learning.md").includes(`and it passed. ${PASS_COVERS}`), "learning.md doesn't confine a C17 PASS to Copilot workers");
+  const runs = readRepo("skills/factory-coordinator/references/runs.md");
+  for (const words of [FAMILY, WORKER_WRITTEN]) assert.ok(runs.includes(words), `runs.md doesn't say ${words}`);
+  assert.ok(runs.includes("- **DONE:** check `otherModels` first (Reading a run, above: the `otherModels` rule), then go on"), "runs.md's DONE step doesn't point to the otherModels rule");
+
+  const cli = readRepo("docs/verified-cli.md");
+  const WARNING = "run the real copilot unsandboxed with every tool allowed and a deliberately invalid token: run them only with no copilot login of your own on this Mac (the interim rule); hardening them as C17 was is planned for 0.3.x.";
+  assert.ok(sectionOf(cli, "## C2. Login and fallbacks").includes(WARNING), "C2 (b) doesn't warn");
+  assert.ok(sectionOf(cli, "## C6. The output").includes(WARNING), "C6 doesn't warn");
+  const c17 = cli.slice(cli.indexOf("\n## C17. "), cli.indexOf("\n## Copilot consequences, by task"));
+  assert.ok(c17.includes("A token-shaped string found in a run folder after (2) is printed as a count; treat a non-zero count after (2) as undetermined and tell the project (the count does not change the printed verdict yet: planned for 0.3.x)."), "C17 doesn't read a token shape after (2)");
+  assert.ok(c17.includes(`the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
