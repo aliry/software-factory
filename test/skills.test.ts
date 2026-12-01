@@ -2750,6 +2750,13 @@ test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migrat
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts"], "a migration was added since 0.2.0: the release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
+  assert.ok(status.includes("the re-trial and the onboarding trial are to run on this release candidate, 0.3.0."), "the README's Status doesn't put the trials on this release candidate");
+  assert.equal(status.includes("are to run on 0.2.0"), false, "the README's Status still puts the trials on 0.2.0");
+  assert.ok(
+    status.includes("Workers on GitHub's Copilot CLI, described below, are in 0.3.0 (see the [changelog](CHANGELOG.md)); 0.3.0 is a release candidate until the owner's trial: no real Copilot run has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see Status)."),
+    "the README doesn't say the Copilot work is in the 0.3.0 release candidate",
+  );
+  assert.equal(readRepo("README.md").includes("are under `## Unreleased`"), false, "the README still calls the Copilot work unreleased");
 });
 
 test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
