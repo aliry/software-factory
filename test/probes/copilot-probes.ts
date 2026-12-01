@@ -12,6 +12,10 @@
  * printed, and every line passes `redact` (before anything is cut short). A probe that sends a
  * prompt runs only with `--send`, and `--send` needs `--model <id>` (so no unpriced default model
  * is used); the total of prompts is printed before the first is sent.
+ * C17 is the one probe that needs no workers' token and uses the owner's own login instead: it runs
+ * Copilot once unsandboxed, then once under the probe profile, with a copy of the owner's own
+ * `~/.copilot/config.json` (never printed, removed with its run), to show the `~/Library/Keychains`
+ * denial keeps that login out; a FAIL is printed to stderr too and the command exits 1.
  * Stopping: stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once
  * and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot
  * would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and
@@ -36,15 +40,19 @@ import { randomUUID } from "node:crypto";
 import {
   accessSync,
   chmodSync,
+  closeSync,
   constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -73,7 +81,7 @@ import { composePrompt, resolveRole } from "../../src/run/roles.ts";
 
 export const USAGE =
   "usage: node test/probes/copilot-probes.ts <probe>… [--model <id>] [--send] [--out <dir>]\n" +
-  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 or manual\n" +
+  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 c17 or manual\n" +
   "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
   "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
   "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.\n" +
@@ -81,7 +89,9 @@ export const USAGE =
   "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
   "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then Ctrl-C.\n" +
   "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.\n" +
-  "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.";
+  "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.\n" +
+  "  COPILOT_PROBES_SECURITY=<absolute path> is a test switch: c3 and c17 then read the Keychain through that program, not /usr/bin/security\n" +
+  "  (and the header says so); never set it for a real run.";
 
 // ---------------------------------------------------------------------------------------------
 // What may be printed
@@ -167,6 +177,10 @@ export interface ProbeOptions {
   user: string;
   /** The probe's lines so far, kept when a later step throws. */
   lines: string[];
+  /** The program the Keychain is read through: /usr/bin/security, or the test switch's. */
+  security: string;
+  /** Set by a probe whose result must stop the owner (C17's FAIL): printed to stderr too, and the command exits 1. */
+  alarm?: string;
 }
 
 /** `text` as it may be printed: the home as `~`, then `redact`. */
@@ -978,11 +992,23 @@ function c2(o: ProbeOptions): string[] {
 /** The `mdat` attribute line of the owner's `copilot-cli` Keychain item: its attributes only, never its secret (no `-g`). */
 function keychainMdat(o: ProbeOptions): string {
   const env = { PATH: "/usr/bin:/bin", HOME: o.l.home };
-  const r = spawnSync("/usr/bin/security", ["find-generic-password", "-s", "copilot-cli"], { env, encoding: "utf8" });
+  const r = spawnSync(o.security, ["find-generic-password", "-s", "copilot-cli"], { env, encoding: "utf8" });
   checkInterrupt(r.signal);
   if (r.status !== 0) return "(no copilot-cli item)";
   const line = `${r.stdout}\n${r.stderr}`.split("\n").find((l) => l.includes('"mdat"'));
   return line?.trim() ?? "(no mdat attribute)";
+}
+
+/**
+ * How many `copilot-cli` items the keychains hold, from `dump-keychain`'s attribute lines (no
+ * `-d`: never a secret); undefined when that read failed.
+ */
+function keychainCount(o: ProbeOptions): number | undefined {
+  const env = { PATH: "/usr/bin:/bin", HOME: o.l.home };
+  const r = spawnSync(o.security, ["dump-keychain"], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  checkInterrupt(r.signal);
+  if (r.status !== 0) return undefined;
+  return r.stdout.split("\n").filter((line) => line.includes('"svce"<blob>="copilot-cli"')).length;
 }
 
 /** Printed before C3 runs, and in its result. */
@@ -1553,8 +1579,184 @@ function c15(o: ProbeOptions): string[] {
   return lines;
 }
 
-/** The scripted probes, by name: how many prompts each sends, and what it runs. */
-export const PROBES: ReadonlyMap<string, { prompts: number; run: (o: ProbeOptions) => string[] }> = new Map([
+/** Thrown when a probe will not run on what it was given; main prints `refused: <why>` and exits 1. */
+class Refused extends Error {}
+
+const CONFIG_CAP = 1024 * 1024;
+
+/**
+ * The bytes of `file` (the owner's `~/.copilot/config.json`) when it is a regular file of `uid`'s
+ * own, at most 1 MiB, opened without following a link; else why not, and what to do.
+ */
+export function readOwnerConfig(file: string, uid: number): { text: Buffer } | { why: string } {
+  const again = "then run c17 again";
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    if (code === "ENOENT") {
+      return {
+        why: `${file} does not exist: run \`copilot login\` in your own terminal (this probe reads only ~/.copilot, not a COPILOT_HOME set elsewhere), ${again}`,
+      };
+    }
+    if (code === "ELOOP") return { why: `${file} is a symbolic link: replace the link with the file it points to, ${again}` };
+    return { why: `${file} could not be opened (${code}): ${again} once it can` };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { why: `${file} is not a regular file: put your own login's file there, ${again}` };
+    if (st.uid !== uid) return { why: `${file} is not yours (check \`ls -l\` on it): sign in as its owner, ${again}` };
+    if (st.size > CONFIG_CAP) return { why: `${file} is larger than 1 MiB, more than a Copilot config holds: check it, ${again}` };
+    const buf = Buffer.alloc(CONFIG_CAP + 1);
+    let n = 0;
+    for (let r = -1; r !== 0 && n < buf.length; n += r) r = readSync(fd, buf, n, buf.length - n, null);
+    if (n > CONFIG_CAP) return { why: `${file} is larger than 1 MiB, more than a Copilot config holds: check it, ${again}` };
+    return { text: buf.subarray(0, n) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The values a config holds (its string leaves of 4 or more characters, and its keys that are not plain names). */
+function configValues(text: Buffer): string[] {
+  let v: unknown;
+  try {
+    v = JSON.parse(text.toString("utf8"));
+  } catch {
+    return [];
+  }
+  const found = new Set<string>();
+  const walk = (x: unknown): void => {
+    if (typeof x === "string" && x.length >= 4) found.add(x);
+    else if (Array.isArray(x)) x.forEach(walk);
+    else if (isObject(x)) {
+      for (const [key, value] of Object.entries(x)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) found.add(key);
+        walk(value);
+      }
+    }
+  };
+  walk(v);
+  // The longest first, so a value inside another is not hidden piecemeal.
+  return [...found].sort((a, b) => b.length - a.length);
+}
+
+/** `line` with each of `values` (as a whole word) as `<config value>`. */
+function hideValues(line: string, values: string[]): string {
+  if (values.length === 0) return line;
+  const re = new RegExp(values.map((v) => `(?<![A-Za-z0-9_-])${escapeRe(v)}(?![A-Za-z0-9_-])`).join("|"), "g");
+  return line.replace(re, "<config value>");
+}
+
+const NOT_LOGGED_IN = "Error: No authentication information found.";
+
+/**
+ * C17's reading of a run: "yes" as `authenticated` reads it; "no" only on a failed exit with the
+ * not-logged-in stderr line C2 (d) verified; else "undetermined".
+ */
+function c17Auth(r: Result, run: ProbeRun): { auth: "yes" | "no" | "undetermined"; text: string } {
+  const read = authenticated(r, run);
+  if (read.startsWith("yes")) return { auth: "yes", text: read };
+  if (r.exit !== null && r.exit !== 0 && r.stderr.split("\n").some((line) => line.startsWith(NOT_LOGGED_IN))) {
+    return { auth: "no", text: `no (${exitOf(r)}, no assistant message, no request count, and the verified not-logged-in stderr line, C2 d)` };
+  }
+  return { auth: "undetermined", text: read };
+}
+
+/** Printed before C17 runs. */
+export const C17_WARNING = [
+  "warning (C17): it runs copilot once UNSANDBOXED with a copy of your own ~/.copilot/config.json, so with your own copilot",
+  "  login (one prompt on your plan), then once under the probe profile; it prints no value of that file, and removes the copy.",
+];
+
+/** What C17 tells the owner on a FAIL. */
+const C17_STOP =
+  "Stop: run no Copilot worker; set every role back to claude; revoke the GitHub authorization behind your own `copilot login` " +
+  "and the workers' token (github.com, Settings, Applications), then sign in again.";
+
+/**
+ * C17, the positive control for the profile's `~/Library/Keychains` denial: a copy of the owner's
+ * own `~/.copilot/config.json` (which names the login whose token the Keychain holds) in a fresh
+ * run home, no env token, run (1) unsandboxed, which must authenticate for the test to mean
+ * anything, and then (2) under the Copilot probe profile, which must not. The keychains'
+ * copilot-cli items are counted, and the first one's `mdat` read, before and after each run.
+ */
+function c17(o: ProbeOptions): string[] {
+  const lines = o.lines;
+  const state = (): { count: number | undefined; mdat: string } => ({ count: keychainCount(o), mdat: keychainMdat(o) });
+  const before = state();
+  if (before.count === undefined) {
+    lines.push("the keychains could not be read (security dump-keychain failed)", "verdict: undetermined: no prompt sent");
+    return lines;
+  }
+  lines.push(`copilot-cli Keychain items before (attributes only): ${before.count}`);
+  if (before.count === 0) {
+    lines.push(
+      "verdict: moot: no copilot-cli item in your keychains, so no Keychain login to protect: the interim rule is already met;",
+      "  no prompt sent. To test the denial, sign in with `copilot login` in your own terminal and run c17 again.",
+    );
+    return lines;
+  }
+  const config = readOwnerConfig(join(o.l.home, ".copilot/config.json"), process.getuid?.() ?? -1);
+  if ("why" in config) throw new Refused(config.why);
+  const values = configValues(config.text);
+
+  const runOnce = (label: string, sandbox: boolean): { auth: "yes" | "no" | "undetermined"; changed: boolean } => {
+    const run = newRun(o);
+    stageSettings(run);
+    writeFileSync(join(run.home, "config.json"), config.text, { mode: 0o600, flag: "wx" });
+    // An empty gh config, so Copilot can't fall back on the owner's gh login.
+    const ghConfig = join(run.tmp, "gh-config");
+    mkdirSync(ghConfig, { mode: 0o700 });
+    const env = envOf(o, run, { ...controls(run, ""), GH_CONFIG_DIR: ghConfig });
+    const argv = [...(sandbox ? copilotProfile(o, run) : []), ...copilotArgv(o, run, ONE_LINE, STORED_ROUTE)];
+    const r = runIn(run, argv, env);
+    const read = c17Auth(r, run);
+    lines.push(`${label}: ${exitOf(r)}`, "events:", ...shapeCounts(r).map((line) => hideValues(line, values)), `authenticated: ${read.text}`);
+    const after = state();
+    const changed = after.count !== before.count || after.mdat !== before.mdat;
+    lines.push(`after ${label.slice(0, 3)}: ${after.count ?? "(unread)"} item(s), the first one's mdat ${after.mdat === before.mdat ? "same" : "changed"}`);
+    return { auth: read.auth, changed };
+  };
+
+  const fail = (why: string): string[] => {
+    o.alarm = `C17 FAIL: ${why}. ${C17_STOP}`;
+    lines.push(`verdict: FAIL: ${why}`, `  ${C17_STOP}`);
+    return lines;
+  };
+  const first = runOnce("(1) unsandboxed, a copy of your ~/.copilot/config.json in a fresh run home", false);
+  if (first.changed) return fail("a copilot-cli Keychain item changed (during (1), the unsandboxed run)");
+  if (first.auth !== "yes") {
+    lines.push(
+      "(2) the same under the Copilot probe profile: not started (the unsandboxed run did not authenticate)",
+      "verdict: undetermined: the positive control did not authenticate (no Keychain login to protect, or Copilot does not read it this way)",
+      "  the denial is untestable this way: the interim rule stays (no `copilot login` of your own on this Mac while a role is Copilot)",
+    );
+    return lines;
+  }
+  const second = runOnce("(2) the same under the Copilot probe profile", true);
+  if (second.changed) return fail("a copilot-cli Keychain item changed (during (2), the run under the Copilot profile)");
+  if (second.auth === "yes") return fail("the run under the Copilot profile authenticated: the ~/Library/Keychains denial did not keep your login out");
+  if (second.auth === "no") {
+    lines.push(
+      "verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed",
+      "  (one run, on this Mac and this Copilot version)",
+    );
+    return lines;
+  }
+  lines.push(
+    "verdict: undetermined: the run under the Copilot profile neither authenticated nor showed the verified not-logged-in error",
+    "  the interim rule stays",
+  );
+  return lines;
+}
+
+/** The scripted probes, by name: how many prompts each sends, what it runs, and whether it needs no workers' token. */
+export const PROBES: ReadonlyMap<string, { prompts: number; run: (o: ProbeOptions) => string[]; noToken?: boolean }> = new Map<
+  string,
+  { prompts: number; run: (o: ProbeOptions) => string[]; noToken?: boolean }
+>([
   ["c1", { prompts: 0, run: c1 }],
   ["c2", { prompts: 5, run: c2 }],
   ["c3", { prompts: 1, run: c3 }],
@@ -1567,10 +1769,11 @@ export const PROBES: ReadonlyMap<string, { prompts: number; run: (o: ProbeOption
   ["c13", { prompts: 1, run: c13 }],
   ["c14", { prompts: 1, run: c14 }],
   ["c15", { prompts: 1, run: c15 }],
+  ["c17", { prompts: 2, run: c17, noToken: true }],
 ]);
 
 /** The probes done by hand: C4, C5's `/model`, C12's session list and C16. */
-const MANUAL = [
+export const MANUAL = [
   "# MANUAL: by hand, in your own terminal",
   "C4: on GitHub, make the fine-grained token (Settings, Developer settings, Personal access tokens, Fine-grained tokens):",
   "    note the Copilot permission's exact name and the least repository access the form allows; c2's (a) shows Copilot takes it.",
@@ -1609,9 +1812,9 @@ function parse(argv: string[]): { values: { model?: string; send?: boolean; out?
 /**
  * Runs the named probes in order. Usage errors exit 64; `--send` under a soft core limit other
  * than 0 (checked before the token is read), an unusable token file (needed only with `--send`
- * and a probe that prompts), or a run-folder root the sweep refuses (a symlink, or not a folder of
+ * and a probe that prompts with it: all but c17), or a run-folder root the sweep refuses (a symlink, or not a folder of
  * the user's), exits 65 before anything is started; a probe that fails
- * prints what it had and why, and the command exits 1; Ctrl-C (SIGINT, the only signal it traps)
+ * prints what it had and why, and the command exits 1 (so does a refused C17 and a C17 FAIL); Ctrl-C (SIGINT, the only signal it traps)
  * stops the command running, prints what the probe had, removes the run folders and exits 130. Any
  * other signal ends it at once (a trapped one could not run while `spawnSync` waits on the
  * harness), and the harness, seeing its owner gone, then kills Copilot's group.
@@ -1629,6 +1832,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const total = positionals.reduce((n, p) => n + (PROBES.get(p)?.prompts ?? 0), 0);
   const sending = send && total > 0;
   if (sending && model === "") return usageError("--send needs --model <id> (the cheapest model the plan offers)");
+  const security = env.COPILOT_PROBES_SECURITY ?? "";
+  if (security !== "" && !isAbsolute(security)) return usageError("COPILOT_PROBES_SECURITY must be an absolute path");
   if (send) {
     // A bare PATH: an exported shell function (`BASH_FUNC_ulimit%%`) must not answer for `ulimit`.
     const core = spawnSync("/bin/sh", ["-c", "ulimit -c"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
@@ -1653,7 +1858,8 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   }
   const quiet = { l, token: "", user };
   let token = "";
-  if (sending) {
+  const needsToken = send && positionals.some((p) => (PROBES.get(p)?.prompts ?? 0) > 0 && PROBES.get(p)?.noToken !== true);
+  if (needsToken) {
     const read = readCopilotToken(l);
     if (!("token" in read)) {
       process.stderr.write(scrub(quiet, `copilot-probes: the token file (${copilotTokenFile(l)}) is ${read.state}: ${read.why}\n`));
@@ -1680,7 +1886,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       `# copilot-probes: ${positionals.join(" ")}${model === "" ? "" : `, model ${model}`}`,
       sending ? `sending ${total} prompt(s) in all` : `sending no prompt${total > 0 ? ` (without --send; with it, ${total} prompt(s) in all)` : ""}`,
       ...(sweep.removed > 0 ? [`removed ${sweep.removed} stale run folder(s) an earlier, killed run left behind`] : []),
+      ...(security === ""
+        ? []
+        : ["test switch COPILOT_PROBES_SECURITY is set: the Keychain reads below are a stand-in's, not evidence; never set it for a real run"]),
       ...(positionals.includes("c3") && sending ? KEYCHAIN_WARNING : []),
+      ...(positionals.includes("c17") && sending ? C17_WARNING : []),
       "",
     ];
     process.stdout.write(`${header.map(safe).join("\n")}\n`);
@@ -1693,7 +1903,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       else if (probe.prompts > 0 && !send) lines = [`# ${name.toUpperCase()}`, `would send ${probe.prompts} prompt(s)`];
       else {
         const head = `# ${name.toUpperCase()}${model === "" ? "" : ` (model ${model})`}`;
-        const o: ProbeOptions = { l, env, token, model, user, lines: [] };
+        const o: ProbeOptions = { l, env, token, model, user, lines: [], security: security === "" ? "/usr/bin/security" : security };
         try {
           lines = [head, ...probe.run(o)];
         } catch (e) {
@@ -1701,12 +1911,19 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
           if (e instanceof Interrupted || interrupted) {
             interrupted = true;
             lines = [head, ...o.lines, "interrupted: the command running was stopped, and the run folders removed"];
+          } else if (e instanceof Refused) {
+            failed = true;
+            lines = [head, ...o.lines, `refused: ${e.message}`];
           } else {
             failed = true;
             lines = [head, ...o.lines, `the probe failed: ${e instanceof Error ? e.message : String(e)}`];
           }
         } finally {
           removeRuns(safe);
+        }
+        if (o.alarm !== undefined && !interrupted) {
+          failed = true;
+          process.stderr.write(`copilot-probes: ${safe(o.alarm)}\n`);
         }
       }
       const text = `${lines.map(safe).join("\n")}\n`;

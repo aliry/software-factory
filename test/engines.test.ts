@@ -449,7 +449,7 @@ test("VERIFIED_COPILOT is the version docs/verified-cli.md's Copilot part names 
   assert.equal(named, VERIFIED_COPILOT);
   assert.equal(copilotEngine.verifiedVersion, VERIFIED_COPILOT);
   const headings = part.split("\n").filter((line) => /^## C\d+\. /.test(line)).map((line) => /^## (C\d+)\./.exec(line)?.[1]);
-  assert.deepEqual(headings, Array.from({ length: 16 }, (_, i) => `C${i + 1}`));
+  assert.deepEqual(headings, Array.from({ length: 17 }, (_, i) => `C${i + 1}`));
   for (const h of ["## How the Copilot probes ran", "## Copilot consequences, by task"]) {
     assert.ok(part.split("\n").includes(h), h);
   }

@@ -159,7 +159,8 @@ export function copilotStage(r: EngineRun, _prompt: string): StagedFile[] {
  *   `copilot-cli` Keychain item: neither the worker's own `copilot` nor `/usr/bin/security` should
  *   read or rewrite it. What is known: a fresh home does not consult the owner's stored login
  *   (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh
- *   home and cannot fail); the stop rule's positive control is the owner-run probe C17. The
+ *   home and cannot fail); the stop rule's positive control is the owner-run probe C17
+ *   (`test/probes/copilot-probes.ts c17`), shipped but not yet run on a real account. The
  *   per-run login stores the token in the run home's `config.json` (`storeTokenPlaintext`, C3).
  * - The run temp's node and the home's node (literals, so files inside them stay writable:
  *   Copilot writes `config.json`, its sessions and logs in its home) can't be renamed or removed,

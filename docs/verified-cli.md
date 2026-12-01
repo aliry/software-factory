@@ -678,7 +678,7 @@ What it shows:
 
 # What this Copilot CLI version does, verified
 
-GitHub Copilot CLI **1.0.117**, macOS (arm64), probed by the owner on 2026-11-30 with `test/probes/copilot-probes.ts`, on the account that holds the paid Copilot seat, model `claude-sonnet-5.5`: **1.0.117 is the verified version** (`VERIFIED_COPILOT`). Later tasks cite a section as "verified Cn". C12, C16 and C14's hook format are **NOT VERIFIED** (pending): each section says what would verify it. A first run on 2026-11-29 is void (its token was made on an account whose plan is Copilot Free) except where a section names "the pilot". If the installed version changes, re-run the probes before relying on a section.
+GitHub Copilot CLI **1.0.117**, macOS (arm64), probed by the owner on 2026-11-30 with `test/probes/copilot-probes.ts`, on the account that holds the paid Copilot seat, model `claude-sonnet-5.5`: **1.0.117 is the verified version** (`VERIFIED_COPILOT`). Later tasks cite a section as "verified Cn". C12, C16 and C14's hook format are **NOT VERIFIED** (pending): each section says what would verify it. C17, the Keychain denial's positive control, is shipped in the script but **NOT RUN** yet. A first run on 2026-11-29 is void (its token was made on an account whose plan is Copilot Free) except where a section names "the pilot". If the installed version changes, re-run the probes before relying on a section.
 
 Paths are written in `~/` form. `<run>` is a probe's run temp folder, `<run home>` its `COPILOT_HOME` (`<run>/copilot-home`), `<run cache>` its `COPILOT_CACHE_HOME` (`<run>/copilot-cache`), `<clone>` the probe's clone. Shapes and names only: event types, field names, exit codes, paths and counts of the token's occurrences. No conversation text, token or account details.
 
@@ -713,6 +713,7 @@ copilot -p <prompt> --model claude-sonnet-5.5 --reasoning-effort <effort> --outp
 | C14 | the three allow flags with the deny rules; a `git push` asked for; a clone hook, both Copilot's and Claude's form | 1 | 0 |
 | C15 | the gate recorded nothing to decide beyond C9 (see C15) | — | — |
 | C16 | by hand: `copilot help`'s limit messages | 0 | not done |
+| C17 | a copy of the owner's own `~/.copilot/config.json` in a fresh run home, no token: unsandboxed, then under the probe profile | 2 | not run |
 
 The token's occurrences were counted after every prompt run in the log, stderr, `<run home>`, `<run cache>` (3 files not read) and the usage file: 0 everywhere, but for C3's `<run home>/config.json` (C3).
 
@@ -741,7 +742,7 @@ The token's occurrences were counted after every prompt run in the log, stderr, 
   and an event stream holding `result` only, no assistant message, 0 requests.
 - **(e)** the token's value occurred 0 times in the log, stderr, home, cache and usage file of every run.
 
-**Consequence (Task 13; the gate's stop rule).** Not logged in is exit 1 with no assistant message and 0 requests, either a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token) or a `result`-only stream with stderr starting `Error: No authentication information found.` (no token). The stop rule (spec 8.2, 10.6, R110) is **not** triggered: nothing here showed a Copilot worker reaching the owner's login. What that shows, and what it doesn't: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe C17, still to be written.
+**Consequence (Task 13; the gate's stop rule).** Not logged in is exit 1 with no assistant message and 0 requests, either a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token) or a `result`-only stream with stderr starting `Error: No authentication information found.` (no token). The stop rule (spec 8.2, 10.6, R110) is **not** triggered: nothing here showed a Copilot worker reaching the owner's login. What that shows, and what it doesn't: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe [C17](#c17-the-keychain-denials-positive-control), shipped but not yet run.
 
 ## C3. The per-run stored login
 
@@ -860,12 +861,35 @@ Not done: the limit messages can't be provoked, and the by-hand reading of `copi
 
 **Consequence (Tasks 13, 20).** The limit parser starts from spec 10.1's words and is marked unverified. Until a limit is seen, a Copilot run that waits ends `stopped` with reason `timeout`: `runs.md` tells the coordinator to look in a Copilot run's log for a limit message before continuing, and to treat one as a limit stop.
 
+## C17. The Keychain denial's positive control
+
+**NOT RUN.** This release ships the probe in `test/probes/copilot-probes.ts`; the owner has not yet run it on a real account. Until it has run and passed, the interim rule stays: keep no `copilot login` of your own on this Mac while any role is set to Copilot (README, [Workers on Copilot](../README.md#workers-on-copilot), item 6).
+
+**Why.** C2 (d) starts from a fresh home, which does not consult the owner's stored login (C2 c), so it could not fail: the `~/Library/Keychains` deny has never been exercised by Copilot itself. C17 gives Copilot something to find. Copilot keeps a login's token in the login Keychain (the `copilot-cli` item) and names the login in its home's `config.json`; a copy of that file in a fresh run home is a home that does consult the Keychain.
+
+**How to run it.** It needs your own `copilot login` (the one the interim rule otherwise asks you to remove) and no workers' token. From a checkout of this repository, in your own terminal:
+
+```
+ulimit -c 0 && node test/probes/copilot-probes.ts c17 --send --model claude-sonnet-5.5
+```
+
+It counts the `copilot-cli` items in your keychains and reads the first one's modification time, attributes only (`dump-keychain` without `-d`, `find-generic-password` without `-g`), then refuses unless `~/.copilot/config.json` is a regular file of yours (not a link; the probe reads only `~/.copilot`, not a `COPILOT_HOME` set elsewhere). It copies that file into a fresh run home and runs one one-line prompt with spec 5.7's controls, no `COPILOT_GITHUB_TOKEN` and an empty `GH_CONFIG_DIR`: (1) unsandboxed, then, only if (1) authenticated, (2) the same under the Copilot probe profile. It counts and reads again after each run, prints only exit codes, event shapes (with the file's values hidden) and its readings, never stderr or a value of the file, and removes the copy with its run. Two prompts at most, on your plan.
+
+**Reading it.** A run authenticated when an assistant message came or the usage file counts a request; it did not when it exited non-zero with stderr starting `Error: No authentication information found.` (C2 d's verified shape).
+
+- **PASS:** (1) authenticated, (2) did not, and no item changed. It shows the deny keeps a login Copilot would otherwise use out of a Copilot worker's reach, for one run, on that Mac and that Copilot version; it says nothing of a lookup through another route, and nothing for a later version.
+- **FAIL:** (2) authenticated, or an item's count or modification time changed during either run. The script says so on stderr too and exits 1. Stop: run no Copilot worker, set every role back to `claude`, and revoke the GitHub authorization behind your own `copilot login` and the workers' token.
+- **Undetermined:** (1) did not authenticate (there is no Keychain login to protect, or Copilot does not read it this way: the denial is untestable this way, and the interim rule stays), or (2) neither authenticated nor showed the not-logged-in error.
+- **Moot:** no `copilot-cli` item to begin with: no prompt is sent, and the interim rule is already met. To test the denial, sign in with `copilot login` and run it again.
+
+**Consequence (spec 9.2; the gate's stop rule).** None yet: the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule.
+
 ## Copilot consequences, by task
 
 | Probe | Decides | Answer | Phase 2 task |
 |---|---|---|---|
 | C1 | `VERIFIED_COPILOT`; `--version`'s output form | `1.0.117`; `GitHub Copilot CLI <x.y.z>.` | 11, 13 (stand-in), 17 |
-| C2 | the not-logged-in shape; (c, d) the stop rule; (e) S23's counts | exit 1, no assistant message, 0 requests: a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token, stderr empty), or `result` only with stderr `Error: No authentication information found.` (no token); stop rule not triggered: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe C17, still to be written; 0 occurrences | 13; the gate |
+| C2 | the not-logged-in shape; (c, d) the stop rule; (e) S23's counts | exit 1, no assistant message, 0 requests: a stream ending `session.info`, `session.error`, `assistant.idle`, `result` (a refused token, stderr empty), or `result` only with stderr `Error: No authentication information found.` (no token); stop rule not triggered: a fresh home does not consult the owner's stored login (C2 c); the Keychains deny has not been exercised by Copilot itself (C2 d starts from a fresh home and cannot fail); the stop rule's positive control is the owner-run probe [C17](#c17-the-keychain-denials-positive-control), shipped but not yet run; 0 occurrences | 13; the gate |
 | C3 | `LOGIN_ROUTE`; the login step's failure and timeout shapes | `stored` (`copilot login --with-token`, token on stdin, in the per-run home; the owner's `copilot-cli` Keychain item's modification date was unchanged after the login and after the `-p` run); failure and timeout not provoked | 12, 15 |
 | C4 | the token's settings, word for word | personal resource owner; "Copilot Requests" read-only; "Public repositories"; the account with the paid seat | 21 |
 | C5 | the ids; `COPILOT_EFFORTS` by id; the effort used; the missing-id and refused-effort shapes; Copilot's Fable; the multipliers | `sonnet` → `claude-sonnet-5.5` (low…max), `opus` → `claude-opus-5.5` (low…max, verified by the controller on the tested seat, 2026-11-30, stored login, one prompt per effort); effort at `session.start.data.reasoningEffort`; a missing id exits 1 with `session.error`; no effort refused; `engines.copilot.fable: none` (no Fable on this seat); 1 and 15 (pilot); on the tested seat the default model, set by an administrator-managed setting, isn't Claude, so `--model` always | 13, 18, 21 |
@@ -880,3 +904,4 @@ Not done: the limit messages can't be provoked, and the by-hand reading of `copi
 | C14 | the deny rules hold under the allow flags; no folder trusted | `shell(git push)`'s deny held and the run went on (the other denies not exercised); the hook format is NOT VERIFIED (pending) | 12 |
 | C15 | the staged files and the home's node stay read-only | runs succeed with both read-only; `settings.json` unchanged NOT VERIFIED | 14, 20 |
 | C16 | the limit messages, event, exit, reset form; whether `-p` waits | unobserved | 13, 20 |
+| C17 | the `~/Library/Keychains` deny keeps the owner's own login out of a Copilot worker | NOT RUN (the probe is shipped; the interim rule stands until it runs and passes) | none yet |

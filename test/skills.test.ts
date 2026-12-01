@@ -27,6 +27,7 @@ import { ENGINES } from "../src/engines/index.ts";
 import { preflight } from "../src/run/preflight.ts";
 import { builderRoles, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import { tempDir } from "./helpers/tmp.ts";
+import { MANUAL as PROBES_MANUAL, PROBES } from "./probes/copilot-probes.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -2049,48 +2050,75 @@ test("the trial runs the whole lifecycle on the installed release, then a small 
   assert.ok(readRepo("trial/onboarding/runbook.md").includes("scratch file"), "the onboarding runbook has no scratch file check");
 });
 
+/** Each use of the word `security` in `text`, as the text from the start of its word (back to the whitespace or `;|&(` before it) to the end. */
+function usesIn(text: string): string[] {
+  return [...text.matchAll(/\bsecurity\b/g)].map((m) => {
+    const before = text.slice(0, m.index);
+    const start = Math.max(...[" ", "\t", ";", "|", "&", "("].map((c) => before.lastIndexOf(c))) + 1;
+    return text.slice(start);
+  });
+}
+
 /**
- * Every use of the word `security` inside a fenced block of `md`, each as the text from the start of
- * its word (back to the whitespace or `;|&(` before it) to the end of its line, once lines ending in
- * a backslash are joined to the next.
+ * Every use of the word `security` inside a fenced block of `md` (``` or ~~~), each to the end of
+ * its line once lines ending in a backslash are joined to the next; and inside an inline code span
+ * outside the fences, each to the end of its span.
  */
 function securityUses(md: string): string[] {
   const uses: string[] = [];
-  let fenced = false;
+  let fence = "";
   let block = "";
   for (const line of md.split("\n")) {
-    if (/^\s*```/.test(line)) {
-      if (fenced) {
-        for (const joined of block.replace(/\\\n\s*/g, " ").split("\n")) {
-          for (const m of joined.matchAll(/\bsecurity\b/g)) {
-            const before = joined.slice(0, m.index);
-            const start = Math.max(...[" ", "\t", ";", "|", "&", "("].map((c) => before.lastIndexOf(c))) + 1;
-            uses.push(joined.slice(start));
-          }
-        }
+    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (marker !== undefined && (fence === "" || marker === fence)) {
+      if (fence !== "") {
+        for (const joined of block.replace(/\\\n\s*/g, " ").split("\n")) uses.push(...usesIn(joined));
         block = "";
       }
-      fenced = !fenced;
+      fence = fence === "" ? marker : "";
       continue;
     }
-    if (fenced) block += `${line}\n`;
+    if (fence !== "") block += `${line}\n`;
+    else for (const span of line.matchAll(/(`+)(.+?)\1/g)) uses.push(...usesIn(span[2] ?? ""));
   }
   return uses;
 }
 
 test("securityUses allows only the count's dump-keychain", () => {
-  const fence = (body: string): string => `text\n\n\`\`\`sh\n${body}\n\`\`\`\n`;
+  const fence = (body: string, marker = "```"): string => `text\n\n${marker}sh\n${body}\n${marker}\n`;
   assert.deepEqual(securityUses(fence("/usr/bin/security dump-keychain | /usr/bin/grep -c x")), ["/usr/bin/security dump-keychain | /usr/bin/grep -c x"]);
-  assert.deepEqual(securityUses("Prose about security and `security export` outside a fence.\n"), []);
+  assert.deepEqual(securityUses("Prose about security, and `copilot` in a span.\n"), []);
+  assert.deepEqual(securityUses("Run `security export -k login.keychain` now.\n"), ["security export -k login.keychain"]);
   for (const mutant of [
-    "/usr/bin/security find-internet-password -ws github.com",
-    "/usr/bin/security dump-keychain \\\n  -d | /usr/bin/grep -c x",
-    "security export -k login.keychain",
-    "/usr/bin/security dump-keychain -d | /usr/bin/grep -c x",
-    "x=$(security dump-keychain | /usr/bin/grep -c x)",
+    fence("/usr/bin/security find-internet-password -ws github.com"),
+    fence("/usr/bin/security dump-keychain \\\n  -d | /usr/bin/grep -c x"),
+    fence("security export -k login.keychain"),
+    fence("/usr/bin/security dump-keychain -d | /usr/bin/grep -c x"),
+    fence("x=$(security dump-keychain | /usr/bin/grep -c x)"),
+    fence("/usr/bin/security dump-keychain -d", "~~~"),
+    "Run `/usr/bin/security dump-keychain -d` now.\n",
+    "`/usr/bin/security find-internet-password -w -s github.com`\n",
   ]) {
-    const uses = securityUses(fence(mutant));
+    const uses = securityUses(mutant);
     assert.ok(uses.length > 0 && uses.some((u) => !u.startsWith("/usr/bin/security dump-keychain |")), `allowed: ${mutant}`);
+  }
+});
+
+test("every probe in verified-cli.md's Copilot table has its section and is the script's, by hand, or read from the script's", () => {
+  const doc = readRepo("docs/verified-cli.md");
+  const table = doc.slice(doc.indexOf("| Probe | What | Prompts | Exit |"));
+  const rows = [...table.slice(0, table.indexOf("\n\n")).matchAll(/^\| (C\d+) \| ([^|]*) \|/gm)].map((m) => [m[1] ?? "", m[2] ?? ""] as const);
+  assert.ok(rows.length >= 17, `the table has ${rows.length} rows`);
+  assert.ok(rows.some(([c]) => c === "C17"), "the table has no C17 row");
+  const manual = PROBES_MANUAL.join("\n");
+  for (const [c, what] of rows) {
+    assert.ok(doc.includes(`\n## ${c}. `), `verified-cli.md has no ${c} section`);
+    const readFrom = /^read from ((?:C\d+(?:, | and )?)+)/.exec(what)?.[1];
+    if (PROBES.has(c.toLowerCase())) continue;
+    if (what.startsWith("by hand")) assert.match(manual, new RegExp(`(^|\\n)${c}:`), `${c} is by hand but not in the script's MANUAL`);
+    else if (readFrom !== undefined) {
+      for (const named of readFrom.match(/C\d+/g) ?? []) assert.ok(PROBES.has(named.toLowerCase()), `${c} reads from ${named}, which the script lacks`);
+    } else assert.fail(`${c} is in verified-cli.md's table but neither the script's, by hand, nor read from the script's`);
   }
 });
 
@@ -2115,11 +2143,13 @@ test("the runbook's Copilot leg", () => {
     "engines.copilot.models.sonnet: claude-sonnet-5.5",
     "engines.copilot.models.opus: claude-opus-5.5",
     "the account that has the paid Copilot plan",
-    // The Keychain: every copilot-cli item counted, C17 not claimed, the interim rule kept (T21).
+    // The Keychain: every copilot-cli item counted, C17 shipped but not claimed, the interim rule kept (T21).
     "dump-keychain",
     "stand-in Keychain file",
     "C17",
-    "still to be written",
+    "[C17](../docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release but has not yet been run on a real account",
+    "Run C17 first, as its section says",
+    "it needs a `copilot login` of your own, and no workers' token",
     "keep no `copilot login` of your own on this Mac before setting any role to Copilot",
     // C15's read-only staging and the login's cwd, which only the real Copilot can confirm (T14, T15).
     "COPILOT_READ_ONLY_STAGING",
@@ -2132,9 +2162,10 @@ test("the runbook's Copilot leg", () => {
     "The count shows a new item, not a changed one, which is why it must start at `0`.",
     "keep no `copilot login` of your own until both roles are back on `claude` or the workspace is removed",
     "factory-run --stop",
-    // Running before C17 is the owner's choice, made explicitly.
-    "Running this leg before C17 exists and passes is your choice",
-    "run C17 first, and this leg only if it passes",
+    // The leg runs only after C17's PASS, still the owner's choice; moot means sign in and run C17 again.
+    "Run this leg only if C17's verdict was PASS",
+    "if it read moot (no `copilot-cli` item to test), sign in with `copilot login`, run C17 again, and sign out again before the leg",
+    "If C17 failed, stop: set no role to Copilot",
     "If you decline, skip the leg: `check-trial` then reports only `unmet copilot-leg`",
     "is not evidence that the deny holds against a lookup",
     // --check-login prints no version; a missing copilot-login line means no copilot on the PATH.
@@ -2182,6 +2213,8 @@ test("the runbook's Copilot leg", () => {
     "lsof -a -P -i -c copilot",
     "give it as your local time",
     "<startedAt, local time>",
+    "still to be written",
+    "Running this leg before C17 exists and passes",
   ]) {
     assert.equal(leg.includes(stale), false, `the Copilot leg still holds ${stale}`);
   }
@@ -2196,8 +2229,8 @@ test("the runbook's Copilot leg", () => {
   assert.ok(runbook.includes("If you declined the leg and made no token, skip this."), "step 9 asks an owner with no token to revoke one");
   // Setup's summary shows Copilot's version, which the leg's prerequisite notes.
   assert.ok(readRepo("skills/factory-setup/SKILL.md").includes("`check claude:` and `check copilot:`"), "the setup skill's summary leaves out check copilot:");
-  // The Keychain commands go by path and never print an item's data: in a fenced block, with backslash-continued lines
-  // joined, every use of `security` is exactly the count's `/usr/bin/security dump-keychain |` (an allow-list).
+  // The Keychain commands go by path and never print an item's data: in a fenced block (with backslash-continued lines
+  // joined) or an inline code span, every use of `security` is exactly the count's `/usr/bin/security dump-keychain |` (an allow-list).
   const trialDocs = readdirSync(join(root, "trial"), { recursive: true, encoding: "utf8" })
     .filter((f) => f.endsWith(".md"))
     .map((f) => [f, readRepo(`trial/${f}`)] as const);
@@ -2395,9 +2428,9 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "config.json",
     "nested `copilot`",
     "short-lived",
-    // The Keychain deny is unexercised by the real Copilot, and C17 is still to be written (T21's security review).
-    "C17",
-    "still to be written",
+    // The Keychain deny is unexercised by the real Copilot; C17 ships but has not run (T21's security review).
+    "[C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release, but the owner has not yet run it on a real account",
+    "Until it has run and passed",
     "sandbox test checks the profile's file deny on a stand-in Keychain file",
     "no Keychain lookup and no real `copilot` was run under it",
     // The interim rule, in item 6 itself, with a sign-out that names no unverified command as the only way.
@@ -2456,10 +2489,14 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "any run can be handed a file as `--input`",
     "`factory-run --brief` and `--input` can hand a worker any file you can read",
     "run `copilot logout`",
+    "still to be written",
+    "it is scheduled next",
   ]) {
     assert.equal(readme.includes(stale), false, `the README still says ${stale}`);
   }
-  assert.equal(/C17[^.]*verified-cli\.md|verified-cli\.md[^.]*C17/.test(readme), false, "the README sends the owner to a C17 section in verified-cli.md");
+  // The README's C17 links land on its section.
+  assert.ok(readme.includes("(docs/verified-cli.md#c17-the-keychain-denials-positive-control)"), "the README doesn't link C17's section");
+  assert.ok(readRepo("docs/verified-cli.md").includes("\n## C17. The Keychain denial's positive control\n"), "verified-cli.md has no C17 section");
   // "What a run can be handed" says what each flag takes.
   const handed = readme.slice(readme.indexOf("**What a run can be handed.**"));
   assert.ok(
@@ -2474,7 +2511,7 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     "Before you set any role to Copilot",
     "sandbox test checks the profile's file deny on a stand-in Keychain file",
     "no Keychain lookup and no real `copilot` was run under it",
-    "C17, is still to be written",
+    "[C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), ships with this release",
     "keep no `copilot login` of your own on this Mac",
     SIGN_OUT,
   ]) {

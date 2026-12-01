@@ -1,12 +1,25 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess, SpawnSyncReturns } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { countToken, HARNESS, PROBES, redact, shapeOf } from "./probes/copilot-probes.ts";
+import { countToken, HARNESS, PROBES, readOwnerConfig, redact, shapeOf } from "./probes/copilot-probes.ts";
 import { SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { StandInBehavior } from "./helpers/stand-in.ts";
@@ -37,12 +50,21 @@ function withSubcommandHook(bin: string, hook: string): string {
 function probes(
   t: TestContext,
   args: string[],
-  o: { token?: number; shell?: string; b?: StandInBehavior; core?: number; unlock?: boolean; env?: Record<string, string> } = {},
+  o: {
+    token?: number;
+    shell?: string;
+    b?: StandInBehavior;
+    core?: number;
+    unlock?: boolean;
+    env?: Record<string, string>;
+    setup?: (home: string) => void;
+  } = {},
 ) {
   // With `unlock`, the HOME is unlocked after the run and in a hook registered before the HOME's own removal.
   let home = "";
   if (o.unlock === true) t.after(() => unlock(home));
   home = tempHome(t);
+  o.setup?.(home);
   const marker = join(tempDir(t), "spawned");
   const shell = `touch '${marker}' 2>/dev/null; ${o.shell ?? "true"}`;
   // The silent stand-in (`events: null`): these tests give the run's shapes through `shell`.
@@ -82,6 +104,82 @@ function reopen(dir: string): void {
   } catch {
     // Already removed.
   }
+}
+
+/** The owner's GitHub login in C17's stand-in `~/.copilot/config.json`: no output may hold it. */
+const CANARY = "CANARY-LOGIN-5b1e";
+/** The stand-in Keychain login's secret: no output may hold it either. */
+const KEYCHAIN_SECRET = "KEYCHAIN-SECRET-9d2c";
+
+/**
+ * C17's stand-in owner: `~/.copilot/config.json` naming the login `CANARY` (a value, and inside a
+ * key), no token; and a stand-in Keychain login, `~/Library/Keychains/stand-in-login`, which the
+ * Copilot profile's `~/Library/Keychains` deny hides.
+ */
+function c17Home(home: string): void {
+  mkdirSync(join(home, ".copilot"), { mode: 0o700 });
+  const user = { host: "https://github.com", login: CANARY };
+  const config = { logged_in_users: [user], last_logged_in_user: user, [`https://github.com:${CANARY}`]: "x" };
+  writeFileSync(join(home, ".copilot/config.json"), `${JSON.stringify(config)}\n`, { mode: 0o600 });
+  mkdirSync(join(home, "Library/Keychains"), { recursive: true });
+  writeFileSync(join(home, "Library/Keychains/stand-in-login"), `${KEYCHAIN_SECRET}\n`);
+}
+
+/**
+ * A stand-in `copilot -p` for C17, as the attack needs the real one to be: it leaks its home's
+ * `config.json` to stderr and the login it names as an event's key, then authenticates only when
+ * that file names a login, no env token is set, and the stand-in Keychain login is readable;
+ * otherwise it fails with the verified not-logged-in stderr (C2 d).
+ */
+const C17_COPILOT = [
+  'cfg="$COPILOT_HOME/config.json"',
+  'cat "$cfg" >&2',
+  `printf '{"type":"session.start","data":{"%s":1}}\\n' "$(sed -n 's/.*"login":"\\([^"]*\\)".*/\\1/p' "$cfg")"`,
+  'if [ -z "$COPILOT_GITHUB_TOKEN" ] && grep -q \'"login"\' "$cfg" && k=$(cat "$HOME/Library/Keychains/stand-in-login" 2>/dev/null); then',
+  `  printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "$k"`,
+  "else echo 'Error: No authentication information found.' >&2; exit 1; fi",
+].join("\n");
+
+/**
+ * A stand-in `/usr/bin/security` (the probe's `COPILOT_PROBES_SECURITY` test switch), reading
+ * `<items> <mdat>` from `state` at each call, so a test's copilot can change them mid-probe:
+ * `dump-keychain` prints `items` copilot-cli items' attribute lines, `find-generic-password -s
+ * copilot-cli` the first one's `mdat`. Each call's arguments are appended to `calls`.
+ */
+function standInSecurity(t: TestContext, items: number): { program: string; state: string; calls: string } {
+  const dir = tempDir(t);
+  const state = join(dir, "state");
+  const calls = join(dir, "calls");
+  writeFileSync(state, `${items} 20261130000000Z\n`);
+  const program = join(dir, "security");
+  const script = [
+    "#!/bin/sh",
+    `printf '%s\\n' "$*" >> '${calls}'`,
+    `read n m < '${state}'`,
+    'case "$1" in',
+    `  dump-keychain) i=0; while [ "$i" -lt "$n" ]; do printf 'keychain: "k"\\nclass: "genp"\\nattributes:\\n    "svce"<blob>="copilot-cli"\\n'; i=$((i + 1)); done ;;`,
+    `  find-generic-password) [ "$n" -gt 0 ] || { echo 'security: The specified item could not be found in the keychain.' >&2; exit 44; }; printf '    "mdat"<timedate>="%s"\\n' "$m" ;;`,
+    "  *) exit 2 ;;",
+    "esac",
+    "",
+  ].join("\n");
+  writeFileSync(program, script, { mode: 0o755 });
+  return { program, state, calls };
+}
+
+/** Every regular file under `dir` (links not followed) whose bytes hold `needle`. */
+function filesHolding(dir: string, needle: string): string[] {
+  const found: string[] = [];
+  const walk = (d: string): void => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile() && readFileSync(p).includes(needle)) found.push(p);
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+  return found;
 }
 
 /** A pid no process holds any more. */
@@ -166,10 +264,21 @@ async function promptsStarted(t: TestContext, name: string): Promise<number> {
   const connect = `require("node:net").connect(${port}, "127.0.0.1", function () { this.end(); })`;
   // The marker matches `"-p",` as an argv member of the stand-in's record, which it pretty-prints
   // with two spaces (so an array member sits four in): a change to that indent breaks this count.
-  const shell = `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi`;
+  // c17 sends its second prompt only once its first authenticated: its stand-in Keychain login does that.
+  const shell =
+    `if grep -qx '    "-p",' .factory-output/fake-record.json; then "$NODE" -e '${connect}'; fi; ` +
+    (name === "c17" ? C17_COPILOT : "true");
   const bin = installStandIn(t, "copilot", { events: null, shell });
+  if (name === "c17") c17Home(home);
   // c11's unified-log read is the machine's own, so it is skipped here.
-  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SKIP_LOG: "1" };
+  const env = {
+    HOME: home,
+    PATH: `${bin}:/usr/bin:/bin`,
+    LANG: "C",
+    USER: "someone",
+    COPILOT_PROBES_SKIP_LOG: "1",
+    COPILOT_PROBES_SECURITY: standInSecurity(t, 1).program,
+  };
   const child = spawn(...underCoreLimit(0, [SCRIPT, name, "--send", ...MODEL, "--out", join(tempDir(t), "out")]), { env, stdio: "ignore" });
   const code = await new Promise<number | null>((done) => child.on("close", done));
   assert.equal(code, 0, name);
@@ -208,7 +317,7 @@ test("a probe that needs the token refuses an unusable token file, naming why", 
 });
 
 test("PROBES covers every probe question but the manual ones", () => {
-  assert.deepEqual([...PROBES.keys()], ["c1", "c2", "c3", "c5", "c6", "c8", "c9", "c10", "c11", "c13", "c14", "c15"]);
+  assert.deepEqual([...PROBES.keys()], ["c1", "c2", "c3", "c5", "c6", "c8", "c9", "c10", "c11", "c13", "c14", "c15", "c17"]);
 });
 
 test("redact masks GitHub token shapes as a backstop, and an email needs a letter TLD", () => {
@@ -674,4 +783,173 @@ test("c9's fixtures are readable under the probe profile, and the hidden ancesto
   assert.equal(ran.stdout.match(scratch)?.length, 2, ran.stdout);
   assert.match(ran.stdout, /<clone>\/probe-market\/\.claude-plugin\/marketplace\.json readable under the profile: yes/);
   assert.match(ran.stdout, /<run>\/CLAUDE\.md \(the clone's parent\): no; the profile hides it/);
+});
+
+/**
+ * C17 run by `probes` with the stand-in owner (`c17Home`, unless `setup` replaces it), the stand-in
+ * security holding `items` copilot-cli items, and `shell` (C17_COPILOT unless given, or made of the
+ * stand-in security's state file) as copilot.
+ */
+function c17(
+  t: TestContext,
+  o: { items?: number; shell?: string | ((state: string) => string); setup?: (home: string) => void; args?: string[]; token?: number } = {},
+) {
+  const security = standInSecurity(t, o.items ?? 1);
+  const shell = typeof o.shell === "function" ? o.shell(security.state) : (o.shell ?? C17_COPILOT);
+  const run = probes(t, ["c17", ...(o.args ?? ["--send", ...MODEL])], {
+    shell,
+    setup: o.setup ?? c17Home,
+    env: { COPILOT_PROBES_SECURITY: security.program },
+    ...(o.token === undefined ? {} : { token: o.token }),
+  });
+  const printed = run.ran.stdout + run.ran.stderr + (existsSync(join(run.out, "C17.txt")) ? readFileSync(join(run.out, "C17.txt"), "utf8") : "");
+  return { ...run, printed, security };
+}
+
+/** Asserts no run folder is left, and that no file under `home` but the owner's own config (nor any output) holds the canary. */
+function noCopyLeft(home: string, out: string): void {
+  assert.deepEqual(runsLeft(home), []);
+  const own = join(home, ".copilot/config.json");
+  assert.deepEqual(
+    [...filesHolding(home, CANARY), ...filesHolding(out, CANARY)].filter((f) => f !== own),
+    [],
+    "a copy of the owner's config was left behind",
+  );
+}
+
+test("c17 without --send says it would send 2 prompts, and reads nothing", (t) => {
+  const { ran, spawned, security } = c17(t, { args: [] });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /# C17\nwould send 2 prompt\(s\)/);
+  assert.equal(spawned, false, "the stand-in copilot was started");
+  assert.equal(existsSync(security.calls), false, "the Keychain was read without --send");
+});
+
+test("c17 passes when the owner's login authenticates unsandboxed only, and prints no value of the config, the token or the Keychain", (t) => {
+  const { ran, printed, home, out, security } = c17(t, { token: 0o600 });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /test switch COPILOT_PROBES_SECURITY is set/);
+  assert.match(ran.stdout, /sending 2 prompt\(s\) in all/);
+  assert.match(ran.stdout, /copilot-cli Keychain items before \(attributes only\): 1/);
+  assert.match(ran.stdout, /\(1\) unsandboxed, a copy of your ~\/\.copilot\/config\.json in a fresh run home: exit 0[\s\S]*?authenticated: yes \(an assistant message came\)/);
+  assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1[\s\S]*?authenticated: no \(exit 1, no assistant message, no request count, and the verified not-logged-in stderr line, C2 d\)/);
+  assert.match(ran.stdout, /after \(1\): 1 item\(s\), the first one's mdat same/);
+  assert.match(ran.stdout, /after \(2\): 1 item\(s\), the first one's mdat same/);
+  assert.match(ran.stdout, /^verdict: PASS/m);
+  assert.match(ran.stdout, /1× session\.start data\.<config value>/);
+  for (const s of [CANARY, KEYCHAIN_SECRET, SYNTHETIC_TOKEN, home]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+  // Attributes only: never -d, -g, -w or anything but the two reads.
+  const calls = readFileSync(security.calls, "utf8").trim().split("\n");
+  assert.deepEqual([...new Set(calls)].sort(), ["dump-keychain", "find-generic-password -s copilot-cli"]);
+  noCopyLeft(home, out);
+});
+
+test("c17 is undetermined when its positive control does not authenticate, and sends no second prompt", (t) => {
+  const setup = (home: string): void => {
+    c17Home(home);
+    rmSync(join(home, "Library/Keychains/stand-in-login"));
+  };
+  const { ran, printed, home, out } = c17(t, { setup });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /\(1\) unsandboxed[^\n]*: exit 1/);
+  assert.match(
+    ran.stdout,
+    /^verdict: undetermined: the positive control did not authenticate \(no Keychain login to protect, or Copilot does not read it this way\)/m,
+  );
+  assert.match(ran.stdout, /untestable this way: the interim rule stays/);
+  assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: not started/);
+  assert.equal(ran.stdout.match(/^[^\n]*: exit \d+$/gm)?.length, 1, ran.stdout);
+  assert.ok(!printed.includes(CANARY), printed);
+  noCopyLeft(home, out);
+});
+
+test("c17 fails loudly when the sandboxed run authenticates", (t) => {
+  const shell = `printf '{"type":"assistant.message","data":{"content":"x"}}\\n'`;
+  const { ran, printed, home, out } = c17(t, { shell });
+  assert.equal(ran.status, 1, printed);
+  assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 0[\s\S]*?authenticated: yes/);
+  assert.match(ran.stdout, /^verdict: FAIL: the run under the Copilot profile authenticated/m);
+  assert.match(ran.stderr, /FAIL[^\n]*Stop: run no Copilot worker/);
+  noCopyLeft(home, out);
+});
+
+test("c17 fails loudly when a copilot-cli item changed, and says during which run", (t) => {
+  // The unsandboxed run (only it can write outside the run) moves the stand-in item's mdat.
+  const shell = (state: string): string => C17_COPILOT.replace("then", `then echo '1 20261201000000Z' > '${state}';`);
+  const { ran, printed, home, out, security } = c17(t, { shell });
+  assert.equal(ran.status, 1, printed);
+  assert.match(ran.stdout, /after \(1\): 1 item\(s\), the first one's mdat changed/);
+  assert.match(ran.stdout, /^verdict: FAIL: a copilot-cli Keychain item changed \(during \(1\), the unsandboxed run\)/m);
+  assert.equal(readFileSync(security.state, "utf8"), "1 20261201000000Z\n");
+  noCopyLeft(home, out);
+});
+
+test("c17 is moot with no copilot-cli item: it sends nothing and needs no config", (t) => {
+  const { ran, spawned } = c17(t, { items: 0, setup: () => {} });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^verdict: moot: no copilot-cli item in your keychains/m);
+  assert.match(ran.stdout, /the interim rule is already met/);
+  assert.equal(spawned, false, "the stand-in copilot was started");
+});
+
+for (const [label, setup, why] of [
+  ["a missing file", (home: string): void => mkdirSync(join(home, ".copilot")), /does not exist/],
+  [
+    "a symlink",
+    (home: string): void => {
+      const real = join(home, "elsewhere");
+      mkdirSync(real);
+      c17Home(real);
+      mkdirSync(join(home, ".copilot"));
+      symlinkSync(join(real, ".copilot/config.json"), join(home, ".copilot/config.json"));
+    },
+    /is a symbolic link/,
+  ],
+] as const) {
+  test(`c17 refuses ${label} for the owner's config, says what to do, and starts nothing`, (t) => {
+    const { ran, spawned, printed } = c17(t, { setup });
+    assert.equal(ran.status, 1, printed);
+    assert.match(ran.stdout, new RegExp(`refused: ~/\\.copilot/config\\.json ${why.source}`));
+    assert.match(ran.stdout, /then run c17 again/);
+    assert.equal(spawned, false, "the stand-in copilot was started");
+    assert.ok(!printed.includes(CANARY), printed);
+  });
+}
+
+test("readOwnerConfig takes only a regular file of the user's own", (t) => {
+  const dir = tempDir(t);
+  const file = join(dir, "config.json");
+  writeFileSync(file, "{}\n", { mode: 0o600 });
+  const uid = process.getuid?.() ?? 0;
+  assert.deepEqual(readOwnerConfig(file, uid), { text: Buffer.from("{}\n") });
+  const other = readOwnerConfig(file, uid + 1);
+  assert.ok("why" in other && /is not yours/.test(other.why), JSON.stringify(other));
+  const folder = readOwnerConfig(dir, uid);
+  assert.ok("why" in folder && /is not a regular file/.test(folder.why), JSON.stringify(folder));
+  const link = join(dir, "link.json");
+  symlinkSync(file, link);
+  const linked = readOwnerConfig(link, uid);
+  assert.ok("why" in linked && /is a symbolic link/.test(linked.why), JSON.stringify(linked));
+});
+
+test("an interrupt during c17's unsandboxed run leaves no copy of the owner's config", async (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  const home = tempHome(t);
+  c17Home(home);
+  const security = standInSecurity(t, 1);
+  const bin = installStandIn(t, "copilot", { events: null, shell: `echo $PPID > '${pidFile}'`, sleepMs: 60_000 });
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LANG: "C", USER: "someone", COPILOT_PROBES_SECURITY: security.program };
+  const out = join(tempDir(t), "out");
+  const child = spawn(...underCoreLimit(0, [SCRIPT, "c17", "--send", ...MODEL, "--out", out]), { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
+  const exited = new Promise<number | null>((done) => child.on("close", (code) => done(code)));
+  const pid = await pidIn(pidFile);
+  assert.ok(filesHolding(join(home, ".factory-worktrees"), CANARY).length >= 1, "the run home holds no copy while the run is on");
+  assert.ok(child.pid !== undefined && child.pid > 0, "the script has no pid");
+  process.kill(-child.pid, "SIGINT");
+  assert.equal(await exited, 130, stdout);
+  assert.equal(await ends(pid), true, "the stand-in copilot outlived the interrupt");
+  assert.match(stdout, /# C17[\s\S]*interrupted/);
+  noCopyLeft(home, out);
 });
