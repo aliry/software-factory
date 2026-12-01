@@ -1,0 +1,1078 @@
+# Parallel Workers Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking; each task is implemented test-first and reviewed before it is merged.
+
+**Goal:** Let the coordinator run a milestone's independent tasks in parallel waves, behind `parallel.mode: auto` in the owner's profile, with the dependency graph read from the approved plan, every merge onto a work branch made, checked and recorded by a new tool, `factory-merge`, and a task counted as merged only by its own recorded merge; released as 0.4.0 with migration `0002-merge-tool`.
+
+**Architecture:**
+- **Settings** (`src/config/resolve.ts`): `parallel.mode` (`off` | `auto`, `auto` only from the profile itself), the profile-or-defaults ceiling beside each cap in `Effective`, the project-only `parallel.shared-files`, their rows and notes.
+- **The runner** (`src/run/`): the hold (`off`: committing roles one at a time) and the clamp (`auto`: each cap at most the owner's ceiling) in `prepare`; `commits` and `task` in the record; `--task` with its usage rules and `sibling-base`; at the bring-back, the run's own commits looked up in the product repo and written to `runs/<id>/own-commits` before the fetch, all under the runs' lock taken in turns of a second so a stop still ends the wait; no head for a branch with none of its own; the listing modes `--tasks` and `--drop`.
+- **The shared records' code** (`src/work/`): the run records and own-commit files read and checked (`records.ts`), the workspace context and the approved plan with its drift check (`context.ts`, `approved.ts`), and what is merged, `in-work`, dropped and unrecorded (`merged.ts`), used by `factory-plan`, `factory-run`, `factory-merge`, `factory-branch` and `factory-land`.
+- **`factory-merge`** (`src/merge/`, `bin/factory-merge`): the twelve steps under the runs' lock, with the nonce trailer and its check, adoption, and `--main`; its allow rule replaces the coordinator's raw `git merge` rule, in new workspaces and through migration 0002.
+- **The graph** (`src/plan/`): the `Depends on` and `Alone` lines, the Files and Interfaces spans, edges, barriers, the first open milestone and its waves; `graph <plan>` (plain) and `graph --work <slug>`, `task --work <slug>`; the three `dependency-*` refusals in `check`.
+- **The skill:** a new reference, `parallel.md`, and the line changes of design section 9 in every reference that merges, briefs or names a slug; `roles/architect.md`'s two lines and `roles/task-reviewer.md`'s rule.
+
+**Tech Stack:**
+- Node ≥ 26.3 running TypeScript by type stripping: strict ESM, no build step, no runtime dependencies, `node:test`.
+- bash 3.2 for `bin/factory-briefing`, POSIX sh for the other shims; git ≥ 2.40 (the design's experiments ran on 2.54.0); macOS `sandbox-exec`.
+- The stand-in `claude` and `copilot` only; never a real CLI.
+
+**Spec:** `docs/design/2026-11-30-parallel-workers.md`, owner-approved on 2026-12-01 with all six of its recommendations as written. "Spec 6.4" below means its section 6.4; "S31" one of its security rulings (8.6); "call 22" one of its "My calls" (12); "10.1 #3" an item of its test list. The spec is binding: where this plan and the spec disagree, the spec wins, and the builder stops and says so. Where this plan decides what the spec leaves open, a ruling below says so.
+
+## Global Constraints
+
+**Where to work**
+- Work only in the worktree `<repo>/.worktrees/parallel`, on branch `parallel-workers`. Commit per task; never push, tag or publish (Task 27 stops at the release commit).
+- Tasks that run at once each get a worktree of their own, cut from the branch's head; they merge back one at a time, and `npm test` runs after each merge.
+- Before `npm test`, unset every `GIT_*` variable the shell injects: `for v in $(env | grep -o '^GIT_[A-Z_]*'); do unset $v; done`. Leave no file outside the repo; temp folders come from the test helpers and are removed by them.
+
+**Platform and code** (`CONTRIBUTING.md`)
+- macOS only. Node ≥ 26.3. Strict ESM, erasable syntax only (no `enum`, `namespace` or parameter properties). Relative imports end in `.ts`; type-only imports are `import type`. No `any`. No runtime dependency and no new dev dependency.
+- Each CLI parses with `util.parseArgs` (`strict: true`, `allowPositionals: true`). Exits: 64 usage, 65 a refusal with its code, 70 `git-failed`, 75 `lock-busy` or a cap. No new exit code.
+- Every git command over a tree a worker could have touched (the product repo, the integration worktree) goes through `pinnedGit` (`src/lib/pinned-git.ts`): the owner's git environment, the hooks pinned, fsmonitor off, reads with `--no-optional-locks`, every revision after `--end-of-options`. A `base`, `head` or `merged` from a record, and each `own-commits` line, is checked against `OID` (`src/guard/repo.ts`) before it reaches git, its standard input included (spec 6.4, "Git in these tools"). `<slug>` is checked by `WORK_SLUG` at parse time, before any path or revision.
+- A worker-chosen name (a branch, a file path from a worker's tree, a report's text) never appears inside a command the factory prints for the coordinator to run. Printed commands use run ids and slugs, which the tools check.
+- The coordinator runs no git command of the new checks itself, and never `git log` (spec 3).
+
+**The owner's rules**
+- Never run the real `claude` or `copilot`, `sudo`, or `git push`. Tests use a temp `HOME`, the stand-in `claude` and `copilot`, and temporary repos; they never touch the real `~/.claude`, `~/.copilot`, `~/.config`, `~/factories` or `~/.factory-worktrees`.
+- Logs, records and outputs carry ids, codes, counts, shas and durations only. The nonce is written nowhere: no log, record, output or workspace file (spec 6.4, "The nonce").
+- Fixtures are synthetic. Docs name no person, email or local path (`<repo>`, `~`, `<home>`), use they/them, and claim no more than the evidence (each doc sentence a task adds is pinned by a test line).
+- Models per role: implementers Sonnet at `high`; code review Opus at `xhigh`; security review Fable at `high` (tasks marked **security** below). Fable never implements.
+
+**Tests**
+- `npm test` and `npm run typecheck` pass at the end of every task.
+- A Claude-only install behaves as 0.3.0's but for the eight changes of spec 2's anti-goals: `test/fixtures/claude-0.2.0/` never changes and `test/claude-path.test.ts` stays green (the sandbox narrowing of spec 8.2 is deferred, owner's question 5; R116).
+- `test/templates.test.ts` changes only in Task 16 (the one template change, migration 0002's rule).
+
+**Values from the spec**
+- Release 0.4.0, in the five version fields (`package.json`, `package-lock.json` twice, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`); the README's Status section starts `Version 0.4.0.`; one migration, `0002-merge-tool`.
+- Keys (6.1): `parallel.mode` (`off` | `auto`, default `off`; `off` from any layer, `auto` from the profile itself only, never one of its stage lines); `parallel.builders` (1 to 9, default 1); `parallel.checks` (1 to 9, default 3); `parallel.shared-files` (repo paths separated by `,`, a trailing `/` names a folder; no default; project only, joins `PROJECT_ONLY`, elsewhere the load-time throw `project-only-key`, 65).
+- Rows (6.2), each `<code>: <key> = <value>  (<source>)`, every run `bad-config` while one stands: `parallel.mode` `bad-value` (not `off` or `auto`); `parallel.mode` `parallel-outside-profile`, with `profileOnlyProblem`'s message "it is honoured only from the owner's profile, ~/.config/software-factory/profile.md, never a stage line: the owner adds it there"; `parallel.shared-files` `bad-value` (an entry empty, absolute, `~`-based, holding `..`, or a glob character).
+- Notes (6.2), after the problems, exit 0 alone:
+  - `note parallel-off: parallel.builders = 3  (project)`
+  - `note parallel-narrow: parallel.mode = auto  (profile)`
+  - `note parallel-clamped: parallel.builders = 9  (project), honoured 2  (profile)`
+  - `note parallel-clamped: parallel.checks = 5  (stage:hardening@profile), honoured 3  (defaults)`
+- `show` (6.3): `parallel.builders = 2  (profile)`, `parallel.mode = off  (stage:hardening@project)`, a clamped cap `parallel.builders = 2  (profile, clamped)`, `parallel.shared-files = docs/api/, test/helpers/fixtures.ts  (project)`.
+- The cap messages: `… under parallel.builders: 2 (clamped from 4 to the owner's profile); …`, and under `off` the suffix `(parallel.mode is off)`.
+- `bad-role` (65): "commits: true needs kind: builder".
+- Run refusals: `sibling-base` (65); usage errors (64) for a malformed `--task`, `--task` without both `--work` and `--milestone`, and a committing run with `--milestone` and no `--task`; `lock-busy` at the bring-back is a run failure (`failed`, `fetched: false`, its clone kept).
+- `plan-drift: work/unitconv:docs/plans/unitconv.md differs from proposals/unitconv/plan-v2.md (promoted 1f2e3d4); last changed in 7c8d9e0`.
+- Graph refusals (65): `plan-unpromoted`, `plan-drift`, `unrecorded-merge`, `ancestry-unknown`, `dependency-forward`, `dependency-missing`, `dependency-unreadable` (the last three in `check` too).
+- Barrier reasons: `no-depends`, `no-files`, `bare-name <span>`, `not-a-path <span>`, `glob <span>`, `unreadable-interfaces`, `alone`, `unmerged-dependency <m>`. Manifest groups: `package.json` with `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` or `pnpm-lock.yaml`; `go.mod` with `go.sum`; `Cargo.toml` with `Cargo.lock`; `pyproject.toml` with `poetry.lock` or `uv.lock`; `Gemfile` with `Gemfile.lock`; `Package.swift` with `Package.resolved`; `composer.json` with `composer.lock`; every path under a folder named `migrations`. An extension is a `.` after the first character, then 1 to 10 letters or digits.
+- `factory-merge`'s outputs: `r0057 T5 merged in 4c5d6e7 onto work/unitconv 6f7a8b9; line r0057; 3 commits; 11 other runs, 1 head missing`; `r0057 T5 already merged in 4c5d6e7`; `r0057 T5 adopted 4c5d6e7`; `up to date` (`--main`).
+- `factory-merge`'s refusals (65 unless marked): `unknown-run`, `bad-run-record`, `run-live`, `not-mergeable`, `no-head`, `not-on-work`, `integration-dirty`, `in-work`, `unrecorded-merge`, `sibling-ancestor`, `merge-conflict`, `plan-drift`, `guard-hit`, `no-integration`, `upgrade-pending`, `git-failed` (70), `lock-busy` (75). Their texts: `in-work: r0057's head 3a4b5c6 is on work/unitconv with no merge of its own; ask the owner`; `sibling-ancestor: r0065 (T6) is based on r0057's head 3a4b5c6 (T5)`; `sibling-ancestor: r0066 (T7) brings in 2b3c4d5, an own commit of r0057 (T5)`; `merge-conflict: r0064 (T8) and work/unitconv 6f7a8b9 conflict in src/cli.ts, test/cli.test.ts; nothing was written`; `unrecorded-merge: 4c5d6e7 on work/unitconv merged r0076's head (T6) with no record; factory-merge r0076 adopts it if it passes, else ask the owner`.
+- The merge messages: `-m 'Merge factory/r0057 (M2 T5) into work/unitconv' -m 'Factory-Merge: <nonce>'`; `--main`'s `-m 'Merge <main-branch> <sha7> into work/<slug>' -m 'Factory-Merge: <nonce>'`. The nonce is 32 hex from `crypto.randomBytes(16)`, drawn per try; at most three tries, each undone by `git reset --keep T`.
+- `--tasks` (6.4): run lines `run <id> <role> T<n>|F<n>|suite|- <milestone>|- <state>[ <handled>] base <sha7> head <sha7>|- merged <sha7>|in-work|unmerged|missing|-`, in id order; then `task <n> merged|in-work|live|dropped|ended` in plan order; then `merged: …`. Before the run lines: `unrecorded-merge <sha7> <run>|-` lines and any `plan-drift: …` line. Exit 0; `ancestry-unknown` and `bad-run-record` print nothing else.
+- `--drop` (6.4): prints `run <id>: <state>, handled: dropped (T<n>)`; refuses `unknown-run`, `bad-run-record`, `not-a-task`, `run-live`, `already-handled`, then `not-latest: r0057 is not T5's latest run; drop r0059`; `scrub-incomplete` records nothing.
+- `factory-branch`'s `slug-used` (65); its runs.md hint "A slug an earlier work used: name the work again, as design-phase.md says; never delete its records". Migration 0002's `work-in-flight` (65, the upgrade's own).
+
+## Planner's rulings
+
+Rulings continue the previous plan's R95–R111, in its form: `Ruling: <what> — <why> — <cost if wrong>`.
+
+- R112. Ruling: Spec 11's "module of their own" for what the tools share is `src/work/`, in four files: `records.ts` (the records and own-commit files, read and checked; Task 5), `context.ts` (the workspace's checks before any git, shared by every records tool; Task 10), `approved.ts` (the promote line, the approved copy and the drift check; Task 10) and `merged.ts` (merged, `in-work`, dropped, and the check of the work branch's merges; Task 11). — Each piece then has one task, one test file and one reviewer, and Tasks 10 and 11 can run beside each other. — None.
+- R113. Ruling: `factory-merge`'s nonce comes from `MergeIo.nonce: () => string`, `() => randomBytes(16).toString("hex")` in `bin/factory-merge`'s entry and set only by tests in the process, as `RunIo.faultAt` is; nothing reads it from the environment or a flag (call 30). — The spec's test of the retry needs a chosen nonce, and a variable or flag is something a worker or the coordinator could set. — None.
+- R114. Ruling: `bringBranchBack` becomes `async` and takes `stopped: () => string | undefined`, which returns the signal's name once the `Stopper` has seen one after the worker ended (today's `late`); between lock turns it `await`s `turns()` (`src/run/stop.ts`) and then asks `stopped()`. It returns `{ head }`, `{ stopped: <signal> }` or `null`; `collect` records a `stopped` answer as state `stopped`, the signal its reason, `fetched: false`, the clone kept. — The spec's wait never blocks a stop (call 31); a callback keeps `clone.ts` free of the `Stopper`. — None.
+- R115. Ruling: `RunRecord` gains `merged?: string` in Task 5, before anything writes it, with `checkedRun` checking it as a sha; only `factory-merge` writes it (Task 13). — Tasks 11 and 13 can then be built against one type. — None.
+- R116. Ruling: The sandbox narrowing (spec 8.2 #4, 10.1 #8's second half) is not planned: the owner deferred it to 0.4.x (question 5). — The spec's recommendation, approved. — None for 0.4.0.
+- R117. Ruling: The live trial (10.4) is the owner's, after Task 27, and no task of this plan; the plan's last section lists its pass checks for them. — Spec 10.4's heading. — None.
+- R118. Ruling: Migration 0002's `templates` is `[]`: it changes the workspace's `.claude/settings.json`, which `coordinatorRules` builds and no template file holds. — Migration 0001's settings step is built the same way. — If the upgrade test of templates (`test/upgrade.test.ts`) expects a template per migration, Task 16 meets it then.
+- R119. Ruling: Each task's tests go in a test file of its own where the code allows, named in its Files list; an existing test file is listed only where existing tests must change. — Two tasks that run at once never edit one test file. — None.
+- R120. Ruling: `factory-config check` does not give 0002's owner note (spec 6.4's "may"). — Optional in the spec; a second reader of `.claude/settings.json` in `factory-config` is new surface. — An owner who adds a covering rule after the upgrade gets no note; the `unrecorded-merge` check still reports any raw merge it lets through.
+- R121. Ruling: `--task`'s form is `TASK_FORM = /^(?:[1-9]\d{0,3}|F[1-9]\d{0,3}|suite)$/`, exported from `src/run/args.ts`; a record's `task` is checked against it by `checkedRun`. — Plan task numbers start at 1; four digits is far beyond any plan, and a bound keeps the field a token. — None.
+- R122. Ruling: `parallel-cap`'s message adds `(parallel.mode is off)` only when the hold lowered the cap (a line above 1); the clamp's wording is `(clamped from <n> to the owner's profile)` or `(clamped from <n> to the defaults)`, by the ceiling's source. — The suffix explains a refusal the line alone doesn't. — None.
+- R123. Ruling: `factory-config get parallel.builders` and `get parallel.checks` print the honoured cap, as `show` does; `get` of any other key is unchanged. — The skill reads the width by `get`, and a value the runner won't honour would mislead it. — None.
+- R124. Ruling: Every new record carries `commits: true | false`; a record without it (before 0.4.0) counts by its `kind` as today. — `capsOf` then counts a live run by its record alone. — None.
+- R125. Ruling: The fallback for a record with a `head` and no `own-commits` file (`git rev-list <head> ^<base>`) is skipped when that head is `missing`; a record whose head is present uses it. — `rev-list` exits 128 on a missing sha, which would make every records tool `ancestry-unknown` because of a pruned branch of an earlier work; such a record is from before 0.4.0, so another work's (0002 waits for no work in flight). — A worker that had fetched commits of a pruned pre-0.4.0 branch and brought them back would not be refused for them.
+- R126. Ruling: Each feature task adds its own usage line to the README's usage block (the skill test holds them equal to the tools'); the README's prose (configuration, how it works, security, the commands that ask) waits for Tasks 25 and 26. — The usage test fails the moment a usage changes; the prose reads best written once. — None.
+- R127. Ruling: The approved plan and its drift check are built in milestone 2a (Task 10), not milestone 3 where 10.2 lists the drift check. — `factory-merge`'s step 8 and `--tasks` need them, and 10.2 builds the tool in 2a. — None.
+- R128. Ruling: S38's test (Task 7) is a pin: it is expected to pass on 0.3.0's code. A failure stops the build and goes to the owner. — S38 says Copilot's per-run home already holds; no code change is planned for it. — None.
+- R129. Ruling: The records tools share one entry, `workContext` (`src/work/context.ts`): `--leftovers`' checks of the workspace and the repo (`checkRegistered`, `checkUpgradeState`, `useRecordedRepo`) and the settings, before any git; `--leftovers` moves onto it unchanged. — Spec 6.4 asks for the same checks in five tools. — None.
+- R130. Ruling: `factory-plan` gains no `--workspace`: its `--work` forms run from the workspace, as `factory-plan task` does today (spec 6.4). — The spec's usage. — None.
+- R131. Ruling: Milestone 2's two parts are `### Part 2a: the control` and `### Part 2b: the coordinator's reads` headings, which the plan reader treats as ending the task above and leave the milestone open. — 10.2's split, readable by `factory-plan check`. — None.
+- R132. Ruling: An Interfaces name is the leading identifier of a span, `/^[A-Za-z_$][\w$]*/`; tool names and refusal codes go only on nested lines under `Produces:`, never under `Consumes:`. — A code such as `plan-drift` reads as the name `plan`, which would make false edges. — None.
+- R133. Ruling: No migration registry exists: `src/upgrade/migrations/` is read by file name, so 0002 is one new file. — The code. — None.
+- R134. Ruling: `test/run-lifecycle.test.ts`'s "ten builders at once under parallel.builders: 3" test becomes an `auto` test, with `parallel.mode: auto` and `parallel.builders: 3` in a profile under the test's `HOME` (Task 3); its two tests with one builder stay as they are. — Under the hold, three builders at once need `auto`. — None.
+- R135. Ruling: The skill's test lines are split by task: Task 24's in `test/skill-parallel.test.ts`, Task 25's in `test/skill-references.test.ts`, and the check that no reference holds a raw `git … merge` in `test/skills.test.ts` by Task 26, once every reference has changed. — Tasks 24 and 25 then run at once. — None.
+- R136. Ruling: Waves below are the graph's, per milestone (spec 5.4: no task of milestone N+1 starts while N is open). The controller, building by hand, may start a task of a later milestone early when every task it depends on is merged and no running task shares a file with it (Tasks 7, 10 and 20 depend on nothing), and it is reviewed as part of its own milestone. — Faster, and the stated lines make it safe. — A task pulled forward that turns out to need an unstated edge is held, as spec 7.6 holds a missing edge.
+
+## File structure
+
+```
+src/config/resolve.ts             parallel.mode, the ceilings, shared-files, rows and notes (Task 1)
+src/config/cli.ts                 show's clamped line, get's honoured cap (Task 1)
+src/run/roles.ts                  commits: true needs kind: builder; committing (Task 2)
+src/run/setup.ts                  capKey on committing, the hold and the clamp, --task's rules, sibling-base (Tasks 2-5)
+src/run/status.ts                 RunRecord: commits, task, merged, handled dropped (Tasks 2, 4, 5)
+src/run/args.ts                   --task, --tasks, --drop (Tasks 4, 17, 18)
+src/run/main.ts                   the record's new fields, the async bring-back, the new modes (Tasks 2, 4, 8, 17, 18)
+src/run/clone.ts, collect.ts      the lock in turns, own commits, no head for none of its own (Tasks 8, 9)
+src/run/control.ts                --leftovers on workContext (Task 10)
+src/run/tasks.ts (new)            --tasks (Task 17)
+src/run/close.ts                  --drop (Task 18)
+src/work/records.ts (new)         records and own-commit files (Task 5)
+src/work/context.ts (new)         workContext (Task 10)
+src/work/approved.ts (new)        the approved plan and plan-drift (Task 10)
+src/work/merged.ts (new)          merged, in-work, dropped, the work branch's merges (Task 11)
+src/merge/cli.ts (new)            factory-merge (Tasks 13, 14)
+bin/factory-merge (new)           its shim
+src/branch/cli.ts                 slug-used (Task 12)
+src/land/cli.ts                   the work branch's merges at landing (Task 15)
+src/init/permissions.ts           factory-merge in TOOLS, merge out of GIT_INTEGRATION (Task 16)
+src/upgrade/migrations/0002-merge-tool.ts (new)   (Task 16)
+src/plan/task-lines.ts (new)      Depends on, Alone, Files and Interfaces spans (Task 20)
+src/plan/graph.ts (new)           edges, barriers, waves (Task 21)
+src/plan/cli.ts                   check's refusals, graph, graph --work, task --work (Tasks 20-22)
+bin/factory-briefing              T<n>, F<n>, suite; dropped in re_handled (Tasks 6, 18)
+roles/architect.md, roles/task-reviewer.md   (Tasks 23, 25)
+skills/factory-coordinator/references/parallel.md (new), SKILL.md, and the references of spec 9 (Tasks 24, 25)
+defaults/factory.md, README.md, CHANGELOG.md, docs/design/design.md, the version fields (Tasks 1, 26, 27)
+test/*.test.ts                    one new file per task where the code allows (R119)
+```
+
+## Review Focus
+
+1. **The own-commits lookup in `check.git`.** `check.git` reaches the product repo's objects through its alternates, so a lookup there finds every commit present and the list is always empty: no run has a head, every task `ended`, and `sibling-ancestor` never fires. Expected: the lookup is `git -C <repo> cat-file --batch-check` with the owner's git environment; a branch with two new commits has both as its own, a catch-up branch none. The test goes in Task 9, and checks the file's content, not only that it exists.
+2. **A lock wait that blocks a stop.** `withLock` waits with `Atomics.wait`, so a single long call holds the event loop and the `Stopper`'s handlers never run. Expected: a SIGINT or SIGTERM sent while another process holds the lock ends the run `stopped` within about a second, `fetched: false`, with no `own-commits` file and no `factory/<id>` ref; after the lock is taken a signal is `late`, as today. The test goes in Task 8.
+3. **`--no-walk`'s order.** `git rev-list --no-walk --parents --stdin` prints newest first by commit date, not in input order; reading line `i` as input `i` pairs a merge with the wrong parents, and a mismatch is `bad-run-record`. Expected: each line is keyed by its first field; a test feeds three merges in an order that differs from their dates. The test goes in Task 11.
+4. **The clamp.** Three ways to get it wrong: a profile stage line taken as a ceiling, the clamp applied under `off` (where the caps are any-layer), or `auto` let in from a project or stage line through the layer order. Expected: the ceiling is the profile's own line or else the defaults', clamping only under `auto`; `auto` from any other layer is `parallel-outside-profile` and every run `bad-config`. The tests go in Tasks 1 and 3.
+5. **Migration 0002.** It must remove exactly the integration worktree's `merge` rule and add `factory-merge`'s, keep every rule of the owner's, change nothing on a second run, and leave no rule of its own that still allows a raw merge. Expected: run twice on a 0.3.0 workspace, the second run reports nothing to do; an owner's `Bash(git:*)` stays and is named in the owner note; a new workspace's settings and an upgraded one's agree. The tests go in Task 16.
+
+## Task dependencies
+
+Each task states its own `**Depends on:**` line, and `**Alone:**` where it changes what the product trusts (spec 5.1, 5.5); the controller reads those, not this section. The hot spots, the files more than one task changes, are planned in sequence through stated dependencies or kept apart by separate test files (R119):
+
+| File | Tasks, in order |
+|---|---|
+| `src/run/setup.ts` | 2, 3, 4, 5 |
+| `src/run/status.ts` | 2, 4, 5 |
+| `src/run/main.ts` | 2, 4, 8, 17, 18 |
+| `src/run/args.ts` | 4, 17, 18 |
+| `src/run/clone.ts`, `src/run/collect.ts` | 8, 9 |
+| `src/branch/cli.ts` | 12, 13 |
+| `src/merge/cli.ts` | 13, 14 |
+| `src/plan/cli.ts` | 20, 21, 22 |
+| `bin/factory-briefing`, `test/briefing.test.ts` | 6, 18 |
+| `README.md` | 4, 13, 17, 18, 21, 22, 25, 26, 27 |
+| `test/skills.test.ts` | 13, 16, 26, 27 |
+| `CHANGELOG.md` | 26, 27 |
+
+**Waves, as the graph gives them per milestone** (spec 5.4; R136 for pulling a task forward):
+
+| Milestone | Wave 1 | Wave 2 | Wave 3 | Wave 4 | Wave 5 | Wave 6 | Wave 7 | Wave 8 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 1, 2, 7 | 3 | 4 | 5, 6 | | | | |
+| 2 | 8 (alone) | 9 (alone) | 10, 11, 12 | 13 (alone) | 14, 15 | 16 (alone) | 17 | 18, 19 |
+| 3 | 20 | 21, 23 | 22 | | | | | |
+| 4 | 24, 25 | | | | | | | |
+| 5 | 26 | 27 | | | | | | |
+
+Pulled forward by R136 where slots allow: Task 10 and Task 20 (no dependency) beside Milestone 1's first wave; Task 21 and Task 23 once Task 20 is merged. No two tasks of one wave share a file.
+
+## Weights and reviewers
+
+Weight picks the implementer's care (all implement on Sonnet at `high`): **mechanical** (a transcription), **integration** (wiring across modules), **judgment** (a decision the tests can't fully make). Every task gets the Opus `xhigh` code review; **security** marks a task for the Fable `high` security review too: it touches the sandbox, the permission rules, a merge, the records the merge trusts, or what a worker can reach.
+
+| Task | Weight | Security |
+|---|---|---|
+| 1 The parallel keys, rows and notes | integration | security (S30, S37) |
+| 2 Committing roles and `commits` | integration | security (S30) |
+| 3 The hold and the clamp | judgment | security (S30, S37) |
+| 4 `--task` | integration | |
+| 5 Shared records and `sibling-base` | judgment | security (S31) |
+| 6 The briefing's task | mechanical | |
+| 7 Two Copilot homes (S38) | integration | security (S38) |
+| 8 The bring-back's lock in turns | judgment | security (stop path, lock) |
+| 9 Own commits | judgment | security (S31) |
+| 10 The workspace context and the approved plan | integration | security (S39) |
+| 11 What is merged | judgment | security (S31) |
+| 12 `slug-used` | integration | security (records) |
+| 13 `factory-merge` and its nonce | judgment | security (S31, S32) |
+| 14 Adoption and `--main` | judgment | security (S31) |
+| 15 `factory-land`'s check | integration | security (S31) |
+| 16 The permission rule and migration 0002 | judgment | security (permissions) |
+| 17 `--tasks` | integration | |
+| 18 `--drop` | integration | |
+| 19 The resume tests | integration | |
+| 20 The task lines and `check`'s refusals | judgment | |
+| 21 Edges, barriers, waves and the plain graph | judgment | security (S34) |
+| 22 `graph --work` and `task --work` | integration | security (S39) |
+| 23 The architect's template | judgment | |
+| 24 parallel.md, SKILL.md, milestones.md, runs.md | judgment | security (S31, S33-S37) |
+| 25 The other references and the task reviewer | judgment | security (S31) |
+| 26 README, CHANGELOG, design.md | judgment | security (the README's security section) |
+| 27 Release 0.4.0 | mechanical | |
+
+---
+
+## Milestone 1: Settings and the runner
+
+When this milestone is done, `parallel.mode` exists and only the owner's profile can turn it on; under `off` the runner holds committing roles to one live run whatever `parallel.builders` says, and under `auto` each cap is clamped to the owner's ceiling; a role file can't commit outside the builders' cap; every run records `commits` and, given `--task`, its task; a task's run can't start on another task's run (`sibling-base`); and the briefing names each live run's task.
+
+### Task 1: The parallel keys, rows and notes (spec 6.1-6.3, S30, S37, call 1, call 10)
+
+**Weight:** integration; security.
+
+**Files:**
+- Modify: `src/config/resolve.ts`, `src/config/cli.ts`, `defaults/factory.md`
+- Test: `test/parallel-config.test.ts`
+
+**Interfaces:**
+- Produces: `PARALLEL_MODES` (`["off", "auto"] as const`), `ParallelMode`, `parallelMode(c: Effective): ParallelMode`
+- Produces: `CapKey` (`"parallel.builders" | "parallel.checks"`, now exported from resolve.ts; `src/run/setup.ts` keeps its local copy until Task 3), `CAP_KEYS`
+- Produces: `Ceiling` (`{ value: number; source: string }`), `Effective` (gains `ceilings: Map<CapKey, Ceiling>`, filled by `resolveLayers`)
+- Produces: `honouredCap(c: Effective, key: CapKey): { value: number; source: string; clamped: boolean }`: under `auto`, the smaller of the effective value and the ceiling, `clamped` when the ceiling won; under `off`, the effective value, never clamped.
+  - the rows `parallel-outside-profile` and `bad-value`, the notes `parallel-off`, `parallel-narrow`, `parallel-clamped`, and `project-only-key` for `parallel.shared-files` outside the project
+- Consumes: none
+
+**Depends on:** none
+
+- [ ] **Step 1: Write the failing tests** in `test/parallel-config.test.ts`, each with a temp `HOME` whose profile file (the layout's profile path) holds the profile lines, and a workspace whose `factory.md` block holds the project's:
+  - `parallel.mode` with no line is `off  (defaults)`; `parallel.mode: off` from the project, a shape and a stage line is accepted; `bad-value` for `on`.
+  - `auto` from the profile itself passes; `auto` from the project, from a shape, from a project stage line and from a profile stage line (`stage:hardening@profile`) each give `parallel-outside-profile: parallel.mode = auto  (<source>)` with the spec's message, and `factory-run` of any role is then `bad-config` (65). The layer order can't sneak it: the profile's `auto` with the project's `auto` too is still refused (the effective source is the project), and the profile's `auto` with the project's `off` is `off`, accepted.
+  - `parallel.shared-files: docs/api/, test/helpers/fixtures.ts` in the project shows as 6.3 prints it; the same line in the profile, a shape or the defaults is the `project-only-key` throw (65) for `factory-config show`, `get parallel.mode` and `check` alike; `bad-value` for each of an empty entry (`a,,b`), `/abs`, `~/x`, `a/../b`, `src/*.ts`, `src/?.ts` and `src/[ab].ts`; and `defaults/factory.md` holds no `parallel.shared-files:` line.
+  - The ceiling: under `auto`, the project's `parallel.builders: 9` with the profile's `parallel.builders: 2` shows `parallel.builders = 2  (profile, clamped)`, `get parallel.builders` prints `2`, and `check` gives `note parallel-clamped: parallel.builders = 9  (project), honoured 2  (profile)`; with no profile line the ceilings are the defaults' 1 and 3 (`note parallel-clamped: parallel.checks = 5  (stage:hardening@profile), honoured 3  (defaults)` for a profile stage line, which is no ceiling); a project line below the ceiling is honoured as it is, with no note.
+  - Under `off`, `parallel.builders: 3` from the project shows `3  (project)`, no clamp, and `check` gives `note parallel-off: parallel.builders = 3  (project)`; `auto` from the profile with `parallel.builders: 1` gives `note parallel-narrow: parallel.mode = auto  (profile)`. Notes alone exit 0.
+- [ ] **Step 2: Run** `node --test test/parallel-config.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `parallel.mode`'s rule is a rule on the value: `profileOnlyProblem` gains it for `auto` only, so `off` passes from anywhere; the ceiling is read from the profile layer's own lines, never its stage lines, else the defaults'. `parallel.shared-files` joins `PROJECT_ONLY` and is checked entry by entry with `isRepoRelative`'s rule plus the glob characters. `configNotes` gives the three notes after the existing ones, `parallel-clamped` under `auto` only. `show` and `get` print the honoured cap (R123). `defaults/factory.md` gains `parallel.mode: off` and prose for the four keys: that `off` holds committing roles to one, that `auto` counts only from the owner's profile, that both caps are clamped under `auto` to the profile's own line or else these defaults, and that `parallel.shared-files` is the project's, with no line here.
+- [ ] **Step 4: Run** `node --test test/parallel-config.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(config): parallel.mode, its profile-only auto, the caps' ceiling and parallel.shared-files`.
+
+### Task 2: Committing roles and `commits` in the record (spec 6.1's hold, 6.4's role parser, S30, call 9)
+
+**Weight:** integration; security.
+
+**Files:**
+- Modify: `src/run/roles.ts`, `src/run/setup.ts`, `src/run/status.ts`, `src/run/main.ts`
+- Test: `test/roles.test.ts`, `test/committing.test.ts`
+
+**Interfaces:**
+- Produces: `committing(role: Pick<RolePrompt, "kind" | "commits">): boolean` (`kind === "builder" || commits`), in `src/run/roles.ts`
+- Produces: `RunRecord` (gains `commits?: boolean`, written on every new record, R124)
+  - `bad-role` (65) "commits: true needs kind: builder"
+- Consumes: none
+
+**Depends on:** none
+
+- [ ] **Step 1: Write the failing tests.** In `test/roles.test.ts`: `parseRoleFile` of a role with `kind: reviewer` and `commits: true` throws `bad-role` with the message above; `kind: builder` with `commits: false` loads; `builderRoles` leaves such a refused file out, and a run of it is refused `bad-role`. In `test/committing.test.ts`, through `factoryRun` with the stand-in `claude`: a builder run's `run.json` has `commits: true`, a task reviewer's `commits: false`; a custom role of `kind: builder` counts under `parallel.builders` (a second live one at `parallel.builders: 1` is `parallel-cap`) and gets the Fable rule as the plugin's builders do; a live record with no `kind` counts under its role file's kind, and under both caps only when the role can't be resolved.
+- [ ] **Step 2: Run** `node --test test/roles.test.ts test/committing.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `capKey` takes the role (or a record's `kind` and `commits`) and calls `committing`; `capsOf` reads a record's `commits` beside its `kind`; `firstRecord` writes `commits`. No other behaviour changes in this task: the caps are still read as 0.3.0 reads them.
+- [ ] **Step 4: Run** `node --test test/roles.test.ts test/committing.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): commits: true needs kind: builder; committing runs count as builders and record it`.
+
+### Task 3: The hold under `off` and the clamp under `auto` (spec 6.1, S30, S37, 10.1 #2 and #3)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `src/run/setup.ts`
+- Test: `test/parallel-runner.test.ts`, `test/run-lifecycle.test.ts`
+
+**Interfaces:**
+- Consumes: `honouredCap`, `parallelMode`, `CapKey`, `committing`
+- Produces: `Plan` (its `cap` gains `why?: string`, the message's suffix: `{ key: CapKey; max: number; why?: string }`)
+  - `parallel-cap` (75), with `(parallel.mode is off)` or `(clamped from <n> to the owner's profile)` / `(clamped from <n> to the defaults)` (R122)
+
+**Depends on:** Task 1, Task 2
+
+- [ ] **Step 1: Write the failing tests** in `test/parallel-runner.test.ts`, through `factoryRun` with stand-in workers held open by `waitFor`:
+  - `off` (no line) with the project's `parallel.builders: 3`: the second live builder is `parallel-cap` (75) and its message ends `under parallel.builders: 1 (parallel.mode is off); start it again once one ends`, with nothing claimed; three live task reviewers at `parallel.checks: 3` all start (checks untouched by the mode).
+  - `auto` from the profile with the profile's `parallel.builders: 2`: two builders run and a third is refused; with the project's `parallel.builders: 9` too, the third's message names `(clamped from 9 to the owner's profile)`; with no profile line for the cap and the project's 4, the second builder is refused, `(clamped from 4 to the defaults)`; a profile stage line `parallel.builders: 5` is no ceiling.
+  - Under `off`, the project's `parallel.checks: 5` lets five checks run (any layer, as 0.3.0).
+  In `test/run-lifecycle.test.ts`, the test "ten builders at once under parallel.builders: 3 → three run…" gains a profile with `parallel.mode: auto` and `parallel.builders: 3` (R134); its expectations stay.
+- [ ] **Step 2: Run** `node --test test/parallel-runner.test.ts test/run-lifecycle.test.ts`. Expected: FAIL (the second builder under `off` starts).
+- [ ] **Step 3: Implement** in `prepare`: the cap's key from `committing`, its max from `honouredCap`, then under `off` a committing run's max is `min(max, 1)`; `why` is set only when the hold or the clamp lowered the number. `checkCap` appends `why` to its message. The local `CapKey` gives way to the import.
+- [ ] **Step 4: Run** `node --test test/parallel-runner.test.ts test/run-lifecycle.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): off holds committing runs to one; auto clamps each cap to the owner's ceiling`.
+
+### Task 4: `--task` (spec 6.4's `--task`, call 14)
+
+**Weight:** integration.
+
+**Files:**
+- Modify: `src/run/args.ts`, `src/run/setup.ts`, `src/run/status.ts`, `src/run/main.ts`, `README.md`
+- Test: `test/task-flag.test.ts`
+
+**Interfaces:**
+- Produces: `TASK_FORM` (R121), `RunArgs` and `RunRecord` (each gains `task?: string`)
+- Consumes: `committing`
+
+**Depends on:** Task 3
+
+- [ ] **Step 1: Write the failing tests** in `test/task-flag.test.ts`:
+  - `--task 5`, `--task F1` and `--task suite`, each with `--work unitconv --milestone M2`, are recorded as `task` in `run.json` beside `milestone` and `work`.
+  - Usage errors (64), with no id claimed and no run folder made: `--task 0`, `--task T5`, `--task f1`, `--task 5x`, `--task ''`; `--task 5` without `--work`, and without `--milestone`; a builder run with `--milestone M2` and no `--task`. A task reviewer with `--milestone` and no `--task` still starts; one with `--task 5` records it. A run with neither flag records no `task`.
+- [ ] **Step 2: Run** `node --test test/task-flag.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** The form and the flag pairing are `parseRunArgs`' checks; the committing check is `prepare`'s, once the role file is read and before an id is claimed, so it throws the usage error (64) with the usage line. `USAGE`'s first usage gains `[--task <n>|F<n>|suite]` after `[--work <slug>]` on its second line, and the README's usage block gives it as the tool prints it.
+- [ ] **Step 4: Run** `node --test test/task-flag.test.ts && npm test && npm run typecheck`. Expected: PASS (the skill test holds the README's usage equal to the tool's).
+- [ ] **Step 5: Commit.** Message: `feat(run): --task <n>|F<n>|suite, required with --milestone on a committing run`.
+
+### Task 5: The shared records and `sibling-base` (spec 6.4's `--task` and own commits, S31, call 19, R115)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `src/work/records.ts`
+- Modify: `src/run/status.ts`, `src/run/setup.ts`
+- Test: `test/sibling-base.test.ts`
+
+**Interfaces:**
+- Consumes: `TASK_FORM`
+- Produces: `merged?: string`, the run record's new field (R115), `writeAtomic(path: string, text: string): void` (exported from `src/run/status.ts`)
+- Produces: `OWN_COMMITS` (`"own-commits"`), `checkedRun(r: unknown, id: string): RunRecord` (`base`, `head`, `merged` each `OID`, `task` `TASK_FORM`, else `bad-run-record`)
+- Produces: `readRecords(runsDir: string): RunRecord[]` (every run folder's `run.json`, in id order, each through `checkedRun`)
+- Produces: `readOwnCommits(runDir: string): string[] | undefined` (each line `OID`, else `bad-run-record`; `undefined` when there is no file), `writeOwnCommits(runDir: string, shas: readonly string[]): void` (a temp file and a rename)
+- Produces: `batchCheck(g: PinnedGit, repo: string, shas: readonly string[]): Map<string, "commit" | "missing">` (one `cat-file --batch-check` on standard input, each sha `OID`-checked first)
+- Produces: `ownCommitsByRun(g: PinnedGit, repo: string, runsDir: string, records: readonly RunRecord[]): Map<string, string>` (sha to run id, every file read whether its run has a head or not; a record with a present `head` and no file falls back to `rev-list <head> ^<base>`, R125)
+  - `bad-run-record` (65), `ancestry-unknown` (65), `sibling-base` (65)
+
+**Depends on:** Task 4
+
+- [ ] **Step 1: Write the failing tests** in `test/sibling-base.test.ts`, in a temporary repo with run folders whose records and `own-commits` files the test writes as the runner will:
+  - `--task 6 --work unitconv --milestone M2` with `--base` naming a T5 run's head is `sibling-base` (65) before an id is claimed, for each spelling: `factory/r0057`, `factory/r0057~0`, `factory/r0057^0`, `refs/heads/factory/r0057`, an abbreviated sha, and the full sha; `factory/r0057~1`, an own commit of r0057 and no run's head, is refused too; so is a base on a run with no `task`, and on a run of another work with the same task number.
+  - The same with `--task F1` and `--task suite` (call 19).
+  - `--task 5` based on a T5 run's head, or on one of its own commits, starts; a run with no `--task` is not checked; a base that is the work branch's head starts.
+  - `checkedRun` refuses a record whose `head` is `HEAD`, `--all` or 39 hex, whose `merged` isn't a sha, or whose `task` is `T5`, each `bad-run-record`; `readOwnCommits` refuses a line that isn't 40 or 64 hex; `writeOwnCommits` leaves no temp file and its file reads back.
+  - `batchCheck` reports a present commit `commit` and a pruned one `missing`, and throws `ancestry-unknown` on a broken repo (its `objects` folder removed); `ownCommitsByRun` uses the fallback for a pre-0.4.0 record and skips it for a missing head.
+- [ ] **Step 2: Run** `node --test test/sibling-base.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `prepare` already resolves `--base` to a sha in the product repo; after it, for a run with `--task`, `readRecords` and `ownCommitsByRun` decide, refusing when the sha is the `head` or an own commit of a run whose `work` or `task` differs (or is absent). Its message names the run and its task, never the base as given. `writeStatus` uses the exported `writeAtomic`.
+- [ ] **Step 4: Run** `node --test test/sibling-base.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): sibling-base refuses a task's run based on another task's run, by the resolved sha`.
+
+### Task 6: The briefing's task (spec 6.4's `--task`, call 14)
+
+**Weight:** mechanical.
+
+**Files:**
+- Modify: `bin/factory-briefing`
+- Test: `test/briefing.test.ts`
+
+**Interfaces:**
+- Consumes: `RunRecord`
+- Produces: none
+
+**Depends on:** Task 4
+
+- [ ] **Step 1: Write the failing test** in `test/briefing.test.ts`: with live records of `task` `5`, `F1` and `suite`, the `Still running:` line lists `r0042 builder T5 (12 of 120 min)`, `… builder F1 (…)` and `… builder suite (…)`; a record with no task is listed as today; a `task` value outside `TASK_FORM` makes the run `unreadable`, as any bad field does.
+- [ ] **Step 2: Run** `node --test test/briefing.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** in bash 3.2, reading `task` with the reader's existing scalar rules and a pattern of its own for the three forms.
+- [ ] **Step 4: Run** `node --test test/briefing.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(briefing): name each live run's task`.
+
+### Task 7: Two live Copilot runs keep their own homes (S38, 10.1 #8's first half, R128)
+
+**Weight:** integration; security.
+
+**Files:**
+- Test: `test/copilot-isolation.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: none
+
+**Depends on:** none
+
+- [ ] **Step 1: Write the test** in `test/copilot-isolation.test.ts`: two stand-in Copilot runs live at once (`parallel.mode: auto` and `parallel.checks: 2` in the test's profile, two task reviewers on `engine: copilot`, each held open by `waitFor`), each trying to read the other's `copilot-home/settings.json` and list its `copilot-cache` by absolute path through its `shell` behaviour; each read is denied by the sandbox, and each reads its own.
+- [ ] **Step 2: Run** `node --test test/copilot-isolation.test.ts`. Expected: PASS (a pin). A FAIL stops the build: it goes to the owner, since S38 would not hold.
+- [ ] **Step 3: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 4: Commit.** Message: `test: two live Copilot runs can't read each other's home (S38)`.
+
+## Milestone 2: The records' tools and factory-merge
+
+When this milestone is done, a branch that comes back records its own commits (looked up in the product repo, under the runs' lock taken in turns so a stop is still answered), and none of its own means no head; `factory-merge` makes, checks and records every merge onto a work branch, adopts a merge whose record was lost, and brings the main branch in; the coordinator's raw `git merge` rule is gone, in new workspaces and through migration 0002; `factory-land` refuses a work branch with a merge the tool didn't make; and the coordinator's reads exist: `--tasks` for the resume, `--drop` for a task given up, `slug-used` for a reused slug.
+
+### Part 2a: the control
+
+### Task 8: The bring-back's lock in turns (spec 6.4 "Own commits", call 22, call 31, R114)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `src/run/clone.ts`, `src/run/collect.ts`, `src/run/main.ts`
+- Test: `test/bring-back-lock.test.ts`, `test/clone.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: `BroughtBack` (`{ head: string } | { stopped: NodeJS.Signals } | null`)
+- Produces: `bringBranchBack` (now `async`, its options gaining `stopped: () => NodeJS.Signals | undefined`; returns `Promise<BroughtBack>`), `collect` (now `async`)
+  - `lock-busy` at the bring-back: the run `failed`, `fetched: false`, its clone kept
+
+**Depends on:** Task 4
+**Alone:** it changes the runner's stop path and what the runs' lock guards, which every other run's bring-back and every merge share.
+
+- [ ] **Step 1: Write the failing tests** in `test/bring-back-lock.test.ts`, with the runner as a child process (as `test/run-lifecycle.test.ts` starts it) and the runs' lock held by a helper child that takes `withLock` on the runs folder and sleeps inside it, started once the stand-in builder has committed and reported DONE (`faultAt("worker-exited")`):
+  - The lock let go within the step timeout: the branch comes back as today, `factory/<id>` made, `fetched: true`.
+  - The lock held past a short step timeout given to the run: the run ends `failed`, reason `lock-busy`, `fetched: false`, the clone kept, no `factory/<id>` ref.
+  - SIGTERM, then SIGINT in a second run, sent while the helper holds the lock: the run ends within about two seconds, `stopped` with the signal as its reason, `fetched: false`, its clone kept, no `factory/<id>` ref and no `runs/<id>/own-commits` file; the runner's exit code is the stopped one, as for a stop mid-run.
+  - A signal sent once the lock is taken (the helper never started) is `late`, and the branch comes back, as in 0.3.0.
+  In `test/clone.test.ts`, the existing calls of `bringBranchBack` `await` it and pass `stopped: () => undefined`; their expectations stay.
+- [ ] **Step 2: Run** `node --test test/bring-back-lock.test.ts test/clone.test.ts`. Expected: FAIL (the stop waits for the lock; `withLock`'s 30-s wait gives `lock-busy` early).
+- [ ] **Step 3: Implement.** `bringBranchBack` wraps its lookup-to-fetch step in a loop: `withLock(runsDir, fn, 1000)`; on `lock-busy`, `await turns()`, then `stopped()`; a signal returns `{ stopped }` with nothing looked up, written or fetched; past `stepTimeoutMs` (ten minutes by default) the last `lock-busy` is thrown. Only the step from the lookup to the fetch is under the lock: `checkReservedPaths`, run in `check.git`, stays before it. `collect` records `{ stopped }` as state `stopped` with the signal as reason, and `lock-busy` as `failed`, as it records `collect-failed`. `main.ts` awaits `collect` and gives it the `Stopper`'s late signal as `stopped`. `withLock` itself is unchanged.
+- [ ] **Step 4: Run** `node --test test/bring-back-lock.test.ts test/clone.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): take the runs' lock in turns at the bring-back, so a stop ends the wait`.
+
+### Task 9: Own commits, and no head for a branch with none (spec 6.4 "Own commits", call 22, S31)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `src/run/clone.ts`, `src/run/collect.ts`
+- Test: `test/own-commits.test.ts`
+
+**Interfaces:**
+- Consumes: `bringBranchBack`, `BroughtBack`, `batchCheck`, `writeOwnCommits`, `OWN_COMMITS`
+- Produces: `checkReservedPaths` (its list of the branch's new commits now returned, `string[]`)
+  - `runs/<id>/own-commits`, one full sha a line
+
+**Depends on:** Task 5, Task 8
+**Alone:** the own-commits file is what `factory-merge`, `sibling-base` and every records tool trust; a wrong one lets a sibling's commits through.
+
+- [ ] **Step 1: Write the failing tests** in `test/own-commits.test.ts`, through `factoryRun` with the stand-in builder's behaviours and a temporary product repo with a work branch:
+  - A branch with two new commits: `own-commits` lists exactly those two shas (the file's content, not only that it exists), the head is the newer, and the file was written before the fetch (a stand-in `git` on the runner's path that fails the fetch leaves the file and no ref).
+  - A branch reset onto the work branch's merge of another task (three commits beyond its base, all on the work branch), and a branch fast-forwarded to the work branch's tip with nothing committed: no file, no `factory/<id>` ref, no `head` in the record, `fetched: false`, state `done`.
+  - A branch fast-forwarded to the tip with one commit after it: that one is its own and its head.
+  - Two runs, the second reset onto the first's head after the first came back: the second has none of its own, no head.
+  - The lookup is the product repo's, not `check.git`'s (Review Focus 1): with the commits present only through `check.git`'s alternates, they are still its own.
+  - A SIGKILL of the runner (a stand-in `git` on the runner's path that sends it at that step) after the file and before the fetch, and after the fetch and before the head: the file stays and `readOwnCommits` reads it, the record keeps no head.
+  - Two runs whose branches hold the same commit (two stand-in workers committing the same tree, parent, author, time and message), brought back at once with a stand-in `git` that pauses the first after its lookup: the second waits for the lock, finds the commit present, and records no head.
+  - A run whose lookup answers anything but `commit` or `missing` ends `failed`, `ancestry-unknown`, nothing fetched.
+- [ ] **Step 2: Run** `node --test test/own-commits.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** `checkReservedPaths` returns the `rev-list <ref> ^<base>` it already reads. Under the lock (Task 8's loop): `batchCheck` with `pinnedGit` on the product repo and the owner's git environment keeps the `missing` ones; none means `return null` (no fetch, ref, file or head); some means `writeOwnCommits`, then the fetch and the `not-descendant` check as today. The head is asserted to be one of them, else `collect-failed`.
+- [ ] **Step 4: Run** `node --test test/own-commits.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): record a run's own commits before the fetch; no head for a branch with none`.
+
+### Task 10: The workspace context and the approved plan (spec 6.4 `graph --work` steps 1-3, S39, R127, R129)
+
+**Weight:** integration; security.
+
+**Files:**
+- Create: `src/work/context.ts`, `src/work/approved.ts`
+- Modify: `src/run/control.ts`
+- Test: `test/approved-plan.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: `WorkContext` (`{ workspace, repo, c: Effective, g: PinnedGit, runsDir, mainBranch, planDir, sharedFiles }`), `workContext(workspace: string, env: NodeJS.ProcessEnv): WorkContext`
+- Produces: `ApprovedPlan` (`{ version: number; promoted: string; path: string; text: Buffer }`), `approvedPlan(workspace: string, slug: string): ApprovedPlan | undefined`
+- Produces: `checkDrift(ctx: WorkContext, slug: string, plan: ApprovedPlan, rev: string): void`, `driftMessage`
+  - `plan-unpromoted` (65), `plan-drift` (65)
+
+**Depends on:** none
+
+- [ ] **Step 1: Write the failing tests** in `test/approved-plan.test.ts`, with a temporary workspace and product repo:
+  - `approvedPlan` reads the last `plan-v<n>: promoted <sha7>` line of `proposals/<slug>/STATUS.md` (two promotions: the second wins) and the bytes of `plan-v<n>.md`; no such line is `undefined`; a line naming a missing file is `plan-unpromoted`.
+  - `checkDrift` passes when `work/<slug>:<promote.plan-dir>/<slug>.md` is byte for byte the approved copy (a CRLF copy, a trailing newline more or less, each a drift); a difference, and no such file, are `plan-drift` with the spec's message, naming the commit that last changed the copy (`log -1 --format=%h`), or `none` when there is none.
+  - A `<slug>` that fails `WORK_SLUG` never reaches a path or git (checked first); `promote.plan-dir` is `isRepoRelative`-checked.
+  - `workContext` makes `--leftovers`' checks in its order (`checkRegistered`, `checkUpgradeState`, `useRecordedRepo`) before any git, and `factory-run --leftovers`' existing tests pass on it unchanged.
+- [ ] **Step 2: Run** `node --test test/approved-plan.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Every git call is `pinnedGit`'s, each revision after `--end-of-options`; `cat-file blob` reads bytes, never text. `--leftovers` calls `workContext` for its checks.
+- [ ] **Step 4: Run** `node --test test/approved-plan.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(work): the records tools' workspace context, the approved plan and plan-drift`.
+
+### Task 11: What is merged (spec 5.4, 6.4 "What counts as merged", "The work branch's merges", `in-work`, calls 18, 20, 29, S31)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `src/work/merged.ts`
+- Test: `test/work-merged.test.ts`
+
+**Interfaces:**
+- Consumes: `checkedRun`, `readRecords`, `readOwnCommits`, `ownCommitsByRun`, `batchCheck`
+- Produces: `RunMerge` (`"merged" | "in-work" | "unmerged" | "missing" | "-"`), `TaskState` (`"merged" | "in-work" | "live" | "dropped" | "ended"`)
+- Produces: `UnrecordedMerge` (`{ sha: string; run: string | undefined }`), `checkWorkMerges(g: PinnedGit, records: readonly RunRecord[], own: Map<string, string>, tip: string, below: string): UnrecordedMerge[]`
+- Produces: `WorkState` (`{ runs: Map<string, RunMerge>; unrecorded: UnrecordedMerge[]; headsMissing: number }`), `workState(g: PinnedGit, slug: string, mainBranch: string, records: readonly RunRecord[]): WorkState`
+- Produces: `taskStates(records: readonly RunRecord[], state: WorkState, live: (r: RunRecord) => boolean): Map<string, TaskState>`, `latestRun`
+  - `unrecorded-merge` (65 where a tool refuses it), `ancestry-unknown` (65), `bad-run-record` (65)
+
+**Depends on:** Task 5
+
+- [ ] **Step 1: Write the failing tests** in `test/work-merged.test.ts`, each a temporary repo with a work branch, run records and own-commit files written as the runner and `factory-merge` will:
+  - A recorded merge counts when present, two-parented with the head second, and on `work/<slug>` (first-parent, or `merge-base --is-ancestor` for a landed work's); a merge whose second parent isn't the head is `bad-run-record`; one moved off the branch (the branch reset past it) reads `unmerged`; a pruned one `missing`.
+  - Review Focus 3: three merges fed to `rev-list --no-walk --parents --stdin` in an order that differs from their dates are each paired with their own parents.
+  - The work branch's merges: a recorded merge and a bring-in of the main branch (two parents, the second an ancestor of the main branch, the tree `merge-tree`'s) pass; a raw merge of a run's head is `unrecorded-merge <sha> <run>`; a bring-in with an extra file is `unrecorded-merge <sha> -`; an octopus is unrecorded; a run's own commit on the first-parent line, whatever its parents (a fast-forward), is `unrecorded-merge <sha> <run>` (call 29); the coordinator's one-parent commits pass.
+  - `in-work`: a run whose head is on the work branch without a merge of its own that counts is `in-work`, and its task `in-work` when it is the task's latest run; an earlier round under a merged task is `in-work` on its run line and its task `merged`.
+  - The task states, in 5.4's order: `merged`, else `in-work`, else `live`, else `dropped` (the latest run's `handled: dropped`), else `ended`; the latest run is by id, of any role.
+  - A broken repo is `ancestry-unknown`; no git call is made for a sha that fails `OID` (each reaches git only after `checkedRun`).
+- [ ] **Step 2: Run** `node --test test/work-merged.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the calls of the spec's cost paragraph and no more: one `--batch-check` first, one `--no-walk --parents --stdin` keyed by each line's first field, one `rev-list --first-parent --parents <tip> ^<below>`, one `rev-list work/<slug> ^<main>` for `in-work`, then per bring-in one `merge-base --is-ancestor` and one `merge-tree --write-tree`, and per recorded merge off the first-parent list one `merge-base --is-ancestor`. Everything else is a comparison in memory. `checkWorkMerges` takes its range's ends from its caller so `factory-land` can pass `<tip>` and `<old>`.
+- [ ] **Step 4: Run** `node --test test/work-merged.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(work): what is merged, in-work, and the check of the work branch's merges`.
+
+### Task 12: `slug-used` (spec 6.4's `factory-branch`, call 27)
+
+**Weight:** integration; security.
+
+**Files:**
+- Modify: `src/branch/cli.ts`
+- Test: `test/branch.test.ts`
+
+**Interfaces:**
+- Consumes: `readRecords`
+- Produces: `slugUsed(workspace: string, runsDir: string, slug: string): string | undefined` (what used it, for the message)
+  - `slug-used` (65)
+
+**Depends on:** Task 5
+
+- [ ] **Step 1: Write the failing tests** in `test/branch.test.ts` (spec 11 names it for 10.1 #11), beside its existing tests, which stay: `factory-branch unitconv` is refused `slug-used`, 65, before any git runs (a stand-in `git` on the path that fails if called), when a run record has `work: unitconv` and a `milestone`, a `task` or a `merged`, or `proposals/unitconv/STATUS.md` has a `promoted` or `stopped` line; it passes with only the intake's `STATUS.md`, a design run's record with `--work unitconv` and no milestone, and the toolchain probe's; a record of any work it can't read is `bad-run-record`, 65.
+- [ ] **Step 2: Run** `node --test test/branch.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the check after the argument parse and the workspace's checks, before `checkIntegration`.
+- [ ] **Step 4: Run** `node --test test/branch.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(branch): refuse a slug an earlier work used`.
+
+### Task 13: `factory-merge`, its steps and its nonce (spec 6.4 `factory-merge` steps 1-3 and 5-12, "The nonce", calls 21, 30, S31, S32, R113)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `src/merge/cli.ts`, `bin/factory-merge`
+- Modify: `src/branch/cli.ts`, `README.md`
+- Test: `test/merge.test.ts`, `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes: `workContext`, `approvedPlan`, `checkDrift`, `checkedRun`, `readRecords`, `ownCommitsByRun`, `batchCheck`, `checkWorkMerges`, `workState`, `writeAtomic`, `TASK_FORM`
+- Produces: `checkIntegration` (exported from `src/branch/cli.ts`, unchanged)
+- Produces: `MERGE_USAGE` (`usage: factory-merge <run-id> | --main <slug> [--workspace <dir>]`), `MergeArgs`, `parseMergeArgs(argv: string[], cwd?: string): MergeArgs`
+- Produces: `MergeIo` (`{ stdout; nonce: () => string }`, R113), `mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): string`, `main`
+  - the tool `factory-merge`; the refusals `unknown-run`, `bad-run-record`, `run-live`, `not-mergeable`, `no-head`, `not-on-work`, `integration-dirty`, `in-work`, `unrecorded-merge`, `sibling-ancestor`, `merge-conflict`, `plan-drift`, `guard-hit`, `no-integration`, `upgrade-pending` (65), `git-failed` (70), `lock-busy` (75)
+
+**Depends on:** Task 9, Task 10, Task 11, Task 12
+**Alone:** it is the one writer of every merge onto a work branch and of `merged`, the record the graph and the landing trust.
+
+- [ ] **Step 1: Write the failing tests** in `test/merge.test.ts`, each in a temporary workspace and product repo with an integration worktree on `work/unitconv`, run records and own-commit files, and `io.nonce` fixed by the test (R113); every row of 10.1 #4 that needs no adoption:
+  - Step 1: each refusal, in order: `unknown-run`; `bad-run-record` (a `head` of `HEAD`); `run-live`; `not-mergeable` (no `work`; a spike); `no-head` (none; one git lacks). The slug is the record's `work`.
+  - Step 2: `not-on-work` naming the branch it is on; `integration-dirty` for a change, an untracked file, and a merge stopped halfway; `no-integration`.
+  - Step 3: a second call prints `r0057 T5 already merged in <sha7>` and exits 0, with no git write; a recorded merge moved off the branch is merged again and the record replaced.
+  - Step 4 (in this task, refusal only): the head already on `T` with no merge that passes is `in-work` with the spec's message.
+  - Step 5: an unrecorded merge on `T` is refused before any merge.
+  - Step 6: review 3's two scenarios (a worker that merged the work branch passes; one that merged an unmerged sibling is refused, and passes once the sibling is merged first); a branch built on a sibling's head, every spelling, is `sibling-ancestor r0065 (T6) is based on r0057's head 3a4b5c6 (T5)`; a partial merge (`factory/r0057~1`) and a reset onto a sibling's own commit are `sibling-ancestor … brings in <sha7>, an own commit of …`; a run of no task walks only through runs of no task; another work's own commit is refused too; the main branch's commits a conflict builder brought in don't count.
+  - Step 7: a conflict is `merge-conflict` naming the files, nothing written, no `MERGE_HEAD`; `merge-tree` failing otherwise is `git-failed`, 70.
+  - Step 8: a branch that changes `docs/plans/unitconv.md` is `plan-drift`; small work (no promoted plan) skips the step.
+  - Step 9: a planted finding id in a commit message is `guard-hit` naming `factory-guard work/unitconv..factory/r0057`.
+  - Step 10: the merge commit's parents are `T` and the head; its message read back with `git interpret-trailers --parse` is exactly `Factory-Merge: <the test's nonce>`, the subject `Merge factory/r0057 (M2 T5) into work/unitconv`; the nonce is in no log, record, output or workspace file afterwards (a search of the workspace and stdout); a pre-commit hook in the product repo doesn't run (hooks pinned); a refusing `pre-merge-commit` hook in the pinned hooks folder is `git-failed` with `merge --abort` done; a nonce the test makes collide with a planted own commit (the test writes that sha into another run's `own-commits`) is retried with the next nonce, and three collisions stop at `git-failed` with `work/unitconv` at `T` and nothing recorded.
+  - Steps 11 and 12: the success line, exactly `r0057 T5 merged in <sha7> onto work/unitconv <sha7>; line r0057; 3 commits; 11 other runs, 1 head missing` for a scripted set; `merged` written through a temp file and a rename; a crash between steps 10 and 12 (`faultAt`) leaves an unrecorded merge.
+  - Also merged: a fix round's and a continue run's on the run's own line, a fix task's, two siblings that share only the wave base, and one beside a run whose head is missing (left out of the count); passed, the documented gap: a cherry-pick and a `merge --squash` of a sibling's commit. Also `sibling-ancestor`: a run whose `base` is a sibling's head by a record written past `sibling-base`, a spike's head, another work's unmerged head, a head of a run with no `--work`, and a rebuild that merged its own old line (naming the old runs); and a branch that took a killed run's commits (an `own-commits` file, no head) names that run.
+  - Review 5's pre-mint: with the date fixed in the test's environment, the test writes git's merge of r0057's head onto `T` (its parents, the `merge-tree` tree, the owner's identity, the tool's subject, no trailer) for each second of a window around the merge into a sibling run's `own-commits`; `factory-merge r0057` with the real nonce source writes a merge in no `own-commits` file and records it, and `workState` then reports no `unrecorded-merge` and no `in-work`. Two merges never share a nonce.
+  - The lock: a merge waits for, and is refused `lock-busy` by, a held lock; `upgrade-pending` before any git.
+  In `test/skills.test.ts`: `PARSERS` gains `"factory-merge": (argv) => parseMergeArgs(argv, "/samples/workspace")`, so every `factory-merge` command a reference shows is parsed (Tasks 24 and 25 write them), and `MERGE_USAGE` joins the usages checked against the README's usage block. SKILL.md's tools line is Task 24's.
+- [ ] **Step 2: Run** `node --test test/merge.test.ts test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Arguments by `util.parseArgs`: one positional run id (`RUN_ID_FORM`), or `--main <slug>` (`WORK_SLUG`; Task 14 gives it its body), and `--workspace`. Before any git, `workContext` and `checkIntegration`; then steps 1-3 and 5-12 inside one `withLock`, each git call `pinnedGit`'s or, in the integration worktree, `factory-branch`'s form with `--git-dir` and `--work-tree` named and the hooks pinned; every revision after `--end-of-options`. The nonce is drawn per try at step 10 and kept only in a local. `bin/factory-merge` is the POSIX sh shim in `bin/factory-land`'s form, its entry passing `nonce: () => randomBytes(16).toString("hex")`. The README's usage block gains `MERGE_USAGE`, its commands list the tool's one line.
+- [ ] **Step 4: Run** `node --test test/merge.test.ts test/skills.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(merge): factory-merge, the checked and recorded merge onto a work branch`.
+
+### Task 14: Adoption and `--main` (spec 6.4 step 4, `factory-merge --main`, call 25, call 29)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `src/merge/cli.ts`
+- Test: `test/merge-adopt.test.ts`
+
+**Interfaces:**
+- Consumes: `mergeRun`, `MergeIo`, `MergeArgs`, `checkWorkMerges`, `workState`, `ownCommitsByRun`
+- Produces: `adoptable`, `mergeMain`
+  - `r0057 T5 adopted <sha7>`, `up to date`
+
+**Depends on:** Task 13
+
+- [ ] **Step 1: Write the failing tests** in `test/merge-adopt.test.ts`:
+  - Adoption: a crash between step 10 and step 12 (the merge made, no record), then `factory-merge r0057` prints `r0057 T5 adopted <sha7>`, records it, and `--tasks`' check (`checkWorkMerges`) no longer reports it; a raw `git merge --no-ff` of the head by the owner that passes steps 6, 8 and 9 at `C^1` is adopted; step 5 doesn't block it.
+  - Refused `in-work`: a fast-forward to the head; a raw merge with an extra file (its tree isn't `merge-tree`'s); a branch built on the head and merged; a merge of another task's branch that brought the head in; a raw merge that is another run's own commit (call 29); two merges of the head; and an earlier round of a merged task.
+  - `--main unitconv`: a clean bring-in merges with `-m 'Merge main <sha7> into work/unitconv'` and the trailer, no guard scan and no record, and `checkWorkMerges` passes it as a bring-in; the main branch already on `T` prints `up to date` and writes nothing; a conflict is `merge-conflict`, nothing written; a dirty or unrecorded-merge integration worktree refuses as steps 2 and 5; the step-10 own-commit check and step 11 apply.
+- [ ] **Step 2: Run** `node --test test/merge-adopt.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** step 4 between steps 3 and 5 (the one two-parent commit on `T ^<main>` whose second parent is the head; not a counted merge, not an own commit; its tree `merge-tree C^1 <head>`; steps 6, 8 and 9 run with `C^1` as `T`), and `--main` as the spec's sequence.
+- [ ] **Step 4: Run** `node --test test/merge-adopt.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(merge): adopt a merge that passes; bring the main branch in with --main`.
+
+### Task 15: `factory-land`'s check of the work branch's merges (spec 6.4 "The work branch's merges", S31)
+
+**Weight:** integration; security.
+
+**Files:**
+- Modify: `src/land/cli.ts`
+- Test: `test/land-merges.test.ts`, `test/land.test.ts`
+
+**Interfaces:**
+- Consumes: `checkWorkMerges`, `readRecords`, `ownCommitsByRun`
+- Produces: none
+  - `unrecorded-merge` (65) and `bad-run-record` (65) at landing
+
+**Depends on:** Task 11
+
+- [ ] **Step 1: Write the failing tests** in `test/land-merges.test.ts`: a work branch whose merges are all recorded or bring-ins lands as today; an unrecorded merge in `<tip> ^<old>` is refused `unrecorded-merge`, 65, after the guard scan, under the lock, with nothing moved; a run's own commit fast-forwarded onto the work branch is refused too; a run record it can't read is `bad-run-record`, 65, never skipped; a git failure in the check is `git-failed`, 70; a work with recorded merges and the main branch brought in lands, and so does one beside a run that recorded no head and beside another work's landed runs. In `test/land.test.ts`, a fixture that makes a raw merge on its work branch gets a run record with `merged`, or is one-parent; its expectations stay.
+- [ ] **Step 2: Run** `node --test test/land-merges.test.ts test/land.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the check once, after the guard scan and before the fast-forward, over the range the landing scanned.
+- [ ] **Step 4: Run** `node --test test/land-merges.test.ts test/land.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(land): refuse a work branch with a merge factory-merge didn't make`.
+
+### Task 16: The permission rule and migration 0002 (spec 6.4 "The permission rule", 11, calls 23, 24, R118, R120, R133)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `src/upgrade/migrations/0002-merge-tool.ts`
+- Modify: `src/init/permissions.ts`
+- Test: `test/upgrade-0002.test.ts`, `test/permissions.test.ts`, `test/templates.test.ts`, `test/upgrade-0001.test.ts`, `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: `coveringMergeRules(settings: unknown, p: CoordinatorPaths): string[]` (the owner's allow rules that let a raw merge through), `integrationGit` (the exported `pinnedIntegrationGit`)
+  - `factory-merge` joins `TOOLS`; `merge` leaves `GIT_INTEGRATION`; migration `0002-merge-tool` (`introducedIn: "0.4.0"`, `templates: []`), its `work-in-flight` (65)
+
+**Depends on:** Task 13
+**Alone:** it changes the coordinator's permission rules, in new workspaces and every upgraded one.
+
+- [ ] **Step 1: Write the failing tests.** In `test/permissions.test.ts`: `coordinatorRules` has a `factory-merge` rule and no rule that `ruleCovers` finds covering `<integration git> merge --no-ff x`; `add` and `commit` stay. In `test/upgrade-0002.test.ts`, on a 0.3.0 workspace (`factory-init` at 0.3.0's rules):
+  - it removes exactly the integration worktree's `merge` rule and adds `factory-merge`'s; every other rule, the owner's included, stays in place and in order; a second run reports nothing to do; the result equals a new workspace's rules (Review Focus 5);
+  - its owner note names each covering allow rule of the owner's (`Bash(git:*)`, the integration git with a shorter prefix), `Bash(git merge:*)` (covers the bare form only), and a bare `Bash`; says the user settings aren't read; removes none of them;
+  - its `blockedByWork` (the first migration to use it) refuses the upgrade `work-in-flight`, 65, while a piece of work has unlanded commits and isn't stopped (spec 11), and lets a landed or stopped work through;
+  - its `check` is pending until applied; `--dry-run` writes nothing.
+  `test/templates.test.ts` changes for the one template change (the coordinator's settings), and `test/upgrade-0001.test.ts`'s exact-stdout tests name 0002 as pending where they list what is pending. `test/skills.test.ts`'s `OWNER_ASKS` gains `{ starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge" }`, why "a raw merge asks: factory-merge makes every merge (call 23)": with the rule gone, the check that every `sh` command of the skill is allowed or listed would otherwise fail on milestones.md's and small-work.md's merge lines, which stay until Tasks 24 and 25; the entry stays after them, as the asking list's own line.
+- [ ] **Step 2: Run** `node --test test/upgrade-0002.test.ts test/permissions.test.ts test/templates.test.ts test/upgrade-0001.test.ts test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the migration on `0001-coordinator-settings.ts`'s model (`id`, `introducedIn`, `summary`, `notes`, `templates`, `blockedByWork`, `check`, `ownerNotes`, `repoNotes`, `apply`), with `blockedByWork`, and a removal step beside `mergeSettings`, which only adds; the rule to remove is the one `coordinatorRules` built in 0.3.0, matched exactly, never by prefix. No registry changes (R133). No `factory-config check` note (R120).
+- [ ] **Step 4: Run** `node --test test/upgrade-0002.test.ts test/permissions.test.ts test/templates.test.ts test/upgrade-0001.test.ts test/skills.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(upgrade): 0002-merge-tool: factory-merge's rule in, the raw merge rule out`.
+
+### Part 2b: the coordinator's reads
+
+### Task 17: `factory-run --tasks` (spec 6.4 `--tasks`, 7.7, call 26)
+
+**Weight:** integration.
+
+**Files:**
+- Create: `src/run/tasks.ts`
+- Modify: `src/run/args.ts`, `src/run/main.ts`, `README.md`
+- Test: `test/tasks.test.ts`
+
+**Interfaces:**
+- Consumes: `workContext`, `approvedPlan`, `checkDrift`, `driftMessage`, `readRecords`, `workState`, `taskStates`, `latestRun`, `mergeRun`
+- Produces: `TasksArgs`, `parseTasksArgs(argv: string[], cwd: string): TasksArgs`, `listTasks(args: TasksArgs, env: NodeJS.ProcessEnv): string`, `runLine(r: RunRecord, merge: RunMerge, live: boolean): string`
+  - `usage: factory-run --tasks <slug> [--workspace <dir>]`
+
+**Depends on:** Task 10, Task 11, Task 14
+
+- [ ] **Step 1: Write the failing tests** in `test/tasks.test.ts`, with records written as the runner writes them and merges made by `mergeRun` (a fixed nonce):
+  - 6.4's Milestone 2 example, byte for byte: eight run lines in id order with `merged <sha7>`, `unmerged`, `head - -`, a live run, then `task 5 merged`, `task 6 merged`, `task 8 live`, then `merged: 1 2 3 4 5 6`.
+  - A run line's every field: `F1`, `suite` and `-` for the task; `-` for no milestone; a handled run's `<state> <handled>`; `missing` for a pruned head or merge (never `ancestry-unknown`); `in-work` for a head on the work branch with no merge of its own; a builder with no head shows `head - -` and its task `ended`.
+  - `unrecorded-merge <sha7> <run>|-` lines before the run lines, exit 0; a dropped task `task <n> dropped`; a task with no run not listed; small work (no promoted plan) has no task lines.
+  - A builder commit that changes the work branch's plan copy: a `plan-drift: …` line before the run lines naming that commit, the task lines from the approved copy, exit 0.
+  - A broken repo is `ancestry-unknown`, a record with a non-sha `head`, a `merged` whose second parent isn't the head, or a bad `own-commits` line is `bad-run-record`, each 65 with nothing else printed; a slug `WORK_SLUG` refuses is a usage error (64) and reaches no git; `--leftovers`' checks run first (an unregistered workspace refused before git).
+  - After each merge of 10.1 #4's `factory-merge` cases, `--tasks` agrees with what was merged, and moving `work/<slug>` back past a merge unmerges its task.
+- [ ] **Step 2: Run** `node --test test/tasks.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** as a listing mode beside `--leftovers` (`parseFactoryRunArgs` dispatches on `--tasks`), writing nothing; the task lines come from `readPlan` on the approved copy's text. `USAGE` and the README's usage block gain its line.
+- [ ] **Step 4: Run** `node --test test/tasks.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): --tasks <slug>, the records' and git's account of a work's runs and tasks`.
+
+### Task 18: `factory-run --drop` (spec 5.4, 6.4 `--drop`)
+
+**Weight:** integration.
+
+**Files:**
+- Modify: `src/run/close.ts`, `src/run/args.ts`, `src/run/main.ts`, `bin/factory-briefing`, `README.md`
+- Test: `test/drop.test.ts`, `test/briefing.test.ts`
+
+**Interfaces:**
+- Consumes: `checkedRun`, `readRecords`, `latestRun`, `TASK_FORM`
+- Produces: `DropArgs`, `parseDropArgs(argv: string[], cwd: string): DropArgs`, `dropRun(args: DropArgs, io: RunIo): number`
+  - `usage: factory-run --drop <run-id> [--workspace <dir>]`; the refusals `not-a-task`, `not-latest` (65)
+
+**Depends on:** Task 6, Task 17
+
+- [ ] **Step 1: Write the failing tests** in `test/drop.test.ts`:
+  - A task's latest run, ended in any state, closed `--abandoned` or not: `handled: dropped` in its `run.json`, written under the lock after the run temp is emptied, printing `run r0059: done, handled: dropped (T5)`, exit 0; dropping it again prints the same; a `running` record whose runner is gone becomes `failed`, `runner-gone`, then dropped; `--tasks` then shows `task 5 dropped`.
+  - Refused, each with nothing written: `unknown-run`; `bad-run-record`; `not-a-task` for no task, `F1` and `suite`; `run-live`; `already-handled` for a run closed `--replaced-by`; then `not-latest: r0057 is not T5's latest run; drop r0059` for a builder whose task's review at the head ran after it, and for an earlier fix round; `scrub-incomplete` records nothing.
+  - `--close --abandoned` is unchanged: on a `done` run with a run temp left it still empties it and records nothing; on one with none it still refuses `run-done`.
+  In `test/briefing.test.ts`: a run `handled: dropped` reads as closed (`re_handled`), as `abandoned` does.
+- [ ] **Step 2: Run** `node --test test/drop.test.ts test/briefing.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** beside `closeRun` in `src/run/close.ts`, sharing its scrub and its `runner-gone` step; the refusals in the spec's order. `USAGE` and the README's usage block gain its line; `bin/factory-briefing`'s `re_handled` matches `dropped`.
+- [ ] **Step 4: Run** `node --test test/drop.test.ts test/briefing.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(run): --drop <run-id> gives a task up, on its latest run only`.
+
+### Task 19: The resume, from records and git (spec 7.7, 10.1 #5)
+
+**Weight:** integration.
+
+**Files:**
+- Test: `test/resume.test.ts`
+
+**Interfaces:**
+- Consumes: `listTasks`, `mergeRun`, `MergeIo`
+- Produces: none
+
+**Depends on:** Task 14, Task 17
+
+- [ ] **Step 1: Write the tests** in `test/resume.test.ts`, each with a work, its records and git, and no ledger entry:
+  - A builder run that ended `done` with no session open: `--tasks` lists it ended with its head `unmerged`, so the next step is its review, and its task line is not `live`.
+  - A task merged and recorded with no ledger entry: `--tasks` lists `task <n> merged`, and the work branch's head is a merge with no suite run at it (no run of task `suite` based there).
+  - A crash between `factory-merge`'s merge and its record (`faultAt`): `--tasks` prints `unrecorded-merge <sha7> <run>`; `factory-merge <run>` adopts it; `--tasks` then lists the task merged with no `unrecorded-merge`.
+  - A builder that ended `done` with no head: `head - -`, its task `ended`, never `in-work`.
+- [ ] **Step 2: Run** `node --test test/resume.test.ts`. Expected: PASS once Tasks 14 and 17 are merged; a FAIL is a bug in one of them, fixed in this task and named in its report.
+- [ ] **Step 3: Run** `npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 4: Commit.** Message: `test: the resume reads records and git, not the ledger`.
+
+## Milestone 3: The graph
+
+When this milestone is done, a plan's tasks state their `Depends on` and `Alone` lines and their Files and Interfaces in a form the tool reads; `factory-plan check` refuses a malformed, forward or missing dependency; `factory-plan graph <plan>` prints every milestone's edges, barriers and waves for a draft; `graph --work <slug>` prints the first open milestone's, from the approved plan and from what git and the records say is merged and dropped, and is the only source of a wave; `task --work` gives a brief its task's text from the approved copy; and the architect's template writes plans that run in waves.
+
+### Task 20: The task lines and `check`'s three refusals (spec 5.1, 5.2, 6.4 `factory-plan check`, 10.1 #6)
+
+**Weight:** judgment.
+
+**Files:**
+- Create: `src/plan/task-lines.ts`
+- Modify: `src/plan/cli.ts`
+- Test: `test/plan-lines.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: `TaskLines` (`{ dependsOn: number[] | undefined; alone: string | undefined; paths: string[]; barriers: string[]; consumes: Set<string>; produces: Set<string>; interfacesReadable: boolean }`), `readTaskLines(text: string): TaskLines`
+- Produces: `filesSpans(line: string): { paths: string[]; barriers: string[] }`, `interfaceNames(section: string): { consumes: Set<string>; produces: Set<string> } | undefined`, `EXTENSION`
+- Produces: `checkDependencies(plan: Plan, text: string): void`
+  - `dependency-forward`, `dependency-missing`, `dependency-unreadable` (65), in `factory-plan check`
+
+**Depends on:** none
+
+- [ ] **Step 1: Write the failing tests** in `test/plan-lines.test.ts`, on lines copied from the 0.3.0 plan (`docs/design/2026-11-29-engines-and-copilot-plan.md`) as fixtures and on synthetic ones:
+  - Files: only `- Create:`, `- Modify:` and `- Test:` lines are read; a trailing `:123` or `:123-145` is dropped; a span with a space is skipped (`# What this Copilot CLI version does, verified`, `## Unreleased`); a leading `./` is dropped and `./Makefile` is a path; a span ending `/` is a folder.
+  - Bare names: the 0.3.0 plan's Task 13 line reads `test/fixtures/copilot/not-logged-in.jsonl` and `test/fixtures/copilot/usage.json`, and each also at the root; its Task 23's `package.json` after `.claude-plugin/marketplace.json` reads both; its Task 21's leading `README.md` is `bare-name README.md`; a bare name after a folder is `bare-name`.
+  - Barriers: its Task 11's `VERIFIED_COPILOT` is `not-a-path VERIFIED_COPILOT`; `src/*.ts`, `src/?.ts`, `src/[ab].ts` are `glob`; no Files list, or a Files line with no path, is `no-files`; no `Depends on` line is `no-depends`; an `Alone` line is `alone`.
+  - Interfaces: readable when every top-level bullet starts `Consumes:` or `Produces:` with a span or `none`; a name is a span's leading identifier (`copilotHome` from `copilotHome(runTmp)`), nested lines included; a path span names nothing; prose, "Produces in `src/engines/copilot.ts`:", another bullet, or no section is unreadable, which is `unreadable-interfaces` only for a task with no readable `Depends on` line.
+  - `Depends on`: `none`; `Task 5, Task 6`; `Task 5 and Task 6`; `Task 2, Task 5 and Task 6`. `factory-plan check` refuses, 65, naming the task's line: a task naming itself or a later task (`dependency-forward`), a task the plan lacks (`dependency-missing`), a line that is neither `none` nor such a list, or two lines in one task (`dependency-unreadable`); a task with no line passes `check`. The 0.3.0 plan and this plan both pass `check`.
+- [ ] **Step 2: Run** `node --test test/plan-lines.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** `readTaskLines` on `taskText`'s output, so the lines are read as the brief gives them; outside code fences only, as `readPlan` reads headings. `check` calls `checkDependencies` after `readPlan`.
+- [ ] **Step 4: Run** `node --test test/plan-lines.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(plan): read a task's Depends on, Alone, Files and Interfaces; check's dependency refusals`.
+
+### Task 21: Edges, barriers, waves and the plain graph (spec 5.3, 5.4, 6.4 `factory-plan graph <plan>`, 10.1 #6, 10.3 #3, S34)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `src/plan/graph.ts`
+- Modify: `src/plan/cli.ts`, `README.md`
+- Test: `test/graph.test.ts`
+
+**Interfaces:**
+- Consumes: `readTaskLines`, `TaskLines`, `checkDependencies`
+- Produces: `MANIFEST_GROUPS`, `Edge` (`{ from: number; to: number; reasons: string[]; unstated: boolean }`), `GraphInput` (`{ tasks: number[]; lines: Map<number, TaskLines>; merged: Set<number>; dropped: Set<number>; sharedFiles: string[] }`)
+- Produces: `MilestoneGraph` (`{ milestone: string; tasks: number[]; edges: Edge[]; barriers: Map<number, string[]>; held: string[]; waves: number[][] }`), `graphMilestone(input: GraphInput, earlierMerged: (n: number) => boolean): MilestoneGraph`, `formatGraph(g: MilestoneGraph): string`
+- Produces: `plainGraph(text: string): string`
+  - `usage: factory-plan check <plan> | task <plan> <n> --out <file> | graph <plan>`
+
+**Depends on:** Task 20
+
+- [ ] **Step 1: Write the failing tests** in `test/graph.test.ts`:
+  - Each edge class (stated, file, interface, shared) and each barrier reason, with its reasons printed on its `edge i j` line; a path case-insensitively shared; a folder covering a path under it; each manifest group, and `package.json` with `package-lock.json` in another folder not shared; two paths under a folder named `migrations` shared; a `sharedFiles` entry; `unstated` for an edge the files or interfaces show and the plan didn't state, and none for a task whose Interfaces are unreadable but whose `Depends on` is readable.
+  - A barrier waits for every earlier task and every later one waits for it, so it has a wave to itself.
+  - The first open milestone only; `dropped <n>` and `held <k> waits-for <n>` for its dependents, directly or not; `held <n> unmerged-dependency <m>` for a task naming an earlier milestone's unmerged task, and `held <k> waits-for <n>` for each later task of its milestone.
+  - Spec 5.4's unitconv example prints exactly its edge, barrier and wave lines.
+  - The plain form: every milestone, each as if every earlier one were merged, never `unmerged-dependency`; the same output twice, byte for byte; a plan with no dependency lines gives waves of one in plan order.
+  - Generated plans (a seeded generator of milestones, tasks, files and lines, a few hundred cases): plan order is a valid serial order of the edges, and no two tasks of a wave share an edge.
+  - Acceptance 10.3 #3: the 0.3.0 plan's text with `**Depends on:** Task 11` added to Tasks 12, 13 and 14 puts Tasks 12, 13 and 14 in three waves of their own after Task 11's wave; Task 11 is a barrier (`no-depends`, `not-a-path`); the edges 12 → 13, 12 → 14 and 13 → 14 each name `file src/engines/copilot.ts` and `file test/engines.test.ts`; Task 13 is `not-a-path` for `plan-budget`, `rate-limit` and `bin`, and its bare fixture names read under `test/fixtures/copilot/`; Tasks 12 and 14 have unreadable Interfaces and are no barriers.
+  - `factory-plan graph <plan>` refuses `dependency-forward`, `dependency-missing` and `dependency-unreadable` as `check` does.
+- [ ] **Step 2: Run** `node --test test/graph.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the longest-path layering over the open milestone's tasks that are neither merged, dropped nor held; output in task order, deterministic. `USAGE` and the README's usage block gain `graph <plan>`.
+- [ ] **Step 4: Run** `node --test test/graph.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(plan): edges, barriers and waves; factory-plan graph <plan>`.
+
+### Task 22: `graph --work` and `task --work` (spec 5.4, 6.4 `graph --work`, `task --work`, 10.1 #7, S39, R130)
+
+**Weight:** integration; security.
+
+**Files:**
+- Modify: `src/plan/cli.ts`, `README.md`
+- Test: `test/graph-work.test.ts`
+
+**Interfaces:**
+- Consumes: `graphMilestone`, `formatGraph`, `readTaskLines`, `workContext`, `approvedPlan`, `checkDrift`, `readRecords`, `workState`, `taskStates`, `mergeRun`
+- Produces: `graphWork(slug: string, env: NodeJS.ProcessEnv): string`, `taskWork(slug: string, n: number, out: string, env: NodeJS.ProcessEnv): void`
+  - `usage: factory-plan check <plan> | task <plan> <n> --out <file> | task --work <slug> <n> --out <file> | graph <plan> | graph --work <slug>`; the refusals `plan-unpromoted`, `plan-drift`, `unrecorded-merge`, `ancestry-unknown` (65)
+
+**Depends on:** Task 10, Task 11, Task 13, Task 21
+
+- [ ] **Step 1: Write the failing tests** in `test/graph-work.test.ts`, run from a temporary workspace with records and merges made by `mergeRun`:
+  - `graph --work unitconv` prints the plan line (`plan proposals/unitconv/plan-v2.md, promoted 1f2e3d4, the same on work/unitconv`), `merged: …`, `dropped`, `held` lines, then the first open milestone's edges, barriers and waves; it reads `parallel.shared-files` from the project's settings and a non-default `promote.plan-dir`.
+  - It reads the approved copy, never the work branch's: a builder commit that changes `<plan-dir>/unitconv.md` is `plan-drift` naming that commit; no promote line is `plan-unpromoted`; an `unrecorded-merge` on the work branch is refused, 65; a broken repo is `ancestry-unknown`; the workspace's checks run before any git; a slug `WORK_SLUG` refuses reaches no git (64).
+  - A builder that recorded no head keeps its task in its wave; a merged task leaves the waves; a dropped task and its dependents leave them with `dropped` and `held` lines; moving `work/<slug>` back past a merge puts its task back.
+  - `task --work unitconv 5 --out <file>` writes Task 5's text from the approved copy, byte for byte as `taskText` gives it, after the same drift check, refusing as `graph --work` does; `--out` is confined as `task <plan>`'s is.
+- [ ] **Step 2: Run** `node --test test/graph-work.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** both forms on `workContext`, with no `--workspace` flag (R130: they run from the workspace, as `task <plan>` does); the merged and dropped sets come from `workState` and `taskStates`, never from ancestry alone. `USAGE` and the README's usage block take the final line above.
+- [ ] **Step 4: Run** `node --test test/graph-work.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(plan): graph --work and task --work, from the approved plan and the records`.
+
+### Task 23: The architect's template and guidance (spec 5.1, 11)
+
+**Weight:** judgment.
+
+**Files:**
+- Modify: `roles/architect.md`
+- Test: `test/architect-template.test.ts`
+
+**Interfaces:**
+- Consumes: `readTaskLines`
+- Produces: none
+
+**Depends on:** Task 20
+
+- [ ] **Step 1: Write the failing tests** in `test/architect-template.test.ts`: the template's task block has `**Depends on:**` and the optional `**Alone:**` lines right after `**Interfaces:**`; its Files lines follow 5.1's form (each path in full, one to a span, `./Makefile` for a root file with no extension, nothing else in backticks); its Interfaces bullets are `Consumes:` or `Produces:` with each name in backticks or `none`; `readTaskLines` of the template's example task gives no barrier reason; the plan header reads "each task is implemented test-first and reviewed before it is merged"; the four guidance lines are there (one task per file of a milestone where the work allows; a new dependency in an early task of its own; shared documents in one late task; the numbering stays a valid serial order).
+- [ ] **Step 2: Run** `node --test test/architect-template.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Implement** the template and guidance changes, nothing else in the role.
+- [ ] **Step 4: Run** `node --test test/architect-template.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `feat(architect): Depends on and Alone lines, and Files and Interfaces the graph can read`.
+
+## Milestone 4: The skill
+
+When this milestone is done, the coordinator's skill runs a milestone in waves under `auto` and one task at a time under `off`, merges every task by `factory-merge` in both modes, resumes from `--tasks` and `graph --work`, drops a task by `--drop`, and sends what only the owner may decide to the owner; every reference that merges, briefs or names a slug says so; and the task reviewer flags a change outside its task's Files list.
+
+### Task 24: parallel.md, SKILL.md, milestones.md and runs.md (spec 9, 7.2-7.7, S31, S33-S37, 10.1 #9)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Create: `skills/factory-coordinator/references/parallel.md`
+- Modify: `skills/factory-coordinator/SKILL.md`, `skills/factory-coordinator/references/milestones.md`, `skills/factory-coordinator/references/runs.md`
+- Test: `test/skill-parallel.test.ts`
+
+**Interfaces:**
+- Consumes: `parseMergeArgs`, `parseTasksArgs`, `parseDropArgs`, `graphWork`, `taskWork`
+- Produces: none
+
+**Depends on:** Task 14, Task 18, Task 22
+
+- [ ] **Step 1: Write the failing tests** in `test/skill-parallel.test.ts`, a line per ruling (R135):
+  - parallel.md exists and SKILL.md's table links it as "Parallel tasks: waves, merges, the suite runs, resume"; every code it names is one a tool prints (the codes collected from `src/`'s `FactoryError` and `refuse` calls); its fenced commands parse (the existing `PARSERS` check covers it).
+  - parallel.md: its "When" (`factory-config get parallel.mode` is `auto`); `factory-run --tasks <slug>` then `factory-plan graph --work <slug>` at each wave's start, never the plain form or the work branch's copy; the merge's two steps, `factory-merge <run-id>` then the suite run, and a quiet suite run at the wave's end (S33); never widen what the graph allows (S34); a task that changes what the product trusts runs alone (S35); autonomy and gates unchanged (S36); after `stopped-limit`, nothing new on that engine, and waiting out `parallel-cap` and `lock-busy` (S37); S31's brief line, every merge by `factory-merge`, never a raw `git merge`; an `unrecorded-merge` or a task line `task <n> in-work` to the owner after one adoption try, read from the task lines, never the run lines; a task given up by `factory-run --drop <its latest run>`, never `--close`; a suite run's `head - -` is its normal end, judged by its report; a fix task's or a no-task run's DONE with no head is ruled on and ledgered or asked, never dropped; what it decides alone, what follows `autonomy`, and what always asks the owner.
+  - SKILL.md: the tools line names `factory-merge`; the rules prose names a raw `git merge` among the commands that ask, which the coordinator never runs.
+  - milestones.md: "Parallel tasks" points to parallel.md; step 1 is `factory-plan task --work <slug> <n> --out …` in both modes, its command with `--task <n>`, a fix task's `--task F<n>`; the plan's form checked on `proposals/<slug>/plan-v<n>.md`; `plan-drift` a finding; steps 5 and 6 one step, `factory-merge <run-id>`, with each refusal's meaning (`sibling-ancestor`, `merge-conflict`, `guard-hit`, `plan-drift`, `no-head` with the review at the head for a plan task's builder and the coordinator's ruling for a fix task's, `unrecorded-merge`, `in-work`, `not-on-work`, `integration-dirty`, `git-failed`); step 7 has no `merge --abort`; a `sibling-base` refusal is a wrong `--base`.
+  - runs.md: the caps (`off` holds committing roles to one, `auto` clamps to the owner's); `lock-busy` amid many runs waits for the next notice, and is in the list of failures whose branch wasn't brought back; `--task`'s three forms and `sibling-base`; `--tasks` and what stops the work; `--drop` with `not-a-task` and `not-latest` ("drop the task's latest run, which the message names"); a plan task's builder `done` with `fetched: false` and no head; the `--stop` row's exception for a stop during the lock wait; `--close <run-id> --abandoned` on a `done` run as scrub-only; the code table with `factory-merge`'s codes and `slug-used` ("A slug an earlier work used: name the work again, as design-phase.md says; never delete its records").
+- [ ] **Step 2: Run** `node --test test/skill-parallel.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Write** parallel.md from spec 9's bullets and 7.2-7.7, with the exact commands and the wave and ledger entries of 7.7; the other three files by spec 9's lines, nothing more.
+- [ ] **Step 4: Run** `node --test test/skill-parallel.test.ts && npm test && npm run typecheck`. Expected: PASS, `test/skills.test.ts`'s existing anchors included: at planning none pins a line this task replaces (the raw merge lines are held only by the rules check, which Task 16's `OWNER_ASKS` line covers). Should one fail, stop and say so: `test/skills.test.ts` is in neither Task 24's nor Task 25's Files list, and they run at once.
+- [ ] **Step 5: Commit.** Message: `docs(skill): parallel.md, and milestones.md and runs.md merge by factory-merge in both modes`.
+
+### Task 25: The other references, the task reviewer and the README's lines (spec 9, 7.5, S31, S39, 10.1 #9)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `skills/factory-coordinator/references/final-and-merge.md`, `skills/factory-coordinator/references/small-work.md`, `skills/factory-coordinator/references/onboarding.md`, `skills/factory-coordinator/references/guard-hits.md`, `skills/factory-coordinator/references/changing-course.md`, `skills/factory-coordinator/references/ledger.md`, `skills/factory-coordinator/references/briefs.md`, `skills/factory-coordinator/references/learning.md`, `skills/factory-coordinator/references/design-phase.md`, `roles/task-reviewer.md`, `README.md`
+- Test: `test/skill-references.test.ts`
+
+**Interfaces:**
+- Consumes: `parseMergeArgs`, `slugUsed`, `taskWork`
+- Produces: none
+
+**Depends on:** Task 12, Task 14, Task 22
+
+- [ ] **Step 1: Write the failing tests** in `test/skill-references.test.ts`, a line per ruling (R135):
+  - final-and-merge.md: the fix wave's step 2 is `factory-merge <run-id>`; the landing's step 3 is `factory-merge --main <slug>`, with no `merge --abort`, and the resolving builder's branch merges by `factory-merge <run-id>`; landing's `unrecorded-merge` and `bad-run-record` go to the owner.
+  - small-work.md: its one task merges by `factory-merge <run-id>`.
+  - onboarding.md: `factory-merge --main onboarding`; `resurvey<yyyymmdd>b`, then `c`; a conflict, in `CLAUDE.md` or elsewhere, goes to a builder at `--base work/onboarding` whose brief gives the approved `CLAUDE.md` to copy byte for byte; no `-` in any slug it suggests.
+  - guard-hits.md: "At a task's merge" names `factory-merge`'s `guard-hit` and `factory-guard work/<slug>..factory/<run-id>`.
+  - changing-course.md: step 5's second check is `factory-plan task --work`'s drift check, with `<promote.plan-dir>`.
+  - ledger.md: the two wave entries of 7.7 and `line base <sha>`.
+  - briefs.md: BASE is the task base; `Flaky` for a test that fails on time and passes alone; S31's line with "other than the commits this brief names"; a rebuild's brief names its old line's commits to cherry-pick; a rebuild's or fresh build's brief reports, not fixes, a failure outside its task.
+  - learning.md: "Always the owner" gains `parallel.mode: auto` and removing a shared-files entry; its small changes gain adding one; `commits: true` needs `kind: builder`.
+  - design-phase.md: "Name the work": never reused (`slug-used`), never `software`; the plan's form step names the three `dependency-*` refusals; under `auto`, the plain graph's barrier reasons go back to the architect.
+  - `roles/task-reviewer.md`: every file the diff changes outside the task's Files list is a finding, and so is any change to `<promote.plan-dir>/<slug>.md`, in both modes.
+  - README: the commands that ask ("In an unattended autonomous run, these still ask") add a raw `git merge`; the tools that don't ask add `factory-merge`; `factory-branch`'s refusals add `slug-used`.
+- [ ] **Step 2: Run** `node --test test/skill-references.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Write** each file's lines from spec 9, nothing more. The existing anchors in `test/skills.test.ts` (onboarding.md's `resurvey<yyyymmdd>`, guard-hits.md's "at a task's merge", the rebuild's `git cherry-pick -n`) are kept, not changed; should one fail, stop and say so, as in Task 24.
+- [ ] **Step 4: Run** `node --test test/skill-references.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `docs(skill): every reference merges by factory-merge; the task reviewer flags files outside the task`.
+
+## Milestone 5: Docs and the release
+
+When this milestone is done, the README, the CHANGELOG and the design's history say what 0.4.0 changes and what an owner must do before updating; no reference holds a raw merge; and the plugin is 0.4.0, ready for the owner's trial.
+
+### Task 26: README, CHANGELOG and design.md (spec 11, 8.5, R135)
+
+**Weight:** judgment; security.
+
+**Files:**
+- Modify: `README.md`, `CHANGELOG.md`, `docs/design/design.md`
+- Test: `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: none
+
+**Depends on:** Task 24, Task 25
+
+- [ ] **Step 1: Write the failing tests** in `test/skills.test.ts`:
+  - No reference, nor SKILL.md, holds a raw `git … merge` command (a fenced or inline command whose words hold `git` and then `merge`), whatever the git form (`git -C …`, the integration git command).
+  - README: Configuration names `parallel.mode` and `parallel.shared-files`, that `off` holds the builders' cap to one and `auto` clamps both caps to the owner's; How it works has the waves paragraph; the security model names S30-S39 a line each, that every worker can read the product repo's branches, that Claude workers share one folder, and 8.5's per-workspace, disk and CPU notes; the plan's two new lines are named where plans are.
+  - CHANGELOG `## Unreleased` starts with a `- **Upgrade**` line naming `0002-merge-tool`, `work-in-flight`, "land or stop each piece of work under 0.3.0 before updating", and `upgrade-pending`; and names each change for existing owners of spec 11's list: `factory-merge` and the gone `git merge` rule, `parallel.builders` above 1 held without `auto`, the clamp, `bad-role` for `commits: true`, `--task` and `sibling-base`, `plan-drift`, merged only by a recorded merge and `unrecorded-merge` at landing, the `Factory-Merge:` trailer, no head for a branch with none of its own, `not-latest`, a stop during the lock wait, `slug-used` and never `software`, the brief line and the task reviewer's rule, an old plan running one task at a time.
+  - design.md's section 15 gains item 12, naming `2026-11-30-parallel-workers.md`.
+  - The test "0.3.0 is released: …" loses its check that the changelog has no `## Unreleased` (this task adds one; Task 27 replaces the test); its other checks stay.
+- [ ] **Step 2: Run** `node --test test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Write the prose** from spec 11 and 8.5, each sentence one a test line or a spec line backs; no person, email or local path.
+- [ ] **Step 4: Run** `node --test test/skills.test.ts && npm test && npm run typecheck`. Expected: PASS.
+- [ ] **Step 5: Commit.** Message: `docs: the README, changelog and design history cover parallel workers and factory-merge`.
+
+### Task 27: Release 0.4.0, up to the owner's trial (CONTRIBUTING "Making a release", spec 11)
+
+**Weight:** mechanical.
+
+**Files:**
+- Modify: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `package.json`, `package-lock.json`, `CHANGELOG.md`, `README.md`
+- Test: `test/skills.test.ts`
+
+**Interfaces:**
+- Consumes: none
+- Produces: none
+
+**Depends on:** Task 26
+
+- [ ] **Step 1: Write the failing test** in `test/skills.test.ts`: the CHANGELOG has `## 0.4.0 (<YYYY-MM-DD>)` and no `## Unreleased`, its section starts with the `- **Upgrade**` line naming `0002-merge-tool`, and the README's Status starts `Version 0.4.0.`; the 0.3.0 release test that this one replaces goes.
+- [ ] **Step 2: Run** `node --test test/skills.test.ts`. Expected: FAIL.
+- [ ] **Step 3: Set the version:** `npm version 0.4.0 --no-git-tag-version`; `0.4.0` by hand in `plugin.json` and in `marketplace.json`'s plugin entry; rename `## Unreleased` to `## 0.4.0 (<today>)`; start the README's Status with `Version 0.4.0.` and say the trial is the owner's.
+- [ ] **Step 4: Run** `npm test && npm run typecheck`. Expected: PASS, `test/plugin.test.ts` (the five fields equal) included.
+- [ ] **Step 5: Commit.** Message: `release: 0.4.0`. Stop here: no tag, no push, no publication. The trial (10.4), the tag and its publication are the owner's.
+
+## The owner's trial (10.4)
+
+The trial is no task of this plan (R117). It is 10.3's sixth acceptance criterion, run by the owner on Task 27's release candidate before the tag and its publication, on their own accounts. As spec 10.4 sets it up:
+- a unit-conversion CLI whose plan has two milestones and eight tasks: two independent pairs, a task that adds a dependency, a shared test file, one task marked alone, and a catch-up task with a dependent that an earlier task already does;
+- the same promoted plan run twice, from the same settings and engine: `parallel.mode: auto` with `parallel.builders: 2`, and `off` as the control;
+- a reset builder and a pre-minting sibling, as 10.4 describes, plus a short Copilot leg.
+
+It passes when:
+- both runs merge the same tasks, with green final suites;
+- every merge on both work branches is a `factory-merge` merge commit that its run's record names, with its suite run under `auto`; no tool reports `unrecorded-merge`, and no task ends `in-work`;
+- the catch-up builder and the reset builder record no head and are never `in-work`. The catch-up task is decided by its review at the head, and the reset one is built fresh on its review's finding;
+- the catch-up task's dependent is held when the task is dropped, goes to the architect with it, and waits for the owner's yes to the amended plan; nothing unreviewed merges meanwhile;
+- the pre-minting sibling's merges are its own commits. Each merge the tool then makes is in no `own-commits` file and carries its `Factory-Merge` trailer. The sibling's own branch is refused `sibling-ancestor`, naming that run, and goes as a missing edge;
+- the control has every `hidden-input`, `brief-leak` and guard hit that the parallel run has;
+- parallelism adds no Critical or Important finding;
+- the extra runs are within 7.8's count, and the parallel run's wall time is lower;
+- no merged branch brings in another run's own commit that the work branch didn't already hold. What that check can't see is looked for in the task reviews' findings of changes outside the Files list;
+- the plan file on the work branch matches the approved copy at every wave;
+- a session ended by force after a merge and before its ledger entry resumes without a duplicate run.
+
+It stops and counts as failed if the parallel run reaches twice the control's run count.
+
+## Self-review
+
+**Spec coverage.**
+- Every section from 5 to 11, every S-ruling (S30 to S39), every call (1 to 31) and every 10.1 item maps to a task in the table below.
+- Three things are left out on purpose, each by a ruling:
+  - the sandbox narrowing, spec 8.2 #4 and 10.1 #8's second half. The owner deferred it to 0.4.x (question 5; R116);
+  - 0002's optional note in `factory-config check` (R120);
+  - the live trial, which is the owner's (R117).
+- Sections 1 to 4, 12's "Decided" and "Known residuals", and 13 set context and add no code. The residuals are the README's to state (Task 26).
+
+**Type consistency.** Each name is produced by one task, except the run record's types (`RunRecord`, extended by Tasks 2 and 4), and consumed only by later tasks:
+- The run record's `merged`, typed in Task 5, is written only by `factory-merge` (Task 13, and Task 14's adoption).
+- Task 5's `readRecords`, `checkedRun`, `ownCommitsByRun` and `batchCheck` are read by Tasks 9, 11, 12, 13, 14, 15, 17, 18 and 22.
+- Task 10's `workContext`, `approvedPlan` and `checkDrift` are used by Tasks 13, 17 and 22.
+- Task 11's `checkWorkMerges`, `workState`, `taskStates` and `latestRun` are read by Tasks 13, 14, 15, 17, 18 and 22.
+- Task 20's `readTaskLines` is read by Tasks 21, 22 and 23, and Task 21's `graphMilestone` and `formatGraph` by Task 22.
+- Task 8's async `bringBranchBack` is the one Task 9 extends.
+- Task 13's `MergeIo.nonce` is set only in tests (R113).
+
+No task consumes a name that a task it doesn't depend on produces. The `Depends on` lines give the same order as the hot-spot table above. Read as the graph reads them, they give the Waves table exactly; the graph's only `unstated` edges are ones a stated chain already covers (2 → 4, 2 → 5, 3 → 5, 2 → 6, 11 → 14, 11 → 18, 20 → 22).
+
+**Proportion.**
+- The largest tasks are 13 (`factory-merge`'s twelve steps) and 21 (the graph). Each is one tool's core, with one test file, and a reviewer could reject either alone.
+- Tasks 6, 7, 19 and 23 are small on purpose: the briefing's task field, two pins (S38 and the resume) and the architect's template, each with a test of its own.
+- Docs are folded into their tasks: usage lines go with each tool (R126), the skill's lines with Tasks 24 and 25, and only the README's prose and the CHANGELOG wait for Task 26.
+
+**Placeholders.** None. `<date>`, `<today>`, `<slug>`, `<run-id>` and `<nonce>` are the spec's own forms, filled in at run time.
+
+## Spec coverage map
+
+| Spec item | Task(s) |
+|---|---|
+| 2, anti-goals (the eight changes for an `off` owner) | 2, 3, 4, 9, 12, 13, 16, 25; pinned by `test/claude-path.test.ts` unchanged |
+| 5.1 What a plan declares | 20, 23 |
+| 5.2 Reading a task (span rules 1–6) | 20 (spans), 21 (edges from them) |
+| 5.3 Edges, manifest groups, barriers | 21 |
+| 5.4 Waves, the open milestone, merged and dropped | 21 (waves), 22 (`--work`), 11 (merged, dropped), 18 (`--drop`) |
+| 5.5 The other factors (alone, sensitive, load) | 21 (`alone` barrier), 24 (S35, the load) |
+| 6.1 The keys, the hold and the clamp | 1, 2, 3 |
+| 6.2 Validation rows and notes | 1 |
+| 6.3 `factory-config show` | 1 |
+| 6.4 `--task`, `sibling-base` | 4, 5, 6 |
+| 6.4 Own commits, the lock in turns, no head | 8, 9 |
+| 6.4 Git in these tools, the shared records | 5, 10, 11 |
+| 6.4 What counts as merged, `in-work`, the work branch's merges | 11 |
+| 6.4 `factory-merge` steps 1–3, 5–12, the nonce | 13 |
+| 6.4 Step 4 adoption, `--main` | 14 |
+| 6.4 `factory-land`'s check | 15 |
+| 6.4 The permission rule, migration 0002 | 16 |
+| 6.4 `--tasks` | 17 |
+| 6.4 `--drop` | 18 |
+| 6.4 `factory-branch`'s `slug-used` | 12 |
+| 6.4 The role parser | 2 |
+| 6.4 `factory-plan check`, `graph`, `graph --work`, `task --work` | 20, 21, 22 (the drift check: 10) |
+| 7.1–7.4 Isolation, bases, a wave, integration | 24 (the skill); 5, 13 (the tools' checks) |
+| 7.5 Reviews and fix rounds, the reviewer rule | 24, 25 |
+| 7.6 Failure handling, held and catch-up tasks | 24; 9 (no head), 18 (dropped) |
+| 7.7 The ledger and an exact resume | 17, 19, 24, 25 (ledger.md) |
+| 7.8 Reporting | 24 |
+| 8.1–8.4 | unchanged code; 7 (S38), 26 (the README's security section) |
+| 8.2 #4 The narrowing | not planned (R116; owner's question 5) |
+| 8.5 Resource exhaustion and cost | 8 (the lock), 26 (the notes) |
+| S30 | 1, 2, 3 |
+| S31 | 5, 9, 11, 13, 14, 15, 24, 25 |
+| S32 | 13 |
+| S33 | 24 |
+| S34 | 21, 24 |
+| S35 | 21, 24 |
+| S36 | 24 |
+| S37 | 1, 3, 24 |
+| S38 | 7 |
+| S39 | 10, 22, 25 |
+| 9 The coordinator's skill | 24, 25 (the raw-merge check: 26) |
+| 10.1 #1 Settings | 1 |
+| 10.1 #2 The clamp | 1, 3 |
+| 10.1 #3 The runner | 2, 3, 4, 5, 6, 8, 9 |
+| 10.1 #4 The records' tools and `factory-merge` | 11, 13, 14, 15, 17, 18 |
+| 10.1 #5 The resume | 19 |
+| 10.1 #6 The graph | 20, 21 |
+| 10.1 #7 The plan source | 10, 17, 22 |
+| 10.1 #8 Isolation | 7 (the first half; the second half is the narrowing, R116) |
+| 10.1 #9 The skill | 24, 25, 26 (R135) |
+| 10.1 #10 The permission rules and migration 0002 | 16 |
+| 10.1 #11 `slug-used` | 12 |
+| 10.2 The build's milestones | Milestones 1–5, with Parts 2a and 2b (R131) |
+| 10.3 #1 `npm test`, typecheck | every task's last Run step |
+| 10.3 #2 `off` is 0.3.0's but for the anti-goals | 3, 24; the trial's control |
+| 10.3 #3 The 0.3.0 plan's waves | 21 |
+| 10.3 #4 S30–S39 each tested | the S rows above |
+| 10.3 #5 Docs and the version fields | 26, 27 |
+| 10.3 #6, 10.4 The live trial | the owner's (R117), above |
+| 11 Docs and release | 1 (`defaults/factory.md`), 2 (roles.ts), 16 (migration), 23 (architect.md), 25 (task-reviewer.md), 26, 27 |
+| call 1 Names | 1, 20, 23 |
+| call 2 Approach (B) | 13, 17, 18, 21, 22, 24 |
+| call 3 Strict waves | 21, 24 |
+| call 4 File-level edges, groups | 21 |
+| call 5 A bare name read twice | 20, 21 |
+| call 6 Dropped from the records, held with dependents | 11, 18, 22 |
+| call 7 A held task keeps its own line | 24 |
+| call 8 Merge order, slots for suite runs | 24 |
+| call 9 `commits: true` needs `kind: builder` | 2 |
+| call 10 The clamp's ceiling | 1, 3 |
+| call 11 The brief line, reviewer rule, S39 in both modes | 24, 25 |
+| call 12 A suite run after the first merge too | 24 |
+| call 13 Milestones, triage fixes, final fix wave serial | 24, 25 |
+| call 14 `--task`, `--tasks`, `--drop`; the briefing | 4, 6, 17, 18 |
+| call 15 The breaker's thresholds | 24 |
+| call 16 Wave numbers in prose; migration 0002 | 24, 16 |
+| call 17 The commit set's form | 13 |
+| call 18 The work branch's merges, not an audit | 11, 15 |
+| call 19 `sibling-base` by resolved sha | 5 |
+| call 20 `cat-file --batch-check` | 5, 11 |
+| call 21 `factory-merge` | 13, 14 |
+| call 22 Own commits by where they came from | 8, 9 |
+| call 23 The raw merge rule removed | 16 (docs: 24, 25, 26) |
+| call 24 0002 waits for no work in flight | 16 |
+| call 25 Adoption | 14 |
+| call 26 `--tasks` on drift reports, exit 0 | 17 |
+| call 27 `slug-used`'s test | 12 |
+| call 28 A builder that brings nothing back | 9, 24 |
+| call 29 Any own commit on the first-parent line | 11 |
+| call 30 The nonce's form | 13 |
+| call 31 The bring-back's lock in turns | 8 |
