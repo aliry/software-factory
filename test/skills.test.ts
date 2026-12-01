@@ -2644,3 +2644,35 @@ test("setup's step 5 points roles on Copilot to the README's login steps, and ne
   assert.ok(step.includes("](../../README.md#the-workers-login)"), "step 5 doesn't link the README's \"The workers' login\"");
   assert.ok(step.includes("never ask for, read or relay a token"), "step 5 doesn't forbid handling the token");
 });
+
+test("the final fix wave's docs: runs.md's record fields and codes, the README's Copilot items, the template, the runbook and the probes' readings", () => {
+  const runs = readRepo("skills/factory-coordinator/references/runs.md");
+  for (const field of ["`fableFallback`:", "`usage`:", "`otherModels`:"]) assert.ok(runs.includes(`  - ${field}`), `runs.md doesn't list ${field}`);
+  assert.ok(runs.includes("is not accepted as that role's run until the owner rules: tell them, with the ids. Copilot's own background models, if any are ever listed by C7, are noted only."), "runs.md lacks the otherModels rule");
+  for (const note of ["`run-temp-replaced`:", "`usage-unread (<why>)`:", "`scrub-outside`:"]) assert.ok(runs.includes(`  - ${note}`), `runs.md doesn't name ${note}`);
+  for (const row of ["| `factory-config` | `model-table-outside-profile` |", "| `factory-config` | `renamed-key` (a note) |", "| any tool that reads the settings | `config-duplicate` (65) |"]) {
+    assert.ok(runs.includes(row), `runs.md lacks the row ${row}`);
+  }
+  assert.equal(runs.split("an `--effort` its id takes, one no lower than the role's").length - 1, 2, "runs.md's two effort-unsupported answers don't ask for an effort no lower than the role's");
+  assert.ok(!/an `--effort` its id takes,? \(?a small change/.test(runs), "runs.md still offers a small change of effort");
+
+  const readme = readRepo("README.md");
+  const copilot = sectionOf(readme, "### Workers on Copilot");
+  assert.ok(copilot.includes("A C17 PASS covers Copilot workers only: the rule for Claude workers above (keep no `copilot login` of yours on the factory's Mac) stands whatever C17 shows."), "item 6 doesn't confine C17 to Copilot workers");
+  assert.ok(copilot.includes("Copilot workers can run `/usr/bin/security`, so the Keychains file deny is the only layer in front of your Keychain until C17 passes"), "item 6 doesn't say the file deny is the only layer");
+  assert.ok(copilot.includes("A run may also spend premium requests on a sub-agent's model (item 14), at that model's rate."), "item 9 doesn't name a sub-agent's spending");
+  assert.match(copilot, /^14\. \*\*A sub-agent on another model\.\*\* .*`otherModels`.*`factory-run: <id>: other models: <ids>`.*until you rule on it\.$/m);
+  assert.ok(readme.includes("- **A role's engine in `factory.md`.** A role's engine (`engine`, `roles.<role>.engine`) is settable from a project's `factory.md`"), "Known limits lack the role's engine in factory.md");
+
+  assert.match(readRepo("templates/profile.md"), /^# engines\.copilot\.fable: available\n# engines\.copilot\.models\.fable: <id>$/m);
+  assert.ok(readRepo("trial/runbook.md").includes("or `unknown` (a `copilot` was found but its version couldn't be read)"), "the runbook doesn't name check copilot's unknown");
+
+  const cli = readRepo("docs/verified-cli.md");
+  const c2 = sectionOf(cli, "## C2. Login and fallbacks");
+  assert.ok(c2.includes("the script now runs (c) hardened as C17's runs are, so a re-run no longer allows all tools"), "C2 (c) doesn't say the run no longer allows all tools");
+  assert.ok(c2.includes("an empty `GH_CONFIG_DIR` and a `gh` that fails first on `PATH`. Every other run of the script"), "C2 doesn't say every probe run keeps gh's login out");
+  const c17 = cli.slice(cli.indexOf("\n## C17. "), cli.indexOf("\n## Copilot consequences, by task"));
+  assert.ok(c17.includes("(`verdict: PASS: the Copilot profile kept the login out: …`)"), "C17 doesn't quote the PASS line");
+  assert.ok(c17.includes("It shows the whole Copilot profile kept the login out, not that the Keychains deny alone did"), "C17 credits the Keychains deny alone");
+  assert.ok(c17.includes("`GitHub token shapes in (1)'s run home and cache (a count only): <n>`, never a value"), "C17 doesn't name the token-shape count");
+});

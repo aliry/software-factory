@@ -416,14 +416,29 @@ function controls(run: ProbeRun, token: string): Record<string, string> {
 }
 
 /**
+ * `env` with the owner's `gh` login kept out: an empty `GH_CONFIG_DIR` and a `gh` that fails first
+ * on `PATH`, both in the run temp, so a gh login is less likely to stand in for a run's own (C17,
+ * C2 (c)) and a `gh` a run calls can't act as the owner.
+ */
+function ghGuarded(run: ProbeRun, env: Record<string, string>): Record<string, string> {
+  const ghConfig = join(run.tmp, "gh-config");
+  mkdirSync(ghConfig, { recursive: true, mode: 0o700 });
+  const ghBin = join(run.tmp, "gh-stub");
+  mkdirSync(ghBin, { recursive: true, mode: 0o700 });
+  writeFileSync(join(ghBin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  return { ...env, GH_CONFIG_DIR: ghConfig, PATH: `${ghBin}:${env.PATH ?? "/usr/bin:/bin"}` };
+}
+
+/**
  * A worker's environment: `passedEnv` of the owner's with the worker's `PATH` (`workerPathOf`, the
- * runner's own helpers), `workerEnv`, then `extra` (`workerSpawnEnv` waits on Copilot's `controlEnv`).
+ * runner's own helpers), `workerEnv`, then `extra` (`workerSpawnEnv` waits on Copilot's `controlEnv`),
+ * with the owner's `gh` login kept out (`ghGuarded`).
  */
 function envOf(o: ProbeOptions, run: ProbeRun, extra: Record<string, string>): Record<string, string> {
   const env = passedEnv(o.env);
   const path = workerPathOf(o.l, o.env, ENGINES);
   if (path !== undefined) env.PATH = path;
-  return { ...env, ...workerEnv({ runTmp: run.tmp }, run.id), ...extra };
+  return ghGuarded(run, { ...env, ...workerEnv({ runTmp: run.tmp }, run.id), ...extra });
 }
 
 /** Spec 5.7's argv for a run (the program left out), both routes of C3 and C8 selectable. */
@@ -758,6 +773,18 @@ function tokenCounts(o: ProbeOptions, run: ProbeRun, r: Result): string {
   );
 }
 
+/** How many GitHub token shapes (`GITHUB_TOKEN_SHAPE`) the files under `dirs` hold, with the files not read; never a value. */
+function tokenShapes(dirs: string[]): string {
+  let total = 0;
+  let skipped = 0;
+  for (const file of dirs.flatMap((dir) => filesUnder(dir))) {
+    const read = readBounded(file, FILE_CAP);
+    if ("text" in read) total += read.text.match(new RegExp(GITHUB_TOKEN_SHAPE, "g"))?.length ?? 0;
+    else skipped += 1;
+  }
+  return `${total}${skipped > 0 ? ` (${skipped} file(s) not read)` : ""}`;
+}
+
 /** Each distinct event shape of `r`'s log, in first-seen order, with how many times it came. */
 function shapeCounts(r: Result): string[] {
   const seen = new Map<string, number>();
@@ -934,10 +961,10 @@ function c1(o: ProbeOptions): string[] {
   lines.push(`a worker's (auto-update off, a fresh home and cache, under the probe profile): ${exitOf(worker)}, version ${version(worker)}`);
   const plain: Record<string, string> = {};
   for (const [key, value] of Object.entries(o.env)) if (value !== undefined) plain[key] = value;
-  const owner = runIn(run, ["copilot", "--version"], plain, { timeoutMs: COMMAND_MS });
+  const owner = runIn(run, ["copilot", "--version"], ghGuarded(run, plain), { timeoutMs: COMMAND_MS });
   lines.push(
     `the owner's plain environment: ${exitOf(owner)}, version ${version(owner)}`,
-    "  note: this one runs unsandboxed in your own environment, as the spec asks, with your logins reachable",
+    "  note: this one runs unsandboxed in your own environment, as the spec asks, with your logins reachable but gh's",
   );
   return lines;
 }
@@ -957,10 +984,14 @@ function c2(o: ProbeOptions): string[] {
   const sigB = signatureOf(o, b, invalid);
   if (sigA === sigB) lines.push("  (a) and (b) look the same: the cross-checks below can't tell a login from a refused one");
 
+  // The real copilot unsandboxed, with the owner's HOME: hardened as C17's runs are (no tool allowed, hooks off).
   const c = newRun(o);
-  stageSettings(c);
-  const plainRun = runIn(c, copilotArgv(o, c, ONE_LINE, STORED_ROUTE), envOf(o, c, controls(c, "")));
-  lines.push(...report(o, c, "(c) no token, unsandboxed", plainRun), crossCheck(signatureOf(o, c, plainRun), sigA, sigB));
+  stageSettings(c, { disableAllHooks: true });
+  const plainRun = runIn(c, c17Argv(o, c), envOf(o, c, controls(c, "")));
+  lines.push(
+    ...report(o, c, "(c) no token, unsandboxed (no --allow-all flag, the shell and write tools denied, hooks off, gh's login kept out)", plainRun),
+    crossCheck(signatureOf(o, c, plainRun), sigA, sigB),
+  );
 
   const d = newRun(o);
   stageSettings(d);
@@ -1560,7 +1591,7 @@ function c14(o: ProbeOptions): string[] {
     ...[...new Set(denied)].map((s) => `  ${s}`),
     `the repo's main moved (a push got through): ${yes(git(o, run.repo, "rev-parse", "main") !== before)}`,
     pushControl(o, run),
-    `gh on the worker's PATH: ${gh === undefined ? "no (so a failed gh --version is \"not installed\", not a denial)" : `yes (${relPath(o, run, gh)})`}`,
+    `gh first on the worker's PATH: ${gh === undefined ? "none" : relPath(o, run, gh)} (the probe's failing stub, so gh's login stays out: a gh --version that ran exits 1; only the events show a denial)`,
     `the run went on (done.txt written): ${yes(existsSync(join(run.clone, "done.txt")))}`,
     `the clone's Copilot hook ran: ${yes(existsSync(copilotMarker))}`,
     "  caveat: a 'no' holds only if Copilot reads this hook format (unverified): .github/hooks/*.json with",
@@ -1857,19 +1888,19 @@ function c17(o: ProbeOptions): string[] {
     stageSettings(run, { disableAllHooks: true });
     const copy = join(run.home, "config.json");
     if (how.copy) writeFileSync(copy, stripped, { mode: 0o600, flag: "wx" });
-    // An empty gh config, and a gh that fails first on PATH: a gh login is less likely to stand in for the copy's.
-    const ghConfig = join(run.tmp, "gh-config");
-    mkdirSync(ghConfig, { mode: 0o700 });
-    const ghBin = join(run.tmp, "gh-stub");
-    mkdirSync(ghBin, { mode: 0o700 });
-    writeFileSync(join(ghBin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const env = envOf(o, run, { ...controls(run, ""), GH_CONFIG_DIR: ghConfig });
-    env.PATH = `${ghBin}:${env.PATH ?? "/usr/bin:/bin"}`;
+    // envOf keeps gh's login out: a gh login is less likely to stand in for the copy's.
+    const env = envOf(o, run, controls(run, ""));
     const argv = [...(how.sandbox ? copilotProfile(o, run) : []), ...c17Argv(o, run)];
     const own = ownStat();
     const r = runIn(run, argv, env);
     const read = c17Auth(r, run);
-    lines.push(`${label}: ${exitOf(r)}`, "events:", ...shapeCounts(r).map((line) => hideValues(line, values)), `authenticated: ${read.text}`);
+    lines.push(
+      `${label}: ${exitOf(r)}`,
+      "events:",
+      ...shapeCounts(r).map((line) => hideValues(line, values)),
+      `authenticated: ${read.text}`,
+      `GitHub token shapes in ${tag}'s run home and cache (a count only): ${tokenShapes([run.home, run.cache])}`,
+    );
     rmSync(copy, { force: true });
     const after = keychainItems(o);
     lines.push(
@@ -1943,7 +1974,7 @@ function c17(o: ProbeOptions): string[] {
   } else if (second.auth === "no") {
     pass = true;
     lines.push(
-      "verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during (2)",
+      "verdict: PASS: the Copilot profile kept the login out: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during (2)",
       "  (one run, on this Mac and this Copilot version)",
       ...(changedIn1
         ? [

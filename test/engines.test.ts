@@ -873,13 +873,24 @@ test("classifyCopilot reads each recorded shape", () => {
   assert.ok(plan.resetsAt !== undefined);
   assert.equal(plan.resetsAt, parseReset("Plan: 100% used, resets Dec 1, 12am", NOW));
 
-  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 0, { stderr: "sandbox_apply: Operation not permitted\n" })), ["failed", "nested-sandbox"]);
+  assert.deepEqual(stateOf(copilotOutcome([], 71, { stderr: "sandbox-exec: sandbox_apply: Operation not permitted\n" })), ["failed", "nested-sandbox"]);
   assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2)), ["failed", "exit-2"]);
   assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), null)), ["failed", "killed"]);
   assert.ok(!("costUsd" in copilotOutcome(eventsOf("success"), 0, { usage: usageOf("usage") })), "never a cost");
 
   const badSession = eventsOf("success").map((line) => line.replaceAll(FIXTURE_SESSION, "not a session id!"));
   assert.equal(copilotOutcome(badSession, 0).sessionId, undefined);
+});
+
+test("classifyCopilot: a finished run stays done whatever its stderr says (a repo's tools write there)", () => {
+  const done = { state: "done", reason: "success", sessionId: FIXTURE_SESSION, numTurns: 2 };
+  assert.deepEqual(copilotOutcome(eventsOf("success"), 0, { stderr: "sandbox_apply: Operation not permitted\n" }), done);
+  assert.deepEqual(copilotOutcome(eventsOf("success"), 0, { stderr: NOT_LOGGED_IN_STDERR }), done);
+  // A failed run with Copilot's events: the stderr words are the tools', so no nested-sandbox and no not-logged-in.
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2, { stderr: "sandbox_apply: Operation not permitted\n" })), ["failed", "exit-2"]);
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("success"), 2, { stderr: NOT_LOGGED_IN_STDERR })), ["failed", "exit-2"]);
+  // C2 (d)'s shape needs a non-zero exit: an exit 0 with the line is not read as logged out.
+  assert.deepEqual(stateOf(copilotOutcome(eventsOf("not-logged-in"), 0, { stderr: NOT_LOGGED_IN_STDERR })), ["failed", "exit-1"]);
 });
 
 test("classifyCopilot: a limit is the session's own words, and a result's exitCode is named only when a whole positive number", () => {

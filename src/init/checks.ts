@@ -205,15 +205,18 @@ function runVersion(
   });
 }
 
+/** The signals during the version check that remove its scratch, then end this process. */
+const TRAPPED: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
+
 /**
  * The `check copilot:` lines (S28): the version of the `copilot` the workers would run, found by
  * absolute path on the workers' `PATH` (`copilotProgram`), run in Copilot's check environment
  * (`copilotCheckEnv`: `HOME`, `TMPDIR` and Copilot's homes in a scratch folder, never the
  * owner's) with that folder as its cwd. Only `GitHub Copilot CLI <x.y.z>.` is a version
  * (`copilotVersion`); anything else is `unknown`. No such program is `not installed (optional)`;
- * no scratch folder is `unknown`. The scratch is removed after, and on SIGINT or SIGTERM, which
- * then end this process as they would have; when it can't be removed, a line under the version
- * names it.
+ * no scratch folder is `unknown`. The scratch is removed after, and on SIGINT, SIGTERM, SIGHUP or
+ * SIGQUIT (`TRAPPED`), which then end this process as they would have; when it can't be removed, a
+ * line under the version names it.
  */
 async function copilotCheck(env: NodeJS.ProcessEnv, l: Layout): Promise<string[]> {
   const workerEnv = withWorkerPath(l, env, ENGINES);
@@ -226,12 +229,10 @@ async function copilotCheck(env: NodeJS.ProcessEnv, l: Layout): Promise<string[]
   const onSignal = (signal: NodeJS.Signals): void => {
     killGroup(pid);
     if (!removeScratch(scratch)) process.stderr.write(`factory-init: left behind: ${shown(scratch, l.home)}\n`);
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    for (const s of TRAPPED) process.off(s, onSignal);
     process.kill(process.pid, signal);
   };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  for (const s of TRAPPED) process.on(s, onSignal);
   let v: string;
   try {
     const r = await runVersion(program, checkEnv, scratch, (p) => {
@@ -241,8 +242,7 @@ async function copilotCheck(env: NodeJS.ProcessEnv, l: Layout): Promise<string[]
     else if (r.error || r.status !== 0) v = "unknown";
     else v = copilotVersion(r.stdout) ?? "unknown";
   } finally {
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
+    for (const s of TRAPPED) process.off(s, onSignal);
   }
   const line = `check copilot: ${v === "missing" ? "not installed (optional)" : againstVerified(v, VERIFIED_COPILOT)}`;
   if (removeScratch(scratch)) return [line];

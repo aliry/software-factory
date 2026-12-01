@@ -316,7 +316,9 @@ test("the profile template sets autonomy, the code root and auto-resume, and sho
     assert.match(lines[at - 1] ?? "", /^# [A-Z].*[.:]$/, `${line} has no line of prose before it`);
   }
   assert.ok(!text.includes("<from the probes>"), "the template still holds <from the probes>");
-  assert.ok(!/^# engines\.copilot\.models\.fable:/m.test(text), "the template maps a Fable id the tested seat lacks");
+  // Fable's key is named, with a placeholder: the tested seat has no Fable id to show.
+  assert.ok(lines.includes("# engines.copilot.models.fable: <id>"), "the template doesn't name Copilot's Fable key");
+  assert.ok(!/^# engines\.copilot\.models\.fable: (?!<id>$)/m.test(text), "the template maps a Fable id the tested seat lacks");
   assert.ok(!/^# models\.fable/m.test(text), "the template still names models.fable");
   assert.ok(!text.includes("at the same effort"), "the template still says the same effort");
 });
@@ -327,7 +329,7 @@ test("the template's Copilot table, uncommented with engine: copilot, passes che
   assert.equal(init(e, ["demo", "--repo", repo]).status, 0);
   const ws = join(e.home, "factories/demo");
   const l = layout({ HOME: e.home });
-  const table = /^# (engines\.copilot\.models\.[a-z]+: \S+)$/gm;
+  const table = /^# (engines\.copilot\.models\.[a-z]+: [a-z0-9.-]+)$/gm;
   const template = readFileSync(join(root, "templates/profile.md"), "utf8");
   const uncommented = template.replace(table, "$1").replace(/^autonomy: /m, "engine: copilot\nautonomy: ");
   assert.equal([...template.matchAll(table)].length, 2);
@@ -1303,26 +1305,33 @@ test("a scratch the check can't remove: the line still reads the version, and a 
   }
 });
 
-test("SIGTERM during the version check: its processes and its scratch are gone, and factory-init ends on the signal", async (t) => {
-  const home = tempHome(t);
-  const tmp = tempDir(t);
-  const ready = join(tempDir(t), "ready");
-  const f = setup(t, {}, home, { versionShell: `echo $$ > '${ready}.tmp' && mv '${ready}.tmp' '${ready}' && exec sleep 30` });
-  const child = spawn(join(root, "bin/factory-init"), ["demo", "--repo", join(home, "repos/demo"), "--dry-run"], {
-    env: { ...f.env, TMPDIR: tmp },
-    cwd: home,
-    stdio: "ignore",
+for (const [signal, status] of [
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+  ["SIGQUIT", 131],
+] as const) {
+  test(`${signal} during the version check: its processes and its scratch are gone, and factory-init ends on the signal`, async (t) => {
+    const home = tempHome(t);
+    const tmp = tempDir(t);
+    const ready = join(tempDir(t), "ready");
+    const f = setup(t, {}, home, { versionShell: `echo $$ > '${ready}.tmp' && mv '${ready}.tmp' '${ready}' && exec sleep 30` });
+    // No core file from SIGQUIT's default action: the shell sets the limit, then is factory-init.
+    const child = spawn("/bin/sh", ["-c", 'ulimit -c 0 && exec "$0" "$@"', join(root, "bin/factory-init"), "demo", "--repo", join(home, "repos/demo"), "--dry-run"], {
+      env: { ...f.env, TMPDIR: tmp },
+      cwd: home,
+      stdio: "ignore",
+    });
+    const ended = new Promise<[number | null, NodeJS.Signals | null]>((done) => child.on("exit", (code, sig) => done([code, sig])));
+    await until(() => existsSync(ready));
+    const sleeper = Number(readFileSync(ready, "utf8"));
+    assert.ok(alive(sleeper));
+    child.kill(signal);
+    const [code, sig] = await ended;
+    assert.ok(sig === signal || code === status, `${code} ${sig}`);
+    assert.deepEqual(scratches(tmp), []);
+    await until(() => !alive(sleeper), 5000);
   });
-  const ended = new Promise<[number | null, NodeJS.Signals | null]>((done) => child.on("exit", (code, sig) => done([code, sig])));
-  await until(() => existsSync(ready));
-  const sleeper = Number(readFileSync(ready, "utf8"));
-  assert.ok(alive(sleeper));
-  child.kill("SIGTERM");
-  const [code, sig] = await ended;
-  assert.ok(sig === "SIGTERM" || code === 143, `${code} ${sig}`);
-  assert.deepEqual(scratches(tmp), []);
-  await until(() => !alive(sleeper), 5000);
-});
+}
 
 test("a process the check's program leaves holding its stdout: setup doesn't wait for it, and it doesn't outlive setup", async (t) => {
   const home = tempHome(t);

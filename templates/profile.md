@@ -22,6 +22,7 @@ auto-resume: off
 # engines.claude.fable: available
 # The same for Copilot: the defaults say none, for the tested seat has no Fable there; set available if yours has it, and add its id below.
 # engines.copilot.fable: available
+# engines.copilot.models.fable: <id>
 # Copilot's ids are the owner's and differ by plan: these are the tested seat's, and only this profile can set them. An account's default model may not be a Claude model, so every run names its model.
 # engines.copilot.models.sonnet: claude-sonnet-5.5
 # Copilot's id for Opus, of Opus's family.

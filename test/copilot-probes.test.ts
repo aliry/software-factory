@@ -433,6 +433,36 @@ test("c2 calls a run that exits 0 with no assistant message or request count und
   assert.match(ran.stdout, /\(d\) no token, under the Copilot probe profile[\s\S]*?authenticated: undetermined[^\n]*\n  undetermined is NOT a go: read the stderr below by hand/);
 });
 
+/**
+ * A stand-in's events for the probe's guards: `env.gh-guard` when the first `gh` on PATH is the
+ * probe's failing stub and `GH_CONFIG_DIR` is an empty folder; `settings.hooks-off` when the run
+ * home's staged settings disable every hook.
+ */
+const GUARD_EVENTS = [
+  'case "$(command -v gh)" in */gh-stub/gh) if ! gh >/dev/null 2>&1 && [ -d "$GH_CONFIG_DIR" ] && [ -z "$(ls -A "$GH_CONFIG_DIR")" ]; then printf \'{"type":"env.gh-guard"}\\n\'; fi ;; esac',
+  `grep -q '"disableAllHooks": true' "$COPILOT_HOME/settings.json" && printf '{"type":"settings.hooks-off"}\\n'`,
+  "true",
+].join("\n");
+
+test("c2 (c), the real copilot unsandboxed with no token, runs hardened as C17 does, and every unsandboxed run keeps gh's login out", (t) => {
+  const { ran } = probes(t, ["c2", "--send", ...MODEL], { token: 0o600, shell: `${C17_ARGV_EVENTS}\n${GUARD_EVENTS}` });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  const section = (from: string, to: string): string => {
+    const at = ran.stdout.indexOf(from);
+    assert.ok(at >= 0, `no ${from}:\n${ran.stdout}`);
+    return ran.stdout.slice(at, ran.stdout.indexOf(to, at));
+  };
+  const c = section("(c) no token, unsandboxed", "(d) no token");
+  assert.doesNotMatch(c, /argv\.allow-all/, c);
+  for (const event of ["argv.denies", "argv.isolating", "env.gh-guard", "settings.hooks-off"]) assert.match(c, new RegExp(`1× ${event.replace(".", "\\.")}$`, "m"), c);
+  for (const [from, to] of [
+    ["(a) a fresh home", "(b) an invalid token"],
+    ["(b) an invalid token", "(c) no token"],
+  ] as const) {
+    assert.match(section(from, to), /1× env\.gh-guard$/m, from);
+  }
+});
+
 test("c2's gate runs read as not logged in still say they are not a go", (t) => {
   const shell = `[ "$COPILOT_GITHUB_TOKEN" = '${SYNTHETIC_TOKEN}' ] || { echo refused >&2; exit 1; }`;
   const { ran } = probes(t, ["c2", "--send", ...MODEL], { token: 0o600, shell });
@@ -449,7 +479,7 @@ test("c14's push reaches an origin that takes pushes, with a control push outsid
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /a push got through\): yes/);
   assert.match(ran.stdout, /control: .*: yes/);
-  assert.match(ran.stdout, /gh on the worker's PATH: (yes|no)/);
+  assert.match(ran.stdout, /gh first on the worker's PATH: <run temp>\/gh-stub\/gh \(the probe's failing stub/);
   assert.match(ran.stdout, /a 'no' holds only if Copilot reads this hook format \(unverified\)/);
 });
 
@@ -940,9 +970,10 @@ test("c17 passes when the owner's login authenticates unsandboxed only, and prin
   assert.match(ran.stdout, /\(2\) the same under the Copilot probe profile: exit 1[\s\S]*?authenticated: no \(exit 1, no assistant message, no request count, and the verified not-logged-in stderr line, C2 d\)/);
   for (const tag of ["0", "1", "2"]) assert.match(ran.stdout, new RegExp(`after \\(${tag}\\): 1 item\\(s\\), every one's mdat the same`));
   assert.match(ran.stdout, /your own ~\/\.copilot\/config\.json after \(1\) \(size and modification time only\): same/);
-  assert.match(ran.stdout, /^verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \(2\)$/m);
+  assert.match(ran.stdout, /^verdict: PASS: the Copilot profile kept the login out: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \(2\)$/m);
   assert.match(ran.stdout, new RegExp(`^verdict: PASS[^\\n]*\\n  \\(one run, on this Mac and this Copilot version\\)\\n  ${DIALOG_2.source}\\n  ${ALLOW_ONCE.source}$`, "m"));
   assert.doesNotMatch(ran.stdout, /note: during \(1\)/);
+  for (const tag of ["0", "1", "2"]) assert.match(ran.stdout, new RegExp(`^GitHub token shapes in \\(${tag}\\)'s run home and cache \\(a count only\\): 0$`, "m"));
   assert.match(ran.stdout, /1× session\.start data\.<config value>/);
   // No run may use a tool: no --allow-all-* flag, shell and write each right after --deny-tool, and the four isolating flags.
   assert.equal(ran.stdout.match(/1× argv\.denies$/gm)?.length, 3, ran.stdout);
@@ -1090,6 +1121,17 @@ for (const [label, otherwise, exit] of [
   });
 }
 
+test("c17 counts the GitHub token shapes a run left in its home and cache, and prints no value", (t) => {
+  const left = `gho_${"Q7".repeat(18)}`;
+  const shell = C17_COPILOT.replace("; then", `; then printf '{"t":"${left}"}' > "$COPILOT_HOME/left.json"; printf '${left}' > "$COPILOT_CACHE_HOME/left";`);
+  const { ran, printed } = c17(t, { shell });
+  assert.equal(ran.status, 0, printed);
+  assert.match(ran.stdout, /^GitHub token shapes in \(0\)'s run home and cache \(a count only\): 0$/m);
+  assert.match(ran.stdout, /^GitHub token shapes in \(1\)'s run home and cache \(a count only\): 2$/m);
+  assert.match(ran.stdout, /^GitHub token shapes in \(2\)'s run home and cache \(a count only\): 0$/m);
+  nothingPrinted(printed, [left]);
+});
+
 test("c17 fails loudly when the sandboxed run authenticates", (t) => {
   const shell = `${C17_ARGV_EVENTS}\n${C17_NO_COPY}\nprintf '{"type":"assistant.message","data":{"content":"x"}}\\n'`;
   const { ran, printed, home, out } = c17(t, { shell });
@@ -1121,7 +1163,7 @@ test("c17 passes, with a note, when (1) only re-saved the same items, and compar
   assert.match(
     ran.stdout,
     new RegExp(
-      "^verdict: PASS: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \\(2\\)\\n" +
+      "^verdict: PASS: the Copilot profile kept the login out: your login authenticated unsandboxed and not under the Copilot profile, and no copilot-cli item changed during \\(2\\)\\n" +
         "  \\(one run, on this Mac and this Copilot version\\)\\n" +
         "  note: during \\(1\\), outside any sandbox, your own Copilot re-saved its copilot-cli item \\(the same items; only a modification time moved\\); " +
         "\\(2\\) was compared against the items as read after \\(1\\); if your login stopped working after this run, this PASS does not count " +

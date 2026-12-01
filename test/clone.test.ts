@@ -1120,7 +1120,13 @@ test("one escaper: a worker-built path prints the same, escaped, wherever it is 
   const shown = `"a'b\\"c\\\\d\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u0085\\u2028\\u202e\\u00e9\\u65e5"`;
   assert.equal(escaped(hostile), shown);
   assert.match(escaped(hostile), /^[\x20-\x7e]+$/);
-  assert.equal(escapeControls(hostile), `a'b"c\\d\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u0085\\u2028\u202eé日`);
+  assert.equal(escapeControls(hostile), `a'b"c\\d\\n\\r\\t\\u0000\\u001b[2J\\u007f\\u0085\\u2028\\u202eé日`);
+  // Every bidi control is escaped, so a worker's text can't reorder a line on the owner's terminal.
+  const bidi = [0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069];
+  for (const code of bidi) {
+    assert.equal(escapeControls(`x${String.fromCharCode(code)}y`), `x\\u${code.toString(16).padStart(4, "0")}y`, code.toString(16));
+  }
+  assert.equal(escapeControls("\u200d\u2065\u206a\u061b"), "\u200d\u2065\u206a\u061b", "the neighbours stay as they are");
   // clone.ts's messages and runtemp.ts's problems use this one function: neither keeps a copy that could drift.
   const src = (f: string): string => readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8");
   for (const f of ["run/clone.ts", "run/runtemp.ts", "run/record.ts"]) {

@@ -379,9 +379,9 @@ export function copilotSetupLines(l: Layout, _env: NodeJS.ProcessEnv, workerEnv:
 
 /**
  * The factory efforts each Copilot id was seen to take (C5): `claude-sonnet-5.5` all five (the
- * gate), `claude-opus-5.5` all five (the controller, 2026-11-30). No effort was seen clamped: the
- * effort used is named at `session.start.data.reasoningEffort`, and it was the one sent. An id
- * with no list here passes with `note effort-unverified`.
+ * gate), `claude-opus-5.5` all five (the controller, 2026-11-30). Each effort was taken (exit 0), and
+ * the effort used is named at `session.start.data.reasoningEffort`; C5 records no comparison of
+ * that value with the one sent. An id with no list here passes with `note effort-unverified`.
  */
 export const COPILOT_EFFORTS: ReadonlyMap<string, readonly Effort[]> = new Map<string, readonly Effort[]>([
   ["claude-sonnet-5.5", EFFORTS],
@@ -434,15 +434,15 @@ function copilotUsage(text: string | undefined, modelId: string): Pick<Outcome, 
 /**
  * A Copilot run's outcome (spec 5.7), from its exit code, its JSON events (C6), its stderr and its
  * usage file (C7). A run is done when it exits 0 and its last `result` says `exitCode` 0 with no
- * `session.error`. A failure is: not logged in (C2: stderr's `Error: No authentication…`, or a
- * refused token's events, no assistant message); a limit (C16, unverified); a model the seat
+ * `session.error`, whatever its stderr says. A failure is: `nested-sandbox` (stderr's
+ * `sandbox_apply` with no Copilot event at all); not logged in (C2: a non-zero exit with no
+ * assistant message and stderr's `Error: No authentication…`, or a refused token's events); a limit (C16, unverified); a model the seat
  * lacks (C5); a refused effort (unverified); else `killed` or `exit-<n>`, as Claude's. No
  * `result` is `no-result`. The session id is the `result`'s (or `session.start`'s), the turns are
  * the `assistant.turn_end` events counted (C6 saw no turns field), and a cost is never given:
  * Copilot bills in premium requests. A line that doesn't parse is skipped; nothing throws.
  */
 export function classifyCopilot(o: Parameters<Engine["classify"]>[0]): Outcome {
-  if (o.stderr.includes("sandbox_apply")) return { state: "failed", reason: "nested-sandbox" };
   const types: string[] = [];
   const errors: string[] = [];
   let start: Json | undefined;
@@ -466,13 +466,15 @@ export function classifyCopilot(o: Parameters<Engine["classify"]>[0]): Outcome {
   if (turns > 0) details.numTurns = turns;
   const failed = (reason: string): Outcome => ({ state: "failed", reason, ...details });
 
-  if (NOT_LOGGED_IN.test(o.stderr)) return failed("not-logged-in");
-  if (!result) return failed("no-result");
-  const exitCode = finiteNumber(result.exitCode);
-  if (o.exit === 0 && (exitCode === undefined || exitCode === 0) && errors.length === 0) {
+  const exitCode = finiteNumber(result?.exitCode);
+  if (result && o.exit === 0 && (exitCode === undefined || exitCode === 0) && errors.length === 0) {
     return { state: "done", reason: "success", ...details };
   }
-  // The session's own errors only: stderr also carries the worker's tools' output, which a repo controls.
+  // stderr also carries the worker's tools' output, which a repo controls: its words are read only
+  // where Copilot never ran (`sandbox-exec` failed first) or in C2 (d)'s shape.
+  if (types.length === 0 && o.stderr.includes("sandbox_apply")) return { state: "failed", reason: "nested-sandbox" };
+  if (o.exit !== 0 && messages === 0 && NOT_LOGGED_IN.test(o.stderr)) return failed("not-logged-in");
+  if (!result) return failed("no-result");
   const limit = errors.find((text) => COPILOT_LIMIT_PATTERNS.some((p) => p.test(text)));
   if (limit !== undefined) {
     const resetsAt = parseReset(limit.trim(), o.now);
