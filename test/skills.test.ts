@@ -1467,9 +1467,10 @@ test("learning.md: a role's engine is the owner's", () => {
   // The interim rule reaches an owner who says yes in a session (T21's security re-check).
   assert.ok(
     always.includes("[Workers on Copilot](../../../README.md#workers-on-copilot) item 6") &&
-      always.includes("keep no `copilot login` of their own on this Mac until the C17 probe has been written and has passed"),
+      always.includes("keep no `copilot login` of their own on this Mac until they have run C17 (README Workers on Copilot item 6) and it passed"),
     "learning.md's engine proposal doesn't name the README's Workers on Copilot item 6",
   );
+  assert.equal(always.includes("has been written"), false, "learning.md still says the C17 probe is to be written");
 });
 
 test("every factory-run of a role in the coordinator's references names its piece of work", () => {
@@ -2060,27 +2061,64 @@ function usesIn(text: string): string[] {
 }
 
 /**
- * Every use of the word `security` inside a fenced block of `md` (``` or ~~~), each to the end of
- * its line once lines ending in a backslash are joined to the next; and inside an inline code span
- * outside the fences, each to the end of its span.
+ * Every use of the word `security` inside a fenced block of `md` (``` or ~~~, one left open running
+ * to the end) or a 4-space indented code block (after a blank line), each to the end of its line once
+ * lines ending in a backslash are joined to the next; and outside them, in each paragraph (its lines
+ * joined, so a span may break across a line), inside an inline code span or a `<code>` element, each
+ * to the end of its span.
  */
 function securityUses(md: string): string[] {
   const uses: string[] = [];
+  const code = (block: string): void => {
+    for (const joined of block.replace(/\\\n\s*/g, " ").split("\n")) uses.push(...usesIn(joined));
+  };
+  const prose = (paragraph: string): void => {
+    for (const span of paragraph.matchAll(/(`+)([\s\S]+?)\1|<code>([\s\S]*?)<\/code>/g)) uses.push(...usesIn((span[2] ?? span[3] ?? "").replace(/\s+/g, " ")));
+  };
   let fence = "";
   let block = "";
+  let paragraph = "";
+  let indented = "";
+  let blank = true;
   for (const line of md.split("\n")) {
     const marker = /^\s*(```|~~~)/.exec(line)?.[1];
     if (marker !== undefined && (fence === "" || marker === fence)) {
       if (fence !== "") {
-        for (const joined of block.replace(/\\\n\s*/g, " ").split("\n")) uses.push(...usesIn(joined));
+        code(block);
         block = "";
+      } else {
+        prose(paragraph);
+        paragraph = "";
       }
       fence = fence === "" ? marker : "";
+      blank = true;
       continue;
     }
-    if (fence !== "") block += `${line}\n`;
-    else for (const span of line.matchAll(/(`+)(.+?)\1/g)) uses.push(...usesIn(span[2] ?? ""));
+    if (fence !== "") {
+      block += `${line}\n`;
+      continue;
+    }
+    if (/^( {4}|\t)/.test(line) && (blank || indented !== "")) {
+      indented += `${line}\n`;
+      continue;
+    }
+    if (indented !== "" && line.trim() === "") {
+      indented += "\n";
+      continue;
+    }
+    code(indented);
+    indented = "";
+    if (line.trim() === "") {
+      prose(paragraph);
+      paragraph = "";
+      blank = true;
+    } else {
+      paragraph += `${line}\n`;
+      blank = false;
+    }
   }
+  code(fence !== "" ? block : indented);
+  prose(paragraph);
   return uses;
 }
 
@@ -2098,6 +2136,10 @@ test("securityUses allows only the count's dump-keychain", () => {
     fence("/usr/bin/security dump-keychain -d", "~~~"),
     "Run `/usr/bin/security dump-keychain -d` now.\n",
     "`/usr/bin/security find-internet-password -w -s github.com`\n",
+    "Run `/usr/bin/security\ndump-keychain -d` now.\n",
+    "text\n\n    /usr/bin/security dump-keychain -d\n",
+    "Run <code>/usr/bin/security export -k login.keychain</code> now.\n",
+    "text\n\n```sh\n/usr/bin/security dump-keychain -d\n",
   ]) {
     const uses = securityUses(mutant);
     assert.ok(uses.length > 0 && uses.some((u) => !u.startsWith("/usr/bin/security dump-keychain |")), `allowed: ${mutant}`);
@@ -2497,6 +2539,23 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
   // The README's C17 links land on its section.
   assert.ok(readme.includes("(docs/verified-cli.md#c17-the-keychain-denials-positive-control)"), "the README doesn't link C17's section");
   assert.ok(readRepo("docs/verified-cli.md").includes("\n## C17. The Keychain denial's positive control\n"), "verified-cli.md has no C17 section");
+  // C17's section: what run (1) may do, how to answer a Keychain dialog in each run, and how (1) reads (Wave F fix 1).
+  const doc = readRepo("docs/verified-cli.md");
+  const c17 = doc.slice(doc.indexOf("\n## C17. "), doc.indexOf("\n## Copilot consequences, by task"));
+  for (const anchor of [
+    "none of its `--allow-all-tools`, `--allow-all-paths` or `--allow-all-urls` flags, with the `shell` and `write` tools denied",
+    "it can write anything you can, and rewrite its own Keychain item",
+    "Never click Always Allow. A dialog during (1): Allow once, or Deny and read the verdict as undetermined. Any Keychain dialog during (2): click Deny and read C17 as FAIL whatever the script prints",
+    "(1) failed for another reason (a model id, the network, a timeout, no `copilot` found, a dialog you denied: run it again; this says nothing of the denial)",
+    "an item changed during (1) (your own Copilot changed its item outside any sandbox: if your login stopped working run `copilot login` again)",
+    "after any other kill the copy stays under `~/.factory-worktrees/copilot-probes` until the next start sweeps it",
+    "No Keychain login to protect is not the same as no login of your own",
+  ]) {
+    assert.ok(c17.includes(anchor), `verified-cli.md's C17 section doesn't hold ${anchor}`);
+  }
+  for (const stale of ["removes the copy with its run.", "the first one's modification time", "the interim rule is already met", "keeps the deny"]) {
+    assert.equal(c17.includes(stale), false, `verified-cli.md's C17 section still holds ${stale}`);
+  }
   // "What a run can be handed" says what each flag takes.
   const handed = readme.slice(readme.indexOf("**What a run can be handed.**"));
   assert.ok(
