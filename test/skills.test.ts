@@ -2610,7 +2610,7 @@ test("the README, the changelog, CONTRIBUTING and the design say what 0.3.0 adds
     assert.ok(beforeSteps.includes(anchor), `the README's Copilot's token doesn't say ${anchor} before step 1`);
   }
 
-  const unreleased = sectionOf(readRepo("CHANGELOG.md"), "## Unreleased");
+  const unreleased = sectionOf(readRepo("CHANGELOG.md"), /^## 0\.3\.0 \(\d{4}-\d{2}-\d{2}\)$/m.exec(readRepo("CHANGELOG.md"))?.[0] ?? "## 0.3.0 (");
   for (const anchor of [
     "engines.claude.fable",
     "roles.<role>.engine",
@@ -2706,4 +2706,15 @@ test("the final tail's docs say only what the evidence shows", () => {
   const c17 = cli.slice(cli.indexOf("\n## C17. "), cli.indexOf("\n## Copilot consequences, by task"));
   assert.ok(c17.includes("A token-shaped string found in a run folder after (2) is printed as a count; treat a non-zero count after (2) as undetermined and tell the project (the count does not change the printed verdict yet: planned for 0.3.x)."), "C17 doesn't read a token shape after (2)");
   assert.ok(c17.includes(`the interim rule stands until C17 has run and passed on the version in use, and a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
+});
+
+test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migration since 0.2.0), and the README's Status names it", () => {
+  const changelog = readRepo("CHANGELOG.md");
+  const heading = /^## 0\.3\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
+  assert.ok(heading, "the changelog has no `## 0.3.0 (<YYYY-MM-DD>)` heading");
+  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has `## Unreleased`");
+  assert.equal(sectionOf(changelog, heading[0]).trimStart().startsWith("- **Upgrade**"), false, "the 0.3.0 section starts with an Upgrade line, with no migration");
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts"], "a migration was added since 0.2.0: the release needs its Upgrade line");
+  const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
+  assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
 });

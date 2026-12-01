@@ -11,7 +11,7 @@ You talk to one Claude Code session, the coordinator. It holds the intake with y
 
 ## Status
 
-Version 0.2.0. The plugin is built and reviewed, and its tests pass, but it has not yet been proven in a full real trial: a project run from intake to merge with real sessions. The first trial ran on 0.1.0 and stopped before the first builder; the re-trial and the onboarding trial are to run on 0.2.0. The trial kit is in [trial/](trial/runbook.md).
+Version 0.3.0. The plugin is built and reviewed, and its tests pass, but it has not yet been proven in a full real trial: a project run from intake to merge with real sessions. The first trial ran on 0.1.0 and stopped before the first builder; the re-trial and the onboarding trial are to run on 0.2.0. 0.3.0 is a release candidate: its Copilot leg, workers on GitHub's Copilot CLI, is the owner's trial, to run on this release candidate, and the Keychain denial's probe, [C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), has not been run on a real account ([Workers on Copilot](#workers-on-copilot), item 6). The trial kit is in [trial/](trial/runbook.md).
 
 Workers on GitHub's Copilot CLI, described below, are unreleased: they are under `## Unreleased` in the [changelog](CHANGELOG.md), and no real Copilot run has yet gone through the factory.
 
