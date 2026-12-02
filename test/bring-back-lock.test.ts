@@ -256,6 +256,25 @@ describe("factory-run's bring-back waits for the runs' lock in turns", { skip: p
     });
   }
 
+  test("a stop at the lock plus a change outside → exit 2, state stopped, nothing fetched", async (t) => {
+    const { f, go } = gated(t);
+    const runner = startBin(t, f);
+    const fake = await fakeStarted(f, "r0001");
+    await holdLock(t, join(f.workspace, "runs"));
+    writeFileSync(join(f.repo, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(go, "");
+    await until(() => !alive(fake.pid), 30_000);
+    await atBringBack(f, "r0001");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 2, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode, rec.fetched], ["stopped", "SIGTERM", 2, false]);
+    assert.deepEqual(rec.integrity, ["main-checkout-changed:.git/hooks/pre-commit"]);
+    assert.ok(rec.kept && rec.kept.length > 0, "the clone is kept");
+    assert.equal(hasRef(f, `refs/heads/${BRANCH}`), false);
+  });
+
   test("SIGTERM during the worker, the lock held → the runner waits, then brings the branch back", async (t) => {
     const { f } = gated(t);
     const runner = startBin(t, f);

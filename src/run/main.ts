@@ -335,7 +335,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
       },
-      integrity.length > 0 && !got.stopped ? 2 : undefined,
+      integrity.length > 0 ? 2 : undefined,
     );
   } catch (e) {
     // Anything unforeseen: the worker's processes are still ended, the run temp emptied with the
