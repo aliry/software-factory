@@ -35,7 +35,8 @@ function oneOf<T extends string>(values: readonly T[], s: string | undefined): s
 
 /**
  * Parses a role file: a `---` frontmatter of `key: value` lines (`name`, `kind`, `clearance` and
- * `commits` required, `extends` optional, other keys ignored), then the body. Throws `bad-role` (exit 65).
+ * `commits` required, `extends` optional, other keys ignored), then the body. `commits: true` needs
+ * `kind: builder`. Throws `bad-role` (exit 65).
  */
 export function parseRoleFile(text: string, path: string): RolePrompt {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
@@ -56,6 +57,7 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   if (!oneOf(KINDS, kind)) throw badRole(path, `kind must be one of ${KINDS.join("|")}`);
   if (!oneOf(CLEARANCES, clearance)) throw badRole(path, `clearance must be one of ${CLEARANCES.join("|")}`);
   if (commits !== "true" && commits !== "false") throw badRole(path, "commits must be true or false");
+  if (commits === "true" && kind !== "builder") throw badRole(path, "commits: true needs kind: builder");
   const ext = fields.get("extends");
   if (ext !== undefined && !ROLE_NAME.test(ext)) throw badRole(path, "extends is not a role name");
   // Leading lines of whitespace alone (a form feed or a no-break space included), as trim() sees it.
@@ -64,6 +66,14 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   const prompt: RolePrompt = { name, path, kind, clearance, commits: commits === "true", body, bodyLine };
   if (ext !== undefined) prompt.extends = ext;
   return prompt;
+}
+
+/**
+ * Whether a role (or a run record's `kind` and `commits`) commits: a builder, or a role that says
+ * it commits. Such a run counts under `parallel.builders`.
+ */
+export function committing(role: Pick<RolePrompt, "kind" | "commits">): boolean {
+  return role.kind === "builder" || role.commits;
 }
 
 /**

@@ -45,7 +45,7 @@ import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
 import { openInputs, preflight } from "./preflight.ts";
-import { builderRoles, composePrompt, promptSources, resolveRole } from "./roles.ts";
+import { builderRoles, committing, composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -151,21 +151,23 @@ export interface Plan {
 type CapKey = "parallel.builders" | "parallel.checks";
 
 /**
- * R20, by the role file's `kind` (the controller's ruling on Task 19): a role of kind `builder`
- * (the builder, the stand-in builder, a project's own builder) counts under `parallel.builders`;
- * every other role under `parallel.checks`.
+ * R20, by the role file's `kind` and `commits` (`committing`): a committing role (the builder, the
+ * stand-in builder, a project's own builder) counts under `parallel.builders`; every other role
+ * under `parallel.checks`.
  */
-const capKey = (kind: RoleKind): CapKey => (kind === "builder" ? "parallel.builders" : "parallel.checks");
+const capKey = (role: { kind: RoleKind; commits: boolean }): CapKey =>
+  committing(role) ? "parallel.builders" : "parallel.checks";
 
 /**
- * The caps a live run counts under: its recorded kind's; for a record without one (an older run),
- * the kind of its role file today; and when that can't be told either, every cap, so the check
- * fails closed.
+ * The caps a live run counts under: its recorded kind's and commits'; for a record without a kind
+ * (an older run), the role file's today, unless the record says it commits; and when that can't be
+ * told either, every cap, so the check fails closed.
  */
 function capsOf(r: RunRecord, workspace: string, pluginRoot: string): CapKey[] {
-  if (r.kind !== undefined) return [capKey(r.kind)];
+  if (r.kind !== undefined) return [capKey({ kind: r.kind, commits: r.commits === true })];
+  if (r.commits === true) return ["parallel.builders"];
   try {
-    return [capKey(resolveRole(r.role, workspace, pluginRoot).kind)];
+    return [capKey(resolveRole(r.role, workspace, pluginRoot))];
   } catch {
     return ["parallel.builders", "parallel.checks"];
   }
@@ -375,7 +377,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable,
     extraDenyRead: paths(c, "sandbox.deny-read"),
-    cap: { key: capKey(role.kind), max: Number(setting(c, capKey(role.kind))) },
+    cap: { key: capKey(role), max: Number(setting(c, capKey(role))) },
     workers,
     before,
   };
