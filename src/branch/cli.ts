@@ -10,6 +10,8 @@ import { gitFailed, pinnedGit } from "../lib/pinned-git.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
+import { readRecords } from "../work/records.ts";
+import { isStopped, readStatus } from "../work/status-file.ts";
 
 /*
  * `factory-branch <slug>`: makes the work branch `work/<slug>` from the main branch, in the
@@ -76,6 +78,32 @@ function real(path: string): string | undefined {
   }
 }
 
+/** A version's promotion mark in `STATUS.md`, as `design-v2: promoted abc1234`. */
+const PROMOTED_LINE = /^[^\s:]+: promoted(?:\s|$)/m;
+
+/**
+ * What used `slug` before, for the message, or `undefined` when nothing did (spec 6.4, call 27):
+ * only what a work that got its branch leaves, a run record in `runsDir` whose `work` is `slug` and
+ * that names a `milestone`, a `task` or a `merged`, or a `promoted` or `stopped:` line in
+ * `proposals/<slug>/STATUS.md`. The intake's `STATUS.md`, the design runs and the toolchain probe
+ * (`--work <slug>`, no milestone) come before the branch, and are not a use. Every record is read
+ * (`readRecords`), so one of any work it can't read is `bad-run-record` (65): it might be the
+ * earlier work's. A `STATUS.md` that is a link, a folder or can't be read is `slug-used` (65).
+ */
+export function slugUsed(workspace: string, runsDir: string, slug: string): string | undefined {
+  for (const r of readRecords(runsDir)) {
+    if (r.work !== slug) continue;
+    if (r.milestone !== undefined) return `run ${r.id} of the work names milestone ${r.milestone}`;
+    if (r.task !== undefined) return `run ${r.id} of the work names task ${r.task}`;
+    if (r.merged !== undefined) return `run ${r.id} of the work was merged`;
+  }
+  const status = readStatus(workspace, slug, "slug-used");
+  if (status === undefined) return undefined;
+  if (PROMOTED_LINE.test(status)) return `proposals/${slug}/STATUS.md has a promoted line`;
+  if (isStopped(status)) return `proposals/${slug}/STATUS.md has a stopped line`;
+  return undefined;
+}
+
 /**
  * Refuses (`no-integration`, 65) an `integration` that isn't a linked worktree of `repo`, at that
  * very path: a folder whose real path is `expected` (no link on the way), with a `.git` file, whose
@@ -140,7 +168,7 @@ function checkIntegration(integration: string, expected: string, repo: string, g
  * integration worktree is `<worktreesRoot>/<project>/integration`.
  *
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded`
- * and `repo-mismatch` as those do; `bad-config` for a project that isn't a project's name or a
+ * and `repo-mismatch` as those do; `slug-used` and `bad-run-record` (`slugUsed`), before any git runs; `bad-config` for a project that isn't a project's name or a
  * `main-branch` that isn't a branch of the repo; `no-integration` (`checkIntegration`);
  * `integration-dirty` when the integration worktree has changes, untracked files included whatever
  * `status.showUntrackedFiles` says; and `branch-exists` when `work/<slug>` does. A git failure is
@@ -152,6 +180,11 @@ export function createWorkBranch(args: BranchArgs, env: NodeJS.ProcessEnv = proc
   checkRegistered(loaded.workspace, l);
   // Before any git runs: never from a workspace that needs an upgrade or is newer than this plugin (R57).
   checkUpgradeState(loaded.workspace, l.pluginRoot);
+  // Before any git runs: a slug an earlier work used would bring its records into this one.
+  const used = slugUsed(loaded.workspace, join(loaded.workspace, "runs"), args.slug);
+  if (used !== undefined) {
+    throw refuse("slug-used", `${args.slug} was used by an earlier work (${used}): name the work again`);
+  }
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const mainBranch = setting(loaded, "main-branch");

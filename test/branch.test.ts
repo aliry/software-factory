@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSyn
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { USAGE, parseBranchArgs } from "../src/branch/cli.ts";
+import { isStopped } from "../src/work/status-file.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { run, runOk } from "../src/lib/proc.ts";
@@ -452,4 +453,99 @@ test("a .git file rewritten after the checks moves no other worktree: the switch
   assert.equal(readFileSync(join(f.integration, ".git"), "utf8"), `gitdir: ${o.admin}\n`, "the stand-in didn't run");
   assert.equal(readFileSync(join(admin, "HEAD"), "utf8"), "ref: refs/heads/work/samplework\n");
   assert.equal(readFileSync(join(o.admin, "HEAD"), "utf8"), o.head);
+});
+
+/** A finished run record `id` in `workspace`, with `fields` over a builder's. */
+function runRecord(workspace: string, id: string, fields: Record<string, unknown>): void {
+  mkdirSync(join(workspace, "runs", id), { recursive: true });
+  const record = {
+    id,
+    role: "builder",
+    model: "opus",
+    effort: "high",
+    base: "0".repeat(40),
+    branch: `factory/${id}`,
+    clone: "/nowhere",
+    startedAt: "2026-12-01T10:00:00.000Z",
+    pid: 4242,
+    state: "done",
+    fetched: false,
+    integrity: [],
+    ...fields,
+  };
+  writeFileSync(join(workspace, "runs", id, "run.json"), `${JSON.stringify(record, null, 2)}\n`);
+}
+
+/** `proposals/<slug>/STATUS.md` in `workspace`, holding `text`. */
+function statusFile(workspace: string, slug: string, text: string): string {
+  mkdirSync(join(workspace, "proposals", slug), { recursive: true });
+  const file = join(workspace, "proposals", slug, "STATUS.md");
+  writeFileSync(file, text);
+  return file;
+}
+
+const INTAKE = "# unitconv\n\nintake: 2026-12-01\ndesign-v1: under review\n";
+const SHA = "a".repeat(40);
+
+test("a slug an earlier work got its branch under is refused (slug-used) before any git runs", (t) => {
+  const cases: [string, (ws: string) => void][] = [
+    ["a record of the work with a milestone", (ws) => runRecord(ws, "r0001", { work: "unitconv", milestone: "M1" })],
+    ["a record of the work with a task", (ws) => runRecord(ws, "r0001", { work: "unitconv", task: "3" })],
+    ["a record of the work with a merged", (ws) => runRecord(ws, "r0001", { work: "unitconv", merged: SHA })],
+    ["a promoted line in STATUS.md", (ws) => statusFile(ws, "unitconv", `${INTAKE}design-v1: promoted abc1234\n`)],
+    ["a stopped line in STATUS.md", (ws) => statusFile(ws, "unitconv", `${INTAKE}stopped: by the owner, 2026-12-04\n`)],
+    ["a STATUS.md that is a link", (ws) => {
+      const elsewhere = join(tempDir(t), "STATUS.md");
+      writeFileSync(elsewhere, INTAKE);
+      mkdirSync(join(ws, "proposals", "unitconv"), { recursive: true });
+      symlinkSync(elsewhere, join(ws, "proposals", "unitconv", "STATUS.md"));
+    }],
+    ["a STATUS.md that is a folder", (ws) => mkdirSync(join(ws, "proposals", "unitconv", "STATUS.md"), { recursive: true })],
+  ];
+  for (const [name, setup] of cases) {
+    const f = branchFactory(t);
+    setup(f.workspace);
+    const trap = gitTrap(t);
+    const before = state(f);
+    const r = branchBin(f, ["unitconv"], { ...f.env, PATH: `${trap.path}:${f.env.PATH ?? ""}` });
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.equal(r.stdout, "", name);
+    assert.match(r.stderr, /^factory-branch: slug-used: /, name);
+    assert.equal(existsSync(trap.marker), false, `${name}: git ran`);
+    assert.equal(state(f), before, name);
+  }
+});
+
+test("a slug with only its intake, its design runs and its toolchain probe still gets its branch", (t) => {
+  const f = branchFactory(t);
+  statusFile(f.workspace, "unitconv", INTAKE);
+  runRecord(f.workspace, "r0001", { role: "architect", work: "unitconv" });
+  runRecord(f.workspace, "r0002", { role: "toolchain-probe", work: "unitconv" });
+  // Another work's records, with a milestone, a task and a merged, are not this one's.
+  runRecord(f.workspace, "r0003", { work: "otherwork", milestone: "M1", task: "1", merged: SHA });
+  const r = branchBin(f, ["unitconv"]);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(f.inI("branch", "--show-current"), "work/unitconv");
+});
+
+test("a run record of any work that can't be read is refused (bad-run-record) before any git runs", (t) => {
+  const f = branchFactory(t);
+  mkdirSync(join(f.workspace, "runs", "r0001"), { recursive: true });
+  writeFileSync(join(f.workspace, "runs", "r0001", "run.json"), "{ not json");
+  const trap = gitTrap(t);
+  const before = state(f);
+  const r = branchBin(f, ["unitconv"], { ...f.env, PATH: `${trap.path}:${f.env.PATH ?? ""}` });
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /^factory-branch: bad-run-record: /);
+  assert.equal(existsSync(trap.marker), false, "git ran");
+  assert.equal(state(f), before);
+});
+
+test("isStopped takes a line that starts stopped:, never a version's stopped or one in prose", () => {
+  assert.equal(isStopped("# unitconv\nstopped: by the owner, 2026-12-04\n"), true);
+  assert.equal(isStopped("stopped: by the owner, 2026-12-04"), true);
+  assert.equal(isStopped("plan-v2: stopped\n"), false);
+  assert.equal(isStopped("this work is not stopped: yet\n"), false);
+  assert.equal(isStopped(INTAKE), false);
 });
