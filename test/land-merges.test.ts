@@ -1,0 +1,300 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
+import { land } from "../src/land/cli.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import { runOk } from "../src/lib/proc.ts";
+import { writeStatus } from "../src/run/status.ts";
+import type { RunRecord } from "../src/run/status.ts";
+import { writeOwnCommits } from "../src/work/records.ts";
+import { runBin } from "./helpers/cli.ts";
+import { PROJECT, factory } from "./helpers/factory.ts";
+import type { Factory } from "./helpers/factory.ts";
+import { gitEnv, listing, tempDir } from "./helpers/tmp.ts";
+
+/*
+ * `factory-land`'s check of the work branch's merges (spec 6.4 "The work branch's merges", S31):
+ * after its guard scan, under the runs' lock, over the range it scanned (`<tip> ^<old>`), a merge
+ * or a fast-forward on the work branch that `factory-merge` didn't make and record lands nothing.
+ */
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SCENARIOS = join(root, "test/fixtures/scenarios/M1.md");
+const short = (sha: string): string => sha.slice(0, 7);
+
+interface MergesFactory extends Factory {
+  integration: string;
+  runsDir: string;
+  /** git in the integration worktree, where `work/<slug>` is checked out. */
+  inI: (...args: string[]) => string;
+  /** Commits `files` on the branch checked out in the integration worktree; the new head. */
+  commit: (files: Record<string, string>, message?: string) => string;
+  /** Run `id`'s branch `factory/<id>`, from `from`, with one commit of `files`; its head. Leaves `work` checked out. */
+  runBranch: (id: string, from: string, files: Record<string, string>, work?: string) => string;
+  /** Writes run `r`'s record and, when given, its own-commits file, as the runner does. */
+  write: (r: RunRecord, own?: string[]) => void;
+}
+
+function mergesFactory(t: TestContext): MergesFactory {
+  const f = factory(t);
+  const integration = join(f.worktreesRoot, PROJECT, "integration");
+  f.git("worktree", "add", "-q", "-b", "work/samplework", integration, "main");
+  const runsDir = join(f.workspace, "runs");
+  const inI = (...args: string[]): string =>
+    runOk("git", ["-C", integration, ...args], { env: gitEnv(f.home) }).stdout.trim();
+  const commit: MergesFactory["commit"] = (files, message = "feat: a synthetic change") => {
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(integration, path)), { recursive: true });
+      writeFileSync(join(integration, path), content);
+      inI("add", "-f", "--", path);
+    }
+    inI("commit", "-q", "-m", message);
+    return inI("rev-parse", "HEAD");
+  };
+  const runBranch: MergesFactory["runBranch"] = (id, from, files, work = "work/samplework") => {
+    inI("switch", "-q", "-c", `factory/${id}`, from);
+    const head = commit(files, `feat: ${id}'s change`);
+    inI("switch", "-q", work);
+    return head;
+  };
+  const write: MergesFactory["write"] = (r, own) => {
+    const dir = join(runsDir, r.id);
+    mkdirSync(dir, { recursive: true });
+    writeStatus(dir, r);
+    if (own !== undefined) writeOwnCommits(dir, own);
+  };
+  commit({ "src/greet.ts": "export const greet = (): string => 'hello';\n" });
+  return { ...f, integration, runsDir, inI, commit, runBranch, write };
+}
+
+/** A builder's ended record, as the runner writes one, of run `id` of task `task`, based on `base`. */
+function rec(id: string, task: string, base: string, extra: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id,
+    role: "builder",
+    kind: "builder",
+    commits: true,
+    model: "opus",
+    effort: "high",
+    milestone: "M2",
+    work: "samplework",
+    task,
+    base,
+    branch: `factory/${id}`,
+    clone: `/nonexistent/${id}`,
+    startedAt: "2026-12-01T10:00:00.000Z",
+    pid: 99999,
+    state: "done",
+    fetched: true,
+    integrity: [],
+    ...extra,
+  };
+}
+
+/** A run of task `task` built on the work branch's tip and merged as `factory-merge` merges it, recorded. */
+function mergedRun(f: MergesFactory, id: string, task: string, path: string): { head: string; merged: string } {
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch(id, base, { [path]: `${id}\n` });
+  f.inI("merge", "-q", "--no-ff", "-m", `merge ${id}\n\nFactory-Merge: ${"ab".repeat(16)}`, "--end-of-options", head);
+  const merged = f.inI("rev-parse", "HEAD");
+  f.write(rec(id, task, base, { head, merged }), [head]);
+  return { head, merged };
+}
+
+function landBin(f: Factory, args: string[] = ["samplework"], env: NodeJS.ProcessEnv = f.env) {
+  return runBin("factory-land", args, { env, cwd: f.workspace });
+}
+
+/** The main checkout, byte for byte, and the workspace's runs: what a refusal leaves as it was. */
+function snapshot(f: MergesFactory): string[] {
+  return [...listing(f.repo), ...(existsSync(f.runsDir) ? listing(f.runsDir) : [])];
+}
+
+/** Lands and checks the success line and that main is now the work branch's tip. */
+function assertLands(f: MergesFactory): void {
+  const old = f.git("rev-parse", "main");
+  const tip = f.git("rev-parse", "work/samplework");
+  const r = landBin(f);
+  assert.equal(r.stderr, "");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, `work/samplework: landed on main, ${short(old)}..${short(tip)}\n`);
+  assert.equal(f.git("rev-parse", "main"), tip);
+}
+
+/** Refused with `code` and `exit`, the stderr matching `message`, main and the checkout unchanged. */
+function assertRefused(
+  f: MergesFactory,
+  code: string,
+  exit: number,
+  message: RegExp,
+  env: NodeJS.ProcessEnv = f.env,
+  name = code,
+): void {
+  const before = snapshot(f);
+  const old = f.git("rev-parse", "main");
+  const r = landBin(f, ["samplework"], env);
+  assert.equal(r.status, exit, `${name}: ${r.stderr}`);
+  assert.equal(r.stdout, "", name);
+  assert.match(r.stderr, new RegExp(`^factory-land: ${code}: `), name);
+  assert.match(r.stderr, message, name);
+  assert.equal(f.git("rev-parse", "main"), old, name);
+  assert.deepEqual(snapshot(f), before, name);
+}
+
+test("a work branch whose merges are all recorded lands as today", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  mergedRun(f, "r0002", "2", "src/two.ts");
+  f.commit({ "docs/notes.md": "the coordinator's own commit\n" });
+  assertLands(f);
+});
+
+test("a work with recorded merges and the main branch brought in lands", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  writeFileSync(join(f.repo, "owner.md"), "# the owner's commit\n");
+  f.git("add", "owner.md");
+  f.git("commit", "-q", "-m", "the owner's commit");
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "main");
+  mergedRun(f, "r0002", "2", "src/two.ts");
+  assertLands(f);
+});
+
+test("a work lands beside a run that recorded no head, and beside another work's landed runs", (t) => {
+  const f = mergesFactory(t);
+  // Another work, merged by the tool and landed first: its runs' own commits are now on main.
+  f.inI("switch", "-q", "-c", "work/otherwork", "main");
+  const otherBase = f.inI("rev-parse", "HEAD");
+  const otherHead = f.runBranch("r0001", otherBase, { "src/other.ts": "other\n" }, "work/otherwork");
+  f.inI("merge", "-q", "--no-ff", "-m", "merge r0001", "--end-of-options", otherHead);
+  const otherMerged = f.inI("rev-parse", "HEAD");
+  f.write(rec("r0001", "1", otherBase, { work: "otherwork", head: otherHead, merged: otherMerged }), [otherHead]);
+  f.inI("switch", "-q", "work/samplework");
+  const first = landBin(f, ["otherwork"]);
+  assert.equal(first.status, 0, first.stderr);
+  // A run whose worker reset its branch onto a commit of the work branch: no head, nothing of its own.
+  const tip = f.inI("rev-parse", "HEAD");
+  f.write(rec("r0002", "2", tip, { head: undefined }), []);
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "main");
+  mergedRun(f, "r0003", "3", "src/three.ts");
+  assertLands(f);
+});
+
+test("an unrecorded merge on the range is refused (unrecorded-merge), naming its run, with nothing moved", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
+  f.write(rec("r0002", "2", base, { head }), [head]);
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0002");
+  const raw = f.inI("rev-parse", "HEAD");
+  const why = `${short(raw)} on work/samplework merged r0002's head \\(T2\\) with no record; factory-merge r0002 adopts it`;
+  assertRefused(f, "unrecorded-merge", 65, new RegExp(why));
+});
+
+test("a merge no run's record names is refused (unrecorded-merge)", (t) => {
+  const f = mergesFactory(t);
+  f.inI("switch", "-q", "-c", "owner-topic", "main");
+  f.commit({ "src/topic.ts": "topic\n" });
+  f.inI("switch", "-q", "work/samplework");
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-topic");
+  const raw = f.inI("rev-parse", "HEAD");
+  assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(raw)} on work/samplework is a merge no run's record names`));
+});
+
+test("a run's own commit fast-forwarded onto the work branch is refused (unrecorded-merge)", (t) => {
+  const f = mergesFactory(t);
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0001", base, { "src/one.ts": "one\n" });
+  f.write(rec("r0001", "1", base, { head }), [head]);
+  f.inI("merge", "-q", "--ff-only", "factory/r0001");
+  assert.equal(f.git("rev-parse", "work/samplework"), head);
+  assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(head)} on work/samplework is an own commit of r0001 \\(T1\\)`));
+});
+
+test("the check comes after the guard scan: a guard hit is refused first", (t) => {
+  const f = mergesFactory(t);
+  mkdirSync(join(f.workspace, "scenarios"));
+  copyFileSync(SCENARIOS, join(f.workspace, "scenarios/M1.md"));
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0001", base, { "notes.md": "Quenby oat milk\n" });
+  f.write(rec("r0001", "1", base, { head }), [head]);
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0001");
+  assertRefused(f, "guard-hit", 65, /hit\(s\) \(guard-value\)/);
+});
+
+test("the check runs under the runs' lock: a held lock is lock-busy, not unrecorded-merge", (t) => {
+  const f = mergesFactory(t);
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0001", base, { "src/one.ts": "one\n" });
+  f.write(rec("r0001", "1", base, { head }), [head]);
+  f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0001");
+  writeFileSync(join(f.runsDir, ".lock"), `${process.pid}\n`);
+  const before = snapshot(f);
+  const busy = (e: unknown): boolean => e instanceof FactoryError && e.code === "lock-busy" && e.exitCode === 75;
+  assert.throws(() => land({ slug: "samplework", workspace: f.workspace }, f.env, { lockWaitMs: 100 }), busy);
+  assert.deepEqual(snapshot(f), before);
+});
+
+test("a run record it can't read is refused (bad-run-record), never skipped", (t) => {
+  const cases: [string, (f: MergesFactory) => void][] = [
+    ["a record that isn't JSON", (f) => {
+      mkdirSync(join(f.runsDir, "r0009"), { recursive: true });
+      writeFileSync(join(f.runsDir, "r0009/run.json"), "{ not json\n");
+    }],
+    ["a head that isn't a sha", (f) => {
+      const base = f.inI("rev-parse", "HEAD");
+      f.write({ ...rec("r0009", "9", base), head: "--output=/tmp/x" });
+    }],
+    ["an own-commits line that isn't a sha", (f) => {
+      const base = f.inI("rev-parse", "HEAD");
+      f.write(rec("r0009", "9", base));
+      writeFileSync(join(f.runsDir, "r0009/own-commits"), "HEAD~1\n");
+    }],
+    ["a head with no own-commits file", (f) => {
+      const base = f.inI("rev-parse", "HEAD");
+      const head = f.runBranch("r0009", base, { "src/nine.ts": "nine\n" });
+      f.write(rec("r0009", "9", base, { head }));
+    }],
+  ];
+  for (const [name, make] of cases) {
+    const f = mergesFactory(t);
+    mergedRun(f, "r0001", "1", "src/one.ts");
+    make(f);
+    assertRefused(f, "bad-run-record", 65, /run/, undefined, name);
+  }
+});
+
+test("a git failure in the check is git-failed (70), with nothing moved", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  // A stand-in git that fails the first-parent listing only, and runs git for everything else.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  writeFileSync(
+    join(dir, "git"),
+    `#!/bin/sh\nfor a; do if [ "$a" = --first-parent ]; then echo 'fatal: synthetic' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  assertRefused(f, "git-failed", 70, /./, { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
+});
+
+test("the check reads the range the landing scanned, by sha, not the branch by name", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const log = join(dir, "calls.log");
+  writeFileSync(join(dir, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const old = f.git("rev-parse", "main");
+  const tip = f.git("rev-parse", "work/samplework");
+  const r = landBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
+  assert.equal(r.status, 0, r.stderr);
+  const firstParent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--first-parent"));
+  assert.equal(firstParent.length, 1, firstParent.join("\n"));
+  const call = firstParent[0] ?? "";
+  assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
+});

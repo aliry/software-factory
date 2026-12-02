@@ -12,7 +12,11 @@ import type { RunResult } from "../lib/proc.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
+import type { RunRecord } from "../run/status.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
+import { checkWorkMerges } from "../work/merged.ts";
+import type { UnrecordedMerge } from "../work/merged.ts";
+import { ownCommitsByRun, readRecords } from "../work/records.ts";
 
 /*
  * `factory-land <slug>`: fast-forwards the main branch to `work/<slug>` in the owner's main
@@ -72,6 +76,28 @@ function setting(c: Effective, key: string): string {
   return value;
 }
 
+const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
+const short = (sha: string): string => sha.slice(0, 7);
+
+/** The refusal for the first unrecorded commit on `branch`, as `factory-merge` words it, and how many more there are. */
+function unrecordedMessage(
+  first: UnrecordedMerge,
+  more: number,
+  records: readonly RunRecord[],
+  own: Map<string, string>,
+  branch: string,
+): string {
+  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
+  const at = `${short(first.sha)} on ${branch}`;
+  const what =
+    by === undefined
+      ? `${at} is a merge no run's record names; ask the owner`
+      : own.get(first.sha) === by.id
+        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
+        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
+  return more > 0 ? `${what} (and ${more} more)` : what;
+}
+
 export interface LandOptions {
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
   lockWaitMs?: number;
@@ -96,11 +122,15 @@ export interface LandOptions {
  * anything uncommitted, untracked files included; `no-branch` when `work/<slug>` is missing;
  * `not-fast-forward` when the main branch isn't an ancestor of it; `nothing-to-land` when they are
  * the same commit; and `guard-hit` when the guard's range scan of what would land finds anything
- * (the merge gate's own check), naming the count and the kinds of hits only. A refusal writes
+ * (the merge gate's own check), naming the count and the kinds of hits only; then the check of the
+ * work branch's merges over the range scanned, `<tip> ^<old>` (`checkWorkMerges`, spec 6.4, S31):
+ * `unrecorded-merge` for a merge on its first-parent line that `factory-merge` didn't make and
+ * record, or a run's own commit a fast-forward put there, and `bad-run-record` for a run record or
+ * own-commits file it can't read, never skipped. A refusal writes
  * nothing in the main checkout: every read there runs with `--no-optional-locks`. It never stashes
  * (`--no-autostash`), and an ignored file the landing would overwrite fails it
  * (`--no-overwrite-ignore`): uncommitted files in the main checkout are the owner's. A git failure,
- * or a main branch that lands anywhere but the commit scanned, is `git-failed` (70).
+ * the check's included, or a main branch that lands anywhere but the commit scanned, is `git-failed` (70).
  */
 export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: LandOptions = {}): string {
   const l = layout(env);
@@ -166,6 +196,25 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
           "guard-hit",
           `${hits.length} hit(s) (${kinds}) in ${main}..${branch}: factory-guard ${main}..${branch} lists them`,
         );
+      }
+
+      // The work branch's merges (6.4, S31), over exactly the range scanned: a merge or a fast-forward
+      // the tool didn't make and record lands nothing, and no record is skipped (`refuseLiveRuns` skips one).
+      const runsDir = join(c.workspace, "runs");
+      const records = readRecords(runsDir);
+      let own: Map<string, string>;
+      let unrecorded: UnrecordedMerge[];
+      try {
+        own = ownCommitsByRun(g, repo, runsDir, records);
+        unrecorded = checkWorkMerges(g, repo, records, own, tip, old);
+      } catch (e) {
+        // At landing a git answer that is neither yes nor no is a git failure (6.4).
+        if (e instanceof FactoryError && e.code === "ancestry-unknown") throw new FactoryError("git-failed", e.message, 70);
+        throw e;
+      }
+      const [first, ...others] = unrecorded;
+      if (first !== undefined) {
+        throw refuse("unrecorded-merge", unrecordedMessage(first, others.length, records, own, branch));
       }
 
       // The commit scanned, by its sha, never the branch by name, which may have moved since.
