@@ -764,8 +764,9 @@ export function validate(
     if (problem !== undefined) problems.push(problem);
   }
   // A profile cap line a project line overrides is still the ceiling under `auto`: report it here
-  // when it isn't 1 to 9, since the loop above sees only the effective line.
-  for (const [key, ceiling] of c.ceilings) {
+  // when it isn't 1 to 9, since the loop above sees only the effective line. Under `off` the
+  // ceiling counts for nothing, so the overridden line is ignored, as in 0.3.0.
+  for (const [key, ceiling] of parallelMode(c) === "auto" ? c.ceilings : []) {
     if (ceiling.source !== "profile" || !Number.isNaN(ceiling.value)) continue;
     const entry = c.values.get(key);
     if (entry?.source === "profile") continue;

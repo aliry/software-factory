@@ -87,10 +87,28 @@ test("parallel.mode: off by default, off from any layer, bad-value for anything 
     [[...VALID.filter((l) => !l.startsWith("stage:")), "stage: hardening", "stages.hardening.parallel.mode: off"], undefined, "stage:hardening@project"],
     [VALID, ["parallel.mode: off"], "profile"],
   ] as const) {
-    const c = load(t, [...project], profile && [...profile]);
+    const s = setup(t, [...project], profile && [...profile]);
+    const c = loadConfig(s.workspace, s.l);
     assert.deepEqual(c.values.get("parallel.mode"), { value: "off", source });
     assert.deepEqual(problems(c), [], source);
+    assert.equal(showLine(s, "parallel.mode"), `parallel.mode = off  (${source})`);
   }
+
+  // From a shape, over the profile's auto: the shape narrows it to off, accepted.
+  const defaults = parseFactoryBlock(readFileSync(defaultsFile, "utf8"), "defaults");
+  defaults.entries.set("shapes.product.parallel.mode", "off");
+  const shaped = resolveLayers(
+    {
+      defaults,
+      profile: parseFactoryBlock(block(["parallel.mode: auto"]), "profile"),
+      project: parseFactoryBlock(block(VALID), "project"),
+    },
+    tempDir(t),
+    layout({ HOME: tempDir(t) }),
+  );
+  assert.deepEqual(shaped.values.get("parallel.mode"), { value: "off", source: "shape:product" });
+  assert.equal(parallelMode(shaped), "off");
+  assert.deepEqual(problems(shaped), []);
 
   const on = load(t, [...VALID, "parallel.mode: on"]);
   assert.deepEqual(problems(on), ["bad-value: parallel.mode = on  (project)"]);
@@ -223,6 +241,24 @@ test("under auto, each cap is clamped to the profile's own line, else the defaul
   const bad = load(t, [...VALID, "parallel.builders: 2"], ["parallel.mode: auto", "parallel.builders: x"]);
   assert.deepEqual(problems(bad), ["bad-value: parallel.builders = x  (profile)"]);
   assert.deepEqual(honouredCap(bad, "parallel.builders"), { value: 2, source: "project", clamped: false });
+  // Under off the ceiling counts for nothing, so an overridden one is ignored, as in 0.3.0.
+  const off = load(t, [...VALID, "parallel.builders: 2"], ["parallel.builders: x"]);
+  assert.deepEqual(problems(off), []);
+});
+
+test("defaults/factory.md's parallel prose says what the config does", () => {
+  const text = readFileSync(defaultsFile, "utf8").replace(/\s+/g, " ");
+  for (const sentence of [
+    "`off` counts from any layer, but `auto` counts only from the owner's profile itself, never from a project's `factory.md`, a shape or a stage line (`factory-config check` reports one there as `parallel-outside-profile`, and every run is refused)",
+    "`factory-config check` notes a builders cap above 1 (`parallel-off`)",
+    "Under `auto`, each of the two caps is clamped to the owner's ceiling: the profile's own line for that key, never one of its stage lines, else these defaults' line.",
+    "`factory-config show` and `get` print the cap that is honoured, and `check` notes each clamp (`parallel-clamped`). Under `off` the caps are as any layer sets them.",
+    "with no `..` part and no glob character (`*`, `?`, `[`, `]`, `{`, `}`), else `factory-config check` reports `bad-value`",
+    "a line of it in the owner's profile, a shape or a stage line stops every `factory-config` command (`project-only-key`)",
+  ]) {
+    assert.ok(text.includes(sentence), sentence);
+  }
+  assert.match(readFileSync(defaultsFile, "utf8"), /^parallel\.mode: off$/m);
 });
 
 test("under off the caps are any layer's, unclamped, with parallel-off; auto with one builder is parallel-narrow", (t) => {
