@@ -298,3 +298,50 @@ test("the check reads the range the landing scanned, by sha, not the branch by n
   const call = firstParent[0] ?? "";
   assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
 });
+
+test("factory-land's unrecorded-merge refusal is factory-merge's, word for word", (t) => {
+  // The two tools each hold a copy of the refusal's wording (src/merge/cli.ts, src/land/cli.ts):
+  // this pins them together until one shared helper replaces both.
+  const cases: [string, RegExp, (f: MergesFactory) => void][] = [
+    ["a merge of a run's head", /merged r0002's head \(T2\) with no record; factory-merge r0002 adopts it/, (f) => {
+      const base = f.inI("rev-parse", "HEAD");
+      const head = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
+      f.write(rec("r0002", "2", base, { head }), [head]);
+      f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0002");
+    }],
+    ["a merge no record names, and one more", /is a merge no run's record names; ask the owner \(and 1 more\)\n$/, (f) => {
+      f.inI("switch", "-q", "-c", "owner-topic", "main");
+      f.commit({ "src/topic.ts": "topic\n" });
+      f.inI("switch", "-q", "work/samplework");
+      f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-topic");
+      f.inI("switch", "-q", "-c", "owner-other", "main");
+      f.commit({ "src/other.ts": "other\n" });
+      f.inI("switch", "-q", "work/samplework");
+      f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-other");
+    }],
+    ["a run's own commit fast-forwarded on", /is an own commit of r0002 \(T2\) with no record/, (f) => {
+      const base = f.inI("rev-parse", "HEAD");
+      const head = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
+      f.write(rec("r0002", "2", base, { head }), [head]);
+      f.inI("merge", "-q", "--ff-only", "factory/r0002");
+    }],
+  ];
+  for (const [name, says, make] of cases) {
+    const f = mergesFactory(t);
+    mergedRun(f, "r0001", "1", "src/one.ts");
+    // A run to merge whose head is off the work branch, so factory-merge reaches its step 5.
+    const base = f.inI("rev-parse", "HEAD");
+    const head = f.runBranch("r0009", base, { "src/nine.ts": "nine\n" });
+    f.write(rec("r0009", "9", base, { head }), [head]);
+    make(f);
+    const merged = runBin("factory-merge", ["r0009"], { env: f.env, cwd: f.workspace });
+    const landed = landBin(f);
+    const prefix = (tool: string): RegExp => new RegExp(`^factory-${tool}: unrecorded-merge: `);
+    assert.equal(merged.status, 65, `${name}: ${merged.stderr}`);
+    assert.equal(landed.status, 65, `${name}: ${landed.stderr}`);
+    assert.match(merged.stderr, prefix("merge"), name);
+    assert.match(landed.stderr, prefix("land"), name);
+    assert.match(landed.stderr, says, name);
+    assert.equal(landed.stderr.replace(prefix("land"), ""), merged.stderr.replace(prefix("merge"), ""), name);
+  }
+});
