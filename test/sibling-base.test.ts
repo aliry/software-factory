@@ -266,6 +266,23 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
     assert.throws(() => batchCheck(g, f.repo, [main]), isCode("ancestry-unknown"));
   });
 
+  test("batchCheck reads through pinnedGit's own read, with the shas on standard input", (t) => {
+    const f = factory(t);
+    const main = f.git("rev-parse", "main");
+    const g = pinnedGit(f.repo, gitEnv(f.home));
+    assert.equal(g.read(f.repo, ["cat-file", "--batch-check"], { input: `${main}\n` }).stdout.trim().split(" ")[1], "commit");
+    const asked: { args: string[]; input: string | undefined }[] = [];
+    const spy = {
+      ...g,
+      read: (dir: string, args: string[], o?: { input?: string }) => {
+        asked.push({ args, input: o?.input });
+        return g.read(dir, args, o);
+      },
+    };
+    assert.equal(batchCheck(spy, f.repo, [main]).get(main), "commit");
+    assert.deepEqual(asked, [{ args: ["cat-file", "--batch-check"], input: `${main}\n` }]);
+  });
+
   test("ownCommitsByRun: files, the fallback before 0.4.0, a missing head skipped, a missing file unknown", (t) => {
     const f = factory(t);
     const main = f.git("rev-parse", "main");

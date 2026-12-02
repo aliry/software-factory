@@ -3,8 +3,6 @@ import { join } from "node:path";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
-import { run } from "../lib/proc.ts";
-import type { RunResult } from "../lib/proc.ts";
 import { MILESTONE_FORM, ROLE_NAME, RUN_ID_FORM, TASK_FORM, WORK_SLUG } from "../run/args.ts";
 import { RUN_STATES, runFolders, writeAtomic } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
@@ -121,15 +119,6 @@ export function writeOwnCommits(runDir: string, shas: readonly string[]): void {
 }
 
 /**
- * A read in `repo` with `input` on standard input, by `g.read`'s command line (`pinnedGit`: `-C`,
- * the hooks pinned, fsmonitor off, `--no-optional-locks`) and environment: `g.read` takes no input.
- */
-function readWithInput(g: PinnedGit, repo: string, args: string[], input: string): RunResult {
-  const pins = ["-C", repo, "-c", `core.hooksPath=${g.hooks}`, "-c", "core.fsmonitor=false", "--no-optional-locks"];
-  return run("git", [...pins, ...args], { env: g.env, input });
-}
-
-/**
  * Which of `shas` the repo holds as a commit, by one `git cat-file --batch-check` with the shas on
  * standard input, each checked against `OID` first (`bad-run-record`). git exiting non-zero (a
  * broken repo), or a line that isn't `<sha> commit <size>` or `<sha> missing` for the sha asked, is
@@ -140,7 +129,7 @@ export function batchCheck(g: PinnedGit, repo: string, shas: readonly string[]):
   const asked = [...new Set(shas)];
   const seen = new Map<string, "commit" | "missing">();
   if (asked.length === 0) return seen;
-  const r = readWithInput(g, repo, ["cat-file", "--batch-check"], asked.map((sha) => `${sha}\n`).join(""));
+  const r = g.read(repo, ["cat-file", "--batch-check"], { input: asked.map((sha) => `${sha}\n`).join("") });
   if (r.status !== 0) throw unknownAncestry(`git cat-file --batch-check failed (exit ${r.status ?? "signal"})`);
   const lines = linesOf(r.stdout);
   if (lines.length !== asked.length) throw unknownAncestry("git cat-file --batch-check answered another count of lines");
