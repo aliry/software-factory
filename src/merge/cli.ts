@@ -26,8 +26,9 @@ import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../wor
 /*
  * `factory-merge <run-id>` (spec 6.4, calls 21, S31, S32, S39; R138, R141): makes every merge onto a
  * work branch, in the integration worktree, as the git commands it builds itself, after its own
- * checks, all under the runs' lock, against the tip it then merges. It takes a run id only: the
- * slug is the run's record's `work`, never an argument, and nothing else a caller names reaches git.
+ * checks; the merge and every check of the run and the work branch run under the runs' lock, against
+ * the tip it then merges. It takes a run id only: the slug is the run's record's `work`, never an
+ * argument, and nothing else a caller names reaches git.
  * Step 4's adoption and `--main` are Task 14's; the merge's nonce, its own-commit check and step 11
  * are Task 13b's.
  */
@@ -63,10 +64,14 @@ function refuse(code: string, message: string): FactoryError {
 
 /** `git-failed` (70), with git's first `error:` or `fatal:` line, else its last, escaped: git may quote a worker's names. */
 function gitFailed(what: string, r: RunResult): FactoryError {
+  return new FactoryError("git-failed", `${what}${gitSaid(r, (l) => `: ${l}`)}`, 70);
+}
+
+/** git's first `error:` or `fatal:` line, else its last, escaped and put in `form`; else ` (exit <n>)`. */
+function gitSaid(r: RunResult, form: (line: string) => string): string {
   const lines = r.stderr.trim().split("\n").filter((l) => l !== "");
-  const said = lines.find((l) => /^(?:error|fatal): /.test(l)) ?? lines.at(-1);
-  const exit = r.status === null ? "signal" : String(r.status);
-  return new FactoryError("git-failed", `${what}${said === undefined ? ` (exit ${exit})` : `: ${escaped(said)}`}`, 70);
+  const line = lines.find((l) => /^(?:error|fatal): /.test(l)) ?? lines.at(-1);
+  return line === undefined ? ` (exit ${r.status === null ? "signal" : String(r.status)})` : form(escaped(line));
 }
 
 /** At most ten of `items`, joined, then `and <n> more`. */
@@ -330,8 +335,15 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
       const subject = `Merge factory/${id}${of === "" ? "" : ` (${of})`} into ${branch}`;
       const made = i.run(["merge", "--no-ff", "--no-edit", "-m", subject, "--end-of-options", head]);
       if (made.status !== 0) {
-        i.run(["merge", "--abort"]);
-        throw gitFailed(`git merge of ${id} failed, and was undone`, made);
+        const undone = i.run(["merge", "--abort"]);
+        if (undone.status === 0) throw gitFailed(`git merge of ${id} failed, and was undone`, made);
+        // An abort that fails leaves the merge halfway: never say it was undone.
+        const why = `git merge of ${id} failed${gitSaid(made, (l) => ` (${l})`)}`;
+        throw new FactoryError(
+          "git-failed",
+          `${why}, and could not be undone${gitSaid(undone, (l) => `: ${l}`)}; the integration worktree may hold a merge stopped halfway: ask the owner`,
+          70,
+        );
       }
       const now = i.read(["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]);
       const M = now.stdout.trim();

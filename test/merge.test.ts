@@ -620,6 +620,31 @@ describe("steps 10 and 12: the merge and its record", () => {
     assert.equal(snapshot(m), before);
   });
 
+  test("a failed merge whose merge --abort fails too is git-failed (70), never said to be undone", (t) => {
+    const real = runOk("/bin/sh", ["-c", "command -v git"]).stdout.trim();
+    const dir = tempDir(t);
+    const script = join(dir, "git");
+    writeFileSync(
+      script,
+      `#!/bin/sh\ncase " $* " in *" merge --abort "*) echo 'fatal: the abort says no' >&2; exit 128;; esac\nexec '${real}' "$@"\n`,
+    );
+    chmodSync(script, 0o755);
+    const m = setup(t, { env: { PATH: `${dir}:${process.env.PATH ?? "/usr/bin:/bin"}` } });
+    m.built("r0057", "5", m.base, "a.txt");
+    const hook = join(m.repo, ".git/hooks/pre-merge-commit");
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\necho 'error: the hook says no' >&2\nexit 1\n", { mode: 0o755 });
+    assert.throws(
+      () => m.merge("r0057"),
+      refused(
+        "git-failed",
+        'git merge of r0057 failed ("error: the hook says no"), and could not be undone: "fatal: the abort says no"; the integration worktree may hold a merge stopped halfway: ask the owner',
+        70,
+      ),
+    );
+    assert.equal(m.record("r0057").merged, undefined);
+  });
+
   test("the success line's counts, as R141 defines them", (t) => {
     const m = setup(t);
     const a1 = m.commit("factory/r0057", "a1.txt", m.base);
