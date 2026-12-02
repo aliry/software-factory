@@ -683,6 +683,13 @@ describe("factory-run when interrupted: fix round 2", { skip: process.platform !
   test("ten builders at once under parallel.builders: 3 → three run and seven exit 75, three rounds", async (t) => {
     for (let round = 0; round < 3; round++) {
       const { f, go } = gated(t, {}, ["parallel.builders: 3"]);
+      // Under `off` the runner holds builders to one: the owner's profile turns `auto` on (R134).
+      const profileDir = join(f.home, ".config/software-factory");
+      mkdirSync(profileDir, { recursive: true });
+      writeFileSync(
+        join(profileDir, "profile.md"),
+        "# Profile\n\n```factory\nparallel.mode: auto\nparallel.builders: 3\n```\n",
+      );
       const runners = Array.from({ length: 10 }, () => startBin(f, "builder"));
       const ended: Awaited<Bin["done"]>[] = [];
       for (const runner of runners) void runner.done.then((e) => ended.push(e));

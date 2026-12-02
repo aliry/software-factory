@@ -63,9 +63,10 @@ function capKey(key: string): CapKey | undefined {
 }
 
 /**
- * A key's value and source as `show` and `get` print them: a cap is the one the runner honours
- * (`honouredCap`, R123), its source the ceiling's with `, clamped` when the ceiling won; any other key
- * as it resolved.
+ * A key's value and source as `show` and `get` print them: a cap as `honouredCap` gives it (R123), its
+ * source the ceiling's with `, clamped` when the ceiling won under `auto`; under `off` as it resolved,
+ * though the runner holds committing runs to one whatever the builders cap says; any other key as it
+ * resolved.
  */
 function shown(c: Effective, key: string): { value: string; source: string } | undefined {
   const entry = c.values.get(key);

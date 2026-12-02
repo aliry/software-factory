@@ -576,15 +576,18 @@ export function parallelMode(c: Effective): ParallelMode {
 
 /**
  * The cap the runner honours (spec 6.1): under `auto`, the smaller of the effective value and the
- * owner's ceiling, `clamped` (with the ceiling's source) when the ceiling won; under `off`, the
- * effective value, never clamped. A value that isn't 1 to 9 is returned as it is (`NaN`), unclamped:
- * `validate` refuses it.
+ * owner's ceiling, `clamped` (with the ceiling's source) when the ceiling won; a ceiling that is
+ * missing or isn't 1 to 9 fails closed, as the defaults' own cap. Under `off`, the effective value,
+ * never clamped (the runner still holds committing runs to one). A value that isn't 1 to 9 is
+ * returned as it is (`NaN`), unclamped: `validate` refuses it, and so does the runner.
  */
 export function honouredCap(c: Effective, key: CapKey): { value: number; source: string; clamped: boolean } {
   const entry = c.values.get(key) ?? { value: DEFAULT_CAPS[key], source: "defaults" };
   const value = isDigit(entry.value) ? Number(entry.value) : Number.NaN;
-  const ceiling = c.ceilings.get(key);
-  if (parallelMode(c) === "auto" && ceiling !== undefined && ceiling.value < value) {
+  const own = c.ceilings.get(key);
+  const ceiling =
+    own !== undefined && Number.isInteger(own.value) ? own : { value: Number(DEFAULT_CAPS[key]), source: "defaults" };
+  if (parallelMode(c) === "auto" && ceiling.value < value) {
     return { value: ceiling.value, source: ceiling.source, clamped: true };
   }
   return { value, source: entry.source, clamped: false };
