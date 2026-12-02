@@ -10,14 +10,16 @@ import {
   FABLE_FALLBACK_MODEL,
   fableImplements,
   fableUnavailable,
+  honouredCap,
   knownRoles,
   loadConfig,
+  parallelMode,
   roleConfig,
   tableAdvice,
   validate,
 } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
-import type { Effective, Effort } from "../config/resolve.ts";
+import type { CapKey, Effective, Effort } from "../config/resolve.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
@@ -140,15 +142,16 @@ export interface Plan {
   codeRoot: string;
   extraWritable: string[];
   extraDenyRead: string[];
-  /** The role's class under R20's caps, and the cap: `parallel.builders` or `parallel.checks`. */
-  cap: { key: CapKey; max: number };
+  /**
+   * The role's class under R20's caps (`parallel.builders` or `parallel.checks`), the cap the runner
+   * honours (`capFor`), and, when the hold under `off` or the clamp under `auto` lowered it, why.
+   */
+  cap: { key: CapKey; max: number; why?: string };
   /** The engine's workers' folder, and what workers can write, for the integrity check; undefined when it has none. */
   workers: WorkersFolder | undefined;
   /** The main checkout and the workspace's control files, before anything is made (step 5). */
   before: Snapshot;
 }
-
-type CapKey = "parallel.builders" | "parallel.checks";
 
 /**
  * R20, by the role file's `kind` and `commits` (`committing`): a committing role (the builder, the
@@ -157,6 +160,27 @@ type CapKey = "parallel.builders" | "parallel.checks";
  */
 const capKey = (role: { kind: RoleKind; commits: boolean }): CapKey =>
   committing(role) ? "parallel.builders" : "parallel.checks";
+
+/**
+ * The cap a run of `role` is held to (spec 6.1): `honouredCap`'s (under `auto`, clamped to the
+ * owner's ceiling), and under `off` a committing run's is at most 1, whatever `parallel.builders`
+ * says. `why`, for the refusal, only when the hold or the clamp lowered the number.
+ */
+function capFor(c: Effective, role: { kind: RoleKind; commits: boolean }): Plan["cap"] {
+  const key = capKey(role);
+  const honoured = honouredCap(c, key);
+  // `validate` refused a cap that isn't 1 to 9 already; should one get here, no run starts under it.
+  if (!Number.isInteger(honoured.value)) throw refuse("bad-config", `${key} is not 1 to 9`);
+  const set = c.values.get(key)?.value ?? "";
+  if (parallelMode(c) === "off" && key === "parallel.builders" && honoured.value > 1) {
+    return { key, max: 1, why: "(parallel.mode is off)" };
+  }
+  if (honoured.clamped) {
+    const to = honoured.source === "profile" ? "the owner's profile" : "the defaults";
+    return { key, max: honoured.value, why: `(clamped from ${set} to ${to})` };
+  }
+  return { key, max: honoured.value };
+}
 
 /**
  * The caps a live run counts under: its recorded kind's and commits'; for a record without a kind
@@ -377,7 +401,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     codeRoot: setting(c, "sandbox.code-root"),
     extraWritable,
     extraDenyRead: paths(c, "sandbox.deny-read"),
-    cap: { key: capKey(role), max: Number(setting(c, capKey(role))) },
+    cap: capFor(c, role),
     workers,
     before,
   };
@@ -393,7 +417,8 @@ export function checkCap(plan: Plan): void {
     capsOf(r, plan.workspace, plan.l.pluginRoot).includes(plan.cap.key),
   ).length;
   if (live >= plan.cap.max) {
-    const why = `${live} live run(s) under ${plan.cap.key}: ${plan.cap.max}; start it again once one ends`;
+    const max = plan.cap.why === undefined ? `${plan.cap.max}` : `${plan.cap.max} ${plan.cap.why}`;
+    const why = `${live} live run(s) under ${plan.cap.key}: ${max}; start it again once one ends`;
     throw new FactoryError("parallel-cap", why, 75);
   }
 }

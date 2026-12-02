@@ -240,7 +240,14 @@ test("under auto, each cap is clamped to the profile's own line, else the defaul
   // A profile ceiling that isn't 1 to 9 is reported, though a project line overrides it.
   const bad = load(t, [...VALID, "parallel.builders: 2"], ["parallel.mode: auto", "parallel.builders: x"]);
   assert.deepEqual(problems(bad), ["bad-value: parallel.builders = x  (profile)"]);
-  assert.deepEqual(honouredCap(bad, "parallel.builders"), { value: 2, source: "project", clamped: false });
+  // honouredCap fails closed: a ceiling that isn't 1 to 9, or none at all, honours the defaults' value.
+  assert.deepEqual(honouredCap(bad, "parallel.builders"), { value: 1, source: "defaults", clamped: true });
+  const nan = load(t, [...VALID, "parallel.checks: 5"], ["parallel.mode: auto", "parallel.checks: 0"]);
+  assert.deepEqual(honouredCap(nan, "parallel.checks"), { value: 3, source: "defaults", clamped: true });
+  const missing = load(t, [...VALID, "parallel.builders: 4", "parallel.checks: 2"], ["parallel.mode: auto"]);
+  missing.ceilings.clear();
+  assert.deepEqual(honouredCap(missing, "parallel.builders"), { value: 1, source: "defaults", clamped: true });
+  assert.deepEqual(honouredCap(missing, "parallel.checks"), { value: 2, source: "project", clamped: false });
   // Under off the ceiling counts for nothing, so an overridden one is ignored, as in 0.3.0.
   const off = load(t, [...VALID, "parallel.builders: 2"], ["parallel.builders: x"]);
   assert.deepEqual(problems(off), []);
