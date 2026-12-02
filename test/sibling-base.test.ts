@@ -164,6 +164,18 @@ describe("sibling-base", { skip: process.platform !== "darwin" }, () => {
     assert.equal(w.code, 0, w.stderr);
   });
 
+  test("a run with a head and no own-commits file lets the next run start, and still refuses a base on its head", async (t) => {
+    const { f, main } = withT5(t);
+    const h = commitOn(f, main, "unfiled");
+    f.git("update-ref", "refs/heads/factory/r0058", h);
+    writeRun(f, rec("r0058", main, { head: h, task: "7" }));
+    const next = await runIn(f, "builder", [...PLACE, "--task", "6", "--base", "work/unitconv"]);
+    assert.equal(next.code, 0, next.stderr);
+    const onIt = await runIn(f, "builder", [...PLACE, "--task", "6", "--base", "factory/r0058"]);
+    assert.equal(onIt.code, 65, onIt.stderr);
+    assert.match(onIt.stderr, /^factory-run: sibling-base: .*r0058.*\bT7\b/m);
+  });
+
   test("a bad record in runs/ refuses a --task run, bad-run-record, before an id is claimed", async (t) => {
     const { f, main } = withT5(t);
     writeRun(f, rec("r0058", main, { work: "../x" }));
@@ -254,7 +266,7 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
     assert.throws(() => batchCheck(g, f.repo, [main]), isCode("ancestry-unknown"));
   });
 
-  test("ownCommitsByRun: files, the fallback before 0.4.0, a missing head skipped, a missing file refused", (t) => {
+  test("ownCommitsByRun: files, the fallback before 0.4.0, a missing head skipped, a missing file unknown", (t) => {
     const f = factory(t);
     const main = f.git("rev-parse", "main");
     const runsDir = join(f.workspace, "runs");
@@ -277,7 +289,9 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
         [filed, "r0003"],
       ].sort(),
     );
-    writeRun(f, rec("r0004", main, { head: c2 }));
-    assert.throws(() => ownCommitsByRun(g, f.repo, runsDir, readRecords(runsDir)), isCode("bad-run-record"));
+    const unknown = commitOn(f, main, "unknown");
+    writeRun(f, rec("r0004", main, { head: unknown }));
+    const after = ownCommitsByRun(g, f.repo, runsDir, readRecords(runsDir));
+    assert.deepEqual([...after.entries()].sort(), [...by.entries()].sort());
   });
 });

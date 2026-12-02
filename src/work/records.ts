@@ -155,9 +155,11 @@ export function batchCheck(g: PinnedGit, repo: string, shas: readonly string[]):
 
 /**
  * Every run's own commits, sha to run id: every `own-commits` file, whether its run has a head or
- * not. A record with a `commits` field (every record since 0.4.0) and a `head` but no file is
- * `bad-run-record` (R125). A record with no `commits` field (from before 0.4.0), a `head` and no
- * file is read as `git rev-list <head> ^<base>`, skipped when that head is `missing` (`batchCheck`).
+ * not. A record with a `commits` field (every record since 0.4.0) and a `head` but no file has
+ * unknown own commits and adds none: the runner writes the file only from Task 9 on, which adds the
+ * strict rule (R125); `sibling-base` still has its `head`. A record with no `commits` field (from
+ * before 0.4.0), a `head` and no file is read as `git rev-list <head> ^<base>`, skipped when that
+ * head is `missing` (`batchCheck`).
  * A sha two runs claim stays the first's: the files' in id order, then the fallback's.
  */
 export function ownCommitsByRun(
@@ -172,8 +174,7 @@ export function ownCommitsByRun(
     const own = readOwnCommits(join(runsDir, r.id));
     if (own !== undefined) {
       for (const sha of own) if (!by.has(sha)) by.set(sha, r.id);
-    } else if (r.head !== undefined) {
-      if (r.commits !== undefined) throw badRecord(`runs/${r.id} has a head and no ${OWN_COMMITS} file`);
+    } else if (r.head !== undefined && r.commits === undefined) {
       older.push({ id: r.id, head: r.head, base: r.base });
     }
   }
