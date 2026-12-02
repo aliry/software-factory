@@ -171,7 +171,8 @@ export function placeCheck(o: {
    * True when run folder `name` may be handed to an open role: its record (`readRun`) carries the
    * folder's own id, and neither the clearance it recorded at its start nor today's role file
    * (the workspace's, then the plugin's) says hidden. A record without a clearance is judged by
-   * today's role file alone; a folder that can't be told is closed.
+   * today's role file alone; a folder that can't be told is closed, and so is one whose role file
+   * exists but is refused (it may say hidden in a form the parser refuses).
    */
   const openRun = (name: string): boolean => {
     const known = runs.get(name);
@@ -184,8 +185,8 @@ export function placeCheck(o: {
         let today: string | undefined;
         try {
           today = resolveRole(rec.role, workspace, o.pluginRoot).clearance;
-        } catch {
-          today = undefined;
+        } catch (e) {
+          today = e instanceof FactoryError && e.code === "unknown-role" ? undefined : "hidden";
         }
         const recordedOk = recorded === undefined ? today === "open" : recorded === "open";
         isOpen = rec.id === name && recordedOk && today !== "hidden";

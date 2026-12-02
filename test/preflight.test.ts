@@ -452,7 +452,10 @@ describe("preflight: the inputs", () => {
     pastRun(p, "r0002", "verifier", { clearance: "open" });
     // Recorded open, by a role no longer known.
     pastRun(p, "r0003", "ghost", { clearance: "open" });
-    for (const id of ["r0001", "r0002"]) {
+    // Recorded open, though the role file now says hidden in a form the parser refuses.
+    p.file("roles/auditor.md", "---\nkind: reviewer\nclearance: hidden\ncommits: true\n---\nYou audit.\n");
+    pastRun(p, "r0006", "auditor", { clearance: "open" });
+    for (const id of ["r0001", "r0002", "r0006"]) {
       refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id, "report.md")]), "hidden-input", /input /);
     }
     // Both open, or no record of it and today's file open: open.

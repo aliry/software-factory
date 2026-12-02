@@ -70,8 +70,9 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
 
 /**
  * A role file's clearance read from its frontmatter's `clearance` line alone, whatever the rest says,
- * for the secrecy checks to fail closed: `undefined` when the file has no frontmatter, `open` when
- * exactly one frontmatter line says `clearance: open`, and `hidden` otherwise.
+ * for the prompt-leak guard (`hiddenRoleShingles`): `undefined` when the file has no frontmatter,
+ * `open` when exactly one frontmatter line says `clearance: open`, and `hidden` otherwise. The
+ * clearance fails closed; a file with no frontmatter does not.
  */
 export function clearanceOf(text: string): Clearance | undefined {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
