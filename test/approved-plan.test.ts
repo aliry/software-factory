@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
+import { pinnedGit } from "../src/lib/pinned-git.ts";
 import { writeFactoryVersion } from "../src/upgrade/state.ts";
 import { approvedPlan, checkDrift, driftMessage } from "../src/work/approved.ts";
 import type { ApprovedPlan } from "../src/work/approved.ts";
@@ -13,7 +15,7 @@ import { workContext } from "../src/work/context.ts";
 import type { WorkContext } from "../src/work/context.ts";
 import { factory } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
-import { tempDir } from "./helpers/tmp.ts";
+import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SLUG = "unitconv";
@@ -43,8 +45,8 @@ interface PlanFactory extends Factory {
   commitPlan: (bytes: string | Buffer, path?: string) => string;
 }
 
-function planFactory(t: TestContext, lines: string[] = []): PlanFactory {
-  const f = factory(t, {}, { lines });
+function planFactory(t: TestContext, lines: string[] = [], repo?: string): PlanFactory {
+  const f = factory(t, {}, { lines, repo });
   f.git("branch", `work/${SLUG}`, "main");
   const commitPlan = (bytes: string | Buffer, path = `docs/plans/${SLUG}.md`): string => {
     const blob = f.git("hash-object", "-w", "--", writeTemp(t, bytes));
@@ -117,7 +119,8 @@ test("a slug WORK_SLUG refuses never reaches a path or git", (t) => {
   const plan = approvedPlan(f.workspace, SLUG);
   assert.ok(plan);
   const trap = gitTrap(t);
-  const trapped: WorkContext = { ...ctx, g: { ...ctx.g, env: { ...ctx.g.env, PATH: trap.path } } };
+  // A pinned git whose own calls find only the trap: any `ls-tree` or `log` would be logged.
+  const trapped: WorkContext = { ...ctx, g: pinnedGit(f.repo, { ...f.env, PATH: trap.path }) };
   for (const slug of BAD_SLUGS) {
     assert.throws(() => approvedPlan(f.workspace, slug), refused("usage", 64), slug);
     assert.throws(() => checkDrift(trapped, slug, plan, `work/${SLUG}`), refused("usage", 64), slug);
@@ -135,6 +138,39 @@ test("checkDrift passes when the work branch's copy is byte for byte the approve
   const plan = approvedPlan(f.workspace, SLUG) as ApprovedPlan;
   checkDrift(ctx, SLUG, plan, `work/${SLUG}`);
   assert.equal(driftMessage(ctx, SLUG, plan, `work/${SLUG}`), undefined);
+});
+
+test("in a sha256 repo the copy is compared by its sha256 blob id: the same bytes pass, one byte more drifts", (t) => {
+  const home = tempHome(t);
+  const repo = tempDir(t);
+  const git = (...args: string[]): void => {
+    execFileSync("git", args, { cwd: repo, env: gitEnv(home), stdio: "pipe" });
+  };
+  git("init", "-q", "--object-format=sha256", "-b", "main");
+  writeFileSync(join(repo, "README.md"), "# test repo\n");
+  git("add", "README.md");
+  git("commit", "-q", "-m", "initial commit");
+  const f = planFactory(t, [], repo);
+  propose(f.workspace, "plan-v1: promoted 1f2e3d4\n", [[1, PLAN]]);
+  f.commitPlan(PLAN);
+  assert.equal(f.git("rev-parse", `work/${SLUG}`).length, 64);
+  const ctx = ctxOf(f);
+  const plan = approvedPlan(f.workspace, SLUG) as ApprovedPlan;
+  checkDrift(ctx, SLUG, plan, `work/${SLUG}`);
+  f.commitPlan(`${PLAN}\n`);
+  assert.throws(() => checkDrift(ctx, SLUG, plan, `work/${SLUG}`), refused("plan-drift"));
+});
+
+test("every git call of the drift check is ctx.g's: a git found on ctx.g.env's PATH never runs", (t) => {
+  const f = planFactory(t);
+  propose(f.workspace, "plan-v1: promoted 1f2e3d4\n", [[1, PLAN]]);
+  f.commitPlan(PLAN);
+  const ctx = ctxOf(f);
+  const plan = approvedPlan(f.workspace, SLUG) as ApprovedPlan;
+  const trap = gitTrap(t);
+  const trapped: WorkContext = { ...ctx, g: { ...ctx.g, env: { ...ctx.g.env, PATH: trap.path } } };
+  checkDrift(trapped, SLUG, plan, `work/${SLUG}`);
+  assert.equal(existsSync(trap.log), false, "a git outside ctx.g ran");
 });
 
 test("a CRLF copy, a newline more or less, or any other byte, is plan-drift naming the commit that changed it", (t) => {
@@ -170,7 +206,7 @@ test("no copy on the work branch is plan-drift, last changed in none", (t) => {
   const ctx = ctxOf(f);
   const plan = approvedPlan(f.workspace, SLUG) as ApprovedPlan;
   const message =
-    `work/${SLUG}:docs/plans/${SLUG}.md is missing, against proposals/${SLUG}/plan-v1.md (promoted 1f2e3d4); ` +
+    `work/${SLUG}:docs/plans/${SLUG}.md differs from proposals/${SLUG}/plan-v1.md (promoted 1f2e3d4); ` +
     "last changed in none";
   assert.equal(driftMessage(ctx, SLUG, plan, `work/${SLUG}`), message);
   assert.throws(() => checkDrift(ctx, SLUG, plan, `work/${SLUG}`), refused("plan-drift"));
@@ -189,7 +225,7 @@ test("a copy deleted on the work branch is plan-drift naming the deleting commit
   const ctx = ctxOf(f);
   const plan = approvedPlan(f.workspace, SLUG) as ApprovedPlan;
   const short = f.git("log", "-1", "--format=%h", removed);
-  assert.match(driftMessage(ctx, SLUG, plan, `work/${SLUG}`) ?? "", new RegExp(`is missing, .*; last changed in ${short}$`));
+  assert.match(driftMessage(ctx, SLUG, plan, `work/${SLUG}`) ?? "", new RegExp(`differs from .*; last changed in ${short}$`));
 });
 
 test("promote.plan-dir names where the copy is read, and is checked as repo-relative before any git", (t) => {

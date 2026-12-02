@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { gitFailed } from "../lib/pinned-git.ts";
-import type { PinnedGit } from "../lib/pinned-git.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import type { WorkContext } from "./context.ts";
 
@@ -69,15 +68,16 @@ export function approvedPlan(workspace: string, slug: string): ApprovedPlan | un
   return { version, promoted, path, text };
 }
 
-/** A blob's bytes, never text, by its id, with `pinnedGit`'s pins: `pinnedGit`'s `read` gives only text. */
-function blobBytes(g: PinnedGit, repo: string, oid: string): Buffer {
-  const pins = ["-C", repo, "-c", `core.hooksPath=${g.hooks}`, "-c", "core.fsmonitor=false", "--no-optional-locks"];
-  const r = spawnSync("git", [...pins, "cat-file", "blob", oid], { env: g.env, maxBuffer: 256 * 1024 * 1024 });
-  if (r.error || r.status !== 0) {
-    const stderr = `${r.stderr?.toString("utf8") ?? ""}${r.error ? `${r.error.message}\n` : ""}`;
-    throw gitFailed(`git can't read the blob ${oid.slice(0, 7)}`, { status: r.status, stdout: "", stderr });
-  }
-  return r.stdout;
+/**
+ * git's id of a blob holding `bytes`, in the repo's hash (sha1 for a 40-hex `oid`, sha256 for a
+ * 64-hex one): the hash of `blob <length>\0<bytes>`. Equal ids are equal bytes, so the copy is
+ * compared byte for byte with no git call outside `ctx.g`, whose `read` gives only text.
+ */
+function blobId(bytes: Buffer, oid: string): string {
+  const hash = createHash(oid.length === 64 ? "sha256" : "sha1");
+  hash.update(`blob ${bytes.length}\0`);
+  hash.update(bytes);
+  return hash.digest("hex");
 }
 
 /** A regular file's entry of `git ls-tree -z --full-tree`: its blob's id. */
@@ -88,10 +88,12 @@ const FILE_ENTRY = /^(?:100644|100755) blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t/;
  * `plan-drift`'s message without its code, or undefined when it is byte for byte the approved copy.
  * The copy is `<rev>:<promote.plan-dir>/<slug>.md`; no such file (or not a regular file) differs.
  * The message names both and the commit that last changed the copy at `rev` (`git log -1
- * --format=%h`), or `none`: `work/unitconv:docs/plans/unitconv.md differs from
- * proposals/unitconv/plan-v2.md (promoted 1f2e3d4); last changed in 7c8d9e0`. Every git call is
- * `ctx.g`'s, each revision after `--end-of-options`; a git failure is `git-failed` (70). A `slug`
- * `WORK_SLUG` refuses is `usage` (64), before any git.
+ * --format=%h`), or `none`, in the spec's one form whether the copy differs or is missing:
+ * `work/unitconv:docs/plans/unitconv.md differs from proposals/unitconv/plan-v2.md (promoted
+ * 1f2e3d4); last changed in 7c8d9e0`. The bytes are compared by blob id: the entry's, as `ls-tree`
+ * lists it, against git's id of the approved bytes (`blobId`). Every git call is `ctx.g`'s, each
+ * revision after `--end-of-options`; a git failure is `git-failed` (70). A `slug` `WORK_SLUG`
+ * refuses is `usage` (64), before any git.
  */
 export function driftMessage(ctx: WorkContext, slug: string, plan: ApprovedPlan, rev: string): string | undefined {
   const file = `${ctx.planDir === "" ? "" : `${ctx.planDir}/`}${checkedSlug(slug)}.md`;
@@ -102,12 +104,11 @@ export function driftMessage(ctx: WorkContext, slug: string, plan: ApprovedPlan,
   if (entry.status !== 0) throw gitFailed(`git can't list ${rev}`, entry);
   const listed = FILE_ENTRY.exec(entry.stdout);
   const oid = listed !== null && entry.stdout === `${listed[0]}${file}\0` ? listed[1] : undefined;
-  if (oid !== undefined && blobBytes(ctx.g, ctx.repo, oid).equals(plan.text)) return undefined;
+  if (oid !== undefined && blobId(plan.text, oid) === oid) return undefined;
   const log = read(["log", "-1", "--format=%h", "--end-of-options", rev, "--", file]);
   if (log.status !== 0) throw gitFailed(`git can't read the history of ${where}`, log);
   const changed = log.stdout.trim() === "" ? "none" : log.stdout.trim();
-  const how = oid === undefined ? "is missing, against" : "differs from";
-  return `${where} ${how} ${plan.path} (promoted ${plan.promoted}); last changed in ${changed}`;
+  return `${where} differs from ${plan.path} (promoted ${plan.promoted}); last changed in ${changed}`;
 }
 
 /** `plan-drift` (65, S39) with `driftMessage`'s message when the copy at `rev` isn't the approved one. */
