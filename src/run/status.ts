@@ -46,6 +46,8 @@ export interface RunRecord {
   branch: string;
   /** The branch's sha once it is back in the repo. */
   head?: string;
+  /** The sha of the merge that took `head` onto its work branch: written only by `factory-merge` (R115). */
+  merged?: string;
   clone: string;
   startedAt: string;
   endedAt?: string;
@@ -106,7 +108,7 @@ export function statusLine(r: RunRecord): string {
 }
 
 /** Writes `path` through a temp file beside it and a rename, so a reader sees the old file or the new one. */
-function writeAtomic(path: string, text: string): void {
+export function writeAtomic(path: string, text: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, text);
   renameSync(tmp, path);

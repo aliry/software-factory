@@ -27,8 +27,10 @@ import { loadPatterns } from "../guard/patterns.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
+import { pinnedGit } from "../lib/pinned-git.ts";
 import { run, runOk } from "../lib/proc.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
+import { ownCommitsByRun, readRecords } from "../work/records.ts";
 import type { RunArgs } from "./args.ts";
 import {
   checkBaseTree,
@@ -197,6 +199,38 @@ function capsOf(r: RunRecord, workspace: string, pluginRoot: string): CapKey[] {
   }
 }
 
+/** A record's task as the coordinator names it: `T5`, `F1`, `suite`, or `no task`. */
+const taskName = (task: string | undefined): string =>
+  task === undefined ? "no task" : /^\d+$/.test(task) ? `T${task}` : task;
+
+/**
+ * `sibling-base` (65, spec 6.4, S31, call 19): a run of `task` whose base, the sha `--base`
+ * resolved to, is the recorded `head`, or one of the own commits (`ownCommitsByRun`), of a run
+ * whose record names another task: another `work`, another `task`, or none. By the sha, never the
+ * spelling, so `factory/r0057~0`, `refs/heads/…`, an abbreviation and `~1` are all caught. Every
+ * record is read and checked (`readRecords`) before any of it reaches git. The message names the
+ * run and its task, never the base as given.
+ */
+function checkSiblingBase(
+  args: RunArgs,
+  task: string,
+  runsDir: string,
+  repo: string,
+  env: NodeJS.ProcessEnv,
+  sha: string,
+): void {
+  const records = readRecords(runsDir);
+  const own = ownCommitsByRun(pinnedGit(repo, env), repo, runsDir, records);
+  for (const r of records) {
+    if (r.work === args.work && r.task === task) continue;
+    const what = r.head === sha ? "the head" : own.get(sha) === r.id ? "an own commit" : undefined;
+    if (what === undefined) continue;
+    const whose = `${r.id} (${taskName(r.task)}${r.work === undefined ? "" : ` of ${r.work}`})`;
+    const why = `the base ${sha.slice(0, 7)} is ${what} of ${whose}, another task's run: a run of ${taskName(task)} starts from its own task's runs or the work branch`;
+    throw refuse("sibling-base", why);
+  }
+}
+
 /** Where one run's things go. */
 export interface Placed {
   id: string;
@@ -339,6 +373,8 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${args.base}^{commit}`];
   const base = run("git", ["-C", repo, ...verify], { env });
   if (base.status !== 0) throw refuse("bad-base", `not a commit in the repo: ${args.base}`);
+  const runsDir = join(c.workspace, "runs");
+  if (args.task !== undefined) checkSiblingBase(args, args.task, runsDir, repo, io.env, base.stdout.trim());
 
   const stray = ancestorClaudeMd(join(l.worktreesRoot, project));
   if (stray) {
@@ -378,7 +414,6 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, ...(set ? { set } : {}) });
   const open = openInputs({ ...o, inputs: inputSources });
   const keptInputs = args.inputs.filter((_, i) => open[i] === true);
-  const runsDir = join(c.workspace, "runs");
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
     throw refuse("run-exists", `runs/${args.run} already exists`);
   }
