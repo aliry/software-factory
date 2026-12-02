@@ -10,6 +10,7 @@ import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from 
 import type { WorkerGone } from "./clone.ts";
 import type { LoginStep } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
+import type { Collected } from "./collect.ts";
 import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
@@ -19,14 +20,17 @@ import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./set
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
 import { readRunTemp } from "./runtemp.ts";
-import type { Placed, Plan, RunIo } from "./setup.ts";
+import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
 import { HURRY_STEP_MS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
-export type { RunIo } from "./setup.ts";
+export interface RunIo extends SetupRunIo {
+  /** How long the bring-back waits for the runs' lock, in ms (R140's default unless a test sets it). */
+  lockWaitMs?: number;
+}
 
 function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunRecord {
   return {
@@ -285,7 +289,11 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
 
     // 9-10. The outputs and the branch (only with the proof), then the outcome.
     const stepTimeout = stopper.hurried ? HURRY_STEP_MS : undefined;
-    const got = gone ? collect(plan, p, io, gone, stepTimeout) : { skipped: 0, failures: [] };
+    // A late signal or a second one ends the bring-back's wait for the runs' lock (R114).
+    const stoppedAtLock = (): boolean => stopper.late !== undefined || stopper.hurried;
+    const got: Collected = gone
+      ? await collect(plan, p, io, gone, { stopped: stoppedAtLock, stepTimeoutMs: stepTimeout, lockWaitMs: io.lockWaitMs })
+      : { skipped: 0, failures: [] };
     if (got.skipped > 0) {
       r.note(`${got.skipped} output entries left behind (links, special files or names never collected)`);
     }
@@ -297,22 +305,25 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
     // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.
-    if (gone && !failure && !args.keep) cleanUp(gone);
+    // A stop that ended the wait for the runs' lock keeps the clone: its branch never came back.
+    if (gone && !failure && !args.keep && !got.stopped) cleanUp(gone);
     const { integrity, mainCheckout } = integrityAfter(plan, io, r);
     if (integrity.length > 0) r.note(`changed outside the run: ${integrity.join(", ")}`);
     await turns(); // A signal that came during the collection or the snapshot reaches its handler.
     const { stop, late, hurried } = stopper;
-    if (late) r.note(`${late} came after the worker had ended: the run finishes as it was`);
+    if (late && !got.stopped) r.note(`${late} came after the worker had ended: the run finishes as it was`);
     // Steps were cut short only when they ran, with the short timeout: never after a reap with no proof.
     const stepsCut = stepTimeout !== undefined && got.sandboxedSteps === true;
     if (hurried) r.note(hurryNote(stopper.killedEarly, reapHurried, stepsCut));
     const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
-    const state = stop?.state ?? ended;
+    // A stop at the lock is the first stop's: the one during the worker, else the late signal's.
+    const state = stop?.state ?? (got.stopped ? "stopped" : ended);
+    const stopReason = stop?.reason ?? (got.stopped ? late : undefined);
     return r.end(
       {
         ...details,
         state,
-        reason: stop?.reason ?? (state === "failed" && failure ? failure.code : reason),
+        reason: stopReason ?? (state === "failed" && failure ? failure.code : reason),
         ...(stop?.state === "stopped-limit" ? { resetsAt: stop.resetsAt } : {}),
         ...(failure ? { failure: failure.code } : {}),
         workerStatus: reportStatus(p.runDir),
