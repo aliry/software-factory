@@ -34,10 +34,19 @@ function oneOf<T extends string>(values: readonly T[], s: string | undefined): s
 }
 
 /**
- * Parses a role file: a `---` frontmatter of `key: value` lines (`name`, `kind`, `clearance` and
- * `commits` required, `extends` optional, other keys ignored), then the body. Throws `bad-role` (exit 65).
+ * How a role file is read: `run` checks it all; `clearance` all but the rule that `commits: true`
+ * needs `kind: builder`, for the checks that judge a file by its clearance alone (`preflight`'s
+ * prompt-leak and run-folder checks). That rule decides what a run may do, never what stays
+ * hidden, so a file it refuses keeps the clearance it says.
  */
-export function parseRoleFile(text: string, path: string): RolePrompt {
+export type RoleRead = "run" | "clearance";
+
+/**
+ * Parses a role file: a `---` frontmatter of `key: value` lines (`name`, `kind`, `clearance` and
+ * `commits` required, `extends` optional, other keys ignored), then the body. `commits: true` needs
+ * `kind: builder`, unless `read` is `clearance`. Throws `bad-role` (exit 65).
+ */
+export function parseRoleFile(text: string, path: string, read: RoleRead = "run"): RolePrompt {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (!m || m[1] === undefined) throw badRole(path, "no frontmatter");
   const fields = new Map<string, string>();
@@ -56,6 +65,9 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
   if (!oneOf(KINDS, kind)) throw badRole(path, `kind must be one of ${KINDS.join("|")}`);
   if (!oneOf(CLEARANCES, clearance)) throw badRole(path, `clearance must be one of ${CLEARANCES.join("|")}`);
   if (commits !== "true" && commits !== "false") throw badRole(path, "commits must be true or false");
+  if (read === "run" && commits === "true" && kind !== "builder") {
+    throw badRole(path, "commits: true needs kind: builder");
+  }
   const ext = fields.get("extends");
   if (ext !== undefined && !ROLE_NAME.test(ext)) throw badRole(path, "extends is not a role name");
   // Leading lines of whitespace alone (a form feed or a no-break space included), as trim() sees it.
@@ -67,6 +79,14 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
 }
 
 /**
+ * Whether a role (or a run record's `kind` and `commits`) commits: a builder, or a role that says
+ * it commits. Such a run counts under `parallel.builders`.
+ */
+export function committing(role: Pick<RolePrompt, "kind" | "commits">): boolean {
+  return role.kind === "builder" || role.commits;
+}
+
+/**
  * The role's prompt: the workspace's `roles/<role>.md` if there is one, else the plugin's. A role
  * that `extends` another gets it as `base`, found the same way, so a project's override of the
  * extended role reaches it too. Throws (exit 65):
@@ -75,9 +95,11 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
  * - `extends-self`, `extends-missing` (no file for the extended role), `extends-chain` (the extended
  *   role extends another: one level only), or `extends-hidden` (an open role extending a hidden
  *   one, whose text an open worker must never get)
+ *
+ * Each file is read as `read` says (`RoleRead`).
  */
-export function resolveRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
-  const prompt = findRole(role, workspace, pluginRoot);
+export function resolveRole(role: string, workspace: string, pluginRoot: string, read: RoleRead = "run"): RolePrompt {
+  const prompt = findRole(role, workspace, pluginRoot, read);
   const ext = prompt.extends;
   if (ext === undefined) return prompt;
   const refuse = (code: string, why: string): FactoryError =>
@@ -85,7 +107,7 @@ export function resolveRole(role: string, workspace: string, pluginRoot: string)
   if (ext === role) throw refuse("extends-self", `${role} extends itself`);
   let base: RolePrompt;
   try {
-    base = findRole(ext, workspace, pluginRoot);
+    base = findRole(ext, workspace, pluginRoot, read);
   } catch (e) {
     if (!(e instanceof FactoryError) || e.code !== "unknown-role") throw e;
     throw refuse("extends-missing", `no role file for ${ext}, which it extends`);
@@ -100,14 +122,14 @@ export function resolveRole(role: string, workspace: string, pluginRoot: string)
 }
 
 /** The role file at `path`, read and parsed; `bad-role` (65) when it can't be read or names another role. */
-function readRole(path: string, role: string): RolePrompt {
+function readRole(path: string, role: string, read: RoleRead): RolePrompt {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
   } catch (e) {
     throw badRole(path, `it can't be read (${(e as NodeJS.ErrnoException).code ?? "error"})`);
   }
-  const prompt = parseRoleFile(text, path);
+  const prompt = parseRoleFile(text, path, read);
   if (prompt.name !== role) throw badRole(path, `it names the role ${prompt.name}`);
   return prompt;
 }
@@ -117,17 +139,17 @@ function readRole(path: string, role: string): RolePrompt {
  * roles keeps that role's clearance (`clearance-changed`, 65): an open role turned hidden would get
  * hidden inputs, and a hidden one turned open would lose its own.
  */
-function findRole(role: string, workspace: string, pluginRoot: string): RolePrompt {
+function findRole(role: string, workspace: string, pluginRoot: string, read: RoleRead): RolePrompt {
   if (!ROLE_NAME.test(role)) throw new FactoryError("unknown-role", `not a role name: ${role}`, 65);
   const own = join(workspace, "roles", `${role}.md`);
   const plugin = join(pluginRoot, "roles", `${role}.md`);
-  const pluginRole = (): RolePrompt | undefined => (existsSync(plugin) ? readRole(plugin, role) : undefined);
+  const pluginRole = (): RolePrompt | undefined => (existsSync(plugin) ? readRole(plugin, role, read) : undefined);
   if (!existsSync(own) || own === plugin) {
     const found = pluginRole();
     if (found) return found;
     throw new FactoryError("unknown-role", `no role file for ${role} in the workspace's or the plugin's roles/`, 65);
   }
-  const prompt = readRole(own, role);
+  const prompt = readRole(own, role, read);
   const original = pluginRole();
   if (original && original.clearance !== prompt.clearance) {
     const why = `it makes the plugin's ${original.clearance} role ${role} ${prompt.clearance}`;

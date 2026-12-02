@@ -58,8 +58,9 @@ function proseShingles(text: string): Set<string> {
  * The 10-word runs of the hidden-clearance role files' prose, the plugin's and the workspace's
  * (`roles/*.md`), less those anywhere in the plugin's other role files (its open roles and
  * `_common.md`), code included: every open worker is given that wording anyway. An open role's
- * prompt that holds one has copied a hidden role's text. A file that isn't a role file is skipped;
- * one that can't be read is refused (`bad-role`).
+ * prompt that holds one has copied a hidden role's text. A file is read for its clearance alone
+ * (`RoleRead`), so one the commits rule refuses keeps its prose; a file that isn't a role file is
+ * skipped; one that can't be read is refused (`bad-role`).
  */
 export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<string> {
   const hidden = new Set<string>();
@@ -88,7 +89,7 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
       }
       let isHidden = false;
       try {
-        isHidden = parseRoleFile(text, path).clearance === "hidden";
+        isHidden = parseRoleFile(text, path, "clearance").clearance === "hidden";
       } catch {
         isHidden = false;
       }
@@ -175,8 +176,9 @@ export function placeCheck(o: {
   /**
    * True when run folder `name` may be handed to an open role: its record (`readRun`) carries the
    * folder's own id, and neither the clearance it recorded at its start nor today's role file
-   * (the workspace's, then the plugin's) says hidden. A record without a clearance is judged by
-   * today's role file alone; a folder that can't be told is closed.
+   * (the workspace's, then the plugin's, read for its clearance alone: `RoleRead`) says hidden. A
+   * record without a clearance is judged by today's role file alone; a folder that can't be told
+   * is closed.
    */
   const openRun = (name: string): boolean => {
     const known = runs.get(name);
@@ -188,7 +190,7 @@ export function placeCheck(o: {
         const recorded: unknown = rec.clearance;
         let today: string | undefined;
         try {
-          today = resolveRole(rec.role, workspace, o.pluginRoot).clearance;
+          today = resolveRole(rec.role, workspace, o.pluginRoot, "clearance").clearance;
         } catch {
           today = undefined;
         }

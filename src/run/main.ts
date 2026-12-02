@@ -13,6 +13,7 @@ import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
+import { committing } from "./roles.ts";
 import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
 import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
@@ -33,6 +34,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     role: plan.role.name,
     clearance: plan.role.clearance,
     kind: plan.role.kind,
+    commits: committing(plan.role),
     model: plan.model,
     effort: plan.effort,
     engine: plan.engine.name,

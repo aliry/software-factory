@@ -20,6 +20,8 @@ export interface RunRecord {
   clearance?: Clearance;
   /** The role's kind when the run started, which sets its parallel cap (older records lack it). */
   kind?: RoleKind;
+  /** Whether the run commits (`committing`), written on every record since 0.4.0 (R124). */
+  commits?: boolean;
   /** The model sent, by the factory's name, after the Fable rule. */
   model: string;
   /** The effort sent, after the Fable rule. */

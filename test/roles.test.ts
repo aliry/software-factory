@@ -12,7 +12,7 @@ import { scanText } from "../src/guard/scan.ts";
 import { FINDING_ID, parseScenarios, readScenarios, shingles, tokens } from "../src/guard/text.ts";
 import { layout } from "../src/lib/paths.ts";
 import { briefPatterns } from "../src/run/preflight.ts";
-import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
+import { builderRoles, committing, composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RoleKind, RolePrompt } from "../src/run/roles.ts";
 import { tempDir, tempHome } from "./helpers/tmp.ts";
 
@@ -157,6 +157,30 @@ test("extends: a missing role, a chain, itself, an open role extending a hidden 
   put(plugin, "f", roleText("f", "F.", ["extends: ../b"]));
   refused("f", "bad-role");
   assert.equal(composePrompt("Common.", resolveRole("c", workspace, plugin)), "Common.\n\nB.\n\nC.\n");
+});
+
+test("commits: true needs kind: builder; a builder that doesn't commit loads; builderRoles leaves a refused file out", (t) => {
+  const front = (kind: RoleKind, commits: boolean): string =>
+    `---\nname: x\nkind: ${kind}\nclearance: open\ncommits: ${commits}\n---\n\nText.\n`;
+  for (const kind of ["reviewer", "writer"] as const) {
+    assert.throws(() => parseRoleFile(front(kind, true), "/x.md"), (e: unknown) => {
+      assert.ok(e instanceof Error && "code" in e && "exitCode" in e, String(e));
+      assert.deepEqual([e.code, e.exitCode], ["bad-role", 65]);
+      assert.equal(e.message, "role file /x.md: commits: true needs kind: builder");
+      return true;
+    });
+  }
+  const quiet = parseRoleFile(front("builder", false), "/x.md");
+  assert.deepEqual([quiet.kind, quiet.commits], ["builder", false]);
+  assert.equal(committing(quiet), true);
+  assert.equal(committing({ kind: "reviewer", commits: false }), false);
+  assert.equal(committing({ kind: "reviewer", commits: true }), true);
+
+  const { plugin, workspace, put } = roleDirs(t);
+  put(plugin, "builder", roleText("builder", "Builds."));
+  put(workspace, "sneak", front("reviewer", true).replace("name: x", "name: sneak"));
+  assert.deepEqual(builderRoles(workspace, plugin), ["builder"]);
+  assert.throws(() => resolveRole("sneak", workspace, plugin), /commits: true needs kind: builder/);
 });
 
 test("promptSources names, for each line of the composed prompt, the file and line it comes from", () => {
