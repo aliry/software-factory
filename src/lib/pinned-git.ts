@@ -18,6 +18,8 @@ export interface PinnedRunOptions {
   env?: NodeJS.ProcessEnv;
   /** A time limit, in milliseconds. */
   timeoutMs?: number;
+  /** Text on git's standard input (not with `timeoutMs`). */
+  input?: string;
 }
 
 export interface PinnedGit {
@@ -31,7 +33,7 @@ export interface PinnedGit {
    */
   run: (dir: string, args: string[], o?: PinnedRunOptions) => RunResult & { timedOut?: boolean };
   /** `run` with `--no-optional-locks`: a read, which writes nothing in the repo. */
-  read: (dir: string, args: string[]) => RunResult;
+  read: (dir: string, args: string[], o?: PinnedRunOptions) => RunResult;
 }
 
 /** The pins for `repo`, the recorded product repo's path: its hooks folder (`repoHooks`) and the scrubbed env. */
@@ -50,13 +52,13 @@ export function pinnedGit(repo: string, env: NodeJS.ProcessEnv): PinnedGit {
   const runIn: PinnedGit["run"] = (dir, args, o = {}) => {
     const e = { ...gitEnv, ...o.env };
     if (o.timeoutMs !== undefined) return runCapped("git", argv(dir, args), { env: e, timeoutMs: o.timeoutMs });
-    return run("git", argv(dir, args), { env: e });
+    return run("git", argv(dir, args), { env: e, input: o.input });
   };
   return {
     hooks,
     env: gitEnv,
     run: runIn,
-    read: (dir, args) => runIn(dir, ["--no-optional-locks", ...args]),
+    read: (dir, args, o) => runIn(dir, ["--no-optional-locks", ...args], o),
   };
 }
 
