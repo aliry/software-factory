@@ -254,9 +254,9 @@ describe("own commits across a kill and a race", { skip: process.platform !== "d
   test("two runs bringing back the same commit at once: the second waits, finds it present, no head", async (t) => {
     const gate = tempDir(t);
     const go = join(gate, "go");
+    // tempDir's own hook removes the gate first; a paused stand-in also ends when the gate is gone.
     t.after(() => {
-      mkdirSync(gate, { recursive: true });
-      writeFileSync(go, "");
+      if (existsSync(gate)) writeFileSync(go, "");
     });
     const f = factory(t);
     const profile = join(f.home, ".config/software-factory");
@@ -266,17 +266,24 @@ describe("own commits across a kill and a race", { skip: process.platform !== "d
     const who = "GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.invalid";
     const when = "GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'";
     worker(t, f, { shell: `echo same > same.txt && git add same.txt && ${who} ${when} git commit -q -m same` });
-    // The first lookup (whichever run makes it) pauses after it has answered, the lock held, until `go`.
+    // Neither run takes the lock before both are at the bring-back (a start that met the held lock
+    // would give up), then the first lookup (whichever run makes it) pauses after it has answered,
+    // the lock held, until `go`.
+    const [b1, b2] = ["r0001", "r0002"].map((id) => join(runnerDir(f.clone(id)), "branch.bundle"));
     const spy = standInGit(
       t,
       f,
       [
         `case " $* " in`,
+        `*" -C $repo bundle verify "*)`,
+        `  n=0; while [ -d '${gate}' ] && ! { [ -e '${b1}' ] && [ -e '${b2}' ]; } && [ $n -lt 6000 ]; do sleep 0.05; n=$((n+1)); done;;`,
+        `esac`,
+        `case " $* " in`,
         `${LOOKUP})`,
         `  input=$(cat); out=$(printf '%s\\n' "$input" | "$real" "$@"); st=$?`,
         `  if mkdir "$spy/first" 2>/dev/null; then`,
         `    printf '%s\\n' "$out" > "$spy/first/answered"`,
-        `    while [ ! -e '${go}' ]; do sleep 0.05; done`,
+        `    n=0; while [ -d '${gate}' ] && [ ! -e '${go}' ] && [ $n -lt 6000 ]; do sleep 0.05; n=$((n+1)); done`,
         `  else printf '%s\\n' "$out" > "$spy/second-answered"; fi`,
         `  printf '%s\\n' "$out"; exit $st;;`,
         `esac`,
