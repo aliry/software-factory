@@ -115,7 +115,7 @@ export function slugUsed(workspace: string, runsDir: string, slug: string): stri
  * call names itself (`--git-dir`), so the `.git` file, which the coordinator can write, is read
  * only here.
  */
-function checkIntegration(integration: string, expected: string, repo: string, g: PinnedGit): string {
+export function checkIntegration(integration: string, expected: string, repo: string, g: PinnedGit): string {
   const not = (why: string): FactoryError =>
     refuse(
       "no-integration",

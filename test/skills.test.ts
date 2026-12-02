@@ -18,6 +18,7 @@ import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, pa
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
 import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
 import { USAGE as LAND_USAGE, parseLandArgs } from "../src/land/cli.ts";
+import { MERGE_USAGE, parseMergeArgs } from "../src/merge/cli.ts";
 import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
 import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
@@ -102,6 +103,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
   "factory-land": (argv) => parseLandArgs(argv, "/samples/workspace"),
+  "factory-merge": (argv) => parseMergeArgs(argv, "/samples/workspace"),
   "factory-push": (argv) => parsePushArgs(argv, "/samples/workspace"),
   "factory-deploy": (argv) => parseDeployArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
@@ -320,7 +322,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
