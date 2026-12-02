@@ -22,9 +22,11 @@
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
-# role, state, pid, startedAt, resetsAt, timeoutMinutes, handled and engine. A stopped-limit or
-# stopped run of an engine other than Claude names it, `<id> <role> (<engine>): …`, so the
-# coordinator knows which pool stopped. A live run more than 15
+# role, state, pid, startedAt, resetsAt, timeoutMinutes, handled, engine and task. A live run
+# names its task (`--task`, spec 6.4) after its role: `r0042 builder T5 (12 of 120 min)`, with
+# `F1` or `suite` for the others, and a record whose task is not in that shape is "unreadable".
+# A stopped-limit or stopped run of an engine other than Claude names it, `<id> <role>
+# (<engine>): …`, so the coordinator knows which pool stopped. A live run more than 15
 # minutes past its cap (timeoutMinutes) is stuck, and needs attention; one with no cap recorded
 # shows its age only. A run the coordinator closed (`factory-run
 # --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
@@ -147,6 +149,8 @@ re_started='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?
 re_count='^[0-9]{1,12}$'
 re_engine='^"([a-z][a-z0-9-]{0,31})"$'
 re_handled='^"(replaced-by r[0-9]{4,18}|abandoned)"$'
+# A run's task (`--task`), TASK_FORM in src/run/args.ts: <n>, F<n> or suite.
+re_task='^"([1-9][0-9]{0,3}|F[1-9][0-9]{0,3}|suite)"$'
 re_mode='^[0-7]{3,4}$'
 re_cap='^[1-9][0-9]{0,2}$'
 re_version='"version": "([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"'
@@ -258,13 +262,14 @@ quote() {
   text+="  | $line$nl"
 }
 
-# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_handled
-# and r_engine (each the raw JSON value, or empty when absent). Returns 1 when the file can't be
-# read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an object of
-# scalars, arrays of scalars and objects of scalars (`usage`), one level deep.
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_handled,
+# r_engine and r_task (each the raw JSON value, or empty when absent). Returns 1 when the file
+# can't be read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an
+# object of scalars, arrays of scalars and objects of scalars (`usage`), one level deep; or when
+# it has a task not in TASK_FORM's shape (re_task).
 read_record() {
   local file=$1 content rest line v stage=object open=1 comma=0
-  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled='' r_engine=''
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled='' r_engine='' r_task=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
@@ -313,6 +318,7 @@ read_record() {
             timeoutMinutes) r_timeout=$v ;;
             handled) r_handled=$v ;;
             engine) r_engine=$v ;;
+            task) r_task=$v ;;
           esac
         else
           return 1
@@ -357,7 +363,8 @@ read_record() {
       *) return 1 ;;
     esac
   done
-  [ $stage = done ]
+  [ $stage = done ] || return 1
+  [ -z "$r_task" ] || [[ $r_task =~ $re_task ]]
 }
 
 # Sets `secs` (the caller's) to $1, an elapsed time as ps prints it ([[dd-]hh:]mm:ss), in
@@ -684,7 +691,7 @@ registered() {
 
 briefing() {
   set -u
-  local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named
+  local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named task
   local attention='' running='' run_secs age version upgrade window
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
@@ -749,6 +756,12 @@ briefing() {
       continue
     fi
     run_role
+    # A live run names its task: T<n> for a task of the plan, F<n> or suite as recorded.
+    task=''
+    if [[ $r_task =~ $re_task ]]; then
+      task=" ${BASH_REMATCH[1]}"
+      case $task in " "[1-9]*) task=" T${task# }" ;; esac
+    fi
     state='?'
     [[ $r_state =~ $re_state ]] && state=${BASH_REMATCH[1]}
     [[ $r_pid =~ $re_pid ]] || r_pid=''
@@ -769,13 +782,13 @@ briefing() {
           0)
             age=$((run_secs / 60))
             if [ -z "$r_timeout" ]; then
-              running+=", $f $role ($age min)"
+              running+=", $f $role$task ($age min)"
             elif ! [[ $r_timeout =~ $re_cap ]]; then
-              running+=", $f $role ($age of ? min)"
+              running+=", $f $role$task ($age of ? min)"
             elif [ $run_secs -gt $(((r_timeout + GRACE) * 60)) ]; then
               attention+="  $f $role: running past its time limit$nl"
             else
-              running+=", $f $role ($age of $r_timeout min)"
+              running+=", $f $role$task ($age of $r_timeout min)"
             fi
             ;;
           2) attention+="  $f $role: running, pid unverified$nl" ;;

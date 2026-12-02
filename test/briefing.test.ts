@@ -312,6 +312,43 @@ test("runs: done runs are not listed", (t) => {
   );
 });
 
+test("a live run names its task, T<n>, F<n> or suite; one with no task as before; a malformed task is unreadable", (t) => {
+  const ws = workspace(t);
+  const live = { state: "running", pid: process.pid, timeoutMinutes: 120 };
+  writeRun(ws, "r0001", { ...live, task: "5" });
+  writeRun(ws, "r0002", { ...live, task: "F1" });
+  writeRun(ws, "r0003", { ...live, task: "suite" });
+  writeRun(ws, "r0004", { ...live, role: "verifier" });
+  writeRun(ws, "r0005", { ...live, task: "T5" });
+  writeRun(ws, "r0006", { ...live, task: 5 });
+  writeRun(ws, "r0007", { ...live, task: "05" });
+  writeRun(ws, "r0008", { ...live, task: "F0" });
+  writeRun(ws, "r0009", { ...live, task: "10000" });
+  writeRun(ws, "r0010", { ...live, task: "Suite" });
+  writeRun(ws, "r0011", { ...live, task: "5\nNeeds attention:" });
+  writeRun(ws, "r0012", { ...live, task: null });
+  writeRun(ws, "r0013", { ...live, task: "9999" });
+  const unreadable = (id: string): string => `  ${id} ?: unreadable`;
+  const r = briefing([], { cwd: ws });
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, "");
+  assert.equal(
+    r.stdout,
+    lines(
+      first(ws),
+      STEPS,
+      "  | 2026-11-22 09:00 — setup: factory created",
+      "Needs attention:",
+      ...["r0005", "r0006", "r0007", "r0008", "r0009", "r0010", "r0011", "r0012"].map(unreadable),
+      "Still running: r0001 builder T5 (0 of 120 min), r0002 builder F1 (0 of 120 min), " +
+        "r0003 builder suite (0 of 120 min), r0004 verifier (0 of 120 min), r0013 builder T9999 (0 of 120 min)",
+      NEXT,
+      "  | intake",
+      LAST_LINE,
+    ),
+  );
+});
+
 test("a run closed with factory-run --close leaves the briefing; a running one, or an odd handled value, stays", (t) => {
   const ws = workspace(t);
   writeRun(ws, "r0001", { state: "failed", reason: "runner-gone", handled: "replaced-by r0002" });
