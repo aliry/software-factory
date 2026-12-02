@@ -84,6 +84,13 @@ interface BackOptions {
 const takenPath = (s: Setup): string => join(runnerDir(s.dir), "clone");
 const takenBundle = (s: Setup): string => join(runnerDir(s.dir), "branch.bundle");
 
+/** Run r0001's folder, where its own-commits file goes. */
+function runFolder(s: Setup): string {
+  const dir = join(s.home, "runs/r0001");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 /** Takes `s`'s clone and brings run r0001's branch back from it, through a bundle. */
 function back(s: Setup, o: BackOptions = {}): Promise<BroughtBack> {
   return bringBranchBack(takeClone(GONE, s.dir, s.root), {
@@ -95,6 +102,7 @@ function back(s: Setup, o: BackOptions = {}): Promise<BroughtBack> {
     repoEnv: o.repoEnv ?? s.env,
     runId: TEST_RUN,
     runsDir: join(s.home, "runs"),
+    runDir: runFolder(s),
     stopped: () => false,
     ...(o.stepTimeoutMs !== undefined ? { stepTimeoutMs: o.stepTimeoutMs } : {}),
   });
@@ -1086,6 +1094,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       repoEnv: s.env,
       runId: TEST_RUN,
       runsDir: join(s.home, "runs"),
+      runDir: runFolder(s),
       stopped: () => false,
     });
     assert.deepEqual(got, { head });

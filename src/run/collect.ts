@@ -55,9 +55,10 @@ export function outcomeOf(runDir: string, exit: number | null, engine: Engine, m
 
 /**
  * Writes the steps' profile to the run folder (`STEPS_PROFILE_FILE`) and returns its path. A run
- * folder that can't take it (made read-only, say) must not keep the branch from coming back, so the
- * file then goes into the runner-only folder beside the taken clone: under the worktrees root, which
- * the steps' profile denies but for the taken clone and its temp folder, and removed with them.
+ * folder that can't take it (made read-only, say) must not stop the sandboxed steps, so the file
+ * then goes into the runner-only folder beside the taken clone: under the worktrees root, which the
+ * steps' profile denies but for the taken clone and its temp folder, and removed with them. The
+ * bring-back then fails at the run's own-commits file (`collect-failed`), before any fetch.
  */
 function stepsProfileFile(runDir: string, taken: TakenClone, profile: string): string {
   try {
@@ -122,6 +123,7 @@ export async function collect(
         repoEnv: io.env,
         runId: p.marker,
         runsDir: plan.runsDir,
+        runDir: p.runDir,
         stopped: o.stopped,
         ...(o.stepTimeoutMs !== undefined ? { stepTimeoutMs: o.stepTimeoutMs } : {}),
         ...(o.lockWaitMs !== undefined ? { lockWaitMs: o.lockWaitMs } : {}),

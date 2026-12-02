@@ -23,8 +23,10 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls, escaped } from "../lib/escape.ts";
 import { foldName, isWithin, realpathLoose } from "../lib/paths.ts";
+import { pinnedGit } from "../lib/pinned-git.ts";
 import { run, runBytes, runCapped, runOk } from "../lib/proc.ts";
 import type { RunResult } from "../lib/proc.ts";
+import { batchCheck, writeOwnCommits } from "../work/records.ts";
 import { withLock } from "./lock.ts";
 import { RUN_ID, RUN_MARKER } from "./profile.ts";
 import { turns } from "./stop.ts";
@@ -815,7 +817,9 @@ export function checkBaseTree(repo: string, base: string, env: NodeJS.ProcessEnv
  * role prompt, brief or inputs into the owner's repo. The bundle is fetched, with object checks,
  * into a bare repo of the runner's own, in the runner-only folder, whose alternates are the repo's
  * objects (the base is there), and every commit of `base..ref` has its whole tree listed there;
- * nothing reaches the owner's repo first. That repo is removed again on every path.
+ * nothing reaches the owner's repo first. That repo is removed again on every path. Returns those
+ * commits (`rev-list <ref> ^<base>`, newest first): the branch's new commits, which the caller
+ * looks up in the product repo, never here, where the alternates make every one present.
  */
 function checkReservedPaths(o: {
   bundle: string;
@@ -824,7 +828,7 @@ function checkReservedPaths(o: {
   ref: string;
   base: string;
   repoEnv: NodeJS.ProcessEnv;
-}): void {
+}): string[] {
   const check = join(o.runner, "check.git");
   const git = (...args: string[]): string =>
     runOk("git", ["--no-replace-objects", "-C", check, ...args], { env: o.repoEnv }).stdout;
@@ -842,6 +846,7 @@ function checkReservedPaths(o: {
         throw new FactoryError("reserved-path", `${what}: the branch is not brought back`, 65);
       }
     }
+    return commits;
   } finally {
     removeTree(check, o.runner);
   }
@@ -859,15 +864,21 @@ function checkReservedPaths(o: {
  * and the step holds no file of the runner's. On the owner's side, git runs with
  * `ownerGitEnv(repoEnv)` on that file only: its header checked, verified, fetched with object
  * checks and without tags, FETCH_HEAD, submodules or maintenance, and kept only if the new head
- * descends from `base`. Any failure once the fetch has started removes the ref again. Returns the
- * head, or null (and makes no ref) when the branch has no commits beyond `base`. Refuses
+ * descends from `base`. Any failure once the fetch has started removes the ref again. Refuses
  * (`branch-exists`) when the repo already has the branch, and (`reserved-path`, 65) a branch whose
  * commits hold a staging folder, checked in a repo of the runner's own before the fetch.
- * The fetch runs under the runs' lock (`runsDir`), taken in turns of `LOCK_TURN_MS` (R114): after
- * each failed try the event loop turns, so a signal reaches its handler, and then `stopped()` is
- * asked; true ends the wait with `{ stopped: true }`, nothing fetched. Past `lockWaitMs` (by
- * default `stepTimeoutMs` when given, else ten minutes, R140) the last `lock-busy` (75) is thrown,
- * naming the whole wait.
+ * The run's own commits (spec 6.4, call 22) are the branch's new commits the product repo lacks,
+ * looked up there (`batchCheck` through `pinnedGit`, never in `check.git`); a lookup that fails is
+ * `collect-failed` (R137). Some: they are written to `runDir`'s own-commits file before the fetch,
+ * and the head must be one of them (`collect-failed` otherwise). None (the branch reset onto, or
+ * fast-forwarded to, commits the repo already holds), or no commits beyond `base`: null, and no
+ * file, ref or head. Otherwise the head.
+ * The lookup, the file and the fetch run as one step under the runs' lock (`runsDir`), so a commit
+ * two workers made alike is only the first fetcher's. The lock is taken in turns of `LOCK_TURN_MS`
+ * (R114): after each failed try the event loop turns, so a signal reaches its handler, and then
+ * `stopped()` is asked; true ends the wait with `{ stopped: true }`, nothing fetched. Past
+ * `lockWaitMs` (by default `stepTimeoutMs` when given, else ten minutes, R140) the last `lock-busy`
+ * (75) is thrown, naming the whole wait.
  */
 export async function bringBranchBack(
   clone: TakenClone,
@@ -883,6 +894,8 @@ export async function bringBranchBack(
     stepTimeoutMs?: number;
     /** The runs' folder, whose lock the fetch is under. */
     runsDir: string;
+    /** The run's folder, where its own-commits file goes. */
+    runDir: string;
     /** True once the run is to end rather than wait on for the lock; asked only after a failed try. */
     stopped: () => boolean;
     /** How long to wait for the runs' lock in all: `stepTimeoutMs`, else ten minutes, by default. */
@@ -916,14 +929,32 @@ export async function bringBranchBack(
   rmSync(file, { force: true });
   writeFileSync(file, bundle, { flag: "wx", mode: 0o600 });
   inRepo("bundle", "verify", "-q", file);
-  checkReservedPaths({ bundle: file, runner: ensureRunnerDir(clone.origin), repo: o.repo, ref, base: o.base, repoEnv });
-  const fetchIt = (): { head: string } => {
+  const runner = ensureRunnerDir(clone.origin);
+  const listed = checkReservedPaths({ bundle: file, runner, repo: o.repo, ref, base: o.base, repoEnv });
+  const ownCommits = (): string[] => {
+    try {
+      const seen = batchCheck(pinnedGit(o.repo, o.repoEnv), o.repo, listed);
+      return listed.filter((sha) => seen.get(sha) === "missing");
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      throw new FactoryError("collect-failed", `looking up the branch's own commits in the repo failed: ${why}`);
+    }
+  };
+  const fetchIt = (): { head: string } | null => {
+    const own = ownCommits();
+    if (own.length === 0) return null;
+    try {
+      writeOwnCommits(o.runDir, own);
+    } catch (e) {
+      throw asFactoryError(e, "collect-failed", "writing the run's own-commits file");
+    }
     try {
       // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
       // never fetched: git would recurse into the owner's initialized ones, over the network.
       const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
       inRepo("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
       const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
+      if (!own.includes(head)) throw new FactoryError("collect-failed", `${ref}'s head is not one of the run's own commits`);
       if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
         throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
       }

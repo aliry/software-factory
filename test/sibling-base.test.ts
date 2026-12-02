@@ -164,11 +164,23 @@ describe("sibling-base", { skip: process.platform !== "darwin" }, () => {
     assert.equal(w.code, 0, w.stderr);
   });
 
-  test("a run with a head and no own-commits file lets the next run start, and still refuses a base on its head", async (t) => {
+  test("a 0.4.0 run with a head and no own-commits file refuses the next --task run, bad-run-record (R125)", async (t) => {
     const { f, main } = withT5(t);
     const h = commitOn(f, main, "unfiled");
     f.git("update-ref", "refs/heads/factory/r0058", h);
     writeRun(f, rec("r0058", main, { head: h, task: "7" }));
+    const next = await runIn(f, "builder", [...PLACE, "--task", "6", "--base", "work/unitconv"]);
+    assert.equal(next.code, 65, next.stderr);
+    assert.match(next.stderr, /bad-run-record: runs\/r0058\/run\.json has a head and no own-commits file/);
+    assert.deepEqual(runsOf(f), ["r0057", "r0058"]);
+  });
+
+  test("a run from before 0.4.0 with a head and no own-commits file lets the next run start, and still refuses a base on its head", async (t) => {
+    const { f, main } = withT5(t);
+    const h = commitOn(f, main, "unfiled");
+    f.git("update-ref", "refs/heads/factory/r0058", h);
+    const { commits: _c, ...old } = rec("r0058", main, { head: h, task: "7" });
+    writeRun(f, old);
     const next = await runIn(f, "builder", [...PLACE, "--task", "6", "--base", "work/unitconv"]);
     assert.equal(next.code, 0, next.stderr);
     const onIt = await runIn(f, "builder", [...PLACE, "--task", "6", "--base", "factory/r0058"]);
@@ -283,7 +295,7 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(asked, [{ args: ["cat-file", "--batch-check"], input: `${main}\n` }]);
   });
 
-  test("ownCommitsByRun: files, the fallback before 0.4.0, a missing head skipped, a missing file unknown", (t) => {
+  test("ownCommitsByRun: files, the fallback before 0.4.0, a missing head skipped, a 0.4.0 head with no file refused", (t) => {
     const f = factory(t);
     const main = f.git("rev-parse", "main");
     const runsDir = join(f.workspace, "runs");
@@ -306,9 +318,13 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
         [filed, "r0003"],
       ].sort(),
     );
-    const unknown = commitOn(f, main, "unknown");
-    writeRun(f, rec("r0004", main, { head: unknown }));
+    const unfiled = commitOn(f, main, "unfiled");
+    writeRun(f, rec("r0004", main, { head: unfiled }));
+    assert.throws(() => ownCommitsByRun(g, f.repo, runsDir, readRecords(runsDir)), isCode("bad-run-record"));
+    writeRun(f, rec("r0004", main, { head: unfiled, commits: false }));
+    assert.throws(() => ownCommitsByRun(g, f.repo, runsDir, readRecords(runsDir)), isCode("bad-run-record"));
+    writeOwnCommits(join(runsDir, "r0004"), [unfiled]);
     const after = ownCommitsByRun(g, f.repo, runsDir, readRecords(runsDir));
-    assert.deepEqual([...after.entries()].sort(), [...by.entries()].sort());
+    assert.deepEqual([...after.entries()].sort(), [...by.entries(), [unfiled, "r0004"]].sort());
   });
 });
