@@ -20,8 +20,23 @@ export type Effective = {
   values: Map<string, { value: string; source: string }>;
   renamed: { key: string; from: string; to: string; source: string }[];
   renamedKeys: { from: string; to: string; source: string }[];
+  /** Each cap's ceiling under `parallel.mode: auto` (spec 6.1), filled by `resolveLayers`. */
+  ceilings: Map<CapKey, Ceiling>;
   workspace: string;
 } & Pick<Layout, "home" | "factoriesRoot" | "worktreesRoot">;
+
+/** `parallel.mode`'s values (spec 6.1): `off` from any layer, `auto` from the owner's profile itself only. */
+export const PARALLEL_MODES = ["off", "auto"] as const;
+export type ParallelMode = (typeof PARALLEL_MODES)[number];
+/** The two caps on live runs: committing runs under `parallel.builders`, every other run under `parallel.checks`. */
+export const CAP_KEYS = ["parallel.builders", "parallel.checks"] as const;
+export type CapKey = (typeof CAP_KEYS)[number];
+/**
+ * A cap's ceiling under `auto`: the profile's own line for it, never one of its stage lines, else the
+ * defaults' own line, with that line's source (`profile` or `defaults`). `value` is `NaN` when the
+ * line isn't 1 to 9; `line` is the line's text, for `validate` to report.
+ */
+export type Ceiling = { value: number; source: string; line: string };
 
 export const EFFORTS: readonly Effort[] = ["low", "medium", "high", "xhigh", "max"];
 export const GATES: readonly Gate[] = [
@@ -115,7 +130,16 @@ export function byKey(a: string, b: string): number {
 }
 
 /** Keys only the project's own lines may set: not the defaults, the profile, a shape or a stage. */
-const PROJECT_ONLY = new Set(["project", "repo", "stage", "shape", "size", "push.remote", "scope"]);
+const PROJECT_ONLY = new Set([
+  "project",
+  "repo",
+  "stage",
+  "shape",
+  "size",
+  "push.remote",
+  "scope",
+  "parallel.shared-files",
+]);
 /** The kinds of definition line, each with the names it may define. */
 const DEFINITION_KINDS = new Map<string, readonly string[]>([
   ["presets", PRESETS],
@@ -151,6 +175,19 @@ const isHomeOrAbsolute = (v: string): boolean => isAbsolute(v) || v.startsWith("
 /** A path relative to the repo's top: not empty, not absolute, not `~`-based, and with no `..` part. */
 export const isRepoRelative = (v: string): boolean =>
   v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
+/** A glob character, which no `parallel.shared-files` entry may hold: each entry is a path or a folder. */
+const GLOB_CHAR = /[*?[\]{}]/;
+/**
+ * `parallel.shared-files`' value: repo paths separated by `,`, each trimmed, a folder ending in `/`.
+ * Empty means none; an entry that is empty, not repo-relative (`isRepoRelative`) or holds a glob
+ * character is `bad-value`.
+ */
+const isSharedFiles = (v: string): boolean =>
+  v.trim() === "" ||
+  v.split(",").every((p) => {
+    const entry = p.trim();
+    return isRepoRelative(entry) && !GLOB_CHAR.test(entry);
+  });
 const pathList = (v: string): string[] =>
   v
     .split(",")
@@ -219,8 +256,10 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["autonomy", (v) => member(PRESETS, v) || LEVEL_ALIASES.has(v)],
   ["auto-resume", (v) => v === "off" || v === "on"],
   ["board.size", (v) => v === "3" || v === "5"],
+  ["parallel.mode", (v) => member(PARALLEL_MODES, v)],
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
+  ["parallel.shared-files", isSharedFiles],
   ["fix-rounds.cap", isDigit],
   ["intake.default-size", (v) => v === "project" || member(SIZES, v)],
   ["timeout.minutes", isMinutes],
@@ -485,6 +524,7 @@ export function resolveLayers(
   if (profile) withStage(profile);
   if (shapeLines.size > 0) apply(values, shapeLines, `shape:${shape ?? ""}`);
   withStage(project);
+  const ceilings = ceilingsOf(defaults, profile);
   const renamed = renameLevels(values);
   if (windowLevel !== undefined) values.set("autonomy", { value: windowLevel, source: "window" });
   fillGates(values, presets);
@@ -503,7 +543,59 @@ export function resolveLayers(
     values.set(key, { ...entry, value: expanded.join(",") });
   }
   const { home, factoriesRoot, worktreesRoot } = l;
-  return { values, renamed, renamedKeys, workspace, home, factoriesRoot, worktreesRoot };
+  return { values, renamed, renamedKeys, ceilings, workspace, home, factoriesRoot, worktreesRoot };
+}
+
+/** The defaults' own caps, should their lines be missing: builders 1, checks 3 (spec 6.1). */
+const DEFAULT_CAPS: Readonly<Record<CapKey, string>> = { "parallel.builders": "1", "parallel.checks": "3" };
+
+/**
+ * Each cap's ceiling (spec 6.1, S37): the profile's own plain line, never one of its stage lines (the
+ * project picks the stage), else the defaults' own line. A ceiling that isn't 1 to 9 is kept as `NaN`;
+ * `validate` reports its line, and `honouredCap` never clamps to it.
+ */
+function ceilingsOf(defaults: Layer, profile: Layer | undefined): Map<CapKey, Ceiling> {
+  const out = new Map<CapKey, Ceiling>();
+  for (const key of CAP_KEYS) {
+    const own = profile?.entries.get(key);
+    const [value, source] =
+      own !== undefined ? [own, "profile"] : [defaults.entries.get(key) ?? DEFAULT_CAPS[key], "defaults"];
+    out.set(key, { value: isDigit(value) ? Number(value) : Number.NaN, source, line: value });
+  }
+  return out;
+}
+
+/**
+ * The parallel mode in force: `auto` only when the effective line says `auto` and comes from the
+ * owner's profile itself (S30); anything else is `off`, which `validate` reports where it isn't fine.
+ */
+export function parallelMode(c: Effective): ParallelMode {
+  const entry = c.values.get("parallel.mode");
+  return entry?.value === "auto" && entry.source === "profile" ? "auto" : "off";
+}
+
+/**
+ * The cap the runner honours (spec 6.1): under `auto`, the smaller of the effective value and the
+ * owner's ceiling, `clamped` (with the ceiling's source) when the ceiling won; under `off`, the
+ * effective value, never clamped. A value that isn't 1 to 9 is returned as it is (`NaN`), unclamped:
+ * `validate` refuses it.
+ */
+export function honouredCap(c: Effective, key: CapKey): { value: number; source: string; clamped: boolean } {
+  const entry = c.values.get(key) ?? { value: DEFAULT_CAPS[key], source: "defaults" };
+  const value = isDigit(entry.value) ? Number(entry.value) : Number.NaN;
+  const ceiling = c.ceilings.get(key);
+  if (parallelMode(c) === "auto" && ceiling !== undefined && ceiling.value < value) {
+    return { value: ceiling.value, source: ceiling.source, clamped: true };
+  }
+  return { value, source: entry.source, clamped: false };
+}
+
+/**
+ * The project's `parallel.shared-files` entries, trimmed, in order, a folder keeping its trailing `/`;
+ * `[]` with no line.
+ */
+export function sharedFiles(c: Effective): string[] {
+  return pathList(c.values.get("parallel.shared-files")?.value ?? "");
 }
 
 /** The problem code for a plain key's value, or undefined when it is fine. */
@@ -667,9 +759,18 @@ export function validate(
     const fine = engine?.modelTable === true && problemOf(key, value, knownRoles, builders, engines) === undefined;
     return fine ? [key] : [];
   });
-  for (const key of [...PROFILE_ONLY.keys(), ...tableKeys]) {
+  for (const key of [...PROFILE_ONLY.keys(), ...tableKeys, "parallel.mode"]) {
     const problem = profileOnlyProblem(c, key);
     if (problem !== undefined) problems.push(problem);
+  }
+  // A profile cap line a project line overrides is still the ceiling under `auto`: report it here
+  // when it isn't 1 to 9, since the loop above sees only the effective line. Under `off` the
+  // ceiling counts for nothing, so the overridden line is ignored, as in 0.3.0.
+  for (const [key, ceiling] of parallelMode(c) === "auto" ? c.ceilings : []) {
+    if (ceiling.source !== "profile" || !Number.isNaN(ceiling.value)) continue;
+    const entry = c.values.get(key);
+    if (entry?.source === "profile") continue;
+    problems.push(`bad-value: ${key} = ${ceiling.line}  (profile)`);
   }
   const repo = c.values.get("repo");
   const root = codeRoot && isAbsolute(codeRoot.value) ? { codeRoot: codeRoot.value } : {};
@@ -689,11 +790,18 @@ export function validate(
 /**
  * For a `PROFILE_ONLY` key, or a line of an engine's model table (`model-table-outside-profile`), set
  * anywhere but the profile itself, to a value that isn't empty, the problem line `validate` reports, as
- * `<code>: <key> = <value>  (<source>) — <why>`; else undefined.
+ * `<code>: <key> = <value>  (<source>) — <why>`; else undefined. `parallel.mode`'s rule is on the
+ * value (S30): `auto` from anywhere but the profile itself is `parallel-outside-profile`, and `off`
+ * may come from any layer, since it only narrows.
  */
 export function profileOnlyProblem(c: Effective, key: string): string | undefined {
-  const code = PROFILE_ONLY.get(key) ?? (TABLE_KEY.test(key) ? "model-table-outside-profile" : undefined);
   const entry = c.values.get(key);
+  const code =
+    key === "parallel.mode"
+      ? entry?.value === "auto"
+        ? "parallel-outside-profile"
+        : undefined
+      : (PROFILE_ONLY.get(key) ?? (TABLE_KEY.test(key) ? "model-table-outside-profile" : undefined));
   if (code === undefined || entry === undefined || entry.value.trim() === "" || entry.source === "profile") {
     return undefined;
   }
@@ -705,8 +813,9 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
 
 /**
  * `factory-config check`'s notes, printed after the problems (R102): each `note renamed-level`, each
- * `note renamed-key: <from> → <to>  (<source>)`, then one `note effort-unverified: <table key> = <id>`
- * per table line an enabled role uses whose id has no verified efforts, in key order.
+ * `note renamed-key: <from> → <to>  (<source>)`, one `note effort-unverified: <table key> = <id>`
+ * per table line an enabled role uses whose id has no verified efforts, in key order, then the
+ * parallel notes (`parallelNotes`).
  */
 export function configNotes(c: Effective, engines: readonly Engine[]): string[] {
   const notes = [
@@ -719,7 +828,39 @@ export function configNotes(c: Effective, engines: readonly Engine[]): string[] 
     unverified.set(tableKey(engine.name, model.value), id);
   }
   const keys = [...unverified.keys()].sort(byKey);
-  return [...notes, ...keys.map((key) => `note effort-unverified: ${key} = ${unverified.get(key) ?? ""}`)];
+  return [
+    ...notes,
+    ...keys.map((key) => `note effort-unverified: ${key} = ${unverified.get(key) ?? ""}`),
+    ...parallelNotes(c),
+  ];
+}
+
+/**
+ * The parallel notes (spec 6.2): `parallel-off` for a builders cap above 1 while the mode is `off`
+ * (the runner holds committing runs to one); `parallel-narrow` for `auto` with one builder honoured;
+ * under `auto` only, `parallel-clamped` for each cap above its ceiling, with the line that set it and
+ * the ceiling's own source. A cap that isn't 1 to 9 gets no note: `validate` reports it.
+ */
+function parallelNotes(c: Effective): string[] {
+  const notes: string[] = [];
+  const builders = c.values.get("parallel.builders");
+  const auto = parallelMode(c) === "auto";
+  if (!auto && builders && isDigit(builders.value) && Number(builders.value) > 1) {
+    notes.push(`note parallel-off: parallel.builders = ${builders.value}  (${builders.source})`);
+  }
+  if (auto && honouredCap(c, "parallel.builders").value === 1) {
+    notes.push(`note parallel-narrow: parallel.mode = auto  (profile)`);
+  }
+  if (!auto) return notes;
+  for (const key of CAP_KEYS) {
+    const honoured = honouredCap(c, key);
+    const entry = c.values.get(key);
+    if (!honoured.clamped || entry === undefined) continue;
+    notes.push(
+      `note parallel-clamped: ${key} = ${entry.value}  (${entry.source}), honoured ${honoured.value}  (${honoured.source})`,
+    );
+  }
+  return notes;
 }
 
 /** The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files). */
