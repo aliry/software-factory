@@ -78,14 +78,24 @@ export interface Collected {
   failures: FactoryError[];
   /** True once the sandboxed steps that bring the branch back were started. */
   sandboxedSteps?: boolean;
+  /** True when a stop ended the bring-back's wait for the runs' lock: nothing was fetched. */
+  stopped?: true;
 }
 
 /**
  * Steps 9-10: takes the clone, collects its outputs, and brings the branch back for a role that
  * commits, even when collecting failed; each sandboxed step within `stepTimeoutMs` when given
- * (after a second signal). Never throws.
+ * (after a second signal). The bring-back waits for the runs' lock at most `lockWaitMs`, unless
+ * `stopped()` ends the wait (`bringBranchBack`); a `lock-busy` is a failure as any other step's.
+ * Never throws.
  */
-export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, stepTimeoutMs?: number): Collected {
+export async function collect(
+  plan: Plan,
+  p: Placed,
+  io: RunIo,
+  gone: WorkerGone,
+  o: { stopped: () => boolean; stepTimeoutMs?: number | undefined; lockWaitMs?: number | undefined },
+): Promise<Collected> {
   const got: Collected = { skipped: 0, failures: [] };
   const step = (f: () => void): void => {
     try {
@@ -99,11 +109,11 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, step
   if (!taken) return got;
   step(() => (got.skipped = collectOutputs(taken, p.runDir).skipped));
   if (plan.role.commits) {
-    step(() => {
+    try {
       got.sandboxedSteps = true;
       const sandbox = sandboxFor(plan, io, p, taken.path, taken.tmp, "steps");
       const profileFile = stepsProfileFile(p.runDir, taken, sandbox.profile);
-      const back = bringBranchBack(taken, {
+      const back = await bringBranchBack(taken, {
         repo: plan.repo,
         branch: p.branch,
         base: plan.base,
@@ -111,10 +121,16 @@ export function collect(plan: Plan, p: Placed, io: RunIo, gone: WorkerGone, step
         env: sandbox.env,
         repoEnv: io.env,
         runId: p.marker,
-        ...(stepTimeoutMs !== undefined ? { stepTimeoutMs } : {}),
+        runsDir: plan.runsDir,
+        stopped: o.stopped,
+        ...(o.stepTimeoutMs !== undefined ? { stepTimeoutMs: o.stepTimeoutMs } : {}),
+        ...(o.lockWaitMs !== undefined ? { lockWaitMs: o.lockWaitMs } : {}),
       });
-      if (back) got.head = back.head;
-    });
+      if (back && "stopped" in back) got.stopped = true;
+      else if (back) got.head = back.head;
+    } catch (e) {
+      got.failures.push(toFactoryError(e));
+    }
   }
   return got;
 }

@@ -25,7 +25,9 @@ import { escapeControls, escaped } from "../lib/escape.ts";
 import { foldName, isWithin, realpathLoose } from "../lib/paths.ts";
 import { run, runBytes, runCapped, runOk } from "../lib/proc.ts";
 import type { RunResult } from "../lib/proc.ts";
+import { withLock } from "./lock.ts";
 import { RUN_ID, RUN_MARKER } from "./profile.ts";
+import { turns } from "./stop.ts";
 
 /*
  * A worker's clone (R3): its own `.git`, objects shared with the product repo through
@@ -861,8 +863,13 @@ function checkReservedPaths(o: {
  * head, or null (and makes no ref) when the branch has no commits beyond `base`. Refuses
  * (`branch-exists`) when the repo already has the branch, and (`reserved-path`, 65) a branch whose
  * commits hold a staging folder, checked in a repo of the runner's own before the fetch.
+ * The fetch runs under the runs' lock (`runsDir`), taken in turns of `LOCK_TURN_MS` (R114): after
+ * each failed try the event loop turns, so a signal reaches its handler, and then `stopped()` is
+ * asked; true ends the wait with `{ stopped: true }`, nothing fetched. Past `lockWaitMs` (by
+ * default `stepTimeoutMs` when given, else ten minutes, R140) the last `lock-busy` (75) is thrown,
+ * naming the whole wait.
  */
-export function bringBranchBack(
+export async function bringBranchBack(
   clone: TakenClone,
   o: {
     repo: string;
@@ -874,8 +881,14 @@ export function bringBranchBack(
     runId: string;
     /** How long a sandboxed step may take; ten minutes by default. */
     stepTimeoutMs?: number;
+    /** The runs' folder, whose lock the fetch is under. */
+    runsDir: string;
+    /** True once the run is to end rather than wait on for the lock; asked only after a failed try. */
+    stopped: () => boolean;
+    /** How long to wait for the runs' lock in all: `stepTimeoutMs`, else ten minutes, by default. */
+    lockWaitMs?: number;
   },
-): { head: string } | null {
+): Promise<BroughtBack> {
   const ref = `refs/heads/${o.branch}`;
   const repoEnv = ownerGitEnv(o.repoEnv);
   const inClone = (...args: string[]): Buffer => {
@@ -904,21 +917,44 @@ export function bringBranchBack(
   writeFileSync(file, bundle, { flag: "wx", mode: 0o600 });
   inRepo("bundle", "verify", "-q", file);
   checkReservedPaths({ bundle: file, runner: ensureRunnerDir(clone.origin), repo: o.repo, ref, base: o.base, repoEnv });
-  try {
-    // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
-    // never fetched: git would recurse into the owner's initialized ones, over the network.
-    const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
-    inRepo("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
-    const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
-    if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
-      throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
+  const fetchIt = (): { head: string } => {
+    try {
+      // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
+      // never fetched: git would recurse into the owner's initialized ones, over the network.
+      const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
+      inRepo("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
+      const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
+      if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
+        throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
+      }
+      return { head };
+    } catch (e) {
+      if (hasRef()) run("git", ["-C", o.repo, "update-ref", "-d", ref], { env: repoEnv });
+      throw e;
     }
-    return { head };
-  } catch (e) {
-    if (hasRef()) run("git", ["-C", o.repo, "update-ref", "-d", ref], { env: repoEnv });
-    throw e;
+  };
+  const lockWaitMs = o.lockWaitMs ?? o.stepTimeoutMs ?? 10 * 60 * 1000;
+  const deadline = Date.now() + lockWaitMs;
+  for (;;) {
+    try {
+      return withLock(o.runsDir, fetchIt, Math.max(0, Math.min(LOCK_TURN_MS, deadline - Date.now())));
+    } catch (e) {
+      if (!(e instanceof FactoryError) || e.code !== "lock-busy") throw e;
+      await turns();
+      if (o.stopped()) return { stopped: true };
+      if (Date.now() >= deadline) {
+        const message = e.message.replace(/ for over [0-9.]+ s/, ` for over ${lockWaitMs / 1000} s`);
+        throw new FactoryError("lock-busy", message, e.exitCode);
+      }
+    }
   }
 }
+
+/** How long one turn at the runs' lock lasts, at the bring-back. */
+const LOCK_TURN_MS = 1000;
+
+/** What `bringBranchBack` returns: the head brought back, a stop that ended its wait, or null (no new commits). */
+export type BroughtBack = { head: string } | { stopped: true } | null;
 
 /** True for what a flag (EPERM) or an ACL or a mode (EACCES) may have stopped. */
 function lockedOut(e: unknown): boolean {

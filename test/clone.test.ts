@@ -17,7 +17,7 @@ import { escapeControls, escaped } from "../src/lib/escape.ts";
 import { RunRecorder } from "../src/run/record.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { Writable } from "node:stream";
-import type { TakenClone } from "../src/run/clone.ts";
+import type { BroughtBack, TakenClone } from "../src/run/clone.ts";
 import { sandboxProfile, workerEnv } from "../src/run/profile.ts";
 import type { SandboxPaths } from "../src/run/profile.ts";
 import { claudeRules, workerClaudeDir } from "./helpers/rules.ts";
@@ -85,7 +85,7 @@ const takenPath = (s: Setup): string => join(runnerDir(s.dir), "clone");
 const takenBundle = (s: Setup): string => join(runnerDir(s.dir), "branch.bundle");
 
 /** Takes `s`'s clone and brings run r0001's branch back from it, through a bundle. */
-function back(s: Setup, o: BackOptions = {}): { head: string } | null {
+function back(s: Setup, o: BackOptions = {}): Promise<BroughtBack> {
   return bringBranchBack(takeClone(GONE, s.dir, s.root), {
     repo: s.repo,
     branch: BRANCH,
@@ -94,6 +94,8 @@ function back(s: Setup, o: BackOptions = {}): { head: string } | null {
     env: o.env ?? s.env,
     repoEnv: o.repoEnv ?? s.env,
     runId: TEST_RUN,
+    runsDir: join(s.home, "runs"),
+    stopped: () => false,
     ...(o.stepTimeoutMs !== undefined ? { stepTimeoutMs: o.stepTimeoutMs } : {}),
   });
 }
@@ -143,6 +145,10 @@ const chflags = (...args: string[]): void => void runOk("/usr/bin/chflags", args
 /** Asserts `fn` throws a FactoryError with `code`. */
 function assertCode(fn: () => unknown, code: string): void {
   assert.throws(fn, (e: unknown) => e instanceof FactoryError && e.code === code);
+}
+
+async function rejectsCode(fn: () => Promise<unknown>, code: string): Promise<void> {
+  await assert.rejects(fn, (e: unknown) => e instanceof FactoryError && e.code === code);
 }
 
 describe("proc", () => {
@@ -417,42 +423,42 @@ describe("the worker clone", () => {
     assert.deepEqual(tree(runDir), ["output/", "output/deep/", "output/deep/notes.md"]);
   });
 
-  test("a committed branch comes back as factory/r0001 at the clone's head", (t) => {
+  test("a committed branch comes back as factory/r0001 at the clone's head", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     commitIn(s, s.dir, "two.txt");
     const head = s.git(s.dir, "rev-parse", "HEAD");
-    assert.deepEqual(back(s), { head });
+    assert.deepEqual(await back(s), { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);
     assert.equal(s.git(s.repo, "remote"), "");
     assert.equal(s.git(s.repo, "branch", "--show-current"), "main");
     assert.equal(existsSync(join(s.repo, ".git/FETCH_HEAD")), false);
   });
 
-  test("a tag smuggled into the bundle is not fetched", (t) => {
+  test("a tag smuggled into the bundle is not fetched", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     s.git(s.dir, "tag", "v9.9.9");
     // The bundle is rewritten with a tag ref beside the branch.
-    assert.ok(back(s, tamper(s, `git -C "$SF_CLONE" bundle create -q - ${BRANCH} v9.9.9 ^${s.base}`)));
+    assert.ok(await back(s, tamper(s, `git -C "$SF_CLONE" bundle create -q - ${BRANCH} v9.9.9 ^${s.base}`)));
     assert.match(s.git(takenPath(s), "bundle", "list-heads", takenBundle(s)), /refs\/tags\/v9\.9\.9/);
     assert.equal(s.git(s.repo, "tag", "--list"), "");
   });
 
-  test("no new commits → null, no ref", (t) => {
+  test("no new commits → null, no ref", async (t) => {
     const s = cloned(t);
     const before = s.git(s.repo, "for-each-ref");
-    assert.equal(back(s), null);
+    assert.equal(await back(s), null);
     assert.equal(s.git(s.repo, "for-each-ref"), before);
     assert.equal(existsSync(takenBundle(s)), false);
   });
 
-  test("the bundle comes through the sandboxed step's stdout into the runner's own file", (t) => {
+  test("the bundle comes through the sandboxed step's stdout into the runner's own file", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const log = join(tempDir(t), "argv.log");
     const record = { sandboxPrefix: ["/bin/sh", "-c", 'echo "$*" >> "$SF_LOG"; exec "$@"', "sh"] };
-    const got = back(s, { ...record, env: { ...s.env, SF_LOG: log } });
+    const got = await back(s, { ...record, env: { ...s.env, SF_LOG: log } });
     assert.ok(got);
     const create = readFileSync(log, "utf8").split("\n").find((l) => l.includes("bundle create"));
     assert.match(create ?? "", new RegExp(` bundle create -q - refs/heads/${BRANCH} \\^${s.base}$`));
@@ -471,33 +477,33 @@ describe("the worker clone", () => {
     ["a partial (@filter) bundle", 'git -C "$SF_CLONE" bundle create -q - --filter=blob:none "$SF_REF" "^$SF_BASE"'],
   ];
   for (const [what, script] of BAD_STDOUT) {
-    test(`a bundle with ${what} → bad-bundle, no ref`, (t) => {
+    test(`a bundle with ${what} → bad-bundle, no ref`, async (t) => {
       const s = cloned(t);
       commitIn(s, s.dir, "one.txt");
       const before = s.git(s.repo, "for-each-ref");
       const o = tamper(s, script);
       o.env = { ...o.env, SF_REF: `refs/heads/${BRANCH}`, SF_BASE: s.base };
-      assertCode(() => back(s, o), "bad-bundle");
+      await rejectsCode(() => back(s, o), "bad-bundle");
       assert.equal(s.git(s.repo, "for-each-ref"), before);
     });
   }
 
-  test("a v3 bundle with its @object-format capability is accepted", (t) => {
+  test("a v3 bundle with its @object-format capability is accepted", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const head = s.git(s.dir, "rev-parse", "HEAD");
     const v3 = 'git -C "$SF_CLONE" bundle create -q --version=3 - "$SF_REF" "^$SF_BASE"';
     const o = tamper(s, v3);
     o.env = { ...o.env, SF_REF: `refs/heads/${BRANCH}`, SF_BASE: s.base };
-    assert.deepEqual(back(s, o), { head });
+    assert.deepEqual(await back(s, o), { head });
     assert.match(readFileSync(takenBundle(s), "latin1"), /^# v3 git bundle\n@object-format=sha1\n/);
   });
 
-  test("the bundle step's stdout is a pipe the runner reads (Node's is a socket pair), never a file", (t) => {
+  test("the bundle step's stdout is a pipe the runner reads (Node's is a socket pair), never a file", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const check = '{ [ -S /dev/stdout ] || [ -p /dev/stdout ]; } && [ ! -f /dev/stdout ] || { echo "not a pipe" >&2; exit 1; }';
-    assert.ok(back(s, tamper(s, `${check}; exec "$@"`)));
+    assert.ok(await back(s, tamper(s, `${check}; exec "$@"`)));
   });
 
   /** Whether `pid` (read from `file`) is still alive. */
@@ -516,18 +522,18 @@ describe("the worker clone", () => {
       } catch {}
     });
 
-  test("a bundle step that leaves a process behind in its group: it is killed, and the branch comes back", (t) => {
+  test("a bundle step that leaves a process behind in its group: it is killed, and the branch comes back", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const pidFile = join(tempDir(t), "pid");
     killLater(t, pidFile);
     const o = tamper(s, '"$@"; /bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$SF_PID"');
     o.env = { ...o.env, SF_PID: pidFile };
-    assert.ok(back(s, o));
+    assert.ok(await back(s, o));
     assert.equal(alive(pidFile), false, "the leftover in the step's group was killed");
   });
 
-  test("a bundle step that leaves a marked process outside its group: it is killed, the branch comes back", (t) => {
+  test("a bundle step that leaves a marked process outside its group: it is killed, the branch comes back", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const pidFile = join(tempDir(t), "pid");
@@ -537,11 +543,11 @@ describe("the worker clone", () => {
       { detached: true, stdio: "ignore" }); require("fs").writeFileSync(process.env.SF_PID, String(c.pid)); c.unref();`;
     const o = tamper(s, `"$@"; ${JSON.stringify(process.execPath)} -e '${away}'`);
     o.env = { ...o.env, ...workerEnv({ runTmp: tempDir(t) }, TEST_RUN), SF_PID: pidFile };
-    assert.ok(back(s, o));
+    assert.ok(await back(s, o));
     assert.equal(alive(pidFile), false, "the marked process that left the group was killed");
   });
 
-  test("a bundle step that times out: its group is killed, command-failed, no ref", (t) => {
+  test("a bundle step that times out: its group is killed, command-failed, no ref", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const pidFile = join(tempDir(t), "pid");
@@ -551,23 +557,23 @@ describe("the worker clone", () => {
     const o = tamper(s, '"$@"; /bin/sleep 30 & echo $! > "$SF_PID"');
     o.env = { ...o.env, SF_PID: pidFile };
     const started = Date.now();
-    assertCode(() => back(s, { ...o, stepTimeoutMs: 1000 }), "command-failed");
+    await rejectsCode(() => back(s, { ...o, stepTimeoutMs: 1000 }), "command-failed");
     assert.ok(Date.now() - started < 10_000);
     assert.equal(alive(pidFile), false, "the step's group was killed at the timeout");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
     assert.equal(existsSync(takenBundle(s)), false);
   });
 
-  test("the taken clone swapped for a link during a sandboxed step → bad-clone, no ref", (t) => {
+  test("the taken clone swapped for a link during a sandboxed step → bad-clone, no ref", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     const before = s.git(s.repo, "for-each-ref");
     const swap = '"$@" && mv "$SF_CLONE" "$SF_CLONE.x" && ln -s "$SF_CLONE.x" "$SF_CLONE"';
-    assertCode(() => back(s, tamper(s, swap)), "bad-clone");
+    await rejectsCode(() => back(s, tamper(s, swap)), "bad-clone");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
   });
 
-  test("a malformed object in the bundle fails the fetch's object check, no ref", (t) => {
+  test("a malformed object in the bundle fails the fetch's object check, no ref", async (t) => {
     const s = cloned(t);
     const tree = s.git(s.dir, "rev-parse", "HEAD^{tree}");
     const body = `tree ${tree}\nparent ${s.base}\nauthor A a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\nmsg\n`;
@@ -577,11 +583,11 @@ describe("the worker clone", () => {
     }).stdout.trim();
     s.git(s.dir, "update-ref", `refs/heads/${BRANCH}`, bad);
     const before = s.git(s.repo, "for-each-ref");
-    assertCode(() => back(s), "command-failed");
+    await rejectsCode(() => back(s), "command-failed");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
   });
 
-  test("the owner's initialized submodule: the fetch never recurses into it; only the one ref changes", (t) => {
+  test("the owner's initialized submodule: the fetch never recurses into it; only the one ref changes", async (t) => {
     const s = withSubmodule(t);
     // The submodule's origin moves on, and the worker points the gitlink at that new commit.
     commitIn(s, s.subsrc, "later.txt");
@@ -591,7 +597,7 @@ describe("the worker clone", () => {
     const subBefore = tree(sub);
     const subRefs = s.git(sub, "for-each-ref");
     const before = s.git(s.repo, "for-each-ref", "--format=%(refname)");
-    const got = back(s);
+    const got = await back(s);
     assert.ok(got);
     assert.deepEqual(tree(sub), subBefore, "nothing written in .git/modules/sub");
     assert.equal(s.git(sub, "for-each-ref"), subRefs);
@@ -599,7 +605,7 @@ describe("the worker clone", () => {
     assert.deepEqual(after.split("\n").filter((r) => !before.split("\n").includes(r)), [`refs/heads/${BRANCH}`]);
   });
 
-  test("a new root that bumps the gitlink to an unknown commit → not-descendant, no ref left", (t) => {
+  test("a new root that bumps the gitlink to an unknown commit → not-descendant, no ref left", async (t) => {
     const s = withSubmodule(t);
     s.git(s.dir, "checkout", "-q", "--orphan", "rewritten");
     s.git(s.dir, "commit", "-q", "-m", "a new root");
@@ -607,11 +613,11 @@ describe("the worker clone", () => {
     s.git(s.dir, "commit", "-q", "-m", "bump");
     s.git(s.dir, "branch", "-f", BRANCH, "rewritten");
     const before = s.git(s.repo, "for-each-ref");
-    assertCode(() => back(s), "not-descendant");
+    await rejectsCode(() => back(s), "not-descendant");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
   });
 
-  test("a failure after the fetch has made the ref → the ref is removed again", (t) => {
+  test("a failure after the fetch has made the ref → the ref is removed again", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     // A git first on the owner's PATH that fails the step right after the fetch.
@@ -622,7 +628,7 @@ describe("the worker clone", () => {
     writeFileSync(shim, `#!/bin/sh\necho "$*" >> "${log}"\ncase "$*" in *"rev-parse --verify"*) exit 1;; esac\nexec "${real}" "$@"\n`);
     chmodSync(shim, 0o755);
     const before = s.git(s.repo, "for-each-ref");
-    assertCode(() => back(s, { repoEnv: { ...s.env, PATH: `${bin}:${s.env.PATH ?? ""}` } }), "command-failed");
+    await rejectsCode(() => back(s, { repoEnv: { ...s.env, PATH: `${bin}:${s.env.PATH ?? ""}` } }), "command-failed");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
     assert.match(readFileSync(log, "utf8"), / fetch .*--recurse-submodules=no --no-auto-maintenance /, "the fetch ran");
   });
@@ -632,18 +638,18 @@ describe("the worker clone", () => {
     assert.deepEqual(ownerGitEnv(env), { PATH: "/usr/bin", GIT_CONFIG_NOSYSTEM: "1" });
   });
 
-  test("the owner's git gets neither the worker's environment nor GIT_* or XDG_* variables", (t) => {
+  test("the owner's git gets neither the worker's environment nor GIT_* or XDG_* variables", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     mkdirSync(s.tmp);
     const trace = join(s.tmp, "trace.log");
     const decoy = join(tempDir(t), "decoy.git");
     s.git(s.home, "init", "-q", "--bare", decoy);
-    const got = back(s, {
+    const got = await back(s, {
       env: { ...s.env, GIT_TRACE: trace },
       repoEnv: { ...s.env, GIT_DIR: decoy, XDG_CONFIG_HOME: join(s.home, "nowhere") },
     });
-    assert.ok(got);
+    assert.ok(got && "head" in got);
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), got.head);
     assert.equal(s.git(decoy, "for-each-ref"), "");
     const traced = readFileSync(trace, "utf8");
@@ -651,15 +657,15 @@ describe("the worker clone", () => {
     assert.doesNotMatch(traced, /fetch|verify/);
   });
 
-  test("a branch the repo already has → branch-exists, unchanged", (t) => {
+  test("a branch the repo already has → branch-exists, unchanged", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     s.git(s.repo, "branch", BRANCH);
-    assertCode(() => back(s), "branch-exists");
+    await rejectsCode(() => back(s), "branch-exists");
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), s.base);
   });
 
-  test("a worker that force-adds .factory-output/report.md in a commit → reserved-path (65), nothing fetched", (t) => {
+  test("a worker that force-adds .factory-output/report.md in a commit → reserved-path (65), nothing fetched", async (t) => {
     const s = cloned(t);
     commitIn(s, s.dir, "one.txt");
     mkdirSync(join(s.dir, ".factory-output"));
@@ -668,7 +674,7 @@ describe("the worker clone", () => {
     s.git(s.dir, "commit", "-q", "-m", "the report");
     const head = s.git(s.dir, "rev-parse", "HEAD");
     const before = s.git(s.repo, "for-each-ref");
-    assert.throws(
+    await assert.rejects(
       () => back(s),
       (e: unknown) => e instanceof FactoryError && e.code === "reserved-path" && e.exitCode === 65,
     );
@@ -683,7 +689,7 @@ describe("the worker clone", () => {
     ["a staging folder's name as a file", ["docs/.factory-input"]],
   ];
   for (const [what, files] of RESERVED) {
-    test(`${what} → reserved-path, no ref`, (t) => {
+    test(`${what} → reserved-path, no ref`, async (t) => {
       const s = cloned(t);
       for (const file of files) {
         mkdirSync(dirname(join(s.dir, file)), { recursive: true });
@@ -692,12 +698,12 @@ describe("the worker clone", () => {
       }
       s.git(s.dir, "commit", "-q", "-m", "staged");
       const before = s.git(s.repo, "for-each-ref");
-      assertCode(() => back(s), "reserved-path");
+      await rejectsCode(() => back(s), "reserved-path");
       assert.equal(s.git(s.repo, "for-each-ref"), before);
     });
   }
 
-  test("a staging folder committed, then removed in a later commit → reserved-path: the history holds it", (t) => {
+  test("a staging folder committed, then removed in a later commit → reserved-path: the history holds it", async (t) => {
     const s = cloned(t);
     mkdirSync(join(s.dir, ".factory-input"), { recursive: true });
     writeFileSync(join(s.dir, ".factory-input/notes.md"), "synthetic\n");
@@ -707,28 +713,28 @@ describe("the worker clone", () => {
     s.git(s.dir, "commit", "-q", "-m", "unstaged");
     commitIn(s, s.dir, "one.txt");
     const before = s.git(s.repo, "for-each-ref");
-    assertCode(() => back(s), "reserved-path");
+    await rejectsCode(() => back(s), "reserved-path");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
   });
 
-  test("a name that only contains a staging folder's name comes back", (t) => {
+  test("a name that only contains a staging folder's name comes back", async (t) => {
     const s = cloned(t);
     mkdirSync(join(s.dir, "docs"));
     writeFileSync(join(s.dir, "docs/.factory-inputs.md"), "synthetic\n");
     s.git(s.dir, "add", "docs/.factory-inputs.md");
     s.git(s.dir, "commit", "-q", "-m", "docs");
     const head = s.git(s.dir, "rev-parse", "HEAD");
-    assert.deepEqual(back(s), { head });
+    assert.deepEqual(await back(s), { head });
     assert.equal(existsSync(join(runnerDir(s.dir), "check.git")), false);
   });
 
-  test("a branch that doesn't descend from the base → not-descendant, no ref", (t) => {
+  test("a branch that doesn't descend from the base → not-descendant, no ref", async (t) => {
     const s = cloned(t);
     s.git(s.dir, "checkout", "-q", "--orphan", "rewritten");
     s.git(s.dir, "commit", "-q", "-m", "a new root");
     s.git(s.dir, "branch", "-f", BRANCH, "rewritten");
     const before = s.git(s.repo, "for-each-ref");
-    assertCode(() => back(s), "not-descendant");
+    await rejectsCode(() => back(s), "not-descendant");
     assert.equal(s.git(s.repo, "for-each-ref"), before);
   });
 
@@ -1032,7 +1038,7 @@ describe("the worker clone", () => {
 });
 
 describe("the worker clone under the sandbox profile", { skip: process.platform !== "darwin" }, () => {
-  test("a committed branch comes back as factory/r0001 at the clone's head, with the real profile", (t) => {
+  test("a committed branch comes back as factory/r0001 at the clone's head, with the real profile", async (t) => {
     const s = cloned(t);
     mkdirSync(s.tmp);
     const p: SandboxPaths = {
@@ -1071,7 +1077,7 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
     const q: SandboxPaths = { ...p, clone: taken.path, runTmp: taken.tmp };
     const stepPrefix = ["/usr/bin/sandbox-exec", "-p", sandboxProfile(q, claudeRules(q))];
     const stepEnv = { ...env, ...workerEnv(q, TEST_RUN) };
-    const got = bringBranchBack(taken, {
+    const got = await bringBranchBack(taken, {
       repo: s.repo,
       branch: BRANCH,
       base: s.base,
@@ -1079,6 +1085,8 @@ describe("the worker clone under the sandbox profile", { skip: process.platform 
       env: stepEnv,
       repoEnv: s.env,
       runId: TEST_RUN,
+      runsDir: join(s.home, "runs"),
+      stopped: () => false,
     });
     assert.deepEqual(got, { head });
     assert.equal(s.git(s.repo, "rev-parse", `refs/heads/${BRANCH}`), head);
