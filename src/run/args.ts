@@ -6,7 +6,7 @@ import type { Effort } from "../config/resolve.ts";
 
 export const USAGE = [
   "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
-  "            [--milestone <id>] [--work <slug>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
+  "            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
   "usage: factory-run --leftovers [--workspace <dir>]",
@@ -28,6 +28,8 @@ export interface RunArgs {
   milestone?: string;
   /** The piece of work the run belongs to (`WORK_SLUG`), recorded in `run.json`. */
   work?: string;
+  /** The run's task (`TASK_FORM`), recorded in `run.json`; given only with `--work` and `--milestone`. */
+  task?: string;
   keep: boolean;
   spike: boolean;
   dryRun: boolean;
@@ -85,6 +87,11 @@ export const MILESTONE_FORM = /^[A-Za-z0-9]{1,40}$/;
  * the runs that name no piece of work. Shared by `factory-run --work` and `factory-metrics --work`.
  */
 export const WORK_SLUG = /^(?!unrecorded$)[a-z0-9]{1,40}$/;
+/**
+ * A run's task (R121): `<n>`, a task of the plan; `F<n>`, a fix task of the milestone; `suite`, a
+ * suite run. Plan tasks start at 1, and four digits bound the field to a token.
+ */
+export const TASK_FORM = /^(?:[1-9]\d{0,3}|F[1-9]\d{0,3}|suite)$/;
 
 function isEffort(s: string): s is Effort {
   return EFFORTS.some((e) => e === s);
@@ -109,6 +116,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
         effort: { type: "string" },
         milestone: { type: "string" },
         work: { type: "string" },
+        task: { type: "string" },
         workspace: { type: "string" },
         keep: { type: "boolean" },
         spike: { type: "boolean" },
@@ -131,6 +139,10 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   if (v.run !== undefined && !RUN_ID_FORM.test(v.run)) throw usage(`--run must look like r0001: ${v.run}`);
   if (v.milestone !== undefined && !MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
   if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${v.work}`);
+  if (v.task !== undefined && !TASK_FORM.test(v.task)) throw usage(`--task must be <n>, F<n> or suite: ${v.task}`);
+  if (v.task !== undefined && (v.work === undefined || v.milestone === undefined)) {
+    throw usage("--task needs --work and --milestone");
+  }
   const effort = v.effort;
   if (effort !== undefined && !isEffort(effort)) {
     throw usage(`--effort must be one of ${EFFORTS.join("|")}: ${effort}`);
@@ -152,6 +164,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
     workspace: resolve(cwd, v.workspace ?? "."),
     milestone: v.milestone,
     work: v.work,
+    task: v.task,
     keep: v.keep ?? false,
     spike: v.spike ?? false,
     dryRun: v["dry-run"] ?? false,

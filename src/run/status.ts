@@ -37,6 +37,8 @@ export interface RunRecord {
   milestone?: string;
   /** The piece of work's slug (`--work`), when given. */
   work?: string;
+  /** The run's task (`--task`, `TASK_FORM`), when given. */
+  task?: string;
   /** The version of the plugin whose runner wrote the record (older records lack it: "unrecorded"). */
   plugin?: string;
   /** The base commit's sha. */

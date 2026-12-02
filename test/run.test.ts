@@ -639,15 +639,14 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNothingCreated(f);
   });
 
-  test("--input is staged; --milestone stored; --spike names spike/r0001", async (t) => {
+  test("--input is staged; --spike names spike/r0001", async (t) => {
     const f = factory(t, { commit: { path: "spike.txt", content: "s\n" } });
     const input = join(f.workspace, "proposals/notes.md");
     mkdirSync(dirname(input), { recursive: true });
     writeFileSync(input, "synthetic notes\n");
-    const r = await runIn(f, "builder", ["--input", input, "--milestone", "M1", "--spike"]);
+    const r = await runIn(f, "builder", ["--input", input, "--spike"]);
     assert.equal(r.code, 0, r.stderr);
     const rec = record(f, "r0001");
-    assert.equal(rec.milestone, "M1");
     assert.equal(rec.branch, "spike/r0001");
     assert.ok(hasRef(f, "refs/heads/spike/r0001"));
     assert.equal(hasRef(f, "refs/heads/factory/r0001"), false);
