@@ -1116,7 +1116,9 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.match(r.stderr, /r0001: status-unwritten: .*failed builder \d+ -/);
     assert.equal(lastLine(r.stdout), "run r0001: failed, worker missing, report runs/r0001/report.md");
     assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "clone/work.txt")), "the clone is kept");
-    assert.ok(hasRef(f, "refs/heads/factory/r0001"), "the branch came back all the same");
+    // Its own commits can't be written before the fetch, so the branch doesn't come back (spec 6.4).
+    assert.equal(hasRef(f, "refs/heads/factory/r0001"), false, "the branch came back with no own-commits file");
+    assert.equal(existsSync(join(dir, "own-commits")), false);
     // The steps' profile, which the run folder couldn't take, went beside the taken clone instead.
     assert.equal(existsSync(join(dir, "steps.sb")), false);
     assert.ok(existsSync(join(runnerDir(f.clone("r0001")), "steps.sb")), "the steps' profile by the clone");

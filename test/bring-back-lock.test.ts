@@ -81,8 +81,9 @@ function takenWithCommit(t: TestContext): { taken: TakenClone; o: Parameters<typ
   git(dir, "commit", "-q", "-m", "one");
   const taken = takeClone(noWorkerStarted(), dir, wroot);
   const runsDir = join(home, "factories/demo/runs");
-  mkdirSync(runsDir, { recursive: true });
-  const o = { repo, branch: BRANCH, base, sandboxPrefix: [], env, repoEnv: env, runId: TEST_RUN, runsDir, stopped: () => false };
+  const runDir = join(runsDir, "r0001");
+  mkdirSync(runDir, { recursive: true });
+  const o = { repo, branch: BRANCH, base, sandboxPrefix: [], env, repoEnv: env, runId: TEST_RUN, runsDir, runDir, stopped: () => false };
   return { taken, o, repo, env };
 }
 
