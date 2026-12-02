@@ -29,11 +29,15 @@ import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../wor
  * checks; the merge and every check of the run and the work branch run under the runs' lock, against
  * the tip it then merges. It takes a run id only: the slug is the run's record's `work`, never an
  * argument, and nothing else a caller names reaches git.
- * Step 4's adoption and `--main` are Task 14's; the merge's nonce, its own-commit check and step 11
- * are Task 13b's.
+ * Step 4's adoption and `--main` are Task 14's.
  */
 
 export const MERGE_USAGE = "usage: factory-merge <run-id> | --main <slug> [--workspace <dir>]";
+
+/** A merge's nonce: 128 bits, as 32 hex (spec 6.4, "The nonce"). */
+const NONCE = /^[0-9a-f]{32}$/;
+/** How many merges step 10 makes before it stops, each found to be a run's own commit. */
+const MERGE_TRIES = 3;
 
 export interface MergeArgs {
   /** The run to merge (`RUN_ID_FORM`). */
@@ -46,7 +50,7 @@ export interface MergeArgs {
 
 export interface MergeIo {
   stdout: (line: string) => void;
-  /** 32 hex for a merge's trailer, drawn at the merge (Task 13b). */
+  /** 32 hex for a merge's trailer, drawn at each try of the merge and kept nowhere else (R113). */
   nonce: () => string;
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
   lockWaitMs?: number;
@@ -203,8 +207,8 @@ function lineOf(r: Mergeable, records: readonly RunRecord[]): Map<string, RunRec
 }
 
 /**
- * Merges run `args.run`'s head onto its work branch (spec 6.4 `factory-merge`, steps 1-3, 5-10 and
- * 12; Task 14 adds step 4's adoption and `--main`, which until then is a usage error). Before any
+ * Merges run `args.run`'s head onto its work branch (spec 6.4 `factory-merge`, steps 1-3 and 5-12;
+ * Task 14 adds step 4's adoption and `--main`, which until then is a usage error). Before any
  * git, the workspace's checks (`workContext`, `upgrade-pending` among them) and step 1's record
  * checks, then `checkIntegration` (`no-integration`); then, under one `withLock`, every step in the
  * spec's order, each git call in the Global Constraints' forms: the integration worktree's through
@@ -330,25 +334,77 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
         throw refuse("guard-hit", `${hits.length} hit(s) (${kinds}) in ${range}: factory-guard ${range} lists them`);
       }
 
-      // 10. The merge, of the head by its sha, never a fast-forward; a failed one undone.
+      // 10. The merge, of the head by its sha, never a fast-forward, its message ending in a trailer
+      // whose nonce is drawn for this try and kept only here; a failed one undone. A merge that is a
+      // run's own commit (a worker wrote it first) is moved back off, and made again with a new nonce.
       const of = [r.milestone, r.task === undefined ? undefined : tn(r)].filter((s) => s !== undefined).join(" ");
       const subject = `Merge factory/${id}${of === "" ? "" : ` (${of})`} into ${branch}`;
-      const made = i.run(["merge", "--no-ff", "--no-edit", "-m", subject, "--end-of-options", head]);
-      if (made.status !== 0) {
-        const undone = i.run(["merge", "--abort"]);
-        if (undone.status === 0) throw gitFailed(`git merge of ${id} failed, and was undone`, made);
-        // An abort that fails leaves the merge halfway: never say it was undone.
-        const why = `git merge of ${id} failed${gitSaid(made, (l) => ` (${l})`)}`;
+      const readTip = (what: string): string => {
+        const now = i.read(["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]);
+        const sha = now.stdout.trim();
+        if (now.status !== 0 || !OID.test(sha)) throw gitFailed(`git can't read ${branch}'s ${what}`, now);
+        return sha;
+      };
+      let M = "";
+      for (let tries = 1; ; tries += 1) {
+        const nonce = io.nonce();
+        if (!NONCE.test(nonce)) throw new FactoryError("git-failed", `the nonce for ${id}'s merge isn't 32 hex; nothing was merged`, 70);
+        const made = i.run(["merge", "--no-ff", "--no-edit", "-m", subject, "-m", `Factory-Merge: ${nonce}`, "--end-of-options", head]);
+        if (made.status !== 0) {
+          const undone = i.run(["merge", "--abort"]);
+          if (undone.status === 0) throw gitFailed(`git merge of ${id} failed, and was undone`, made);
+          // An abort that fails leaves the merge halfway: never say it was undone.
+          const why = `git merge of ${id} failed${gitSaid(made, (l) => ` (${l})`)}`;
+          throw new FactoryError(
+            "git-failed",
+            `${why}, and could not be undone${gitSaid(undone, (l) => `: ${l}`)}; the integration worktree may hold a merge stopped halfway: ask the owner`,
+            70,
+          );
+        }
+        const sha = readTip("new tip");
+        if (sha === T) throw new FactoryError("git-failed", `git merge of ${id} left ${branch} at ${short(T)}`, 70);
+        const owner = own.get(sha);
+        if (owner === undefined) {
+          M = sha;
+          break;
+        }
+        const at = `git merge of ${id} made ${short(sha)}, an own commit of ${owner}`;
+        // The undo moves the branch back only over the merge just made: anything else on top stays.
+        const again = readTip("tip before the undo");
+        if (again !== sha) {
+          throw new FactoryError(
+            "git-failed",
+            `${at}, and ${branch} is now at ${short(again)}, not that merge; nothing was moved or recorded: ask the owner`,
+            70,
+          );
+        }
+        const undo = i.run(["reset", "--keep", "--end-of-options", T]);
+        if (undo.status !== 0) throw gitFailed(`${at}, and git reset --keep to ${short(T)} failed; nothing was recorded: ask the owner`, undo);
+        if (tries >= MERGE_TRIES) {
+          throw new FactoryError(
+            "git-failed",
+            `${at}, on each of ${MERGE_TRIES} tries; ${branch} is back at ${short(T)}, nothing was recorded: ask the owner`,
+            70,
+          );
+        }
+      }
+
+      // 11. The check after: the merge is the one checked, its parents T and the head, its tree step 7's.
+      const after = i.read(["rev-list", "--parents", "-n", "1", "--end-of-options", M]);
+      const parents = after.stdout.trim().split(" ");
+      const treeOf = i.read(["rev-parse", "--verify", "--end-of-options", `${M}^{tree}`]);
+      if (after.status !== 0 || treeOf.status !== 0) {
+        throw gitFailed(`git can't read ${short(M)}, the merge of ${id}; nothing was recorded`, after.status !== 0 ? after : treeOf);
+      }
+      const sameParents = parents.length === 3 && parents[0] === M && parents[1] === T && parents[2] === head;
+      if (!sameParents || treeOf.stdout.trim() !== tree) {
+        const what = sameParents ? "its tree isn't the one merge-tree gave" : `its parents aren't ${short(T)} and ${short(head)}`;
         throw new FactoryError(
           "git-failed",
-          `${why}, and could not be undone${gitSaid(undone, (l) => `: ${l}`)}; the integration worktree may hold a merge stopped halfway: ask the owner`,
+          `the merge of ${id}, ${short(M)} on ${branch}, isn't the merge checked: ${what}; nothing was recorded: ask the owner`,
           70,
         );
       }
-      const now = i.read(["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]);
-      const M = now.stdout.trim();
-      if (now.status !== 0 || !OID.test(M)) throw gitFailed(`git can't read ${branch}'s new tip`, now);
-      if (M === T) throw new FactoryError("git-failed", `git merge of ${id} left ${branch} at ${short(T)}`, 70);
 
       io.faultAt?.("merged");
 
