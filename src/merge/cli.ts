@@ -493,13 +493,18 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
 
       // 4. The head already on T: a merge of it that passes is adopted, before step 5, which reports it.
       if (state === "in-work") {
+        const inWork = `${id}'s head ${short(head)} is on ${branch} with no merge of its own; ask the owner`;
         const adopt = adoptable(i, records, own, T, head, mainBranch);
-        if (adopt === undefined) {
-          throw refuse("in-work", `${id}'s head ${short(head)} is on ${branch} with no merge of its own; ask the owner`);
+        if (adopt === undefined) throw refuse("in-work", inWork);
+        // An `in-work` run is adopted or refused `in-work` (spec 6.4), whatever step refuses its merge; a git failure stays one.
+        try {
+          commitSet(m, adopt.at);
+          planHolds(m, adopt.at, adopt.tree, short(adopt.at), i);
+          guardPasses(m, adopt.at, `${adopt.at}..factory/${id}`);
+        } catch (e) {
+          if (!(e instanceof FactoryError) || e.exitCode !== 65) throw e;
+          throw refuse("in-work", `${inWork} (${short(adopt.merge)} isn't adopted: ${e.code}: ${e.message})`);
         }
-        commitSet(m, adopt.at);
-        planHolds(m, adopt.at, adopt.tree, short(adopt.at), i);
-        guardPasses(m, adopt.at, `${adopt.at}..factory/${id}`);
         writeAtomic(join(runsDir, id, "run.json"), `${JSON.stringify({ ...r, merged: adopt.merge }, null, 2)}\n`);
         return `${id} ${tn(r)} adopted ${short(adopt.merge)}`;
       }

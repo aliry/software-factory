@@ -35,7 +35,11 @@ const N2 = "22222222222222222222222222222222";
 const short = (sha: string): string => sha.slice(0, 7);
 const withTrailer = (subject: string, nonce: string): string => `${subject}\n\nFactory-Merge: ${nonce}\n`;
 const bringIn = (sha: string): string => `Merge main ${short(sha)} into work/unitconv`;
-const inWorkWhy = (head: string): string => `r0057's head ${short(head)} is on work/unitconv with no merge of its own; ask the owner`;
+const inWorkWhy = (head: string, id = "r0057"): string => `${id}'s head ${short(head)} is on work/unitconv with no merge of its own; ask the owner`;
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Step 4's refusal when the one candidate fails step 6, 8 or 9 at `C^1`: `in-work`, the step's reason after the spec's text. */
+const notAdopted = (head: string, C: string, why: string, id = "r0057"): RegExp =>
+  new RegExp(`^${escapeRe(inWorkWhy(head, id))} \\(${short(C)} isn't adopted: ${why}\\)$`);
 
 function rec(id: string, base: string, extra: Partial<RunRecord> = {}): RunRecord {
   return {
@@ -273,12 +277,13 @@ describe("step 4: a merge on the work branch that passes is adopted", () => {
     assert.deepEqual(w.unrecorded(), []);
   });
 
-  test("steps 8 and 9 at C^1: a raw merge that changes the plan is plan-drift, one with a finding guard-hit; nothing recorded", (t) => {
+  test("steps 8 and 9 at C^1: a raw merge that changes the plan, or with a finding, is in-work with the step's reason; nothing recorded", (t) => {
     const p = setup(t, { plan: true });
     const r = p.built("r0057", "5", p.base, "docs/plans/unitconv.md");
-    rawMerge(p, r.head ?? "");
+    const Cp = rawMerge(p, r.head ?? "");
     const before = snapshot(p);
-    assert.throws(() => p.merge("r0057"), refused("plan-drift", /merging factory\/r0057 would change docs\/plans\/unitconv\.md/));
+    const drift = "plan-drift: merging factory/r0057 would change docs/plans/unitconv\\.md";
+    assert.throws(() => p.merge("r0057"), refused("in-work", notAdopted(r.head ?? "", Cp, `${drift}.*`)));
     assert.equal(snapshot(p), before);
 
     const g = setup(t);
@@ -286,8 +291,28 @@ describe("step 4: a merge on the work branch that passes is adopted", () => {
     const C = rawMerge(g, s.head ?? "");
     const at = g.git("rev-parse", `${C}^1`);
     const was = snapshot(g);
-    assert.throws(() => g.merge("r0057"), refused("guard-hit", new RegExp(`^1 hit\\(s\\) \\(finding-id\\) in ${at}\\.\\.factory/r0057: `)));
+    const hit = `guard-hit: 1 hit\\(s\\) \\(finding-id\\) in ${at}\\.\\.factory/r0057: .*`;
+    assert.throws(() => g.merge("r0057"), refused("in-work", notAdopted(s.head ?? "", C, hit)));
     assert.equal(snapshot(g), was);
+  });
+
+  test("step 6 at C^1: a raw merge of a branch that merged another task's own commit is in-work, naming that commit", (t) => {
+    const w = setup(t);
+    const a1 = w.commit("factory/r0057", "a1.txt", w.base);
+    const a2 = w.commit("factory/r0057", "a2.txt", a1);
+    w.write(rec("r0057", w.base, { task: "5", head: a2 }), [a1, a2]);
+    const b = w.commit("factory/r0058", "b.txt", w.base);
+    w.git("checkout", "-q", "factory/r0058");
+    w.git("merge", "-q", "--no-ff", "--no-edit", a1);
+    const head = w.git("rev-parse", "HEAD");
+    w.git("checkout", "-q", "main");
+    w.write(rec("r0058", w.base, { task: "6", head }), [b, head]);
+    const C = rawMerge(w, head);
+    const before = snapshot(w);
+    const why = `sibling-ancestor: r0058 \\(T6\\) brings in ${short(a1)}, an own commit of r0057 \\(T5\\)`;
+    assert.throws(() => w.merge("r0058"), refused("in-work", notAdopted(head, C, why, "r0058")));
+    assert.equal(snapshot(w), before);
+    assert.deepEqual(w.unrecorded(), [{ sha: C, run: "r0058" }]);
   });
 });
 
@@ -374,7 +399,8 @@ describe("step 4: anything else is in-work, nothing recorded", () => {
     const r = w.built("r0058", "6", sib.head ?? "", "b.txt");
     const C = rawMerge(w, r.head ?? "");
     const before = snapshot(w);
-    assert.throws(() => w.merge("r0058"), refused("sibling-ancestor", /^r0058 \(T6\) is based on r0057's head/));
+    const why = `sibling-ancestor: r0058 \\(T6\\) is based on r0057's head ${short(sib.head ?? "")} \\(T5\\)`;
+    assert.throws(() => w.merge("r0058"), refused("in-work", notAdopted(r.head ?? "", C, why, "r0058")));
     assert.equal(snapshot(w), before);
     assert.deepEqual(w.unrecorded(), [{ sha: C, run: "r0058" }]);
     inWork(w, sib.head ?? "");
