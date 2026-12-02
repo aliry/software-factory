@@ -14,7 +14,7 @@ import { tempDir } from "./helpers/tmp.ts";
  * keep their own home and cache, and the sandbox denies each the other's.
  */
 
-/** A worker `shell`: it fills its own cache, waits for `ready`, then reads and lists its own home and cache and its peer's. */
+/** A worker `shell`: it fills its own cache, waits for `ready`, then reads and lists its own home and cache and its peer's, and only then shows `isolation.txt`. */
 function probeScript(ready: string): string {
   return [
     'own=$(dirname "$COPILOT_HOME")',
@@ -26,7 +26,9 @@ function probeScript(ready: string): string {
     '  if out=$(cat "$2/copilot-home/settings.json" 2>&1); then echo "$1 read ok"; else echo "$1 read denied: $out"; fi',
     '  if out=$(ls "$2/copilot-cache" 2>&1); then echo "$1 list ok: $out"; else echo "$1 list denied: $out"; fi',
     "}",
-    '{ probe own "$own"; probe peer "$peer"; } > .factory-output/isolation.txt',
+    '{ probe own "$own"; probe peer "$peer"; } > .factory-output/isolation.part',
+    // Renamed whole, so `isolation.txt` appears only once all four probes are done and the test holds both runs live until then.
+    "mv .factory-output/isolation.part .factory-output/isolation.txt",
   ].join("\n");
 }
 
