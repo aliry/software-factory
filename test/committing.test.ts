@@ -2,10 +2,22 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { factory, IOS_BUILDER_ROLE, liveRecord as live, record, runIn } from "./helpers/factory.ts";
+import { writeStatus } from "../src/run/status.ts";
+import type { RunRecord } from "../src/run/status.ts";
+import { BUILDER_ROLE, factory, record, runDir, runIn } from "./helpers/factory.ts";
+import type { Factory } from "./helpers/factory.ts";
 
 const COMMIT = { path: "work.txt", content: "w\n" };
 const IOS_LINES = ["roles.ios-builder.model: opus", "roles.ios-builder.effort: high"];
+/** A custom role of kind builder, whose name isn't one of the plugin's builders. */
+const IOS_BUILDER_ROLE = BUILDER_ROLE.replace("name: builder", "name: ios-builder");
+
+/** Finished run `id` made live again (this process its runner): its record without its `kind`, `more` over it. */
+function relive(f: Factory, id: string, more: Partial<RunRecord>): void {
+  const rec: RunRecord = { ...record(f, id), state: "running", pid: process.pid };
+  delete rec.kind;
+  writeStatus(runDir(f, id), { ...rec, ...more });
+}
 
 describe("committing runs", { skip: process.platform !== "darwin" }, () => {
   test("every new record says whether the run commits: a builder's true, a task reviewer's false", async (t) => {
@@ -35,7 +47,8 @@ describe("committing runs", { skip: process.platform !== "darwin" }, () => {
     assert.equal(fable.code, 65, fable.stderr);
     assert.match(fable.stderr, /^factory-run: fable-implements: /m);
 
-    live(f, "r0001", "ios-builder", { kind: "builder", commits: true });
+    assert.equal((await runIn(f, "ios-builder")).code, 0);
+    relive(f, "r0001", { kind: "builder", commits: true });
     for (const role of ["builder", "ios-builder"]) {
       const r = await runIn(f, role);
       assert.equal(r.code, 75, `${role}: ${r.stderr}`);
@@ -46,14 +59,15 @@ describe("committing runs", { skip: process.platform !== "darwin" }, () => {
 
   test("a live record that says it commits counts under parallel.builders, whatever its kind or role file", async (t) => {
     const f = factory(t, { commit: COMMIT }, { lines: ["parallel.builders: 1", "parallel.checks: 1"] });
-    live(f, "r0001", "task-reviewer", { kind: "reviewer", commits: true });
+    assert.equal((await runIn(f, "task-reviewer")).code, 0);
+    relive(f, "r0001", { kind: "reviewer", commits: true });
     const builder = await runIn(f, "builder");
     assert.equal(builder.code, 75, builder.stderr);
     assert.match(builder.stderr, /parallel-cap: 1 live run\(s\) under parallel\.builders/);
     const verifier = await runIn(f, "verifier");
     assert.equal(verifier.code, 0, verifier.stderr);
 
-    live(f, "r0001", "task-reviewer", { commits: true });
+    relive(f, "r0001", { commits: true });
     const r = await runIn(f, "builder");
     assert.equal(r.code, 75, r.stderr);
     assert.match(r.stderr, /under parallel\.builders/);

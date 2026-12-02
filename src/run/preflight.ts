@@ -10,7 +10,7 @@ import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
 import { RUN_ID_FORM } from "./args.ts";
-import { clearanceOf, resolveRole } from "./roles.ts";
+import { parseRoleFile, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
 import { readRun } from "./status.ts";
 
@@ -58,9 +58,9 @@ function proseShingles(text: string): Set<string> {
  * The 10-word runs of the hidden-clearance role files' prose, the plugin's and the workspace's
  * (`roles/*.md`), less those anywhere in the plugin's other role files (its open roles and
  * `_common.md`), code included: every open worker is given that wording anyway. An open role's
- * prompt that holds one has copied a hidden role's text. A file is hidden unless its frontmatter
- * says `clearance: open` (`clearanceOf`), so one the parser refuses keeps its prose; a file with no
- * frontmatter is skipped; one that can't be read is refused (`bad-role`).
+ * prompt that holds one has copied a hidden role's text. A file is read for its clearance alone
+ * (`RoleRead`), so one the commits rule refuses keeps its prose; a file that isn't a role file is
+ * skipped; one that can't be read is refused (`bad-role`).
  */
 export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<string> {
   const hidden = new Set<string>();
@@ -87,7 +87,13 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
         const why = (e as NodeJS.ErrnoException).code ?? "error";
         throw refuse("bad-role", `role file ${path} can't be read (${why})`);
       }
-      if (clearanceOf(text) === "hidden") for (const x of proseShingles(text)) hidden.add(x);
+      let isHidden = false;
+      try {
+        isHidden = parseRoleFile(text, path, "clearance").clearance === "hidden";
+      } catch {
+        isHidden = false;
+      }
+      if (isHidden) for (const x of proseShingles(text)) hidden.add(x);
       else if (fromPlugin) for (const x of shingles(tokens(text))) given.add(x);
     }
   }
@@ -170,9 +176,9 @@ export function placeCheck(o: {
   /**
    * True when run folder `name` may be handed to an open role: its record (`readRun`) carries the
    * folder's own id, and neither the clearance it recorded at its start nor today's role file
-   * (the workspace's, then the plugin's) says hidden. A record without a clearance is judged by
-   * today's role file alone; a folder that can't be told is closed, and so is one whose role file
-   * exists but is refused (it may say hidden in a form the parser refuses).
+   * (the workspace's, then the plugin's, read for its clearance alone: `RoleRead`) says hidden. A
+   * record without a clearance is judged by today's role file alone; a folder that can't be told
+   * is closed.
    */
   const openRun = (name: string): boolean => {
     const known = runs.get(name);
@@ -184,9 +190,9 @@ export function placeCheck(o: {
         const recorded: unknown = rec.clearance;
         let today: string | undefined;
         try {
-          today = resolveRole(rec.role, workspace, o.pluginRoot).clearance;
-        } catch (e) {
-          today = e instanceof FactoryError && e.code === "unknown-role" ? undefined : "hidden";
+          today = resolveRole(rec.role, workspace, o.pluginRoot, "clearance").clearance;
+        } catch {
+          today = undefined;
         }
         const recordedOk = recorded === undefined ? today === "open" : recorded === "open";
         isOpen = rec.id === name && recordedOk && today !== "hidden";

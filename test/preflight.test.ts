@@ -339,19 +339,13 @@ describe("preflight: the role's prompt", () => {
     refused(() => p.check(copied, BRIEF), "prompt-leak", new RegExp(`role-text at line 9 of ${literal(path)}$`), ["vendor"]);
   });
 
-  test("a hidden role file the parser refuses (commits: true on a reviewer, a kind typo, no clearance) still keeps its prose", (t) => {
+  test("a hidden role file the commits rule refuses (commits: true on a reviewer) still keeps its prose", (t) => {
     const p = setup(t);
     const prose = "Weigh every quokka lantern against the brass meridian before you write a single line.";
     const front = "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\n";
     const builder = parseRoleFile(`${front}You build. ${prose}\n`, join(p.workspace, "roles/builder.md"));
-    for (const head of [
-      "kind: reviewer\nclearance: hidden\ncommits: true",
-      "kind: reveiwer\nclearance: hidden\ncommits: false",
-      "kind: reviewer\ncommits: false",
-    ]) {
-      p.file("roles/auditor.md", `---\nname: auditor\n${head}\n---\n\n${prose}\n`);
-      refused(() => p.check(builder, BRIEF), "prompt-leak", /role-text at line/);
-    }
+    p.file("roles/auditor.md", `---\nname: auditor\nkind: reviewer\nclearance: hidden\ncommits: true\n---\n\n${prose}\n`);
+    refused(() => p.check(builder, BRIEF), "prompt-leak", /role-text at line/);
   });
 
   test("the plugin's open roles pass, composed as a run composes them; a hidden role's prompt isn't scanned", (t) => {
@@ -452,16 +446,18 @@ describe("preflight: the inputs", () => {
     pastRun(p, "r0002", "verifier", { clearance: "open" });
     // Recorded open, by a role no longer known.
     pastRun(p, "r0003", "ghost", { clearance: "open" });
-    // Recorded open, though the role file now says hidden in a form the parser refuses.
-    p.file("roles/auditor.md", "---\nkind: reviewer\nclearance: hidden\ncommits: true\n---\nYou audit.\n");
+    // Recorded open, though the role file now says hidden: the commits rule refuses the file, not its clearance.
+    p.file("roles/auditor.md", "---\nname: auditor\nkind: reviewer\nclearance: hidden\ncommits: true\n---\nYou audit.\n");
     pastRun(p, "r0006", "auditor", { clearance: "open" });
     for (const id of ["r0001", "r0002", "r0006"]) {
       refused(() => p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id, "report.md")]), "hidden-input", /input /);
     }
-    // Both open, or no record of it and today's file open: open.
+    // Both open, or no record of it and today's file open (the commits rule refusing it or not): open.
     pastRun(p, "r0004", "builder", { clearance: "open" });
     pastRun(p, "r0005", "builder");
-    for (const id of ["r0003", "r0004", "r0005"]) p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id)]);
+    p.file("roles/lister.md", "---\nname: lister\nkind: reviewer\nclearance: open\ncommits: true\n---\nYou list.\n");
+    pastRun(p, "r0007", "lister", { clearance: "open" });
+    for (const id of ["r0003", "r0004", "r0005", "r0007"]) p.check(p.roles.builder, BRIEF, [join(p.workspace, "runs", id)]);
   });
 
   test("a workspace file with another hard link is hidden-input; one in the repo passes", (t) => {

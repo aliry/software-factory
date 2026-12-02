@@ -10,7 +10,7 @@ import { canonicalLoose, layout } from "../../src/lib/paths.ts";
 import { run, runOk } from "../../src/lib/proc.ts";
 import { factoryRun } from "../../src/run/main.ts";
 import type { RunIo } from "../../src/run/main.ts";
-import { readRun, writeStatus } from "../../src/run/status.ts";
+import { readRun } from "../../src/run/status.ts";
 import type { RunRecord } from "../../src/run/status.ts";
 import { recordRepo } from "../../src/config/repo-record.ts";
 import { currentFactoryVersion, writeFactoryVersion } from "../../src/upgrade/state.ts";
@@ -95,9 +95,6 @@ export const BUILDER_ROLE =
   "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
 export const VERIFIER_ROLE =
   "---\nname: verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou verify.\n";
-/** A custom role of kind builder, whose name isn't one of the plugin's builders. */
-export const IOS_BUILDER_ROLE =
-  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one iOS task.\n";
 
 export interface Factory {
   home: string;
@@ -180,27 +177,6 @@ export async function runIn(f: Factory, role: string, extra: string[] = [], io: 
 
 export const runDir = (f: Factory, id: string): string => join(f.workspace, "runs", id);
 export const record = (f: Factory, id: string): RunRecord => readRun(runDir(f, id));
-
-/** Writes a live run record `id` of `role` (this process its runner), with `more` over it. */
-export function liveRecord(f: Factory, id: string, role: string, more: Partial<RunRecord> = {}): void {
-  const dir = runDir(f, id);
-  mkdirSync(dir, { recursive: true });
-  writeStatus(dir, {
-    id,
-    role,
-    model: "opus",
-    effort: "high",
-    base: "0".repeat(40),
-    branch: `factory/${id}`,
-    clone: "/nowhere",
-    startedAt: new Date().toISOString(),
-    pid: process.pid,
-    state: "running",
-    fetched: false,
-    integrity: [],
-    ...more,
-  });
-}
 export const fakeRecord = (f: Factory, id: string): FakeRecord =>
   JSON.parse(readFileSync(join(runDir(f, id), "output/fake-record.json"), "utf8")) as FakeRecord;
 export const hasRef = (f: Factory, ref: string): boolean =>
