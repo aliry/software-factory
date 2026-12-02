@@ -1,39 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeStatus } from "../src/run/status.ts";
-import type { RunRecord } from "../src/run/status.ts";
-import { factory, record, runDir, runIn } from "./helpers/factory.ts";
-import type { Factory } from "./helpers/factory.ts";
+import { factory, IOS_BUILDER_ROLE, liveRecord as live, record, runIn } from "./helpers/factory.ts";
 
 const COMMIT = { path: "work.txt", content: "w\n" };
-
-/** A custom role of kind builder, whose name isn't one of the plugin's builders. */
-const IOS_BUILDER_ROLE =
-  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one iOS task.\n";
 const IOS_LINES = ["roles.ios-builder.model: opus", "roles.ios-builder.effort: high"];
-
-/** Writes a live run record `id` of `role` (this process its runner), with `more` over it. */
-function live(f: Factory, id: string, role: string, more: Partial<RunRecord> = {}): void {
-  const dir = runDir(f, id);
-  mkdirSync(dir, { recursive: true });
-  writeStatus(dir, {
-    id,
-    role,
-    model: "opus",
-    effort: "high",
-    base: "0".repeat(40),
-    branch: `factory/${id}`,
-    clone: "/nowhere",
-    startedAt: new Date().toISOString(),
-    pid: process.pid,
-    state: "running",
-    fetched: false,
-    integrity: [],
-    ...more,
-  });
-}
 
 describe("committing runs", { skip: process.platform !== "darwin" }, () => {
   test("every new record says whether the run commits: a builder's true, a task reviewer's false", async (t) => {
@@ -72,21 +44,18 @@ describe("committing runs", { skip: process.platform !== "darwin" }, () => {
     assert.deepEqual(readdirSync(join(f.workspace, "runs")), ["r0001"]);
   });
 
-  test("pin: a live record without a kind counts by its role file today, under both caps when that can't be told", async (t) => {
-    const f = factory(t, { commit: COMMIT }, { lines: ["parallel.builders: 1", "parallel.checks: 1", ...IOS_LINES] });
-    writeFileSync(join(f.workspace, "roles/ios-builder.md"), IOS_BUILDER_ROLE);
-    live(f, "r0001", "ios-builder");
+  test("a live record that says it commits counts under parallel.builders, whatever its kind or role file", async (t) => {
+    const f = factory(t, { commit: COMMIT }, { lines: ["parallel.builders: 1", "parallel.checks: 1"] });
+    live(f, "r0001", "task-reviewer", { kind: "reviewer", commits: true });
     const builder = await runIn(f, "builder");
     assert.equal(builder.code, 75, builder.stderr);
-    assert.match(builder.stderr, /under parallel\.builders/);
+    assert.match(builder.stderr, /parallel-cap: 1 live run\(s\) under parallel\.builders/);
     const verifier = await runIn(f, "verifier");
     assert.equal(verifier.code, 0, verifier.stderr);
 
-    live(f, "r0001", "gone-role");
-    for (const [role, cap] of [["verifier", "checks"], ["builder", "builders"]] as const) {
-      const r = await runIn(f, role);
-      assert.equal(r.code, 75, `${role}: ${r.stderr}`);
-      assert.match(r.stderr, new RegExp(`under parallel\\.${cap}`));
-    }
+    live(f, "r0001", "task-reviewer", { commits: true });
+    const r = await runIn(f, "builder");
+    assert.equal(r.code, 75, r.stderr);
+    assert.match(r.stderr, /under parallel\.builders/);
   });
 });

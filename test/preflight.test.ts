@@ -339,6 +339,21 @@ describe("preflight: the role's prompt", () => {
     refused(() => p.check(copied, BRIEF), "prompt-leak", new RegExp(`role-text at line 9 of ${literal(path)}$`), ["vendor"]);
   });
 
+  test("a hidden role file the parser refuses (commits: true on a reviewer, a kind typo, no clearance) still keeps its prose", (t) => {
+    const p = setup(t);
+    const prose = "Weigh every quokka lantern against the brass meridian before you write a single line.";
+    const front = "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\n";
+    const builder = parseRoleFile(`${front}You build. ${prose}\n`, join(p.workspace, "roles/builder.md"));
+    for (const head of [
+      "kind: reviewer\nclearance: hidden\ncommits: true",
+      "kind: reveiwer\nclearance: hidden\ncommits: false",
+      "kind: reviewer\ncommits: false",
+    ]) {
+      p.file("roles/auditor.md", `---\nname: auditor\n${head}\n---\n\n${prose}\n`);
+      refused(() => p.check(builder, BRIEF), "prompt-leak", /role-text at line/);
+    }
+  });
+
   test("the plugin's open roles pass, composed as a run composes them; a hidden role's prompt isn't scanned", (t) => {
     const p = setup(t);
     writeFileSync(join(p.workspace, "reviews/M1/architecture.md"), "## ARCH-M1-1\n\nThe list command has no limit.\n");

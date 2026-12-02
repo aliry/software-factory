@@ -17,15 +17,12 @@ import { factoryRun } from "../src/run/main.ts";
 import { liveRuns, writeStatus } from "../src/run/status.ts";
 import { Stopper } from "../src/run/stop.ts";
 import { alive, factory, fakeRecord, hasRef, PROJECT, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
+import { IOS_BUILDER_ROLE, liveRecord } from "./helpers/factory.ts";
 import { plantRepo, recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
 import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
 import { gitEnv, listing, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
-
-/** A custom role of kind builder, whose name isn't one of the plugin's builders. */
-const IOS_BUILDER_ROLE =
-  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one iOS task.\n";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COMMIT = { path: "work.txt", content: "w\n" };
@@ -746,30 +743,14 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
   test("cap: a live run recorded without a kind counts by its role file today, and one that can't be told counts against any cap", async (t) => {
     const f = factory(t, { commit: COMMIT }, { lines: ["parallel.builders: 1", "parallel.checks: 1"] });
     writeFileSync(join(f.workspace, "roles/ios-builder.md"), IOS_BUILDER_ROLE);
-    const live = (id: string, role: string): void => {
-      const dir = runDir(f, id);
-      mkdirSync(dir, { recursive: true });
-      writeStatus(dir, {
-        id,
-        role,
-        model: "opus",
-        effort: "high",
-        base: "0".repeat(40),
-        branch: `factory/${id}`,
-        clone: "/nowhere",
-        startedAt: new Date().toISOString(),
-        pid: process.pid,
-        state: "running",
-        fetched: false,
-        integrity: [],
-      });
-    };
-    live("r0001", "ios-builder");
+    liveRecord(f, "r0001", "ios-builder");
     const builder = await runIn(f, "builder");
     assert.equal(builder.code, 75, builder.stderr);
     assert.match(builder.stderr, /under parallel\.builders/);
+    const check = await runIn(f, "verifier");
+    assert.equal(check.code, 0, check.stderr);
     rmSync(runDir(f, "r0001"), { recursive: true });
-    live("r0001", "gone-role");
+    liveRecord(f, "r0001", "gone-role");
     const verifier = await runIn(f, "verifier");
     assert.equal(verifier.code, 75, verifier.stderr);
     assert.match(verifier.stderr, /under parallel\.checks/);

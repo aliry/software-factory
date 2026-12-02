@@ -174,6 +174,7 @@ test("commits: true needs kind: builder; a builder that doesn't commit loads; bu
   assert.deepEqual([quiet.kind, quiet.commits], ["builder", false]);
   assert.equal(committing(quiet), true);
   assert.equal(committing({ kind: "reviewer", commits: false }), false);
+  assert.equal(committing({ kind: "reviewer", commits: true }), true);
 
   const { plugin, workspace, put } = roleDirs(t);
   put(plugin, "builder", roleText("builder", "Builds."));

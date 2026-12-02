@@ -10,7 +10,7 @@ import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
 import { RUN_ID_FORM } from "./args.ts";
-import { parseRoleFile, resolveRole } from "./roles.ts";
+import { clearanceOf, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
 import { readRun } from "./status.ts";
 
@@ -58,8 +58,9 @@ function proseShingles(text: string): Set<string> {
  * The 10-word runs of the hidden-clearance role files' prose, the plugin's and the workspace's
  * (`roles/*.md`), less those anywhere in the plugin's other role files (its open roles and
  * `_common.md`), code included: every open worker is given that wording anyway. An open role's
- * prompt that holds one has copied a hidden role's text. A file that isn't a role file is skipped;
- * one that can't be read is refused (`bad-role`).
+ * prompt that holds one has copied a hidden role's text. A file is hidden unless its frontmatter
+ * says `clearance: open` (`clearanceOf`), so one the parser refuses keeps its prose; a file with no
+ * frontmatter is skipped; one that can't be read is refused (`bad-role`).
  */
 export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<string> {
   const hidden = new Set<string>();
@@ -86,13 +87,7 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
         const why = (e as NodeJS.ErrnoException).code ?? "error";
         throw refuse("bad-role", `role file ${path} can't be read (${why})`);
       }
-      let isHidden = false;
-      try {
-        isHidden = parseRoleFile(text, path).clearance === "hidden";
-      } catch {
-        isHidden = false;
-      }
-      if (isHidden) for (const x of proseShingles(text)) hidden.add(x);
+      if (clearanceOf(text) === "hidden") for (const x of proseShingles(text)) hidden.add(x);
       else if (fromPlugin) for (const x of shingles(tokens(text))) given.add(x);
     }
   }

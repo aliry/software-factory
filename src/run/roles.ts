@@ -69,6 +69,21 @@ export function parseRoleFile(text: string, path: string): RolePrompt {
 }
 
 /**
+ * A role file's clearance read from its frontmatter's `clearance` line alone, whatever the rest says,
+ * for the secrecy checks to fail closed: `undefined` when the file has no frontmatter, `open` when
+ * exactly one frontmatter line says `clearance: open`, and `hidden` otherwise.
+ */
+export function clearanceOf(text: string): Clearance | undefined {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!m || m[1] === undefined) return undefined;
+  const said = m[1].split(/\r?\n/).flatMap((line) => {
+    const kv = /^([A-Za-z][A-Za-z0-9-]*):\s*(.*?)\s*$/.exec(line);
+    return kv && kv[1] === "clearance" ? [kv[2]] : [];
+  });
+  return said.length === 1 && said[0] === "open" ? "open" : "hidden";
+}
+
+/**
  * Whether a role (or a run record's `kind` and `commits`) commits: a builder, or a role that says
  * it commits. Such a run counts under `parallel.builders`.
  */
