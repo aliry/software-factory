@@ -246,23 +246,19 @@ test("under auto, each cap is clamped to the profile's own line, else the defaul
   assert.deepEqual(problems(off), []);
 });
 
-test("defaults/factory.md's parallel prose says what the config does", () => {
+test("defaults/factory.md's parallel prose gives the four keys' rules, the hold under off and the clamp under auto", () => {
   const text = readFileSync(defaultsFile, "utf8").replace(/\s+/g, " ");
   for (const sentence of [
+    "`parallel.mode`: `off` or `auto`. With `off`, the default, the runner holds committing roles (kind `builder`, or a role file that says `commits: true`) to one live run at a time, whatever `parallel.builders` says, and `factory-config check` notes a builders cap above 1 (`parallel-off`).",
     "`off` counts from any layer, but `auto` counts only from the owner's profile itself, never from a project's `factory.md`, a shape or a stage line (`factory-config check` reports one there as `parallel-outside-profile`, and every run is refused)",
-    "`factory-config check` notes a builders cap above 1 (`parallel-off`)",
     "Under `auto`, each of the two caps is clamped to the owner's ceiling: the profile's own line for that key, never one of its stage lines, else these defaults' line.",
-    "`factory-config show` and `get` print the cap that is honoured, and `check` notes each clamp (`parallel-clamped`). Under `off` the caps are as any layer sets them.",
+    "A project or shape line may narrow a cap, never widen it past the owner's: one above the ceiling is honoured as the ceiling, and one below it as it is;",
+    "`factory-config show` and `get` print the cap that is honoured, and `check` notes each clamp (`parallel-clamped`).",
+    "Under `off` the caps are as any layer sets them, and `show` prints them so: the checks cap is any layer's to set, as in 0.3.0, and the runner holds committing roles to one live run anyway.",
     "with no `..` part and no glob character (`*`, `?`, `[`, `]`, `{`, `}`), else `factory-config check` reports `bad-value`",
     "a line of it in the owner's profile, a shape or a stage line stops every `factory-config` command (`project-only-key`)",
-    "`parallel.mode`: `off` or `auto`; `off` is the default, and under it `factory-config check` notes a builders cap above 1 (`parallel-off`).",
-    "A project or shape line above the ceiling is honoured as the ceiling, and one below it as it is;",
   ]) {
     assert.ok(text.includes(sentence), sentence);
-  }
-  // The runner's hold, its clamp and the skill's waves are later tasks': no claim of them here.
-  for (const claim of ["the runner holds committing roles", "a milestone's independent tasks may run at once", "never widen it past the owner's"]) {
-    assert.ok(!text.includes(claim), claim);
   }
   assert.match(readFileSync(defaultsFile, "utf8"), /^parallel\.mode: off$/m);
 });
