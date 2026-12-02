@@ -178,6 +178,11 @@ test("Interfaces: prose, 'Produces in', another bullet, a bare bullet or no sect
 });
 
 test("Depends on: none and the three list forms; lines in a code fence are not read", () => {
+  const fencedFiles = readTaskLines(task(GOOD[0] ?? "", GOOD[1] ?? "", "```md", "- Create: `src/fenced.ts`", "```", ...GOOD.slice(2)));
+  assert.deepEqual(fencedFiles.paths, ["src/units/table.ts", "test/units.test.ts"]);
+  const onlyFenced = readTaskLines(task("**Files:**", "```md", "- Create: `src/fenced.ts`", "```", ...GOOD.slice(3)));
+  assert.deepEqual(onlyFenced.paths, []);
+  assert.ok(onlyFenced.barriers.includes("no-files"));
   const dep = (v: string) => readTaskLines(task(...GOOD.slice(0, 8), `**Depends on:** ${v}`)).dependsOn;
   assert.deepEqual(dep("none"), []);
   assert.deepEqual(dep("Task 5, Task 6"), [5, 6]);
@@ -247,11 +252,29 @@ test("factory-plan check refuses each dependency refusal with 65, and passes a p
   assert.match(r.stdout, /plan: 2 milestone\(s\), 4 task\(s\)/);
 });
 
-test("factory-plan check passes the 0.3.0 plan, and refuses the 0.4.0 plan, whose Tasks 13a and 13b are no task headings (R138)", (t) => {
+test("factory-plan check passes the 0.3.0 plan, and refuses a Depends on line naming a Task 13a, which is no task heading (R138)", (t) => {
   const ok = check(t, PLAN_030);
   assert.equal(ok.status, 0, ok.stderr);
-  const plan040 = readFileSync(join(root, "docs/design/2026-12-01-parallel-workers-plan.md"), "utf8");
-  const refused = check(t, plan040);
-  assert.equal(refused.status, 65);
-  assert.match(refused.stderr, /^factory-plan: dependency-(forward|missing|unreadable): line \d+: /);
+  const text = [
+    "# Sample Plan",
+    "",
+    "## Milestone 1: M1",
+    "",
+    "### Task 13a: T13a",
+    "",
+    "**Files:**",
+    "- Modify: `src/a.ts`",
+    "",
+    "### Task 14: T14",
+    "",
+    "**Files:**",
+    "- Modify: `src/b.ts`",
+    "",
+    "**Depends on:** Task 13a",
+    "",
+  ].join("\n");
+  const refused = check(t, text);
+  assert.equal(refused.status, 65, refused.stderr);
+  assert.equal(refused.stdout, "");
+  assert.match(refused.stderr, /^factory-plan: dependency-unreadable: line 15: /);
 });

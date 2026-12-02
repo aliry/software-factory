@@ -5,8 +5,8 @@ import type { Plan } from "./read.ts";
 /*
  * A task's lines as the parallel runner reads them (spec 5.1, 5.2): its `**Depends on:**` and
  * `**Alone:**` lines, the paths of its `**Files:**` list and the names of its `**Interfaces:**`,
- * each read outside code fences, as `readPlan` reads headings. What can't be read makes the task a
- * barrier, with its reason; a malformed `Depends on` line is a refusal (`checkDependencies`).
+ * each read outside code fences, as `readPlan` reads headings (an Interfaces bullet keeps the code
+ * block under it). What can't be read makes the task a barrier, with its reason; a malformed `Depends on` line is a refusal (`checkDependencies`).
  */
 
 export interface TaskLines {
@@ -197,8 +197,11 @@ function unreadable(where: string, why: string): FactoryError {
 
 const NOT_A_LIST = "a Depends on line that is neither none nor a list of Task <n>";
 
-/** The body of the section a `**<label>:**` line starts, with that line's rest first when it has one. */
-function section(lines: string[], inFence: boolean[], label: string): string[] | undefined {
+/**
+ * The body of the section a `**<label>:**` line starts, with that line's rest first when it has one.
+ * `fenced` keeps its lines inside code fences: an Interfaces bullet owns the code block under it (spec 5.2).
+ */
+function section(lines: string[], inFence: boolean[], label: string, fenced: boolean): string[] | undefined {
   const start = lines.findIndex((line, i) => !inFence[i] && line.startsWith(`**${label}:**`));
   if (start < 0) return undefined;
   const rest = (lines[start] ?? "").slice(label.length + 5).trim();
@@ -206,7 +209,7 @@ function section(lines: string[], inFence: boolean[], label: string): string[] |
   for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i] ?? "";
     if (!inFence[i] && SECTION_END.test(line)) break;
-    body.push(line);
+    if (fenced || !inFence[i]) body.push(line);
   }
   return body;
 }
@@ -230,7 +233,7 @@ export function readTaskLines(text: string): TaskLines {
   const paths: string[] = [];
   const spanBarriers: string[] = [];
   let noFiles = false;
-  const files = section(lines, inFence, "Files");
+  const files = section(lines, inFence, "Files", false);
   const filesLines = (files ?? []).filter((line) => FILES_LINE.test(line));
   if (filesLines.length === 0) noFiles = true;
   for (const line of filesLines) {
@@ -240,7 +243,7 @@ export function readTaskLines(text: string): TaskLines {
     for (const b of f.barriers) if (!spanBarriers.includes(b)) spanBarriers.push(b);
   }
 
-  const iface = section(lines, inFence, "Interfaces");
+  const iface = section(lines, inFence, "Interfaces", true);
   const names = iface === undefined ? undefined : interfaceNames(iface.join("\n"));
 
   const barriers: string[] = [];
