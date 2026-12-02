@@ -318,6 +318,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);
 
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
+  // Before an id is claimed: a forgotten `--task` can never pass for a fix task (spec 6.4).
+  if (committing(role) && args.milestone !== undefined && args.task === undefined) {
+    throw new FactoryError("usage", `${args.role} commits: a run with --milestone must name its --task`, 64);
+  }
   const rc = roleConfig(c, args.role);
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
   const engine = engineNamed(rc.engine, engines);

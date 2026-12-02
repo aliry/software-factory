@@ -43,6 +43,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     timeoutMinutes: plan.timeoutMinutes,
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
     ...(args.work !== undefined ? { work: args.work } : {}),
+    ...(args.task !== undefined ? { task: args.task } : {}),
     plugin,
     base: plan.base,
     branch: p.branch,
@@ -422,7 +423,10 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
     if (stopper.stop) return stoppedBeforeStart(io, stopper);
     // Only what comes before the run's status exists (`run-exists`, say), whose text is the owner's.
     const err = toFactoryError(e);
-    io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
+    // A usage error found once the role file is read (a committing run's missing `--task`) is said
+    // as the parser's are, with the usage line.
+    if (err.code === "usage") io.stderr.write(`factory-run: ${err.message}\n${USAGE}\n`);
+    else io.stderr.write(`factory-run: ${err.code}: ${err.message}\n`);
     return err.exitCode;
   } finally {
     stopper.close();
