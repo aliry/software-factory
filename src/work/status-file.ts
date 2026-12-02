@@ -3,9 +3,11 @@ import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 
 /*
- * A piece of work's `proposals/<slug>/STATUS.md`, as the tools read it: a regular file reached
- * through no link, or nothing. Every caller fails closed with its own refusal (`code`), so what the
- * coordinator can write never makes a stopped or promoted work read as a new one.
+ * A piece of work's `proposals/<slug>/STATUS.md`, as the tools read it: a regular file, or nothing.
+ * Every caller fails closed with its own refusal (`code`), so a link, a folder or anything but a
+ * regular file at `STATUS.md` never reads as no `STATUS.md`. Its lines are the coordinator's own,
+ * and a tool can't tell them from a rewrite: this guards against a slip or a stray link, not
+ * against the coordinator.
  */
 
 const errCode = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? "error";
