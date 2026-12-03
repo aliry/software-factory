@@ -383,6 +383,26 @@ describe("step 4: anything else is in-work, nothing recorded", () => {
     inWork(w, r.head ?? "");
   });
 
+  test("a merge of the head whose first parent already holds it (commit-tree): in-work (65), not nothing-to-scan (64)", (t) => {
+    const w = setup(t);
+    const r = w.built("r0057", "5", w.base, "a.txt");
+    const head = r.head ?? "";
+    w.ig("merge", "-q", "--ff-only", head);
+    const at = w.coord("notes.md");
+    // Git's merge won't make it ("Already up to date"); commit-tree does, with at's tree, merge-tree's of at and the head.
+    const C = w.ig("commit-tree", `${at}^{tree}`, "-p", at, "-p", head, "-m", "Merge factory/r0057 (M2 T5) into work/unitconv");
+    assert.equal(w.git("merge-tree", "--write-tree", at, head), w.git("rev-parse", `${C}^{tree}`));
+    w.ig("merge", "-q", "--ff-only", C);
+    const before = snapshot(w);
+    const why = `${inWorkWhy(head)} (${short(C)} isn't adopted: its first parent ${short(at)} already holds the head)`;
+    assert.throws(() => w.merge("r0057"), refused("in-work", why));
+    assert.equal(snapshot(w), before);
+    const r2 = w.child(["r0057"]);
+    assert.equal(r2.status, 65, r2.stderr);
+    assert.equal(r2.stderr, `factory-merge: in-work: ${why}\n`);
+    assert.equal(snapshot(w), before);
+  });
+
   test("an earlier round of a merged task: in-work, no unrecorded merge, its task merged", (t) => {
     const w = setup(t);
     const first = w.built("r0057", "5", w.base, "a.txt");
