@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -15,6 +15,7 @@ import { pluginVersion } from "../src/lib/version.ts";
 import { factoryRun } from "../src/run/main.ts";
 import { main as upgradeMain } from "../src/upgrade/cli.ts";
 import migration, { METRICS_HEADER, METRICS_HEADER_0_1 } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
+import merge0002 from "../src/upgrade/migrations/0002-merge-tool.ts";
 import { upgradeState } from "../src/upgrade/state.ts";
 import { runBin } from "./helpers/cli.ts";
 import { factory, registerWorkspace, sink, until } from "./helpers/factory.ts";
@@ -36,6 +37,12 @@ const NOTES = [
   "note: the base words are reported at the start and at each merge only",
   "note: at autonomous, a major decision, turning down a reviewer's Blocker or Major among them, now goes to a " +
     "board of three or five seats, three to ten runs, which spends more usage",
+];
+/** 0002's lines in a dry run that plans it with no refusal and no owner note: 0.1.0's settings lack factory-merge's rule. */
+const PLAN_0002 = [
+  `migration ${merge0002.id}: ${merge0002.summary}`,
+  "  merge .claude/settings.json",
+  ...merge0002.notes.map((n) => `note: ${n}`),
 ];
 const REPO_NOTES = [
   "repo note: the repo's CLAUDE.md is missing, or still setup's placeholder: the next plan's first task writes it",
@@ -105,6 +112,21 @@ const settingsOf = (w: Ws): { permissions: Record<string, unknown> } & Record<st
     permissions: Record<string, unknown>;
   } & Record<string, unknown>;
 
+/** 0001's whole block in the dry run of a 0.1.0 workspace as `workspace010` makes it. */
+function plan0001(w: Ws): string[] {
+  return [
+    `migration ${ID}: ${SUMMARY}`,
+    "  write factory-version",
+    "  merge .claude/settings.json",
+    "  add-lines .gitignore",
+    "  write metrics.md",
+    ...NOTES,
+    `note: the workspace will record ${w.repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
+      ".git/config): the tools then run git only there; check it is this factory's repo",
+    ...REPO_NOTES,
+  ];
+}
+
 test("0001 applied twice changes nothing the second time, and its dry run changes nothing", async (t) => {
   const w = workspace010(t);
   const before = listing(w.ws);
@@ -114,15 +136,8 @@ test("0001 applied twice changes nothing the second time, and its dry run change
   assert.equal(
     dry.stdout,
     [
-      `migration ${ID}: ${SUMMARY}`,
-      "  write factory-version",
-      "  merge .claude/settings.json",
-      "  add-lines .gitignore",
-      "  write metrics.md",
-      ...NOTES,
-      `note: the workspace will record ${w.repo}, the repo factory.md names, as its product repo (factory.repo in its ` +
-        ".git/config): the tools then run git only there; check it is this factory's repo",
-      ...REPO_NOTES,
+      ...plan0001(w),
+      ...PLAN_0002,
       "",
     ].join("\n"),
   );
@@ -131,9 +146,17 @@ test("0001 applied twice changes nothing the second time, and its dry run change
   const r = await w.upgrade([]);
   assert.equal(r.stderr, "");
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, `migration ${ID}: applied\nfactory.repo: ${w.repo}\n`, "the recorded repo is printed");
+  // 0001 already wrote 0.4.0's rules, so 0002 changes nothing and says nothing.
+  assert.equal(
+    r.stdout,
+    `migration ${ID}: applied\nfactory.repo: ${w.repo}\nmigration ${merge0002.id}: applied\n`,
+    "the recorded repo is printed",
+  );
   const v = pluginVersion(root);
-  assert.equal(readFileSync(join(w.ws, "factory-version"), "utf8"), `made-by: unknown\nupgraded-by: ${v}\nmigration: ${ID}\n`);
+  assert.equal(
+    readFileSync(join(w.ws, "factory-version"), "utf8"),
+    `made-by: unknown\nupgraded-by: ${v}\nmigration: ${ID}\nmigration: ${merge0002.id}\n`,
+  );
   assert.deepEqual(upgradeState(w.ws, root), { kind: "same" });
   assert.equal(recordedRepo(w.ws, w.env), w.repo, "factory.repo records the repo");
   // An unchanged copy becomes the current template, byte for byte.
@@ -153,6 +176,67 @@ test("0001 applied twice changes nothing the second time, and its dry run change
   assert.deepEqual(migration.check({ workspace: c.workspace, pluginRoot: root, c, l, env: w.env }), []);
   assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
   assert.deepEqual(listing(w.ws), l1);
+});
+
+test("on a 0.1.0 workspace, 0002 is refused work-in-flight for a work branch with a commit main lacks, and nothing is written or recorded (R144)", async (t) => {
+  const w = workspace010(t);
+  const repoGit = (...args: string[]): string => runOk("git", ["-C", w.repo, ...args], { env: w.env }).stdout.trim();
+  repoGit("switch", "-q", "-c", "work/unitconv");
+  repoGit("commit", "-q", "--allow-empty", "-m", "unitconv: a step");
+  repoGit("switch", "-q", "main");
+  const settings = join(w.ws, ".claude/settings.json");
+  const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), settings: readFileSync(settings, "utf8") };
+  const why = "migration 0002-merge-tool: can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped";
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 65);
+  assert.equal(
+    dry.stdout,
+    [
+      ...plan0001(w),
+      `migration ${merge0002.id}: ${merge0002.summary}`,
+      `refused: work-in-flight: ${why.slice(`migration ${merge0002.id}: `.length)}`,
+      "",
+    ].join("\n"),
+  );
+  assert.equal(dry.stderr, `factory-upgrade: work-in-flight: ${why}\n`);
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 65);
+  assert.equal(r.stderr, `factory-upgrade: work-in-flight: ${why}\n`);
+  assert.equal(existsSync(join(w.ws, "factory-version")), false, "no factory-version was written");
+  assert.equal(recordedRepo(w.ws, w.env), undefined, "nothing was recorded");
+  const after = { listing: listing(w.ws), log: w.git("log", "--format=%s"), settings: readFileSync(settings, "utf8") };
+  assert.deepEqual(after, before, "settings.json unchanged, and no commit made");
+});
+
+test("on a 0.1.0 workspace, 0002 finds factory.md's repo under 0001's checks before any git runs: a repo in the workers' Claude folder is refused, and no git names it (R144)", async (t) => {
+  const w = workspace010(t);
+  const plant = join(w.home, ".config/software-factory/claude/plant");
+  mkdirSync(plant, { recursive: true });
+  // A git repo, so that only the placement check keeps git out of it.
+  runOk("git", ["init", "-q", plant], { env: w.env });
+  const md = join(w.ws, "factory.md");
+  writeFileSync(md, readFileSync(md, "utf8").replace(/^repo: .*$/m, `repo: ${plant}`));
+  w.git("commit", "-q", "-am", "the planted repo");
+  // A stand-in git first on PATH: it logs its arguments, then runs the real one.
+  const real = runOk("/bin/sh", ["-c", "command -v git"], { env: w.env }).stdout.trim();
+  const bin = join(w.home, "bin");
+  const log = join(w.home, "git.log");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const env = { ...w.env, PATH: `${bin}:${w.env.PATH ?? "/usr/bin:/bin"}` };
+  const out = sink();
+  const err = sink();
+  const code = await upgradeMain(["--dry-run", "--workspace", w.ws], env, { stdout: out.stream, stderr: err.stream });
+  assert.equal(code, 65, err.text());
+  const lines = out.text().split("\n");
+  assert.equal(lines[0], `migration ${ID}: ${SUMMARY}`);
+  assert.match(lines[1] ?? "", /^refused: repo-placement: factory\.md's repo, .*, is in the workers' Claude folder: /);
+  assert.equal(lines[2], `migration ${merge0002.id}: ${merge0002.summary}`);
+  assert.equal(lines[3], lines[1], "0002 refuses in 0001's words");
+  assert.match(err.text(), /^factory-upgrade: repo-placement: migration 0001-coordinator-settings: /);
+  const calls = readFileSync(log, "utf8");
+  assert.notEqual(calls, "", "the stand-in git ran");
+  assert.equal(calls.includes(plant), false, `a git call named the planted repo:\n${calls}`);
 });
 
 test("the upgrade takes what it now ignores out of the index: a lease, the guard's cache and a deploy log committed by 0.1.0's tools stay on disk, untracked", async (t) => {
@@ -214,7 +298,8 @@ test("0001 names the integration worktree's git folder in its rules, and refuses
   const gitDir = `--git-dir=${join(w.repo, ".git/worktrees/integration")} --work-tree=${p.integration}`;
   const allow = settingsOf(w).permissions.allow as string[];
   const integration = allow.filter((a) => a.includes(p.integration) && a.startsWith("Bash(git "));
-  assert.equal(integration.length, 6, integration.join("\n"));
+  // add, commit, rev-parse, merge-base and the exact switch: merge left GIT_INTEGRATION (call 23).
+  assert.equal(integration.length, 5, integration.join("\n"));
   for (const rule of integration) assert.ok(rule.includes(gitDir), rule);
 
   const taken = workspace010(t);
@@ -384,7 +469,12 @@ test("a settings.json that isn't JSON: the dry run prints refused: settings-unre
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.code, 65);
   const why = "the workspace's .claude/settings.json isn't JSON; mend it by hand, then run again";
-  assert.equal(dry.stdout, `migration ${ID}: ${SUMMARY}\nrefused: settings-unreadable: ${why}\n`);
+  // 0002 refuses in 0001's words; the stderr is 0001's, the first refusal in id order.
+  assert.equal(
+    dry.stdout,
+    `migration ${ID}: ${SUMMARY}\nrefused: settings-unreadable: ${why}\n` +
+      `migration ${merge0002.id}: ${merge0002.summary}\nrefused: settings-unreadable: ${why}\n`,
+  );
   assert.equal(dry.stderr, `factory-upgrade: settings-unreadable: migration ${ID}: ${why}\n`);
   const r = await w.upgrade([]);
   assert.equal(r.code, 65);
@@ -474,7 +564,7 @@ test("a workspace with no factory-version is pending 0001: factory-run and facto
     const code = await factoryRun(argv, { env: f.env, cwd: f.workspace, stdout: out.stream, stderr: err.stream });
     return { code, stdout: out.text(), stderr: err.text() };
   };
-  const pending = /upgrade-pending: 1 migration\(s\) pending \(workspace last upgraded by unrecorded\)/;
+  const pending = /upgrade-pending: 2 migration\(s\) pending \(workspace last upgraded by unrecorded\)/;
   const r = await run(["builder", "--brief", f.brief, "--base", "main", "--dry-run"]);
   assert.equal(r.code, 65, r.stderr);
   assert.match(r.stderr, pending);

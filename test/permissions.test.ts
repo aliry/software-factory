@@ -4,7 +4,16 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { coordinatorDeny, coordinatorRules, mergeSettings, repoHooks, ruleCovers } from "../src/init/permissions.ts";
+import {
+  coordinatorDeny,
+  coordinatorRules,
+  coveringMergeRules,
+  mergeSettings,
+  pinnedIntegrationGit,
+  repoHooks,
+  ruleCovers,
+  swapRules,
+} from "../src/init/permissions.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { gitEnv, tempHome } from "./helpers/tmp.ts";
 
@@ -36,6 +45,7 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(factory-plan:*)",
     "Bash(factory-tally:*)",
     "Bash(factory-branch:*)",
+    "Bash(factory-merge:*)",
     "Bash(factory-land:*)",
     "Bash(factory-push:*)",
     "Bash(factory-deploy:*)",
@@ -44,7 +54,6 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     `Bash(${w} commit:*)`,
     `Bash(${w} status:*)`,
     `Bash(${w} rev-parse:*)`,
-    `Bash(${i} merge:*)`,
     `Bash(${i} add:*)`,
     `Bash(${i} commit:*)`,
     `Bash(${i} rev-parse:*)`,
@@ -72,6 +81,69 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
 /** The integration rules' git, as `coordinatorRules` writes it for `PATHS` (ruling S18). */
 const IGIT = `git -C ${PATHS.integration} --git-dir=${PATHS.repo}/.git/worktrees/integration --work-tree=${PATHS.integration} -c core.hooksPath=${PATHS.repo}/.git/hooks`;
 
+test("factory-merge has a rule and no rule lets a raw merge through in the integration worktree; add and commit stay (call 23)", () => {
+  const rules = coordinatorRules(PATHS);
+  assert.ok(rules.includes("Bash(factory-merge:*)"));
+  for (const command of [`${IGIT} merge --no-ff x`, `${IGIT} merge --no-ff --ff x`, `${IGIT} merge x`]) {
+    assert.deepEqual(rules.filter((r) => ruleCovers(r, command)), [], command);
+  }
+  assert.equal(pinnedIntegrationGit(PATHS), IGIT, "0002 builds 0.3.0's rule from the integration git as typed");
+  for (const sub of ["add -A", "commit -q -m x"]) {
+    assert.ok(rules.some((r) => ruleCovers(r, `${IGIT} ${sub}`)), sub);
+  }
+});
+
+test("swapRules takes a rule out by its exact text only, puts the new one where coordinatorRules has it, and keeps the rest in order", () => {
+  const rules = coordinatorRules(PATHS);
+  const raw = `Bash(${IGIT} merge:*)`;
+  const shorter = `Bash(${IGIT} merge --no-ff:*)`;
+  // 0.3.0's rules: no factory-merge, and the raw merge rule before the integration add.
+  const old = rules.filter((r) => r !== "Bash(factory-merge:*)");
+  old.splice(old.indexOf(`Bash(${IGIT} add:*)`), 0, raw);
+  const owner = ["Bash(npm test:*)", shorter, "Bash(git:*)"];
+  const settings = { model: "opus", permissions: { allow: [...old, ...owner], deny: ["Bash(curl:*)"], defaultMode: "plan" } };
+  const first = swapRules(settings, [raw], ["Bash(factory-merge:*)"], rules);
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.settings, {
+    model: "opus",
+    permissions: { allow: [...rules, ...owner], deny: ["Bash(curl:*)"], defaultMode: "plan" },
+  });
+  assert.deepEqual(settings.permissions.allow, [...old, ...owner], "existing is never changed");
+  const second = swapRules(first.settings, [raw], ["Bash(factory-merge:*)"], rules);
+  assert.deepEqual(second, { settings: first.settings, changed: false });
+  // A rule order doesn't hold goes at the end; one with no rule before it held goes at the end too.
+  assert.deepEqual(swapRules({}, [], ["Bash(x:*)"], rules).settings, { permissions: { allow: ["Bash(x:*)"] } });
+  assert.deepEqual(swapRules("{}", [raw], [], rules), { settings: {}, changed: false }, "defaultMode isn't set");
+  throwsUnreadable(() => swapRules("{ not json", [raw], [], rules));
+  throwsUnreadable(() => swapRules({ permissions: { allow: {} } }, [raw], [], rules));
+});
+
+test("coveringMergeRules names each allow rule that lets a raw merge through, by ruleCovers, and a bare Bash", () => {
+  const allow = [
+    "Bash(factory-merge:*)",
+    "Bash(git:*)",
+    `Bash(git -C ${PATHS.integration}:*)`,
+    `Bash(${IGIT} merge --no-ff:*)`,
+    "Bash(git merge:*)",
+    "Bash",
+    "Bash(npm test:*)",
+    `Bash(${IGIT} add:*)`,
+    "Bash(git:*)",
+    7,
+  ];
+  assert.deepEqual(coveringMergeRules({ permissions: { allow } }, PATHS), [
+    "Bash(git:*)",
+    `Bash(git -C ${PATHS.integration}:*)`,
+    `Bash(${IGIT} merge --no-ff:*)`,
+    "Bash(git merge:*)",
+    "Bash",
+  ]);
+  assert.deepEqual(coveringMergeRules({ permissions: { allow: coordinatorRules(PATHS) } }, PATHS), []);
+  for (const none of [undefined, "x", {}, { permissions: [] }, { permissions: { allow: "Bash" } }]) {
+    assert.deepEqual(coveringMergeRules(none, PATHS), [], JSON.stringify(none));
+  }
+});
+
 /**
  * The prefixes the rules no longer hold (rulings S1, S3, S4), each with a command that stretches it
  * and why: a prefix whose trailing arguments can write a file outside the workspace, run a program,
@@ -91,7 +163,10 @@ const REMOVED: [prefix: string, stretched: string, why: string][] = [
   [`git -C ${PATHS.repo} show`, `git -C ${PATHS.repo} show --output=/x`, "--output writes any file"],
   [`git -C ${PATHS.repo} grep`, `git -C ${PATHS.repo} grep -Osh x`, "-O runs the program it names"],
   [`git -C ${PATHS.integration} branch -d`, `git -C ${PATHS.integration} branch -d -f x`, "-f makes it a force delete"],
-  // The integration rules' own form (ruling S18): its subcommands are the five and the exact switch, no more.
+  // A raw merge in the integration worktree (call 23): git takes the last of --no-ff and --ff.
+  [`${IGIT} merge`, `${IGIT} merge --no-ff --ff x`, "--ff after --no-ff fast-forwards: factory-merge merges instead"],
+  [`${IGIT} merge --no-ff`, `${IGIT} merge --no-ff --ff x`, "--ff after --no-ff fast-forwards: a narrower prefix narrows nothing"],
+  // The integration rules' own form (ruling S18): its subcommands are the four and the exact switch, no more.
   [`${IGIT} log`, `${IGIT} log --output=/x`, "--output writes any file"],
   [`${IGIT} diff`, `${IGIT} diff --out=/x`, "--output writes any file"],
   [`${IGIT} branch -d`, `${IGIT} branch -d -f x`, "-f makes it a force delete"],
@@ -378,13 +453,6 @@ test("each integration rule, as typed, runs no hook its repo's config points int
         hooks: ["pre-commit", "post-commit", ...commits],
       },
       {
-        sub: "merge",
-        args: "--no-ff --no-edit side",
-        before: none,
-        after: () => quiet("reset", "-q", "--hard", "HEAD~1"),
-        hooks: ["pre-merge-commit", "post-merge", ...commits],
-      },
-      {
         sub: "switch --detach",
         args: "",
         before: none,
@@ -402,7 +470,7 @@ test("each integration rule, as typed, runs no hook its repo's config points int
   // A -c after the subcommand isn't git's: commit refuses it beside -m, and the others refuse it.
   const after = `-c core.hooksPath=${join(linked, "tracked-hooks")}`;
   assert.notEqual(sh(`${typed(rules, linked, "commit")} --allow-empty -m y ${after}`, env), 0);
-  for (const sub of ["merge", "add", "merge-base"]) {
+  for (const sub of ["add", "merge-base"]) {
     assert.notEqual(sh(`${typed(rules, linked, sub)} ${after} HEAD`, env), 0, sub);
   }
   assert.deepEqual(ran(log), [], "a -c after the subcommand ran a tracked hook");
@@ -435,7 +503,6 @@ function plantBareRepo(dir: string, marker: string): void {
 const INTEGRATION_COMMANDS: [sub: string, args: string][] = [
   ["add", "-A"],
   ["commit", "-q --allow-empty -m x"],
-  ["merge", "--no-ff --no-edit main"],
   ["rev-parse", "HEAD"],
   ["merge-base", "HEAD main"],
   ["switch --detach", ""],

@@ -1705,6 +1705,7 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> show", why: WRITES_OR_RUNS },
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> grep", why: WRITES_OR_RUNS },
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge", why: "a raw merge asks: factory-merge makes every merge (call 23)" },
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
@@ -2778,7 +2779,7 @@ test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migrat
   assert.ok(heading, "the changelog has no `## 0.3.0 (<YYYY-MM-DD>)` heading");
   assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has `## Unreleased`");
   assert.equal(sectionOf(changelog, heading[0]).trimStart().startsWith("- **Upgrade**"), false, "the 0.3.0 section starts with an Upgrade line, with no migration");
-  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts"], "a migration was added since 0.2.0: the release needs its Upgrade line");
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0.4.0's 0002 was added since 0.2.0: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
   assert.ok(status.includes("the re-trial and the onboarding trial are to run on this release candidate, 0.3.0."), "the README's Status doesn't put the trials on this release candidate");

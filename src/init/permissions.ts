@@ -15,6 +15,7 @@ const TOOLS = [
   "factory-plan",
   "factory-tally",
   "factory-branch",
+  "factory-merge",
   "factory-land",
   "factory-push",
   "factory-deploy",
@@ -22,8 +23,11 @@ const TOOLS = [
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
 const GIT_WORKSPACE = ["add", "commit", "status", "rev-parse"];
-/** git in the integration worktree, the factory's own, each with the product repo's hooks pinned. */
-const GIT_INTEGRATION = ["merge", "add", "commit", "rev-parse", "merge-base"];
+/**
+ * git in the integration worktree, the factory's own, each with the product repo's hooks pinned. No
+ * `merge`: `factory-merge` makes every merge there, and a raw one asks (spec 6.4, call 23).
+ */
+const GIT_INTEGRATION = ["add", "commit", "rev-parse", "merge-base"];
 /** git in the owner's main checkout: reads only. */
 const GIT_REPO = ["status --porcelain", "merge-base", "ls-files"];
 /** Commands that only read (ruling S2). */
@@ -96,9 +100,9 @@ function pinnedGit(repo: string, hooks: string): string {
  * the integration worktree's own git folder and work tree named outright, so git reads no `.git` in
  * the folder, which the coordinator can write, whether it is a file, a folder, planted files of a
  * bare repo, or gone (ruling S18). Each path and the pin are written by `shellWord`, an option and
- * its value as one word.
+ * its value as one word. Migration 0002 builds 0.3.0's integration `merge` rule from it, to remove it.
  */
-function pinnedIntegrationGit(p: CoordinatorPaths): string {
+export function pinnedIntegrationGit(p: CoordinatorPaths): string {
   const gitDir = shellWord(`--git-dir=${integrationGitDir(commonOf(p))}`);
   const workTree = shellWord(`--work-tree=${p.integration}`);
   const pin = shellWord(`core.hooksPath=${hooksOf(p)}`);
@@ -156,6 +160,8 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * decision's `tally.md` under its `reviews/decisions/`, never a `.git` or `.claude` folder, a link or
  * a pipe. `factory-branch` takes one slug and runs one git command it builds itself, `switch -c
  * work/<slug>` from the main branch in the integration worktree, with the repo's hooks pinned.
+ * `factory-merge` makes every merge onto a work branch in the integration worktree, and the main
+ * branch's bring-in, after its own checks and the guard's scan (spec 6.4).
  * `factory-land` takes one slug too, and, once no run is live, the main checkout is on the main
  * branch with nothing uncommitted and the guard finds nothing in what would land, runs one git
  * command it builds itself, `merge --ff-only --no-autostash` of the commit of `work/<slug>` the
@@ -183,7 +189,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,
  * `-O`), branch deletes (`-f`), `worktree add`, `switch -c` and `branch --list` (their `--no-`
  * forms; `factory-branch` makes a work branch instead), the landing's `merge --ff-only` (`--no-ff`,
- * `--autostash`, any ref; `factory-land` lands instead), a git command in the session's folder or
+ * `--autostash`, any ref; `factory-land` lands instead), a `merge` in the integration worktree
+ * (`merge --no-ff --ff` fast-forwards, git taking the last option, so no prefix narrows it;
+ * `factory-merge` merges instead, call 23), a git command in the session's folder or
  * without its pinned hooks path, and `cp` and `mkdir` (any destination; `acceptEdits` covers them in
  * the workspace and the integration worktree): each asks, as does a `git push` (`factory-push`
  * pushes instead) and anything else no rule covers.
@@ -289,6 +297,22 @@ function appendMissing(have: readonly string[], add: readonly string[]): string[
   return [...have, ...add.filter((x, k) => !have.includes(x) && add.indexOf(x) === k)];
 }
 
+/** `existing` settings (a JSON text, or the value parsed from one), and its `permissions` (`{}` when absent). */
+function settingsValue(existing: unknown): { value: Record<string, unknown>; permissions: Record<string, unknown> } {
+  let value = existing;
+  if (typeof existing === "string") {
+    try {
+      value = JSON.parse(existing);
+    } catch {
+      throw unreadable("isn't JSON");
+    }
+  }
+  if (!isRecord(value)) throw unreadable("isn't a JSON object");
+  const permissions = value.permissions === undefined ? {} : value.permissions;
+  if (!isRecord(permissions)) throw unreadable("has a permissions that isn't an object");
+  return { value, permissions };
+}
+
 /**
  * `existing` settings (a JSON text, or the value parsed from one) with `rules` merged in (R63): every
  * entry already there stays, the owner's own approvals and choices among them, and each rule missing
@@ -306,17 +330,7 @@ export function mergeSettings(
   directories: readonly string[] = [],
   deny: readonly string[] = [],
 ): { settings: Record<string, unknown>; changed: boolean } {
-  let value = existing;
-  if (typeof existing === "string") {
-    try {
-      value = JSON.parse(existing);
-    } catch {
-      throw unreadable("isn't JSON");
-    }
-  }
-  if (!isRecord(value)) throw unreadable("isn't a JSON object");
-  const permissions = value.permissions === undefined ? {} : value.permissions;
-  if (!isRecord(permissions)) throw unreadable("has a permissions that isn't an object");
+  const { value, permissions } = settingsValue(existing);
   const allow = stringList(permissions.allow, "allow");
   const dirs = stringList(permissions.additionalDirectories, "additionalDirectories");
   const denied = stringList(permissions.deny, "deny");
@@ -336,4 +350,56 @@ export function mergeSettings(
   const added =
     mergedAllow.length > allow.length || mergedDirs.length > dirs.length || mergedDeny.length > denied.length;
   return { settings: { ...value, permissions: merged }, changed: added || needsMode };
+}
+
+/**
+ * `existing` settings (a JSON text, or the value parsed from one) with each of `remove` taken out of
+ * `permissions.allow`, matched exactly, never by prefix, and each of `add` it lacks put in once: after
+ * the nearest rule before it in `order` (`coordinatorRules`' list) that `allow` holds, else at the
+ * end, so a workspace's rules come out in a new workspace's order. Nothing else changes: every other
+ * entry, the owner's among them, stays, in its order, and `defaultMode` is left as it is. The removal
+ * step beside `mergeSettings`, which only adds. `changed` is whether `allow` changed. Refuses
+ * `settings-unreadable` (65) as `mergeSettings` does for text that isn't JSON, a value or
+ * `permissions` that isn't an object, or an `allow` that isn't a list of strings.
+ */
+export function swapRules(
+  existing: unknown,
+  remove: readonly string[],
+  add: readonly string[],
+  order: readonly string[],
+): { settings: Record<string, unknown>; changed: boolean } {
+  const { value, permissions } = settingsValue(existing);
+  const allow = stringList(permissions.allow, "allow");
+  const out = allow.filter((rule) => !remove.includes(rule));
+  for (const rule of add) {
+    if (out.includes(rule)) continue;
+    const before = order.slice(0, Math.max(order.indexOf(rule), 0)).reverse().find((r) => out.includes(r));
+    out.splice(before === undefined ? out.length : out.lastIndexOf(before) + 1, 0, rule);
+  }
+  const changed = out.length !== allow.length || out.some((rule, k) => rule !== allow[k]);
+  if (!changed) return { settings: value, changed };
+  return { settings: { ...value, permissions: { ...permissions, allow: out } }, changed };
+}
+
+/**
+ * The allow rules in one settings file's value (`.claude/settings.json` or `settings.local.json`)
+ * that let a raw merge through with no prompt (spec 6.4, "The permission rule"): each that
+ * `ruleCovers` finds covering the integration worktree's `merge --no-ff x`, as `pinnedIntegrationGit`
+ * types it (`Bash(git:*)`, or that git command with a shorter prefix), or the bare
+ * `git merge --no-ff x` (`Bash(git merge:*)`, which lets a raw merge through in another shape), and
+ * a bare `Bash`, which allows every command and which `ruleCovers` doesn't read. In the file's order,
+ * each once. A value that holds no list of allow rules has none; entries that aren't strings are
+ * skipped.
+ */
+export function coveringMergeRules(settings: unknown, p: CoordinatorPaths): string[] {
+  if (!isRecord(settings) || !isRecord(settings.permissions)) return [];
+  const allow = settings.permissions.allow;
+  if (!Array.isArray(allow)) return [];
+  const commands = [`${pinnedIntegrationGit(p)} merge --no-ff x`, "git merge --no-ff x"];
+  const out: string[] = [];
+  for (const rule of allow) {
+    if (typeof rule !== "string" || out.includes(rule)) continue;
+    if (rule === "Bash" || commands.some((c) => ruleCovers(rule, c))) out.push(rule);
+  }
+  return out;
 }
