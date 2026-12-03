@@ -430,7 +430,7 @@ Each tool prints `<tool>: <code>: <message>`, and exits 65 unless the code is fo
 | `factory-merge` | `sibling-ancestor`, `merge-conflict`, `guard-hit`, `plan-drift` | A missing edge or a rebuild, a rebuild, a guard hit, and a finding: [milestones.md](milestones.md), step 5. |
 | `factory-merge` | `in-work`, `unrecorded-merge` | A merge on the work branch the tool didn't make: one adoption try, then the owner ([parallel.md](parallel.md), "Stopping the work"). |
 | `factory-merge` | `not-on-work`, `integration-dirty`, `git-failed` (70) | The integration worktree isn't on the work branch, has changes, or git failed. Stop the work and tell the owner. |
-| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: switch the main checkout back to the main branch, then run it again. |
+| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |
 | `factory-merge` | `no-integration`, `upgrade-pending` | No integration worktree, or an upgrade to run: as for `factory-branch` and `factory-run`. |
 | `factory-merge` | `lock-busy` (75) | The runs' lock was held too long: wait for the next completion notice, then run it again. |
 | `factory-upgrade` | `work-in-flight` | A migration can't run while a piece of work is in flight. The message names each: `` `work/<slug>` has commits `<main>` lacks and no `stopped:` line in `proposals/<slug>/STATUS.md`: land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), or mark it stopped, then upgrade ``. Tell the owner: installing 0.3.0 again is theirs, and so is stopping a piece of work ([changing-course.md](changing-course.md), "Stopping a piece of work"). (A run that may be live is `run-live`, SKILL.md's step 2.) |

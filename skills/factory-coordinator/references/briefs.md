@@ -10,6 +10,7 @@ A worker knows only its role prompt, its brief and its inputs. The brief is the 
   - the product repo
   - the workspace's `proposals/`: the one current draft file, never the folder, which holds rejected and superseded versions
   - the folders of open roles' runs, such as `runs/<id>/report.md` of a builder
+- A task's run takes as `--input` only its own task's runs' reports (a fix task: its suite run's).
 - Anything else an open role needs is promoted to the repo first, or said in the brief in your own words.
 - A hidden role gets, as inputs, the workspace material its own job needs: its own kind's earlier findings, or the scenarios.
 

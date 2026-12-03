@@ -747,7 +747,7 @@ test("a parallel builder's brief limits it to the tests covering its change, as 
 test("factory-merge --main's not-on-main and the reserved main-branch names are named, with what to do", () => {
   const runs = coordinatorFile("references/runs.md");
   for (const anchor of [
-    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: switch the main checkout back to the main branch, then run it again. |",
+    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |",
     "a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`",
   ]) {
     assert.ok(runs.includes(anchor), `runs.md doesn't say ${anchor}`);

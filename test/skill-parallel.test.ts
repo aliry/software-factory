@@ -257,6 +257,24 @@ test("S31's brief line, word for word", () => {
   says("references/parallel.md", [S31_BRIEF_LINE]);
 });
 
+test("landing's unrecorded-merge goes to Stopping the work, its one adoption try included (code M6)", () => {
+  const line = read("references/final-and-merge.md").split("\n").find((l) => l.trimStart().startsWith("- `unrecorded-merge` or `bad-run-record`:")) ?? "";
+  for (const anchor of [
+    "An `unrecorded-merge` stops the work as [parallel.md](parallel.md)'s \"Stopping the work\" says",
+    "when the merge's second parent is a run's head, run `factory-merge <run-id>` once",
+    "then `factory-land <slug>` again",
+    "otherwise, and for a `bad-run-record`, it is the owner's, at every autonomy level",
+  ]) {
+    assert.ok(line.includes(anchor), `final-and-merge.md's landing line doesn't say ${anchor}`);
+  }
+});
+
+test("S31's --input half, word for word, in parallel.md and briefs.md (security m1)", () => {
+  const line = "A task's run takes as `--input` only its own task's runs' reports (a fix task: its suite run's).";
+  says("references/parallel.md", [line]);
+  says("references/briefs.md", [line]);
+});
+
 test("every merge by factory-merge, in one line: the only line of parallel.md with a raw merge in a code span (R145)", () => {
   const text = read("references/parallel.md");
   assert.ok(text.split("\n").some((l) => l.trim() === MERGE_LINE), "parallel.md lacks its merge line");
