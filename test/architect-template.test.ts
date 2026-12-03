@@ -111,3 +111,17 @@ test("the guidance keeps tasks parallel, the numbering serial, and dependencies 
     assert.ok(architect.includes(s), `architect.md lacks ${s}`);
   }
 });
+
+test("the template's example task names its install and verify commands and says dependencies are installed per clone", () => {
+  const task = exampleTask();
+  const install = task.find((l) => l.startsWith("**Install:**"));
+  assert.ok(install, "the example task has no **Install:** line");
+  assert.ok(spans(install).length > 0, "the Install line names the command in backticks");
+  assert.ok(install.includes("in each clone of its own"), "the Install line says dependencies are installed per clone");
+  assert.ok(install.includes("never linked or shared"), "the Install line forbids a linked dependency folder");
+  assert.ok(task.some((l) => /^Run: `.+`$/.test(l)), "the example task names its verify command");
+  assert.ok(
+    architect.includes("does every task name its install command and its verify command"),
+    "the self-review checks every task names both commands",
+  );
+});

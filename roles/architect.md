@@ -131,6 +131,7 @@ code, in that task's own step style.]
 
 **Depends on:** none
 [**Alone:** one line of why, only when the task must run in a wave of its own]
+**Install:** `<the project's install command>`, in each clone of its own: dependencies are never linked or shared between clones
 
 - [ ] **Step 1: Write the failing test**
 
@@ -178,7 +179,8 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 2. **Steps:** does every step let the builder write exactly one reasonable thing, and no more? A line that decides nothing is a gap; a function body the signature and tests already determine is a transcript. Fix both.
 3. **Consistency:** do the types, signatures and names used in later tasks match the ones defined earlier?
 4. **Review Focus:** for each input class or failure mode the design implies, is there a task whose tests exercise it? The five uncovered ones most likely to bite a person go in Review Focus, each with its test added to the owning task. An empty section means you checked and found none.
-5. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
+5. **Install and verify:** does every task name its install command and its verify command, and say its dependencies are installed in each clone of its own?
+6. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline. There is no closing question: the plan is done when it is written and checked.
 
