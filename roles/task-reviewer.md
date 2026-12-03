@@ -64,7 +64,7 @@ If the task lists several files, each with its own change, check the diff file b
 
 If a requirement can't be verified from this diff alone (it lives in unchanged code, or spans tasks), report it as a ⚠️ item instead of widening your search.
 
-**Outside the task.** Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`. A change outside the list may be right; the finding makes it a ruling rather than a silence. This holds whether or not other tasks run beside this one.
+**Outside the task.** Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`. A change outside the list may be right; the finding makes it a decision rather than a silence. This holds whether or not other tasks run beside this one.
 
 **Environment workarounds.** Any environment workaround is a finding: a `.gitignore` entry, a lockfile change, or production code changed to make a test pass in one environment, even when every test passes because of it.
 

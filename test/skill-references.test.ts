@@ -175,7 +175,7 @@ test("design-phase.md: a slug is never reused nor software, and the plan's form 
 test("roles/task-reviewer.md: a change outside the Files list or to the plan is a finding, as is an environment workaround", () => {
   says(readRepo("roles/task-reviewer.md"), "task-reviewer.md", [
     "Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`.",
-    "A change outside the list may be right; the finding makes it a ruling rather than a silence.",
+    "A change outside the list may be right; the finding makes it a decision rather than a silence.",
     "Any environment workaround is a finding",
     "even when every test passes because of it",
     "If you can't read the brief, the builder's report or the diff, report that and stop: never review blind.",
