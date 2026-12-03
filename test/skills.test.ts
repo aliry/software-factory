@@ -600,6 +600,14 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
     ],
     ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
     ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
+    [
+      "trial/onboarding/runbook.md",
+      readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8"),
+      [
+        "While a run is live it shows one check-in, the notify-only one (its prompt starts `Factory check-in for <workspace>, notify only`); right after the stop and at the end it shows none.",
+        "At no point is there an acting check-in or a one-shot job.",
+      ],
+    ],
     ["README.md", readFileSync(join(root, "README.md"), "utf8"), ["auto-resume"]],
   ];
   for (const [name, text, anchors] of files) {
@@ -612,6 +620,12 @@ test("the old check-in wording is gone: no line says there is no check-in at off
     ["SKILL.md", coordinatorFile("SKILL.md")],
     ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
     ...["README.md", "defaults/factory.md", "templates/profile.md"].map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]),
+    // The owner follows the trial runbooks live, so they must not call a notify-only check-in a failure.
+    ...["trial", "trial/onboarding"].flatMap((d) =>
+      readdirSync(join(root, d))
+        .filter((f) => f.endsWith(".md"))
+        .map((f): [string, string] => [`${d}/${f}`, readFileSync(join(root, d, f), "utf8")]),
+    ),
   ];
   for (const [name, text] of docs) {
     for (const gone of [
@@ -622,6 +636,8 @@ test("the old check-in wording is gone: no line says there is no check-in at off
       "no check-in and no one-shot",
       "no scheduled check-ins",
       "nothing is scheduled",
+      "**No check-in.**",
+      "At no point is there a check-in",
     ]) {
       assert.ok(!text.includes(gone), `${name} still says ${gone}`);
     }
@@ -658,13 +674,17 @@ test("parallel.md's dependencies and environment: each clone installs its own, n
     // 3. A builder stops.
     "When the environment fails, a builder stops and reports `NEEDS_CONTEXT` with the failure",
     "It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.",
-    // 4. The controller.
-    "verifies each task in its own clone, with its own install and with every `GIT_*` variable unset",
+    // 4. The controller, outside the factory: the coordinator runs no product code, and no worker unsets every GIT_*.
+    "4. A controller outside the factory, when one checks the work, verifies each task in its own clone, with its own install and with every `GIT_*` variable unset",
+    "You never do: you run no product code ([SKILL.md](../SKILL.md), Isolation). Your check of a task is its workers' reports and the suite run, each in its own clone with its own install.",
+    "Never put that `GIT_*` clause into a worker's brief: a worker keeps the runner's own git variables ([runs.md](runs.md)).",
     // Points 1 and 3 reach the builders: parallel.md is the coordinator's, so the brief carries them.
     "Every parallel builder's brief says points 1 and 3, in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.",
   ]) {
     assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
   }
+  const point4 = text.split("\n").find((line) => line.includes("verifies each task in its own clone"));
+  assert.ok(point4 && !point4.includes("(you,"), `parallel.md's point 4 makes the coordinator the one who verifies: ${point4}`);
   // The trap's old wording is absent from every coordinator file.
   for (const file of ["SKILL.md", ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f) => `references/${f}`)]) {
     const body = coordinatorFile(file);
