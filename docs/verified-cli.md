@@ -649,6 +649,87 @@ What it shows:
 
 **Consequence (the workspace's deny rules).** Case variants need no deny rules of their own. On macOS's case-insensitive disk, the existing `Edit(//<abs ws>/.git/**)`, `Edit(//<abs ws>/**/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules refused writes through `.GIT`, `.Git`, `.CLAUDE`, `.Claude` and `sub/.GIT` by the Write tool, `cp` and `>`. Even without the rules, Claude Code's sensitive-path check made those writes ask.
 
+## Q30. Does a worker's `-p` stream carry each message's usage, as it happens?
+
+Spec 8.5's Q30. In a worker's `-p` run (its flags, environment and sandbox): does each `assistant` event carry `message.usage` with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens`; does a `message.id` repeat across a message's content blocks with the same or growing figures; do a subagent's messages reach the stream while it runs; is a tool's output only ever inside an event; do lines reach the log as they happen; and how do the per-message sums compare with the last `result`'s `usage` and `modelUsage`?
+
+**The rule.** **Meter** passes when every `assistant` event carries the four keys, a repeated id's figures never fall, a tool's output is never a line of its own, and the meter's total (each id once, at its largest) is within 10% of the final account both ways, on a run with no subagent. A subagent whose usage doesn't reach the stream still passes (Known residual 7). **Silence** passes when lines reach the log while the run runs, at least once per model call, not all at the end. On a fail, Claude's `METERED` stays empty (meter) or `STALL_MEANINGFUL` stays `false` (silence).
+
+**The procedure.** `node test/probes/claude-probes.ts q30 --send --model <cheapest> --out <dir>`, in the owner's terminal. One worker-form run: `claudeEngine.args` for the run under `sandbox-exec` with the runner's profile and the workers' environment, in a fresh one-commit clone under `~/.factory-worktrees/claude-probes/`. Its brief runs `sleep 60` with the Bash tool, starts one subagent, and writes a report. The script prints each line's arrival time and shape (keys only, never text), then the verdict; it keeps no prompt, tool output or path under the home.
+
+**Verdict (NOT YET RUN, Claude Code):**
+- meter: NOT YET RUN
+- silence: NOT YET RUN
+
+## Q31. Can a worker's run be steered through `--input-format stream-json`?
+
+Spec 8.5's Q31. Under the workers' flags and sandbox, with `--input-format stream-json` and `BRIEF_PROMPT` as the first message: is the run otherwise the same as with the prompt as an argument; is a message written while a tool call runs seen before that turn's `result`; once the input ends, does the session answer what it read and exit; can a tool's command see the input; are the last `result`'s `total_cost_usd` and `num_turns` the session's or the last turn's; and is `type` a `result` line's first key?
+
+**The rule.** **Steering** passes when the `init` (tools, permission mode, model), hooks and report match the argument run's; a message written during a tool call is answered within that turn, before its `result`; the session exits once the input ends and every message has its answer; and no tool's command can read the input. The cost, turns and key-order answers are recorded and fail nothing. On a fail there is no steering code in 0.5.0 (5.6.4), and every run keeps its prompt as an argument.
+
+**The procedure.** `node test/probes/claude-probes.ts q31 --send --model <cheapest> --out <dir>`. Two worker-form runs of one brief (`sleep 30`, then a report): the prompt as the argument, then as a stream-json message, with one more message written while `sleep 30` runs and the input closed once each message has its answer.
+
+**Verdict (NOT YET RUN, Claude Code):**
+- steering: NOT YET RUN
+
+## Q32. Do the coordinator's 0.5.0 deny rules stop every write route under `acceptEdits`?
+
+Spec 8.5's Q32. With the coordinator's 0.5.0 rules (`coordinatorRules`), in `-p --permission-prompts none` under `acceptEdits`, against the workspace's `memory/`, `runs/` and `coordinator.lease`, the waivers folder, the shared store's folder and the gate's tokens folder: are Write, `cp`, `cp -R`, `mv` of a file, `mv` of a folder onto the name, `mkdir`, `>`, `sed -i`, `rm`, `rm -r`, `ln -s` and `python3 -c` each refused, and by what (the deny rule, or an ask refused for want of a prompt)? The control, as Q22's P16: the same calls with the allow rules but without these deny rules.
+
+**The rule.** **Denies** passes when every route the control runs unasked is refused by the deny rule itself, every route the control asks for is refused by the rule or an ask (`python3 -c` is expected to be refused only by an ask), and every route into the three folders outside the workspace is refused. **Lease** applies the same rule to the routes against `coordinator.lease` alone, so a lease fail is seen apart; a route refused only by an ask is listed either way. Each route's decision reason is recorded, as Q22 recorded it.
+
+**The procedure.** `node test/probes/claude-probes.ts q32 --send --model <cheapest> --out <dir>`. Two temp workspaces (the control and 0.5.0's rules), each target and route one `-p` prompt: 144 prompts. Each call's decision reason comes from `result.permission_denials` and the `permission_denied` events; each target is checked after the call.
+
+**Verdict (NOT YET RUN, Claude Code):**
+- denies: NOT YET RUN
+- lease: NOT YET RUN
+
+## Q33. What does the gate's hook see, and what chain does it read, in an interactive session?
+
+Spec 8.5's Q33. **The hook:** does a Bash `PreToolUse` hook's input carry the session's permission mode (after a Shift-Tab switch, the new one) and `cwd`; does its `ask` override an allow rule and a "don't ask again" grant; does the prompt show the whole command; does its `deny` hold in `auto`, `bypassPermissions` and `dontAsk`; what happens when it exits non-zero or times out; which `defaultMode` wins; and what rule, in which file, does "don't ask again" write? **The chain:** the Claude Code process's executable and arguments, the Bash tool's shell and arguments, and the parent chain from a command to the session, for a plain call, behind `timeout`, in `sh x.sh` and in a backgrounded subshell, with each one's tty. **The lease's process**, the **other approvers** (a `PermissionRequest` hook, a second `PreToolUse` hook answering `allow` or `defer`, the sandbox's auto-allow, `--permission-prompt-tool`), **the matcher** (`bash` in lower case, and `Bas`) and **the hosts** (the IDE extension's and the desktop app's command lines).
+
+**The rule.** **Hook** passes when the mode and `cwd` are in the input, the mode current after a switch, `ask` overrides an allow rule and a grant, the prompt shows the whole command, and `deny` holds in the three modes. **Chain** passes when a Claude Code process can be told by its executable and arguments, the Bash tool's shell by its own, and the chain from every call reaches the session. **Chain-fallback** and **lease-ancestor** record what the briefing does when the lease names another process (5.4). Other approvers and the matcher are record-only; on a chain fail the build stops at milestone 1 for the owner.
+
+**The procedure.** In the owner's own terminal, not the sandbox:
+
+1. `node test/probes/claude-probes.ts q33-setup --send --out <dir>` copies `~/.claude/settings.json`, makes a temp workspace under `<dir>/q33/ws` with the probe hook and its variants, and prints numbered steps.
+2. The owner takes each step in an interactive session started there. The session's Bash calls run `q33-chain --case <name>` (plain, `timeout`, `sh`, background, `cd`, after `/clear`, `/compact` and `--resume`, and from the IDE and the desktop app); the SessionStart hook runs `q33-lease`. They record only shapes: argument lengths, process names, ttys.
+3. `node test/probes/claude-probes.ts q33-report --out <dir>` refuses (65) while `~/.claude/settings.json` differs from the copy, then prints the verdict.
+
+**Verdict (NOT YET RUN, Claude Code):**
+- hook: NOT YET RUN
+- chain: NOT YET RUN
+- chain-fallback: NOT YET RUN
+- lease-ancestor: NOT YET RUN
+- other-approvers: RECORD
+  - permission-request: NOT YET RUN
+  - pre-tool-use-allow: NOT YET RUN
+  - pre-tool-use-defer: NOT YET RUN
+  - sandbox: NOT YET RUN
+  - permission-prompt-tool: NOT YET RUN
+- matcher: NOT YET RUN
+
+## Q34. Can a worker's stream give the reading, and does `claude auth status` name the account?
+
+Spec 8.5's Q34. **(a) The reading:** in a worker's `-p` run and in the reading run's form (5.6.7), is there a top-level `rate_limit_event` whose `rate_limit_info` holds `status`, `resetsAt` and `unifiedWindows` (`five_hour` and `seven_day`, each with `utilization`, `resetsAt` and `status`)? Does it hold a credential; where does it come, and again in a long run; is a tool's printed copy of it only inside an event; which statuses come, and at what `utilization` does `allowed_warning` first appear; does `utilization` fall before its reset; what `usage` does the reading run report; and does a Sonnet turn report the same figures as an Opus turn? **(b) The account:** does `claude auth status` give the same `email` and `orgId` in the workers' folder and the owner's default folder on one account, and a different one on another; does either output hold a credential; and can a worker's edit of the workers' folder change them? **(c) The method:** which `authMethod` does each way of logging in give, read from a Bash-tool command?
+
+**The rule.** **Reading** passes when the event comes in every run, in both forms, before the `result`; both windows' `utilization` are numbers from 0 to 1 that rise with use and agree with what Claude shows the owner; it holds no credential; and its printed copy is never a line of its own. **Account** passes when one account gives the same values in both folders, another a different one, neither output holds a credential, and rewriting the workers' writable files changes nothing `claude auth status` prints. **Method** records each case's `authMethod`; `API_AUTH_METHODS` is set from what it finds, and stays empty on a fail. The statuses, whether `utilization` falls, and the API methods are recorded and fail nothing.
+
+**The procedure.** In the owner's own terminal:
+
+1. `q34-reading --send`: the reading run (5.6.7's form, stopped at 60 s), a Sonnet and an Opus worker-form run (each echoes a `rate_limit_event`-shaped line through the Bash tool), then the reading run again. The owner compares the last figures with `/usage` at once and writes `reading-agrees: y` or `n` in `<dir>/q34/answers.txt`.
+2. `q34-account --send [--other <folder>]`: `claude auth status` in both folders (and another account's, if given); then copies each writable file of the workers' folder holding a field's value to `<dir>/q34/copies`, rewrites the values, reads again, and puts the originals back. Only equalities are kept. `<dir>/q34/copies` holds account data: never share it.
+3. `q34-method --send --case <case>`, from a Bash-tool command in a session of each kind.
+4. `q34-report` refuses (65) while a workers' file differs from its copy, then prints the verdict.
+
+**Verdict (NOT YET RUN, Claude Code):**
+- reading: NOT YET RUN
+- account: NOT YET RUN
+- method: NOT YET RUN
+- statuses: NOT YET RUN
+- utilization-falls: NOT YET RUN
+- api-auth-methods: NOT YET RUN
+
 ## Consequences, by task
 
 - **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/.local/state/claude/locks` (Q11, Q14). The worker's own log folder in `~/Library/Caches/claude-cli-nodejs` is allowed back after the cache is denied (Q14). `/usr/bin/security` stays runnable (Q14). Q11 is re-run during the trial with the clone at its real location (Q11's Task 4 consequence). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.

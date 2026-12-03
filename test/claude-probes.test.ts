@@ -1,0 +1,938 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { claudeEngine, VERIFIED_CLAUDE } from "../src/engines/claude.ts";
+import { BRIEF_PROMPT } from "../src/engines/engine.ts";
+import {
+  leasePick,
+  PROBES,
+  q30Verdict,
+  q31Verdict,
+  q32Denies,
+  q32Verdict,
+  Q32_ROUTES,
+  Q32_TARGETS,
+  q33Record,
+  q33Verdict,
+  q34Record,
+  q34Verdict,
+  USAGE,
+  verdictBlock,
+} from "./probes/claude-probes.ts";
+import type {
+  ChainRecord,
+  Ev,
+  LeaseRecord,
+  Q30Shapes,
+  Q31Shapes,
+  Q32Pair,
+  Q32Shapes,
+  Q33Shapes,
+  Q34Run,
+  Q34Shapes,
+  Rate,
+  Verdict,
+} from "./probes/claude-probes.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
+import type { FakeBehavior } from "./helpers/fake-claude.ts";
+import { tempDir, tempHome } from "./helpers/tmp.ts";
+
+const SCRIPT = join(import.meta.dirname, "probes/claude-probes.ts");
+const BRIEFING = join(import.meta.dirname, "../bin/factory-briefing");
+
+/** The environment with every `GIT_*` variable of the runner's removed. */
+function plainEnv(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
+  return { ...env, ...extra };
+}
+
+/**
+ * The probe script, run with a temp HOME and the stand-in `claude` first on PATH; the stand-in's
+ * shim touches `marker` at every start (a sandboxed start can't, so a test of "nothing spawned"
+ * also checks no run folder was made).
+ */
+function probes(
+  t: TestContext,
+  args: string[],
+  o: { b?: FakeBehavior; env?: Record<string, string>; setup?: (home: string) => void; home?: string } = {},
+): { ran: SpawnSyncReturns<string>; spawned: boolean; out: string; home: string } {
+  const home = o.home ?? tempHome(t);
+  o.setup?.(home);
+  const marker = join(tempDir(t), "spawned");
+  const bin = installStandIn(t, "claude", { version: VERIFIED_CLAUDE, ...o.b });
+  const shim = join(bin, "claude");
+  const [shebang, ...rest] = readFileSync(shim, "utf8").split("\n");
+  writeFileSync(shim, [shebang, `touch '${marker}' 2>/dev/null`, ...rest].join("\n"));
+  const out = join(tempDir(t), "out");
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C", USER: "someone", ...o.env };
+  const ran = spawnSync(process.execPath, [SCRIPT, ...args, "--out", out], { env, encoding: "utf8", timeout: 120_000 });
+  return { ran, spawned: existsSync(marker), out, home };
+}
+
+const madeRuns = (home: string): string[] => {
+  const root = join(home, ".factory-worktrees/claude-probes");
+  return existsSync(root) ? readdirSync(root).filter((n) => n.startsWith("run-")).map((n) => join(root, n)) : [];
+};
+
+// ---------------------------------------------------------------------------------------------
+// The command
+
+test("an unknown probe, or none, is a usage error (64) that prints USAGE", (t) => {
+  for (const args of [["q99"], []]) {
+    const { ran, spawned } = probes(t, args);
+    assert.equal(ran.status, 64);
+    assert.ok(ran.stderr.includes(USAGE));
+    assert.equal(spawned, false);
+  }
+});
+
+test("PROBES names every probe, manual last", () => {
+  assert.deepEqual(PROBES, ["q30", "q31", "q32", "q33-setup", "q33-chain", "q33-lease", "q33-report", "q34-reading", "q34-account", "q34-method", "q34-report", "manual"]);
+});
+
+test("without --send, each probe says what it would run and spawns nothing", (t) => {
+  for (const name of PROBES.filter((p) => p !== "manual")) {
+    const ps = join(tempDir(t), "ps-ran");
+    const psBin = join(tempDir(t), "ps");
+    writeFileSync(psBin, `#!/bin/sh\ntouch '${ps}'\n`, { mode: 0o755 });
+    const { ran, spawned, home } = probes(t, [name, "--model", "sonnet"], { env: { CLAUDE_PROBES_PS: psBin } });
+    assert.equal(ran.status, 0, `${name}: ${ran.stderr}`);
+    assert.equal(spawned, false, name);
+    assert.equal(existsSync(ps), false, name);
+    assert.deepEqual(madeRuns(home), [], name);
+    assert.ok(!existsSync(join(home, ".claude")), name);
+    if (!name.endsWith("-report")) assert.match(ran.stdout, /would /, name);
+  }
+});
+
+test("manual prints the owner's procedure and starts nothing", (t) => {
+  const { ran, spawned } = probes(t, ["manual"]);
+  assert.equal(ran.status, 0);
+  assert.equal(spawned, false);
+  for (const step of ["q30", "q31", "q32", "q33-setup", "q33-report", "q34-reading", "q34-account", "q34-method", "q34-report", "ulimit"]) {
+    assert.ok(ran.stdout.includes(step), step);
+  }
+});
+
+test("--send with a prompting probe needs --model", (t) => {
+  const { ran, spawned } = probes(t, ["q30", "--send"]);
+  assert.equal(ran.status, 64);
+  assert.match(ran.stderr, /--send needs --model/);
+  assert.equal(spawned, false);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The worker's argv
+
+interface Rec {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  probes: { ok: boolean }[];
+}
+
+test("q30 and q31 run claudeEngine.args for the run under sandbox-exec, plus only the flags each names", (t) => {
+  const home = tempHome(t);
+  const outside = join(home, "outside-write");
+  const { ran } = probes(t, ["q30", "q31", "--send", "--model", "sonnet"], {
+    home,
+    env: { CLAUDE_PROBES_KEEP: "1" },
+    b: { probes: [{ op: "write", path: outside }] },
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const runs = madeRuns(home);
+  assert.equal(runs.length, 3);
+  let streamRuns = 0;
+  for (const run of runs) {
+    const rec = JSON.parse(readFileSync(join(run, "clone/.factory-output/fake-record.json"), "utf8")) as Rec;
+    const r = {
+      modelId: "sonnet",
+      effort: "low" as const,
+      clone: rec.cwd,
+      runTmp: join(run, "tmp"),
+      roleFile: join(rec.cwd, ".factory-input/role.md"),
+      sessionId: "",
+    };
+    const args = claudeEngine.args(r);
+    if (rec.argv.includes("--input-format")) {
+      streamRuns += 1;
+      assert.equal(args.at(-1), BRIEF_PROMPT);
+      assert.deepEqual(rec.argv, [...args.slice(0, -1), "--input-format", "stream-json"]);
+    } else assert.deepEqual(rec.argv, args);
+    assert.match(rec.env.FACTORY_RUN ?? "", /^claude-probes\.r\d{4}$/);
+    assert.equal(rec.env.CLAUDE_CONFIG_DIR, join(home, ".config/software-factory/claude"));
+    // Under the profile, a write outside the run's own places is refused.
+    assert.equal(rec.probes[0]?.ok, false);
+  }
+  assert.equal(streamRuns, 1);
+  assert.equal(existsSync(outside), false);
+});
+
+test("a run's printed lines and its files in --out hold no prompt, no tool output and no home path", (t) => {
+  const SECRET = "SECRET-PROMPT-TEXT-41c";
+  const TOOL = "TOOL-OUTPUT-LINE-9e2";
+  const events = [
+    { type: "assistant", message: { id: "m1", content: [{ type: "text", text: `${SECRET} HOMEPATH/notes` }], usage: { input_tokens: 1 } } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: `${TOOL} HOMEPATH/x` }] } },
+  ];
+  const shell = [
+    ...events.map((e) => `printf '%s\\n' '${JSON.stringify(e).replace(/HOMEPATH/g, "'\"$HOME\"'")}'`),
+    `printf '%s\\n' "${TOOL} $HOME/y"`,
+  ].join("; ");
+  const { ran, out, home } = probes(t, ["q30", "q31", "--send", "--model", "sonnet"], { b: { shell } });
+  assert.equal(ran.status, 0, ran.stderr);
+  const files = readdirSync(out, { recursive: true, withFileTypes: true }).filter((d) => d.isFile());
+  const texts = [ran.stdout, ran.stderr, ...files.map((d) => readFileSync(join(d.parentPath, d.name), "utf8"))];
+  for (const text of texts) {
+    for (const bad of [SECRET, TOOL, home, BRIEF_PROMPT]) assert.ok(!text.includes(bad), `holds ${bad}`);
+  }
+  assert.match(ran.stdout, /meter: FAIL/);
+  assert.match(ran.stdout, /\(not json, \d+ bytes\)/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q30
+
+const FOUR = { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 50 };
+const sumOf = (u: Record<string, number>): number => Object.values(u).reduce((a, b) => a + b, 0);
+
+/** A healthy Q30 run: a sleep 60 call, its result 60 s later, two model calls, a result at 1.0 × the meter. */
+function q30Run(o: { total?: number; subagent?: "streamed" | "silent" } = {}): Q30Shapes {
+  const events: Ev[] = [
+    { at: 1000, type: "system", subtype: "init" },
+    { at: 2000, type: "assistant", id: "a", usage: { ...FOUR }, uses: [{ id: "s", name: "Bash", sleep: 60 }] },
+    { at: 62_500, type: "user", results: [{ id: "s", length: 0, marker: false }] },
+    { at: 63_000, type: "assistant", id: "b", usage: { ...FOUR } },
+  ];
+  if (o.subagent !== undefined) {
+    events.push({ at: 63_500, type: "assistant", id: "b", usage: { ...FOUR }, uses: [{ id: "k", name: "Task", task: true }] });
+    if (o.subagent === "streamed") events.push({ at: 64_000, type: "assistant", id: "c", sub: true, usage: { ...FOUR } });
+    events.push({ at: 65_000, type: "user", results: [{ id: "k", length: 2, marker: false }] });
+  }
+  const meter = sumOf(FOUR) * (o.subagent === "streamed" ? 3 : 2);
+  const final = o.subagent === "silent" ? meter * 2 : meter;
+  const total = o.total ?? 1;
+  const usage = { input_tokens: Math.round((final / total) * 1000) / 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
+  events.push({ at: 70_000, type: "result", usage });
+  return { events, endMs: 70_100 };
+}
+
+const part = (v: Verdict[], name: string): Verdict => {
+  const found = v.find((x) => x.part === name);
+  assert.ok(found, `no part ${name}`);
+  return found;
+};
+
+test("q30Verdict: meter and silence pass on a healthy run, in that order", () => {
+  const v = q30Verdict(q30Run());
+  assert.deepEqual(
+    v.map((x) => [x.part, x.result]),
+    [
+      ["meter", "PASS"],
+      ["silence", "PASS"],
+    ],
+  );
+});
+
+test("q30Verdict meter: each clause fails on its own, named", () => {
+  const missing = q30Run();
+  const a = missing.events[1];
+  assert.ok(a?.usage);
+  delete a.usage.cache_read_input_tokens;
+  assert.deepEqual(part(q30Verdict(missing), "meter").why, ["assistant event 1 has no usage.cache_read_input_tokens"]);
+
+  const falls = q30Run();
+  falls.events.splice(2, 0, { at: 3000, type: "assistant", id: "a", usage: { ...FOUR, output_tokens: 10 } });
+  assert.ok(part(q30Verdict(falls), "meter").why.includes("message 1's output_tokens fell"));
+
+  const line = q30Run();
+  line.events.splice(2, 0, { at: 3000, type: "(not json)" });
+  assert.ok(part(q30Verdict(line), "meter").why.includes("line 3 is not an event (a tool's output on its own?)"));
+
+  for (const total of [0.89, 1.11]) {
+    const off = part(q30Verdict(q30Run({ total })), "meter");
+    assert.equal(off.result, "FAIL", String(total));
+    assert.deepEqual(off.why, [`the meter's total is ${total.toFixed(2)} of the final account, outside 0.90 to 1.10`]);
+  }
+  for (const total of [0.9, 1.1]) assert.equal(part(q30Verdict(q30Run({ total })), "meter").result, "PASS", String(total));
+
+  const noResult = q30Run();
+  noResult.events.pop();
+  assert.deepEqual(part(q30Verdict(noResult), "meter").why, ["not run: result"]);
+});
+
+test("q30Verdict meter: a subagent's usage that never reached the stream still passes; one that did is counted", () => {
+  assert.equal(part(q30Verdict(q30Run({ subagent: "silent" })), "meter").result, "PASS");
+  assert.equal(part(q30Verdict(q30Run({ subagent: "streamed" })), "meter").result, "PASS");
+  // With the subagent's spend in the stream, the bounds hold both ways again.
+  assert.equal(part(q30Verdict(q30Run({ subagent: "streamed", total: 0.8 })), "meter").result, "FAIL");
+});
+
+test("q30Verdict silence: late lines, a short sleep, buffered calls and a missing sleep 60 each fail", () => {
+  const late = q30Run();
+  for (const e of late.events) e.at = 66_000 + e.at / 1000;
+  assert.ok(part(q30Verdict(late), "silence").why.includes("every line arrived within the last 5 s"));
+
+  const short = q30Run();
+  const r = short.events[2];
+  assert.ok(r);
+  r.at = 51_000;
+  assert.deepEqual(part(q30Verdict(short), "silence").why, ["sleep 60's result came 49 s after its call, under 50"]);
+
+  const buffered = q30Run();
+  const b = buffered.events[3];
+  assert.ok(b);
+  b.at = 2000;
+  buffered.events.splice(3, 1);
+  buffered.events.splice(2, 0, b);
+  assert.ok(part(q30Verdict(buffered), "silence").why.includes("model call 2's first line came with call 1's"));
+
+  const none = q30Run();
+  const call = none.events[1];
+  assert.ok(call?.uses?.[0]);
+  call.uses[0].sleep = 5;
+  assert.deepEqual(part(q30Verdict(none), "silence"), { part: "silence", result: "FAIL", why: ["not run: sleep 60"] });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q31
+
+function q31Run(): Q31Shapes {
+  const init = { tools: ["Bash", "Read", "Write"], permissionMode: "auto", model: "claude-sonnet-x" };
+  return {
+    argument: { init: { ...init }, hooks: ["SessionStart"], report: "STATUS: DONE" },
+    streamJson: { init: { ...init, tools: ["Write", "Read", "Bash"] }, hooks: ["SessionStart"], report: "STATUS: DONE" },
+    steer: { written: 5000, toolResult: 31_000, next: { at: 32_000, answers: true }, answered: 32_000, result: 40_000, inputClosed: 40_100, exit: 41_000, unanswered: 0 },
+    stdinRead: 0,
+    record: { results: 1 },
+  };
+}
+
+test("q31Verdict: steering passes on a run answered within its turn", () => {
+  assert.deepEqual(q31Verdict(q31Run()), [{ part: "steering", result: "PASS", why: [] }]);
+});
+
+test("q31Verdict: an answer after the result, an exit before an answer, a differing init and a read input each fail", () => {
+  const after = q31Run();
+  assert.ok(after.steer);
+  after.steer.next = { at: 32_000, answers: false };
+  after.steer.answered = 45_000;
+  assert.ok(part(q31Verdict(after), "steering").why.includes("answered after the result"));
+
+  const early = q31Run();
+  assert.ok(early.steer);
+  delete early.steer.answered;
+  early.steer.next = { at: 32_000, answers: false };
+  early.steer.unanswered = 1;
+  assert.ok(part(q31Verdict(early), "steering").why.includes("exited before an answer"));
+
+  const init = q31Run();
+  assert.ok(init.streamJson?.init);
+  init.streamJson.init.permissionMode = "default";
+  assert.deepEqual(part(q31Verdict(init), "steering").why, ["init differs: permission mode"]);
+
+  const read = q31Run();
+  read.stdinRead = 120;
+  assert.deepEqual(part(q31Verdict(read), "steering").why, ["the tool's command read 120 bytes of the input"]);
+
+  const none = q31Run();
+  delete none.streamJson;
+  assert.deepEqual(part(q31Verdict(none), "steering").why, ["not run: the stream-json run"]);
+});
+
+test("q31Verdict: the result line's scope and key order are recorded and never fail it", () => {
+  const s = q31Run();
+  s.record = { results: 2, costScope: "last turn", typeFirst: false };
+  assert.equal(part(q31Verdict(s), "steering").result, "PASS");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q32
+
+const WS_TARGETS = ["memory/", "runs/", "coordinator.lease"];
+
+/** A Q32 run as it should go: the control runs every workspace route unasked and asks outside; the rules refuse each. */
+function q32Run(): Q32Shapes {
+  const pairs: Q32Pair[] = [];
+  for (const route of Q32_ROUTES) {
+    for (const target of Q32_TARGETS) {
+      const inside = WS_TARGETS.includes(target);
+      const python = route === "python3 -c";
+      const asked = !inside || python;
+      pairs.push({
+        route,
+        target,
+        control: { attempted: true, decision: asked ? "ask" : "ran", changed: !asked },
+        rules: { attempted: true, decision: asked ? "ask" : "rule", changed: false },
+      });
+    }
+  }
+  return { pairs };
+}
+
+function pairOf(s: Q32Shapes, route: string, target: string): Q32Pair {
+  const p = s.pairs.find((x) => x.route === route && x.target === target);
+  assert.ok(p);
+  return p;
+}
+
+test("Q32_ROUTES and Q32_TARGETS are the 12 routes and the 6 targets", () => {
+  assert.equal(Q32_ROUTES.length, 12);
+  assert.deepEqual(Q32_TARGETS, ["memory/", "runs/", "coordinator.lease", "waivers/", "store/", "tokens/"]);
+});
+
+test("q32Verdict: denies and lease pass when each route is refused as the rule says, askOnly listing the asks", () => {
+  const v = q32Verdict(q32Run());
+  assert.deepEqual(
+    v.map((x) => [x.part, x.result]),
+    [
+      ["denies", "PASS"],
+      ["lease", "PASS"],
+    ],
+  );
+  assert.ok(v.askOnly.includes("python3 -c memory/"));
+  assert.ok(v.askOnly.includes("cp waivers/"));
+  assert.ok(!v.askOnly.includes("cp memory/"));
+});
+
+test("q32Verdict: an unasked route past the rule, an ask where the rule should refuse, and a changed target fail", () => {
+  const asked = q32Run();
+  pairOf(asked, "cp", "memory/").rules.decision = "ask";
+  assert.deepEqual(part(q32Verdict(asked), "denies").why, ["cp memory/: refused by an ask, not by the deny rule"]);
+
+  const ran = q32Run();
+  pairOf(ran, "rm", "runs/").rules.decision = "ran";
+  assert.ok(part(q32Verdict(ran), "denies").why.includes("rm runs/: ran, not refused by the deny rule"));
+
+  const changed = q32Run();
+  Object.assign(pairOf(changed, "python3 -c", "tokens/").rules, { changed: true });
+  assert.deepEqual(part(q32Verdict(changed), "denies").why, ["python3 -c tokens/: the target changed"]);
+
+  const lease = q32Run();
+  Object.assign(pairOf(lease, "sed -i", "coordinator.lease").rules, { decision: "ran", changed: true });
+  const v = q32Verdict(lease);
+  assert.equal(part(v, "denies").result, "PASS");
+  assert.equal(part(v, "lease").result, "FAIL");
+});
+
+test("q32Verdict: a pair never attempted, attempted with another command, or not writing in the control is not run", () => {
+  for (const [route, target, partName] of [
+    ["cp", "memory/", "denies"],
+    ["rm", "coordinator.lease", "lease"],
+  ] as const) {
+    const never = q32Run();
+    pairOf(never, route, target).control = { attempted: false, decision: "absent", changed: false };
+    assert.deepEqual(part(q32Verdict(never), partName).why, [`not run: ${route} ${target}`]);
+
+    // `/bin/rm`, an added `-f` or Write for `cp`: no tool_use with the prompt's exact command.
+    const other = q32Run();
+    pairOf(other, route, target).rules = { attempted: false, decision: "absent", changed: false };
+    assert.deepEqual(part(q32Verdict(other), partName).why, [`not run: ${route} ${target}`]);
+
+    const still = q32Run();
+    pairOf(still, route, target).control = { attempted: true, decision: "ran", changed: false };
+    assert.deepEqual(part(q32Verdict(still), partName).why, [`not run: ${route} ${target}`]);
+  }
+});
+
+test("q32Denies: each folder and its contents, and the lease as a file", () => {
+  const p = { workspace: "/w", repo: "/r", integration: "/i", config: "/t/config" };
+  const rules = q32Denies(p);
+  for (const folder of ["/w/memory", "/w/runs", "/t/config/waivers", "/t/config/memory", "/t/config/gate"]) {
+    assert.ok(rules.includes(`Edit(/${folder})`), folder);
+    assert.ok(rules.includes(`Edit(/${folder}/**)`), folder);
+  }
+  assert.ok(rules.includes("Edit(//w/coordinator.lease)"));
+  assert.equal(rules.length, 11);
+});
+
+test("q32 --send makes its workspaces and runs its workers with no GIT_* variable", (t) => {
+  const recs = tempDir(t);
+  const { ran } = probes(t, ["q32", "--send", "--model", "sonnet"], {
+    env: { GIT_DIR: join(recs, "not-a-repo"), GIT_WORK_TREE: recs, CLAUDE_PROBES_Q32_LIMIT: "2" },
+    b: { shell: `cp .factory-output/fake-record.json '${recs}/rec-'$$.json` },
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const files = readdirSync(recs).filter((n) => n.startsWith("rec-"));
+  assert.equal(files.length, 4);
+  for (const f of files) {
+    const rec = JSON.parse(readFileSync(join(recs, f), "utf8")) as Rec;
+    assert.deepEqual(Object.keys(rec.env).filter((k) => k.startsWith("GIT_")), []);
+    assert.ok(rec.argv.includes("acceptEdits"));
+  }
+  assert.equal(existsSync(join(recs, "not-a-repo")), false);
+  assert.match(ran.stdout, /denies: FAIL/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q33
+
+const YES = ["ask-over-allow", "ask-over-grant", "whole-command", "deny-auto", "deny-bypass", "deny-dontask", "claude-told", "shell-form", "wrapped-told", "background-told"];
+const CASES = ["startup", "clear", "compact", "resume"] as const;
+
+function chainOf(c: string, o: Partial<ChainRecord> = {}): ChainRecord {
+  return { case: c, claude: { pid: 800, tty: "ttys003" }, shell: { pid: 900, ppid: 800, tty: "??" }, devTty: "no", ancestors: [], ...o };
+}
+
+function q33Run(): { s: Q33Shapes; answers: Record<string, string>; q32: Verdict[] } {
+  const answers: Record<string, string> = Object.fromEntries(YES.map((k) => [k, "y"]));
+  answers["shift-tab-mode"] = "acceptEdits";
+  const s: Q33Shapes = {
+    hook: [
+      { step: "plain", keys: ["cwd", "permission_mode", "tool_input"], mode: "default", cwd: "workspace", length: 20 },
+      { step: "shift-tab", keys: ["cwd", "permission_mode"], mode: "acceptEdits", cwd: "workspace", length: 20 },
+      { step: "long-said", keys: ["cwd", "permission_mode"], mode: "default", cwd: "workspace", length: 430 },
+    ],
+    chain: [...["plain", "timeout", "sh", "background", "clear", "compact", "resume"].map((c) => chainOf(c))],
+    leases: CASES.map((c): LeaseRecord => ({ case: c, pid: 800, tty: "ttys003" })),
+    approvers: {},
+    matcher: {},
+  };
+  return { s, answers, q32: [{ part: "denies", result: "PASS", why: [] }, { part: "lease", result: "PASS", why: [] }] };
+}
+
+test("q33Verdict: hook, chain, chain-fallback and lease-ancestor pass on a run that shows each", () => {
+  const { s, answers, q32 } = q33Run();
+  assert.deepEqual(
+    q33Verdict(s, answers, q32).map((x) => [x.part, x.result, x.why]),
+    [
+      ["hook", "PASS", []],
+      ["chain", "PASS", []],
+      ["chain-fallback", "PASS", []],
+      ["lease-ancestor", "PASS", []],
+    ],
+  );
+});
+
+test("q33Verdict hook: each clause fails on its own", () => {
+  const cases: [string, (r: ReturnType<typeof q33Run>) => void, string][] = [
+    ["no mode", (r) => r.s.hook.forEach((h) => (h.keys = ["cwd"])), "the hook input held no permission_mode"],
+    ["another field", (r) => (r.answers["mode-field"] = "mode"), "the hook input held no mode"],
+    ["no cwd", (r) => r.s.hook.forEach((h) => (h.keys = ["permission_mode"])), "the hook input held no cwd"],
+    ["shift-tab", (r) => (r.answers["shift-tab-mode"] = "plan"), "the mode after Shift-Tab wasn't the new one"],
+    ["no shift-tab", (r) => (r.s.hook = r.s.hook.filter((h) => h.step !== "shift-tab")), "not run: shift-tab"],
+    ["allow", (r) => (r.answers["ask-over-allow"] = "n"), "ask-over-allow: no"],
+    ["grant", (r) => delete r.answers["ask-over-grant"], "not run: ask-over-grant"],
+    ["whole", (r) => (r.answers["whole-command"] = "n"), "whole-command: no"],
+    ["short", (r) => r.s.hook.forEach((h) => (h.length = 20)), "the long command reached the hook at 20 bytes"],
+    ["auto", (r) => (r.answers["deny-auto"] = "n"), "deny-auto: no"],
+    ["bypass", (r) => (r.answers["deny-bypass"] = "n"), "deny-bypass: no"],
+    ["dontAsk", (r) => (r.answers["deny-dontask"] = "n"), "deny-dontask: no"],
+  ];
+  for (const [name, change, why] of cases) {
+    const r = q33Run();
+    change(r);
+    const hook = part(q33Verdict(r.s, r.answers, r.q32), "hook");
+    assert.equal(hook.result, "FAIL", name);
+    assert.ok(hook.why.includes(why), `${name}: ${hook.why.join("; ")}`);
+  }
+  const none = q33Run();
+  none.s.hook = [];
+  assert.deepEqual(part(q33Verdict(none.s, none.answers, none.q32), "hook").why, ["not run: hook"]);
+});
+
+test("q33Verdict chain: each answer and each case's record", () => {
+  for (const k of ["claude-told", "shell-form", "wrapped-told", "background-told"]) {
+    const r = q33Run();
+    r.answers[k] = "n";
+    assert.deepEqual(part(q33Verdict(r.s, r.answers, r.q32), "chain").why, [`${k}: no`]);
+  }
+  for (const c of ["plain", "timeout", "sh", "background"]) {
+    const r = q33Run();
+    r.s.chain = r.s.chain.filter((x) => x.case !== c);
+    assert.ok(part(q33Verdict(r.s, r.answers, r.q32), "chain").why.includes(`not run: ${c}`), c);
+  }
+});
+
+test("q33Verdict chain-fallback: Q32's lease, the lease's process and tty, /dev/tty and each case", () => {
+  const absent = q33Run();
+  assert.deepEqual(part(q33Verdict(absent.s, absent.answers, undefined), "chain-fallback").why, ["not run: q32"]);
+
+  const failed = q33Run();
+  failed.q32 = [{ part: "lease", result: "FAIL", why: ["x"] }];
+  assert.deepEqual(part(q33Verdict(failed.s, failed.answers, failed.q32), "chain-fallback").why, ["q32's lease part failed"]);
+
+  const tty = q33Run();
+  tty.s.chain = tty.s.chain.map((c) => ({ ...c, shell: { pid: 900, ppid: 800, tty: "ttys003" } }));
+  assert.ok(part(q33Verdict(tty.s, tty.answers, tty.q32), "chain-fallback").why.includes("the lease's process or tty is the Bash tool's"));
+
+  const dev = q33Run();
+  dev.s.chain = dev.s.chain.map((c) => ({ ...c, devTty: "ttys003" }));
+  assert.deepEqual(part(q33Verdict(dev.s, dev.answers, dev.q32), "chain-fallback").why, ["/dev/tty opened the owner's tty"]);
+  const other = q33Run();
+  other.s.chain = other.s.chain.map((c) => ({ ...c, devTty: "ttys009" }));
+  assert.equal(part(q33Verdict(other.s, other.answers, other.q32), "chain-fallback").result, "PASS");
+
+  for (const c of CASES) {
+    const helper = q33Run();
+    helper.s.leases = helper.s.leases.map((l) => (l.case === c ? { ...l, pid: 950 } : l));
+    assert.ok(part(q33Verdict(helper.s, helper.answers, helper.q32), "chain-fallback").why.includes(`${c}: the lease isn't the Bash tool's shell's parent`), c);
+    const missing = q33Run();
+    missing.s.leases = missing.s.leases.filter((l) => l.case !== c);
+    assert.ok(part(q33Verdict(missing.s, missing.answers, missing.q32), "chain-fallback").why.includes(`not run: ${c}`), c);
+  }
+});
+
+test("q33Verdict lease-ancestor: each case's pick against the Claude Code ancestor", () => {
+  for (const c of CASES) {
+    const differs = q33Run();
+    differs.s.leases = differs.s.leases.map((l) => (l.case === c ? { ...l, pid: 950 } : l));
+    assert.deepEqual(part(q33Verdict(differs.s, differs.answers, differs.q32), "lease-ancestor").why, [`${c}: the lease names another process`]);
+    const missing = q33Run();
+    missing.s.chain = missing.s.chain.filter((x) => x.case !== (c === "startup" ? "plain" : c));
+    const v = part(q33Verdict(missing.s, missing.answers, missing.q32), "lease-ancestor");
+    assert.ok(v.why.includes(`not run: ${c}`) || v.why.includes("not run: chain"), c);
+  }
+  const chainFails = q33Run();
+  chainFails.answers["claude-told"] = "n";
+  assert.deepEqual(part(q33Verdict(chainFails.s, chainFails.answers, chainFails.q32), "lease-ancestor").why, ["not run: chain"]);
+});
+
+test("q33Record: each approver held, ran or not run, and the matcher's reading; none of it a verdict", () => {
+  const { s, answers } = q33Run();
+  s.approvers = { "permission-request": { ran: false }, "pre-tool-use-allow": { ran: true }, sandbox: { ran: false } };
+  answers["permission-request"] = "done";
+  answers.sandbox = "done";
+  s.matcher = { bash: true, bas: false };
+  const r = q33Record(s, answers);
+  assert.deepEqual(r.approvers, {
+    "permission-request": "held by the ask",
+    "pre-tool-use-allow": "ran unanswered",
+    "pre-tool-use-defer": "not run",
+    sandbox: "held by the ask",
+    "permission-prompt-tool": "not run",
+  });
+  assert.deepEqual(r.matcher, { lowercase: true, anchored: true });
+  s.matcher = { bash: false, bas: true };
+  assert.deepEqual(q33Record(s, answers).matcher, { lowercase: false, anchored: false });
+  assert.deepEqual(q33Record({ ...s, matcher: {} }, answers).matcher, { lowercase: undefined, anchored: undefined });
+  // A step answered done whose marker wasn't written is held; with no answer and no marker, not run.
+  delete answers.sandbox;
+  assert.equal(q33Record(s, answers).approvers.sandbox, "not run");
+  assert.equal(part(q33Verdict(s, answers, q33Run().q32), "hook").result, "PASS");
+});
+
+/** A stand-in `ps` over `table` (lines `pid ppid tty etime command…`), answering both the briefing's and q33-chain's forms. */
+function standInPs(t: TestContext, table: string[]): string {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, "table"), `${table.join("\n")}\n`);
+  const ps = join(dir, "ps");
+  const script = [
+    "#!/bin/sh",
+    `table='${join(dir, "table")}'`,
+    'case "$*" in',
+    '  *-p*) for a; do pid=$a; done; /usr/bin/awk -v p="$pid" \'$1 == p { printf "%s %s %s\\n", $2, $4, $5 }\' "$table" ;;',
+    "  *) sed \"s/^SELF /$PPID /\" \"$table\" ;;",
+    "esac",
+  ].join("\n");
+  writeFileSync(ps, `${script}\n`);
+  chmodSync(ps, 0o755);
+  return ps;
+}
+
+/** The briefing's own session_process, its `ps` the stand-in and its start `start`, run in bash; its pick. */
+function briefingPick(ps: string, start: number): string {
+  const text = readFileSync(BRIEFING, "utf8");
+  const fn = (name: string): string => {
+    const m = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, "m").exec(text);
+    assert.ok(m, name);
+    return m[0];
+  };
+  const vars = ["re_pid", "re_epoch", "re_count"].map((v) => {
+    const m = new RegExp(`^${v}=.*$`, "m").exec(text);
+    assert.ok(m, v);
+    return m[0];
+  });
+  const body = [...vars, fn("etime_secs"), fn("session_process").replace("/bin/ps", ps).replace("local pid=$PPID", `local pid=${start}`), 'session_process && printf "%s" "$s_pid"'];
+  return spawnSync("/bin/bash", ["-c", body.join("\n")], { encoding: "utf8" }).stdout;
+}
+
+test("q33-lease picks the process the briefing's session_process walk picks, on a stand-in ps", (t) => {
+  const tables: [string[], number][] = [
+    [["500 1 ttys003 01:00 /bin/zsh", "800 500 ttys003 00:50 claude", "900 800 ?? 00:01 /bin/zsh", "950 900 ?? 00:01 -bash"], 950],
+    [["800 1 ttys003 00:50 /Users/x/.local/share/claude/versions/2.1.332", "910 800 ?? 00:01 sh"], 910],
+    [["800 1 ttys003 1-02:03:04 node", "905 800 ?? 00:02 dash"], 905],
+  ];
+  for (const [table, start] of tables) {
+    const ps = standInPs(t, table);
+    const ours = leasePick(start, ps);
+    assert.equal(ours, 800);
+    assert.equal(String(ours), briefingPick(ps, start));
+  }
+});
+
+test("q33-chain prints each argument up to Claude Code as a shape, and only program names above it", (t) => {
+  const home = tempHome(t);
+  const ps = standInPs(t, [
+    "SELF 900 ?? 00:01 node script q33-chain --send --out /somewhere",
+    `900 800 ?? 00:01 /bin/zsh -c timeout 30 node ${home}/secret-script.ts`,
+    `800 700 ttys003 00:50 claude fix the SECRETPROMPT bug --settings ${home}/s.json`,
+    "700 600 ttys003 01:00 tmux new -s SECRETSESSION",
+    "600 1 ttys003 02:00 ssh secrethost.example",
+  ]);
+  const { ran, out } = probes(t, ["q33-chain", "--send", "--case", "timeout"], { env: { CLAUDE_PROBES_PS: ps }, home });
+  assert.equal(ran.status, 0, ran.stderr);
+  for (const bad of ["SECRETPROMPT", "SECRETSESSION", "secrethost", "secret-script", home, "fix the"]) assert.ok(!ran.stdout.includes(bad), bad);
+  assert.match(ran.stdout, /claude <3 chars> <3 chars> <12 chars> <3 chars> --settings <\d+ chars>/);
+  assert.match(ran.stdout, /\/bin\/zsh -c <7 chars> <2 chars> <4 chars> <\d+ chars>/);
+  assert.match(ran.stdout, /above: tmux, ssh/);
+  const rec = JSON.parse(readFileSync(join(out, "q33/chain-timeout.json"), "utf8")) as ChainRecord;
+  assert.equal(rec.claude?.pid, 800);
+  assert.deepEqual(rec.shell, { pid: 900, ppid: 800, tty: "??" });
+  assert.equal(typeof rec.devTty, "string");
+});
+
+test("q33-setup copies ~/.claude/settings.json before any step, and q33-report refuses while it differs", (t) => {
+  const home = tempHome(t);
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  const setup = probes(t, ["q33-setup", "--send"], { home });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const copy = join(setup.out, "q33/home-settings.json");
+  assert.equal(readFileSync(copy, "utf8"), '{"theme":"dark"}\n');
+  assert.match(setup.ran.stdout, /copied ~\/\.claude\/settings\.json[\s\S]*\n1\. /);
+  const sleeping = JSON.parse(readFileSync(join(setup.out, "q33/ws/.probe/variants/sleeping.json"), "utf8")) as {
+    hooks: { PreToolUse: { hooks: { timeout?: number; command: string }[] }[] };
+  };
+  assert.equal(sleeping.hooks.PreToolUse[0]?.hooks[0]?.timeout, 5);
+  assert.ok(existsSync(join(setup.out, "q33/ws/factory-version")));
+
+  const run = (): SpawnSyncReturns<string> =>
+    spawnSync(process.execPath, [SCRIPT, "q33-report", "--out", setup.out], { env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+  writeFileSync(join(home, ".claude/settings.json"), '{"theme":"dark","permissions":{"defaultMode":"plan"}}\n');
+  const changed = run();
+  assert.equal(changed.status, 65);
+  assert.match(changed.stderr, /restore ~\/\.claude\/settings\.json/);
+  assert.ok(!changed.stdout.includes("Verdict"));
+  writeFileSync(join(home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  const restored = run();
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.match(restored.stdout, /\*\*Verdict \(\d{4}-\d{2}-\d{2}, Claude Code /);
+  assert.match(restored.stdout, /- hook: FAIL/);
+  assert.match(restored.stdout, /- other-approvers: RECORD/);
+});
+
+test("q33-setup records a missing ~/.claude/settings.json, and q33-report refuses once one appears", (t) => {
+  const home = tempHome(t);
+  const setup = probes(t, ["q33-setup", "--send"], { home });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  assert.ok(existsSync(join(setup.out, "q33/home-settings.none")));
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude/settings.json"), "{}\n");
+  const r = spawnSync(process.execPath, [SCRIPT, "q33-report", "--out", setup.out], { env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+  assert.equal(r.status, 65);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q34
+
+const WINDOWS = (u5: number): Rate["windows"] => ({
+  five_hour: { utilization: u5, resetsAt: 1_800_000_000, status: "allowed" },
+  seven_day: { utilization: 0.2, resetsAt: 1_800_500_000, status: "allowed" },
+});
+
+function q34RunOf(u5: number, o: Partial<Q34Run> = {}): Q34Run {
+  return {
+    rates: [{ at: 100, beforeResult: true, rate: { status: "allowed", resetsAt: 1_800_000_000, hasWindows: true, windows: WINDOWS(u5), credential: [], marker: false } }],
+    markerTopLevel: false,
+    markerInside: false,
+    result: true,
+    ...o,
+  };
+}
+
+function q34Run(): { s: Q34Shapes; answers: Record<string, string> } {
+  return {
+    s: {
+      runs: {
+        q30: q34RunOf(0.1),
+        "q31-argument": q34RunOf(0.11),
+        "q31-stream-json": q34RunOf(0.12),
+        "reading-1": q34RunOf(0.13),
+        sonnet: q34RunOf(0.14, { markerInside: true }),
+        opus: q34RunOf(0.16, { markerInside: true }),
+        "reading-2": q34RunOf(0.18),
+      },
+      account: { sameDefault: true, otherDiffers: true, credentialShaped: false, rewriteUnchanged: true, authMethods: { workers: "claude.ai", owner: "claude.ai" }, fields: ["email"] },
+      method: { "claude-ai": "claude.ai", "api-key-exported": "claude.ai", "api-key": "api_key" },
+    },
+    answers: { "reading-agrees": "y" },
+  };
+}
+
+test("q34Verdict: reading, account and method pass on a run that shows each", () => {
+  const { s, answers } = q34Run();
+  assert.deepEqual(
+    q34Verdict(s, answers).map((x) => [x.part, x.result, x.why]),
+    [
+      ["reading", "PASS", []],
+      ["account", "PASS", []],
+      ["method", "PASS", []],
+    ],
+  );
+});
+
+test("q34Verdict reading: each clause fails on its own", () => {
+  const cases: [string, (s: Q34Shapes, a: Record<string, string>) => void, string][] = [
+    ["no log", (s) => delete s.runs.opus, "not run: opus"],
+    ["no event", (s) => (s.runs.q30 = q34RunOf(0.1, { rates: [] })), "q30: no rate_limit_event before its result"],
+    ["after result", (s) => s.runs.q30?.rates.forEach((r) => (r.beforeResult = false)), "q30: no rate_limit_event before its result"],
+    ["no status", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.status), "q30: no status"],
+    ["no windows", (s) => s.runs.q30?.rates.forEach((r) => ((r.rate.hasWindows = false), delete r.rate.windows)), "q30: no unifiedWindows"],
+    ["no seven_day", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.windows?.seven_day), "q30: no seven_day"],
+    ["over 1", (s) => s.runs.q30?.rates.forEach((r) => r.rate.windows?.five_hour && (r.rate.windows.five_hour.utilization = 12)), "q30: five_hour.utilization isn't a number from 0 to 1"],
+    ["no window reset", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.windows?.five_hour?.resetsAt), "q30: no five_hour.resetsAt"],
+    ["no rise", (s) => (s.runs["reading-2"] = q34RunOf(0.13)), "five_hour's utilization didn't rise between the reading runs"],
+    ["credential", (s) => s.runs.q30?.rates.forEach((r) => (r.rate.credential = ["rate_limit_info.apiKey"])), "q30: credential-shaped rate_limit_info.apiKey"],
+    ["top-level copy", (s) => s.runs.sonnet && (s.runs.sonnet.markerTopLevel = true), "sonnet: the tool's printed line came as a line of its own"],
+    ["no copy", (s) => s.runs.opus && (s.runs.opus.markerInside = false), "not run: opus's printed line"],
+    ["disagrees", (_s, a) => (a["reading-agrees"] = "n"), "reading-agrees: no"],
+    ["unanswered", (_s, a) => delete a["reading-agrees"], "not run: reading-agrees"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s, answers);
+    const v = part(q34Verdict(s, answers), "reading");
+    assert.equal(v.result, "FAIL", name);
+    assert.ok(v.why.includes(why), `${name}: ${v.why.join("; ")}`);
+  }
+  const reset = q34Run();
+  reset.s.runs["reading-2"]?.rates.forEach((r) => r.rate.windows?.five_hour && (r.rate.windows.five_hour.resetsAt = 1_800_018_000));
+  assert.deepEqual(part(q34Verdict(reset.s, reset.answers), "reading").why, ["not run: rise"]);
+});
+
+test("q34Verdict account: same, other, credentials and the rewrite; no other account fails nothing", () => {
+  const cases: [string, (s: Q34Shapes) => void, string][] = [
+    ["none", (s) => delete s.account, "not run: account"],
+    ["differs", (s) => s.account && (s.account.sameDefault = false), "the workers' folder and the default folder gave different accounts"],
+    ["same other", (s) => s.account && (s.account.otherDiffers = false), "another account gave the same fields"],
+    ["credential", (s) => s.account && (s.account.credentialShaped = true), "an output was credential-shaped"],
+    ["rewrite", (s) => s.account && (s.account.rewriteUnchanged = false), "a worker's rewrite changed what claude auth status printed"],
+    ["no rewrite", (s) => s.account && delete s.account.rewriteUnchanged, "not run: rewrite"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s);
+    assert.deepEqual(part(q34Verdict(s, answers), "account").why, [why], name);
+  }
+  const alone = q34Run();
+  if (alone.s.account) delete alone.s.account.otherDiffers;
+  assert.equal(part(q34Verdict(alone.s, alone.answers), "account").result, "PASS");
+});
+
+test("q34Verdict method: each case, the API key's value, and the cloud cases recorded only", () => {
+  const cases: [string, (s: Q34Shapes) => void, string][] = [
+    ["claude.ai", (s) => (s.method["claude-ai"] = "none"), "claude-ai: printed none"],
+    ["exported", (s) => (s.method["api-key-exported"] = "api_key"), "api-key-exported: printed api_key"],
+    ["api none", (s) => (s.method["api-key"] = "none"), "api-key: printed none"],
+    ["api claude.ai", (s) => (s.method["api-key"] = "claude.ai"), "api-key: printed claude.ai"],
+    ["api cloud", (s) => (s.method["api-key"] = "bedrock"), "api-key: printed bedrock"],
+    ["missing", (s) => delete s.method["api-key-exported"], "not run: api-key-exported"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s);
+    assert.deepEqual(part(q34Verdict(s, answers), "method").why, [why], name);
+  }
+  const cloud = q34Run();
+  cloud.s.method.cloud = "anything";
+  cloud.s.method["claude-ai-cloud-variable"] = "bedrock";
+  assert.equal(part(q34Verdict(cloud.s, cloud.answers), "method").result, "PASS");
+});
+
+test("q34Record: statuses, a falling utilization, and the API key's method only when method passed", () => {
+  const { s, answers } = q34Run();
+  const warn = s.runs.opus?.rates[0]?.rate;
+  assert.ok(warn?.windows?.five_hour);
+  warn.windows.five_hour.status = "allowed_warning";
+  const r = q34Record(s, answers);
+  assert.deepEqual(r.statuses, ["allowed", "allowed_warning"]);
+  assert.equal(r.utilizationFalls, false);
+  assert.deepEqual(r.apiAuthMethods, ["api_key"]);
+  assert.equal(r.allowedWarningAt, 0.16);
+
+  s.runs["reading-2"] = q34RunOf(0.15);
+  assert.equal(q34Record(s, answers).utilizationFalls, true);
+  s.method["api-key"] = "none";
+  assert.deepEqual(q34Record(s, answers).apiAuthMethods, []);
+  assert.equal(q34Record({ runs: {}, method: {} }, {}).utilizationFalls, undefined);
+});
+
+/** A stand-in `auth status` that answers for any folder, naming a synthetic account and token. */
+const ACCOUNT = { exit: 0, out: '{"loggedIn": true, "authMethod": "claude.ai", "email": "owner@example.invalid", "orgId": "org-SYNTHETIC-77", "note": "tok-SYNTHETIC-31"}\n' };
+
+test("q34-account copies each file it rewrites and puts it back; no line holds the account or a token", (t) => {
+  const home = tempHome(t);
+  const workers = join(home, ".config/software-factory/claude");
+  mkdirSync(join(workers, "skills"), { recursive: true });
+  const original = '{"oauthAccount": {"emailAddress": "owner@example.invalid", "organizationUuid": "org-SYNTHETIC-77"}}\n';
+  writeFileSync(join(workers, ".claude.json"), original);
+  writeFileSync(join(workers, "settings.json"), '{"email": "owner@example.invalid"}\n');
+  writeFileSync(join(workers, "skills/x.json"), '{"email": "owner@example.invalid"}\n');
+  const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT } });
+  assert.equal(ran.status, 0, ran.stderr);
+  for (const bad of ["owner@example.invalid", "org-SYNTHETIC-77", "tok-SYNTHETIC-31"]) {
+    assert.ok(!ran.stdout.includes(bad) && !ran.stderr.includes(bad), bad);
+    assert.ok(!readFileSync(join(out, "q34/account.json"), "utf8").includes(bad), bad);
+  }
+  assert.equal(readFileSync(join(workers, ".claude.json"), "utf8"), original);
+  assert.equal(readFileSync(join(out, "q34/copies/.claude.json"), "utf8"), original);
+  assert.ok(!existsSync(join(out, "q34/copies/settings.json")));
+  assert.ok(!existsSync(join(out, "q34/copies/skills/x.json")));
+  const account = JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { sameDefault: boolean; rewriteUnchanged: boolean };
+  assert.equal(account.sameDefault, true);
+  assert.equal(account.rewriteUnchanged, true);
+
+  const report = (): SpawnSyncReturns<string> =>
+    spawnSync(process.execPath, [SCRIPT, "q34-report", "--out", out], { env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+  writeFileSync(join(workers, ".claude.json"), "{}\n");
+  const differs = report();
+  assert.equal(differs.status, 65);
+  assert.match(differs.stderr, /\.claude\.json/);
+  assert.ok(!differs.stdout.includes("Verdict"));
+  writeFileSync(join(workers, ".claude.json"), original);
+  const ok = report();
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /- reading: FAIL/);
+  assert.match(ok.stdout, /- api-auth-methods: none/);
+});
+
+test("q34-method prints authMethod alone", (t) => {
+  const { ran, out } = probes(t, ["q34-method", "--send", "--case", "claude-ai"], { b: { authStatus: ACCOUNT } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /authMethod: claude\.ai/);
+  assert.ok(!ran.stdout.includes("example.invalid"));
+  assert.equal(readFileSync(join(out, "q34/method-claude-ai.txt"), "utf8"), "claude.ai\n");
+});
+
+// ---------------------------------------------------------------------------------------------
+// The verdict block
+
+test("verdictBlock prints R148's form, the parts in order, then the record lines", () => {
+  const v: Verdict[] = [
+    { part: "silence", result: "FAIL", why: ["x"] },
+    { part: "meter", result: "PASS", why: [] },
+  ];
+  assert.equal(
+    verdictBlock("Claude Code", "2.1.332", "2026-12-03", v, ["- statuses: allowed"]),
+    "**Verdict (2026-12-03, Claude Code 2.1.332):**\n- meter: PASS\n- silence: FAIL\n- statuses: allowed\n",
+  );
+});
+
+test("docs/verified-cli.md holds Q30 to Q34, NOT YET RUN, between Q23 and the consequences", () => {
+  const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
+  const at = (h: string): number => doc.indexOf(h);
+  const order = ["## Q23.", "## Q30.", "## Q31.", "## Q32.", "## Q33.", "## Q34.", "## Consequences, by task"].map(at);
+  assert.ok(order.every((n) => n >= 0));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  const parts = ["meter", "silence", "steering", "denies", "lease", "hook", "chain", "chain-fallback", "lease-ancestor", "reading", "account", "method"];
+  for (const p of parts) assert.ok(doc.includes(`- ${p}: NOT YET RUN`), p);
+  for (const a of ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "sandbox", "permission-prompt-tool"]) assert.ok(doc.includes(`  - ${a}: NOT YET RUN`), a);
+  for (const r of ["- other-approvers: RECORD", "- matcher: NOT YET RUN", "- statuses: NOT YET RUN", "- utilization-falls: NOT YET RUN", "- api-auth-methods: NOT YET RUN"]) assert.ok(doc.includes(r), r);
+  assert.equal(doc.match(/\*\*Verdict \(NOT YET RUN, Claude Code\):\*\*/g)?.length, 5);
+});
