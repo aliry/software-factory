@@ -29,6 +29,34 @@ export interface UnrecordedMerge {
   run: string | undefined;
 }
 
+/** A commit's short form, as the tools print it. */
+export const short = (sha: string): string => sha.slice(0, 7);
+
+/** A run's task as the tools print it: `T5`, `F2`, `suite`, or `-` for none. */
+export const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
+
+/**
+ * `unrecorded-merge`'s message for the first commit on `branch` the tool didn't make, and how many
+ * more there are, worded once for `factory-merge`, `factory-land` and `factory-plan` (spec 6.4).
+ */
+export function unrecordedMessage(
+  first: UnrecordedMerge,
+  more: number,
+  records: readonly RunRecord[],
+  own: Map<string, string>,
+  branch: string,
+): string {
+  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
+  const at = `${short(first.sha)} on ${branch}`;
+  const what =
+    by === undefined
+      ? `${at} is a merge no run's record names; ask the owner`
+      : own.get(first.sha) === by.id
+        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
+        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
+  return more > 0 ? `${what} (and ${more} more)` : what;
+}
+
 export interface WorkState {
   /** Each run of the work's, by id: what git and the records say of its head and merge. */
   runs: Map<string, RunMerge>;

@@ -15,44 +15,75 @@ import { parseArgs } from "node:util";
 import { checkRegistered } from "../config/repo-record.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
-import { plainGraph } from "./graph.ts";
+import { WORK_SLUG } from "../run/args.ts";
+import { isLive, workDrift } from "../run/tasks.ts";
+import { approvedPlan } from "../work/approved.ts";
+import { workContext } from "../work/context.ts";
+import { taskStates, unrecordedMessage, workState } from "../work/merged.ts";
+import { ownCommitsByRun, readRecords } from "../work/records.ts";
+import { formatGraph, openGraph, plainGraph } from "./graph.ts";
 import { outline, readPlan, taskText } from "./read.ts";
 import { checkDependencies } from "./task-lines.ts";
 
-export const USAGE = "usage: factory-plan check <plan> | task <plan> <n> --out <file> | graph <plan>";
+export const USAGE =
+  "usage: factory-plan check <plan> | task <plan> <n> --out <file> | task --work <slug> <n> --out <file> | graph <plan> | graph --work <slug>";
 
 export type PlanArgs =
-  | { command: "check"; plan: string }
-  | { command: "graph"; plan: string }
-  | { command: "task"; plan: string; n: number; out: string };
+  | { command: "check" | "graph"; plan: string }
+  | { command: "task"; plan: string; n: number; out: string }
+  | { command: "graph"; work: string }
+  | { command: "task"; work: string; n: number; out: string };
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** `check <plan>`, `graph <plan>`, or `task <plan> <n> --out <file>` with `<n>` a number. Throws `usage` (exit 64) on anything else. */
+/**
+ * `check <plan>`, `graph <plan>`, `task <plan> <n> --out <file>`, `graph --work <slug>` or
+ * `task --work <slug> <n> --out <file>`, with `<n>` a number and `<slug>` one `WORK_SLUG` takes,
+ * checked here before it reaches a path or git. No `--workspace` (R130): the `--work` forms run from
+ * the workspace, as `task <plan>` does. Throws `usage` (exit 64) on anything else.
+ */
 export function parsePlanArgs(argv: string[]): PlanArgs {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, options: { out: { type: "string" } }, strict: true, allowPositionals: true });
+    parsed = parseArgs({
+      args: argv,
+      options: { out: { type: "string" }, work: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
   }
-  const { out } = parsed.values;
-  const [command, plan, ...rest] = parsed.positionals;
+  const { out, work } = parsed.values;
+  const [command, ...args] = parsed.positionals;
   if (command !== "check" && command !== "graph" && command !== "task") {
     throw usage(command === undefined ? "no command" : `no command ${command}`);
   }
-  if (plan === undefined || plan === "") throw usage("no plan");
-  if (command === "check" || command === "graph") {
-    if (rest.length > 0 || out !== undefined) throw usage(`${command} takes a plan and nothing else`);
-    return { command, plan };
+  if (work !== undefined) {
+    if (command === "check") throw usage("check takes a plan, never --work");
+    if (!WORK_SLUG.test(work)) throw usage(`not a piece of work's slug: ${JSON.stringify(work)}`);
+    if (command === "graph") {
+      if (args.length > 0 || out !== undefined) throw usage("graph --work takes a slug and nothing else");
+      return { command, work };
+    }
+    return { command, work, ...taskArgs(args, out) };
   }
+  const [plan, ...rest] = args;
+  if (plan === undefined || plan === "") throw usage("no plan");
+  if (command === "task") return { command, plan, ...taskArgs(rest, out) };
+  if (rest.length > 0 || out !== undefined) throw usage(`${command} takes a plan and nothing else`);
+  return { command, plan };
+}
+
+/** `task`'s `<n>` and `--out <file>`, after its plan or slug; throws `usage` on anything else. */
+function taskArgs(rest: string[], out: string | undefined): { n: number; out: string } {
   const [n, ...more] = rest;
   if (n === undefined || !/^\d+$/.test(n)) throw usage(n === undefined ? "no task number" : `not a task number: ${n}`);
   if (more.length > 0) throw usage(`unexpected argument: ${more[0] ?? ""}`);
   if (out === undefined || out === "") throw usage("task needs --out <file>");
-  return { command, plan, n: Number(n), out };
+  return { n: Number(n), out };
 }
 
 /** The folder of a factory workspace that `--out` writes into. */
@@ -140,6 +171,99 @@ function writeOut(file: string, text: string): void {
   }
 }
 
+
+/**
+ * `unrecorded-merge`'s message for the first commit the tool didn't make on `branch`, in the form
+ * `factory-merge` and `factory-land` give it (spec 6.4), and how many more there are.
+ */
+
+interface InForce {
+  /** The approved copy's text. */
+  text: string;
+  /** Its plan line: `plan proposals/<slug>/plan-v<n>.md, promoted <sha7>, the same on work/<slug>`. */
+  planLine: string;
+  /** The approved copy's tasks merged, in plan order (5.4: only a merge the tool made and recorded). */
+  merged: number[];
+  /** Its tasks dropped (5.4), in plan order. */
+  dropped: number[];
+  sharedFiles: string[];
+}
+
+/**
+ * The plan in force for `slug`, and what the records and git say of its tasks (spec 6.4 `graph
+ * --work` steps 1-4, S39), the checks `graph --work` and `task --work` share, run from the workspace
+ * (`process.cwd()`, R130). In order: `slug` by `WORK_SLUG` (`usage`, 64) and the workspace's checks
+ * and settings (`workContext`), both before any git; the last promote line and the approved copy
+ * (`plan-unpromoted`), still before any git; the work's state from every record and git
+ * (`workState`: `ancestry-unknown`, `bad-run-record`), whose reads come first so a git that can't
+ * answer is `ancestry-unknown` as for `--tasks`; then the work branch's copy against the approved one
+ * (`plan-drift`, naming the commit that last changed it); then a merge on the work branch the tool
+ * didn't make and record (`unrecorded-merge`). Each refusal 65; `git-failed` 70. The merged and
+ * dropped tasks are `taskStates`', by the same code as `factory-run --tasks`, never ancestry alone.
+ */
+function inForce(slug: string, env: NodeJS.ProcessEnv): InForce {
+  if (!WORK_SLUG.test(slug)) throw usage(`not a piece of work's slug: ${JSON.stringify(slug)}`);
+  const ctx = workContext(process.cwd(), env);
+  const approved = approvedPlan(ctx.workspace, slug);
+  const branch = `work/${slug}`;
+  if (approved === undefined) {
+    throw new FactoryError("plan-unpromoted", `proposals/${slug}/STATUS.md has no plan-v<n>: promoted <sha7> line`, 65);
+  }
+  const text = approved.text.toString("utf8");
+  const records = readRecords(ctx.runsDir);
+  const state = workState(ctx.g, ctx.repo, ctx.runsDir, slug, ctx.mainBranch, records);
+  const drift = workDrift(ctx, slug, approved);
+  if (drift !== undefined) throw new FactoryError("plan-drift", drift, 65);
+  const [first, ...others] = state.unrecorded;
+  if (first !== undefined) {
+    const own = ownCommitsByRun(ctx.g, ctx.repo, ctx.runsDir, records);
+    throw new FactoryError("unrecorded-merge", unrecordedMessage(first, others.length, records, own, branch), 65);
+  }
+  const states = taskStates(records, state, isLive);
+  const merged: number[] = [];
+  const dropped: number[] = [];
+  for (const m of readPlan(text).milestones) {
+    for (const { n } of m.tasks) {
+      const s = states.get(String(n));
+      if (s === "merged") merged.push(n);
+      if (s === "dropped") dropped.push(n);
+    }
+  }
+  const planLine = `plan ${approved.path}, promoted ${approved.promoted}, the same on ${branch}`;
+  return { text, planLine, merged, dropped, sharedFiles: ctx.sharedFiles };
+}
+
+/**
+ * `factory-plan graph --work <slug>` (spec 6.4), run from the workspace: after `inForce`'s checks,
+ * the plan line, `merged: …`, then the first open milestone's graph (`openGraph`, `formatGraph`):
+ * its `dropped <n>` and `held …` lines, edges, barriers and waves, read from the approved copy with
+ * `parallel.shared-files` from the settings. With no open milestone, only the `dropped` lines
+ * follow. Refuses as `inForce` does, and as `readPlan`, `checkDependencies` and `graphMilestone`
+ * do (`bad-config` for a shared-files entry). Writes nothing.
+ */
+export function graphWork(slug: string, env: NodeJS.ProcessEnv): string {
+  const p = inForce(slug, env);
+  const g = openGraph(p.text, new Set(p.merged), new Set(p.dropped), p.sharedFiles);
+  const head = `${p.planLine}\n${["merged:", ...p.merged].join(" ")}\n`;
+  return g === undefined ? `${head}${p.dropped.map((n) => `dropped ${n}\n`).join("")}` : `${head}${formatGraph(g)}`;
+}
+
+/**
+ * `factory-plan task --work <slug> <n> --out <file>` (spec 6.4), run from the workspace: Task
+ * `<n>`'s text from the approved copy, byte for byte as `taskText` gives it, written to `--out` and
+ * reported as `task <n>: <lines> lines` on stdout. `--out` is confined as `task <plan>`'s is
+ * (`confinedOut`, before anything is read and before any git), then `inForce`'s checks, so it refuses
+ * as `graph --work` does, with nothing written.
+ */
+export function taskWork(slug: string, n: number, out: string, env: NodeJS.ProcessEnv): void {
+  if (!WORK_SLUG.test(slug)) throw usage(`not a piece of work's slug: ${JSON.stringify(slug)}`);
+  const file = confinedOut(out, env);
+  const p = inForce(slug, env);
+  const task = taskText(p.text, n);
+  writeOut(file, task);
+  process.stdout.write(`task ${n}: ${task.split("\n").length - 1} lines\n`);
+}
+
 /**
  * Runs one command and returns its exit code. `check` prints the plan's outline; `graph` prints
  * every milestone's edges, barriers and waves (`plainGraph`); `task` writes Task `<n>`'s text to
@@ -149,6 +273,9 @@ function writeOut(file: string, text: string): void {
  * for an `--out` anywhere else, checked before anything is read, or a symlink, pipe or linked file there,
  * `workspace-unregistered` for `task` run in a workspace `factory-init` didn't make, or `bad-file`
  * for a file that can't be read or written), 64 on a usage error.
+ * `graph --work` and `task --work` do the same from the approved plan and the records
+ * (`graphWork`, `taskWork`), refusing also `plan-unpromoted`, `plan-drift`, `unrecorded-merge`,
+ * `ancestry-unknown`, `bad-run-record`, the workspace's refusals (65) and `git-failed` (70).
  * Nothing of the plan's text goes to stdout or stderr but the outline's titles, and `graph`'s task
  * numbers, paths, names and barrier spans.
  */
@@ -162,6 +289,11 @@ export function main(argv: string[]): number {
     return e.exitCode;
   }
   try {
+    if ("work" in args) {
+      if (args.command === "graph") process.stdout.write(graphWork(args.work, process.env));
+      else taskWork(args.work, args.n, args.out, process.env);
+      return 0;
+    }
     const out = args.command === "task" ? confinedOut(args.out) : "";
     let text: string;
     try {
@@ -176,7 +308,7 @@ export function main(argv: string[]): number {
       process.stdout.write(outline(plan));
       return 0;
     }
-    if (args.command === "graph") {
+    if (args.command !== "task") {
       process.stdout.write(plainGraph(text));
       return 0;
     }

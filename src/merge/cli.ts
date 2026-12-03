@@ -20,7 +20,7 @@ import type { RunRecord } from "../run/status.ts";
 import { approvedPlan, driftMessage } from "../work/approved.ts";
 import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
-import { workState } from "../work/merged.ts";
+import { short, tn, unrecordedMessage, workState } from "../work/merged.ts";
 import type { WorkState } from "../work/merged.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
 
@@ -132,9 +132,6 @@ export function inIntegration(
   };
 }
 
-/** A run's task as the tool prints it: `T5`, `F2`, `suite`, or `-` for none. */
-const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
-const short = (sha: string): string => sha.slice(0, 7);
 
 /** `path` realpathed, in its on-disk case, or undefined when it can't be. */
 function real(path: string): string | undefined {
@@ -165,24 +162,6 @@ function theRecord(ctx: WorkContext, project: string, id: string): { r: Mergeabl
   return { r: { ...r, work: r.work, head: r.head }, records };
 }
 
-/** Step 5's refusal for the first unrecorded commit on `branch`, and how many more there are. */
-function unrecordedMessage(
-  first: { sha: string; run: string | undefined },
-  more: number,
-  records: readonly RunRecord[],
-  own: Map<string, string>,
-  branch: string,
-): string {
-  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
-  const at = `${short(first.sha)} on ${branch}`;
-  const what =
-    by === undefined
-      ? `${at} is a merge no run's record names; ask the owner`
-      : own.get(first.sha) === by.id
-        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
-        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
-  return more > 0 ? `${what} (and ${more} more)` : what;
-}
 
 /**
  * Step 6.1, records only: the run's line, from its `base` to the run whose `head` it is, and so on,

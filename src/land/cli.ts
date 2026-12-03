@@ -14,7 +14,7 @@ import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
 import type { RunRecord } from "../run/status.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
-import { checkWorkMerges } from "../work/merged.ts";
+import { checkWorkMerges, unrecordedMessage } from "../work/merged.ts";
 import type { UnrecordedMerge } from "../work/merged.ts";
 import { ownCommitsByRun, readRecords } from "../work/records.ts";
 
@@ -76,27 +76,7 @@ function setting(c: Effective, key: string): string {
   return value;
 }
 
-const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
-const short = (sha: string): string => sha.slice(0, 7);
 
-/** The refusal for the first unrecorded commit on `branch`, as `factory-merge` words it, and how many more there are. */
-function unrecordedMessage(
-  first: UnrecordedMerge,
-  more: number,
-  records: readonly RunRecord[],
-  own: Map<string, string>,
-  branch: string,
-): string {
-  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
-  const at = `${short(first.sha)} on ${branch}`;
-  const what =
-    by === undefined
-      ? `${at} is a merge no run's record names; ask the owner`
-      : own.get(first.sha) === by.id
-        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
-        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
-  return more > 0 ? `${what} (and ${more} more)` : what;
-}
 
 export interface LandOptions {
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
