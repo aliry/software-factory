@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FactoryError } from "../src/lib/errors.ts";
@@ -535,7 +535,8 @@ describe("--main gets 13b's controls", () => {
   });
 
   // git 2.54.0 writes the merge's tree before pre-merge-commit runs (as Task 13b found): a hook's
-  // `git add` there only leaves the file staged. A post-merge hook can still change the branch's tip.
+  // `git add` there leaves the file staged, which the check after finds. A post-merge hook can still
+  // change the branch's tip.
   test("a post-merge hook in <common>/hooks that replaces the bring-in with a file added (child): git-failed (70), nothing else written", (t) => {
     const w = setup(t);
     const hook = join(w.repo, ".git/hooks/post-merge");
@@ -554,21 +555,43 @@ describe("--main gets 13b's controls", () => {
     assert.deepEqual(w.unrecorded(), [{ sha: M, run: undefined }]);
   });
 
-  test("a pre-merge-commit hook that git-adds a file (child): the bring-in is git's own, the file left staged, the next call integration-dirty", (t) => {
+  test("a pre-merge-commit hook in <common>/hooks that writes a file and git-adds it (child): git-failed (70), the bring-in left on the branch, nothing else written", (t) => {
     const w = setup(t);
     const hook = join(w.repo, ".git/hooks/pre-merge-commit");
     mkdirSync(dirname(hook), { recursive: true });
     writeFileSync(hook, "#!/bin/sh\necho extra > extra.txt && git add extra.txt\n", { mode: 0o755 });
     const T = w.tip();
     const S = onMain(w, "m.txt");
+    const runs = snapshot(w);
     const out = w.child(["--main", "unitconv"]);
-    assert.equal(out.status, 0, out.stderr);
+    assert.equal(out.status, 70, out.stderr);
+    const changes = "left the integration worktree with changes; nothing was recorded: ask the owner\n$";
+    assert.match(out.stderr, new RegExp(`^factory-merge: git-failed: the merge of main ${short(S)}, [0-9a-f]{7} on work/unitconv, ${changes}`));
     const M = w.tip();
-    assert.equal(w.git("log", "-1", "--format=%P", M), `${T} ${S}`);
+    assert.equal(w.git("log", "-1", "--format=%P", M), `${T} ${S}`, "the bring-in is left on the branch");
     assert.equal(w.git("ls-tree", "--name-only", M).split("\n").includes("extra.txt"), false);
+    assert.deepEqual(JSON.parse(snapshot(w)).records, JSON.parse(runs).records);
+    assert.equal(w.ig("status", "--porcelain"), "A  extra.txt", "only the hook's file");
     assert.deepEqual(w.unrecorded(), []);
-    assert.equal(w.ig("status", "--porcelain"), "A  extra.txt");
-    onMain(w, "n.txt");
-    assert.throws(() => w.main(), refused("integration-dirty"));
+  });
+
+  test("the same hook on a run's merge (child): git-failed (70), nothing recorded, reported unrecorded; once cleared, adopted", (t) => {
+    const w = setup(t);
+    const hook = join(w.repo, ".git/hooks/pre-merge-commit");
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\necho extra > extra.txt && git add extra.txt\n", { mode: 0o755 });
+    const r = w.built("r0057", "5", w.base, "a.txt");
+    const T = w.tip();
+    const out = w.child(["r0057"]);
+    assert.equal(out.status, 70, out.stderr);
+    assert.match(out.stderr, /^factory-merge: git-failed: the merge of r0057, [0-9a-f]{7} on work\/unitconv, left the integration worktree with changes; /);
+    const C = w.tip();
+    assert.equal(w.git("log", "-1", "--format=%P", C), `${T} ${r.head ?? ""}`);
+    assert.equal(w.record("r0057").merged, undefined);
+    assert.deepEqual(w.unrecorded(), [{ sha: C, run: "r0057" }]);
+    w.ig("rm", "-q", "--cached", "extra.txt");
+    rmSync(join(w.integration, "extra.txt"));
+    assert.equal(w.merge("r0057"), `r0057 T5 adopted ${short(C)}`);
+    assert.deepEqual(w.unrecorded(), []);
   });
 });

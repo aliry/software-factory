@@ -348,6 +348,8 @@ test("the README's factory-merge line says what the tool does, and no more", () 
     "no guard scan and no record",
     "`up to date`",
     "`<main-branch> <sha7> brought into work/<slug> in <sha7> onto <sha7>`",
+    "a `main-branch` that names a `factory/`, `spike/` or `work/` branch (`bad-config`)",
+    "your main checkout not on the main branch (`not-on-main`)",
   ]) {
     assert.ok(line.includes(anchor), `the README's factory-merge line doesn't say ${anchor}`);
   }

@@ -370,7 +370,9 @@ function guardPasses(m: Merging, at: string, range: string): void {
  * fast-forward, its message `subject` then a trailer whose nonce is drawn for this try and kept only
  * here; a failed one undone. A merge that is a run's own commit (a worker wrote it first) is moved
  * back off and made again with a new nonce, three tries at most. Then the check after: its parents
- * `T` and `head`, its tree `tree`. `what` names the merge in a message. Returns the merge's sha.
+ * `T` and `head`, its tree `tree`, and the integration worktree left clean (a hook's staged or
+ * untracked file fails it, the merge left on the branch). `what` names the merge in a message.
+ * Returns the merge's sha.
  */
 function mergeChecked(
   i: Integration,
@@ -442,6 +444,16 @@ function mergeChecked(
     throw new FactoryError(
       "git-failed",
       `the merge of ${what}, ${short(M)} on ${branch}, isn't the merge checked: ${why}; nothing was recorded: ask the owner`,
+      70,
+    );
+  }
+  // git writes the merge's tree before pre-merge-commit runs: a hook's `git add` is left staged, not merged. Step 2's check again.
+  const status = i.read(["status", "--porcelain", "-z", "--untracked-files=normal"]);
+  if (status.status !== 0) throw gitFailed(`git status failed in the integration worktree after the merge of ${what}; nothing was recorded`, status);
+  if (status.stdout !== "") {
+    throw new FactoryError(
+      "git-failed",
+      `the merge of ${what}, ${short(M)} on ${branch}, left the integration worktree with changes; nothing was recorded: ask the owner`,
       70,
     );
   }
