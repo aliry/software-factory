@@ -97,8 +97,8 @@ export const USAGE =
   "usage: node test/probes/claude-probes.ts <probe>… [--model <id>] [--send] [--out <dir>] [--case <name>] [--answers <file>] [--other <folder>]\n" +
   `  <probe>: ${PROBES.join(" ")}\n` +
   "  --send: run the probe (without it, each probe only says what it would run, and starts nothing);\n" +
-  "          q30, q31 and q32 send prompts and need --model <id>: --model sonnet (a model below the factory's\n" +
-  "          floor, haiku, is refused: `model haiku is below the floor`)\n" +
+  "          q30, q31 and q32 send prompts and need --model <id>: --model sonnet\n" +
+  "          (q30 and q31 refuse a model below the floor, haiku: `model haiku is below the floor`)\n" +
   "  --out: the folder the probes' records go to (~/.factory-worktrees/claude-probes/out-<date>, mode 0700; refused\n" +
   "          inside a git work tree); the -report probes read it. Copies of your data never go there\n" +
   `  --case: q33-chain's call (${CHAIN_CASES.join(" ")}), q33-lease's case\n` +
@@ -272,14 +272,13 @@ function sleepCalls(s: Q30Shapes): SleepCall[] {
 const waitOf = (calls: SleepCall[]): SleepCall | undefined => calls.filter((c) => c.result?.error !== true).at(-1);
 
 /**
- * When the wait ended: a background one at its task's first `task_notification` after the call (the
- * first notification after it when none carries a task id), a foreground one at its result.
+ * When the wait ended: a background one at its task's first `task_notification` after the call (unknown
+ * when no notification after it carries a task id), a foreground one at its result.
  */
 function waitEnd(s: Q30Shapes, wait: SleepCall): number | undefined {
   const background = wait.result?.background;
   if (background === undefined) return wait.result?.at;
   const notes = s.events.slice(wait.index + 1).filter((e) => e.type === "system" && e.subtype === "task_notification");
-  if (notes.every((e) => e.taskId === undefined)) return notes[0]?.at;
   return notes.find((e) => e.taskId === background)?.at;
 }
 
@@ -1078,9 +1077,9 @@ export function eventsOf(lines: Line[]): Ev[] {
       if (u !== undefined) e.usage = u;
       if (isObject(v.modelUsage)) {
         const per: Record<string, number> = {};
-        for (const [model, m] of Object.entries(v.modelUsage)) {
-          if (!isObject(m)) continue;
-          per[model] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].reduce((a, k) => a + (num(m[k]) ?? 0), 0);
+        for (const [model, entry] of Object.entries(v.modelUsage)) {
+          if (!isObject(entry)) continue;
+          per[model] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].reduce((a, k) => a + (num(entry[k]) ?? 0), 0);
         }
         e.modelUsage = per;
       }
@@ -2848,7 +2847,7 @@ function q34Report(o: Options): number {
 export const MANUAL = [
   "The Claude probes for 0.5.0 (Q30 to Q34). Run each in your own terminal, with `ulimit -c 0`, from the plugin's folder; one --out folder for all (by default ~/.factory-worktrees/claude-probes/out-<date>; never inside a git work tree).",
   "1. q30 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): one worker-form run (a sleep 60 call, a subagent, a report); prints the meter and silence parts.",
-  "2. q31 --send --model sonnet: the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
+  "2. q31 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
   "3. q32 --send --model sonnet: 144 prompts, -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
   "4. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q33-…), never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal. It refuses (65) while <out>/q33/copies.txt names a copies folder still there, or a user-level settings file holds the probe hook's command.",
   "   The session runs q33-chain (--case plain, timeout, sh, background, cd, clear, compact, resume, ide, desktop) and the SessionStart hook runs q33-lease.",

@@ -147,7 +147,10 @@ test("manual prints the owner's procedure and starts nothing", (t) => {
 
 test("USAGE and MANUAL name --model sonnet, the floor, never the cheapest model", () => {
   assert.ok(USAGE.includes("--model sonnet"));
-  assert.ok(USAGE.includes("model haiku is below the floor"));
+  assert.ok(USAGE.includes("q30 and q31 refuse a model below the floor, haiku: `model haiku is below the floor`"));
+  // q32 passes --model straight to claude -p: no floor is claimed for it.
+  for (const q of ["q30", "q31"]) assert.ok(MANUAL.some((l) => l.includes(`${q} --send --model sonnet (a model below the factory's floor, haiku, is refused`)), q);
+  assert.ok(!MANUAL.some((l) => l.includes("q32 --send") && l.includes("floor")));
   assert.doesNotMatch(USAGE, /cheapest/);
   for (const q of ["q30", "q31", "q32"]) assert.ok(MANUAL.some((l) => l.includes(`${q} --send --model sonnet`)), q);
   assert.ok(!MANUAL.some((l) => /cheapest/.test(l)));
@@ -292,6 +295,16 @@ test("a run's printed lines and its files in --out hold no prompt, no tool outpu
   assert.match(ran.stdout, /\(not json, \d+ bytes\)/);
 });
 
+test("q30 prints its record lines after the verdict's parts and keeps them in q30/shapes.json", (t) => {
+  const { ran, out } = probes(t, ["q30", "--send", "--model", "sonnet"]);
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /- silence: (PASS|FAIL)\n(.*\n)?- results: \d+\n- wait: .*\n- subagent usage in the stream: \d+\n- meter with subagents: .*\n- modelUsage per result: /);
+  const s = JSON.parse(readFileSync(join(out, "q30/shapes.json"), "utf8")) as { record?: unknown };
+  assert.ok(Array.isArray(s.record));
+  assert.equal(s.record.length, 5);
+  assert.match(String(s.record[0]), /^- results: \d+$/);
+});
+
 test("a run's report is read without following a link, and its STATUS word kept only when it is [A-Z_]{1,30}", (t) => {
   const target = join(tempDir(t), "owner-notes.md");
   writeFileSync(target, "STATUS: LINKED\n");
@@ -416,7 +429,7 @@ test("q30Verdict meter: each clause fails on its own, named", () => {
   assert.deepEqual(part(q30Verdict(noResult), "meter").why, ["not run: result"]);
 });
 
-test("q30Verdict meter: a subagent's usage that never reached the stream still passes; one that did is counted", () => {
+test("q30Verdict meter: a subagent's usage that never reached the stream still passes; one that did is left out of the main thread's meter", () => {
   assert.equal(part(q30Verdict(q30Run({ subagent: "silent" })), "meter").result, "PASS");
   assert.equal(part(q30Verdict(q30Run({ subagent: "streamed" })), "meter").result, "PASS");
   // With the subagent's spend in the stream, the bounds hold both ways again.
@@ -459,14 +472,26 @@ test("q30Verdict silence: a refused foreground sleep 60, then a background one, 
   assert.equal(part(q30Verdict(notifiedAt(60_000)), "silence").result, "PASS");
   assert.deepEqual(part(q30Verdict(notifiedAt(10_000)), "silence").why, ["the 60 s wait ended 10 s after its call, under 50"]);
 
-  // With no taskId on any notification, the first notification after the call ends it (here the subagent's).
+  // With no taskId on any notification, the wait's end is unknown (the first one here is the subagent's).
   const untagged = q30Real();
   for (const e of untagged.events) delete e.taskId;
-  assert.deepEqual(part(q30Verdict(untagged), "silence").why, ["the 60 s wait ended 1 s after its call, under 50"]);
+  assert.deepEqual(part(q30Verdict(untagged), "silence").why, ["not run: sleep 60's end"]);
 
   const noEnd = q30Real();
   noEnd.events = noEnd.events.filter((e) => !(e.subtype === "task_notification" && e.taskId === "task-sleep"));
   assert.deepEqual(part(q30Verdict(noEnd), "silence").why, ["not run: sleep 60's end"]);
+
+  // The wait is the last non-error call: an earlier short one doesn't count.
+  const twice = q30Run();
+  twice.events.splice(1, 0, { at: 1500, type: "assistant", id: "z", usage: { ...FOUR }, uses: [{ id: "early", name: "Bash", sleep: 60 }] }, { at: 1600, type: "user", results: [{ id: "early", length: 0, marker: false }] });
+  assert.equal(part(q30Verdict(twice), "silence").result, "PASS");
+
+  // A sleep 60 through any tool but Bash isn't the wait.
+  const notBash = q30Run();
+  const call = notBash.events[1]?.uses?.[0];
+  assert.ok(call);
+  call.name = "Monitor";
+  assert.deepEqual(part(q30Verdict(notBash), "silence").why, ["not run: sleep 60"]);
 
   const onlyRefused = q30Real();
   onlyRefused.events = onlyRefused.events.filter((e) => e.id !== "m2" && !e.results?.some((r) => r.id === "s2"));
@@ -518,6 +543,15 @@ test("eventsOf reads a tool result's error, a background task's id, a task event
       }),
     ],
     [8, JSON.stringify({ type: "result", usage: {} })],
+    [
+      9,
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s4", content: "a" }, { type: "tool_result", tool_use_id: "s5", content: "b" }] },
+        tool_use_result: { backgroundTaskId: "bg4" },
+      }),
+    ],
+    [10, JSON.stringify({ type: "system", subtype: "task_updated", task_id: "bg5" })],
   ];
   const e = eventsOf(lines);
   assert.deepEqual(e[0]?.results, [{ id: "s1", length: 7, marker: false, error: true }]);
@@ -528,6 +562,12 @@ test("eventsOf reads a tool result's error, a background task's id, a task event
   assert.equal(e[5]?.taskId, undefined);
   assert.deepEqual(e[6]?.modelUsage, { m: 10, n: 0 });
   assert.equal(e[7]?.modelUsage, undefined);
+  // Two tool results on one line: whose background task it is can't be told, so neither gets it.
+  assert.deepEqual(e[8]?.results, [
+    { id: "s4", length: 1, marker: false },
+    { id: "s5", length: 1, marker: false },
+  ]);
+  assert.equal(e[9]?.taskId, "bg5");
 });
 
 test("q30Verdict silence: late lines, a short sleep, buffered calls and a missing sleep 60 each fail", () => {
