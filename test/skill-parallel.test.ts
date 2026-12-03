@@ -504,7 +504,8 @@ test("runs.md: the code table holds factory-merge's codes, slug-used, and not-on
   }
   says("references/runs.md", [
     "| `factory-branch` | `slug-used` | A slug an earlier work used: name the work again, as design-phase.md says; never delete its records. |",
-    "switch the main checkout back to the main branch, then run it again",
+    "The main checkout isn't on the main branch: tell the owner, who switches it back, and wait.",
   ]);
+  saysNot("references/runs.md", ["switch the main checkout back to the main branch"]);
   assert.deepEqual(rawMergeLines(text), []);
 });
