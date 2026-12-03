@@ -15,18 +15,22 @@ import { parseArgs } from "node:util";
 import { checkRegistered } from "../config/repo-record.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
+import { plainGraph } from "./graph.ts";
 import { outline, readPlan, taskText } from "./read.ts";
 import { checkDependencies } from "./task-lines.ts";
 
-export const USAGE = "usage: factory-plan check <plan> | task <plan> <n> --out <file>";
+export const USAGE = "usage: factory-plan check <plan> | task <plan> <n> --out <file> | graph <plan>";
 
-export type PlanArgs = { command: "check"; plan: string } | { command: "task"; plan: string; n: number; out: string };
+export type PlanArgs =
+  | { command: "check"; plan: string }
+  | { command: "graph"; plan: string }
+  | { command: "task"; plan: string; n: number; out: string };
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** `check <plan>`, or `task <plan> <n> --out <file>` with `<n>` a number. Throws `usage` (exit 64) on anything else. */
+/** `check <plan>`, `graph <plan>`, or `task <plan> <n> --out <file>` with `<n>` a number. Throws `usage` (exit 64) on anything else. */
 export function parsePlanArgs(argv: string[]): PlanArgs {
   let parsed;
   try {
@@ -36,12 +40,12 @@ export function parsePlanArgs(argv: string[]): PlanArgs {
   }
   const { out } = parsed.values;
   const [command, plan, ...rest] = parsed.positionals;
-  if (command !== "check" && command !== "task") {
+  if (command !== "check" && command !== "graph" && command !== "task") {
     throw usage(command === undefined ? "no command" : `no command ${command}`);
   }
   if (plan === undefined || plan === "") throw usage("no plan");
-  if (command === "check") {
-    if (rest.length > 0 || out !== undefined) throw usage("check takes a plan and nothing else");
+  if (command === "check" || command === "graph") {
+    if (rest.length > 0 || out !== undefined) throw usage(`${command} takes a plan and nothing else`);
     return { command, plan };
   }
   const [n, ...more] = rest;
@@ -137,14 +141,16 @@ function writeOut(file: string, text: string): void {
 }
 
 /**
- * Runs one command and returns its exit code. `check` prints the plan's outline; `task` writes Task
- * `<n>`'s text to `--out`, a file in the workspace's `briefs/` (`confinedOut`), and prints
- * `task <n>: <lines> lines`. Both exit 0, 65 on a refusal (the plan's: R71's codes, and for `check`
- * the `dependency-*` ones of `checkDependencies`; `out-outside`
+ * Runs one command and returns its exit code. `check` prints the plan's outline; `graph` prints
+ * every milestone's edges, barriers and waves (`plainGraph`); `task` writes Task `<n>`'s text to
+ * `--out`, a file in the workspace's `briefs/` (`confinedOut`), and prints `task <n>: <lines> lines`.
+ * Each exits 0, 65 on a refusal (the plan's: R71's codes, and for `check` and `graph` the
+ * `dependency-*` ones of `checkDependencies`; `out-outside`
  * for an `--out` anywhere else, checked before anything is read, or a symlink, pipe or linked file there,
  * `workspace-unregistered` for `task` run in a workspace `factory-init` didn't make, or `bad-file`
  * for a file that can't be read or written), 64 on a usage error.
- * Nothing of the plan's text goes to stdout or stderr but the outline's titles.
+ * Nothing of the plan's text goes to stdout or stderr but the outline's titles, and `graph`'s task
+ * numbers, paths, names and barrier spans.
  */
 export function main(argv: string[]): number {
   let args: PlanArgs;
@@ -168,6 +174,10 @@ export function main(argv: string[]): number {
       const plan = readPlan(text);
       checkDependencies(plan, text);
       process.stdout.write(outline(plan));
+      return 0;
+    }
+    if (args.command === "graph") {
+      process.stdout.write(plainGraph(text));
       return 0;
     }
     const task = taskText(text, args.n);
