@@ -941,8 +941,9 @@ export async function bringBranchBack(
       throw new FactoryError("collect-failed", `looking up the branch's own commits in the repo failed: ${why}`);
     }
   };
-  // Under the lock, each git in the repo has the step's time limit, its group killed past it, and
-  // never fetches a missing object from a promisor remote: a hung one would hold the lock.
+  // Under the lock, the fetch, rev-parse and merge-base below have the step's time limit, their
+  // group killed past it, and never fetch a missing object from a promisor remote: a hung one would
+  // hold the lock. The own-commits batch-check, show-ref and the cleanup update-ref have neither.
   const lockedEnv = { ...repoEnv, GIT_NO_LAZY_FETCH: "1" };
   const timeoutMs = o.stepTimeoutMs ?? 10 * 60 * 1000;
   const underLock = (...args: string[]): RunResult => {
