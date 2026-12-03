@@ -19,7 +19,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { c21Verdict, c22Verdict, countToken, HARNESS, PROBES, readOwnerConfig, redact, shapeOf } from "./probes/copilot-probes.ts";
+import { c21EventsOf, c21Verdict, c22Verdict, countToken, HARNESS, PROBES, readOwnerConfig, redact, shapeOf } from "./probes/copilot-probes.ts";
 import type { C21Shapes } from "./probes/copilot-probes.ts";
 import { q31Verdict } from "./probes/claude-probes.ts";
 import type { Q31Shapes } from "./probes/claude-probes.ts";
@@ -1743,6 +1743,47 @@ test("c21Verdict: silence passes a live run's closing calls in its last 3 s, aft
     "a sleep 150 call was requested within the run's last 5 s",
     "the first sleep 150 call was requested 3 s before the run's end, under 140",
   ]);
+});
+
+/** A stamped line of Copilot's log, as C21 reads it. */
+const c21Line = (at: number, type: string, data: Record<string, unknown> = {}): [number, string] => [at, JSON.stringify({ type, data })];
+const shellCall = (id: string, command: string): Record<string, unknown> => ({ toolCallId: id, name: "bash", arguments: { command, description: "Wait" } });
+
+test("c21EventsOf: a sleep is only the shell tool's request whose command, trimmed, is exactly sleep <n>; nothing else in a call's arguments is read", () => {
+  const calls = (line: [number, string]): unknown => c21EventsOf([line])[0]?.calls;
+  assert.deepEqual(calls(c21Line(0, "assistant.message", { toolRequests: [shellCall("s1", " sleep 150 ")] })), [{ id: "s1", sleep: 150 }]);
+  assert.deepEqual(calls(c21Line(0, "tool.execution_start", { toolCallId: "s1", toolName: "bash", arguments: { command: "sleep 150" } })), [{ id: "s1", sleep: 150 }]);
+  // The report's write names the sleeps in its text: not a sleep.
+  const report = { toolCallId: "w1", name: "create", arguments: { path: "/Users/someone/r.md", file_text: "Ran sleep 150 eight times.\nsleep 150\n" } };
+  assert.deepEqual(calls(c21Line(0, "assistant.message", { toolRequests: [report] })), [{ id: "w1" }]);
+  assert.deepEqual(calls(c21Line(0, "tool.execution_start", { toolCallId: "w1", toolName: "create", arguments: { command: "sleep 150" } })), [{ id: "w1" }]);
+  for (const command of ["sleep 150; echo done", "echo sleep 150", "/bin/sleep 150", "sleep  150 && true"]) {
+    assert.deepEqual(calls(c21Line(0, "assistant.message", { toolRequests: [shellCall("s1", command)] })), [{ id: "s1" }], command);
+  }
+  assert.deepEqual(calls(c21Line(0, "assistant.message", { toolRequests: [{ toolCallId: "s1", name: "bash", arguments: { description: "sleep 150" } }] })), [{ id: "s1" }]);
+});
+
+test("c21Verdict: silence passes the real run's shape, eight sleeps about 151 s apart, then the report's write (its text naming sleep 150) and the final message in the last 2 s", () => {
+  // The controller's second C21 run (Copilot CLI 1.0.120).
+  const lines: [number, string][] = [[0, JSON.stringify({ type: "session.start", data: {} })]];
+  for (let i = 0; i < 8; i++) {
+    const at = 10_000 + i * 151_000;
+    lines.push(c21Line(at - 3000, "model.call_start"));
+    lines.push(c21Line(at, "assistant.message", { toolRequests: [shellCall(`s${i}`, "sleep 150")] }));
+    lines.push(c21Line(at + 100, "tool.execution_start", { toolCallId: `s${i}`, toolName: "bash", arguments: { command: "sleep 150", description: "Wait" } }));
+    lines.push(c21Line(at + 150_200, "tool.execution_complete", { toolCallId: `s${i}`, success: true }));
+  }
+  const report = { toolCallId: "w1", name: "create", arguments: { path: "/Users/someone/report.md", file_text: "STATUS: DONE\nRan sleep 150 eight times.\n" } };
+  lines.push(
+    c21Line(1_218_000, "model.call_start"),
+    c21Line(1_219_600, "assistant.message", { toolRequests: [report] }),
+    c21Line(1_219_650, "tool.execution_start", { toolCallId: "w1", toolName: "create", arguments: report.arguments }),
+    c21Line(1_219_700, "tool.execution_complete", { toolCallId: "w1", success: true }),
+    c21Line(1_220_000, "model.call_start"),
+    c21Line(1_221_000, "assistant.message", { content: "Done." }),
+    c21Line(1_221_500, "result"),
+  );
+  assert.deepEqual(c21Verdict({ events: c21EventsOf(lines), endMs: 1_221_700 }).find((v) => v.part === "silence")?.why, []);
 });
 
 const NO_INPUT_HELP = "Usage: copilot [options]\n  -p, --prompt <text>  run one prompt\n  --output-format <format>  text or json";

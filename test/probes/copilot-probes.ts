@@ -2054,7 +2054,11 @@ export interface C21Event {
   tokens?: number;
   /** A usage event's premium requests. */
   premiumRequests?: number;
-  /** The tool calls the line requests (`assistant.message`'s `toolRequests`, `tool.execution_start`), each with the seconds its arguments `sleep`. */
+  /**
+   * The tool calls the line requests (`assistant.message`'s `toolRequests`, `tool.execution_start`),
+   * each with the seconds it sleeps: only a shell tool (`bash`) call whose `command`, trimmed, is
+   * exactly `sleep <n>`; nothing else in its arguments is read.
+   */
   calls?: { id: string; sleep?: number }[];
   /** A `tool.execution_complete`'s call id. */
   completes?: string;
@@ -2234,7 +2238,8 @@ function c21Silence(s: C21Shapes): string[] {
  * 10% of the usage file's (non-zero) figure both ways, read as running totals (the last figure;
  * never when a figure falls) or else as parts (their sum); it names the units so metered. With no
  * such line before the last model call it is `not run: <unit> usage before the last model call`.
- * **Silence** passes when each `sleep 150` call was requested at least 140 s after the one before,
+ * **Silence** passes when each `sleep 150` call (the shell tool's, its `command` exactly that: see
+ * `C21Event.calls`) was requested at least 140 s after the one before,
  * none in the run's last 5 s, the first at least 140 s before the run's end, and each model call's
  * first line came after the one before's; the calls that close the run after the last sleep's
  * result may begin in its last 5 s. A part without its evidence fails `not run: …` (R147).
@@ -2299,8 +2304,11 @@ const parseJson = (text: string): unknown => {
   }
 };
 
+/** The shell tool's name in Copilot's events (`toolRequests[].name`, `tool.execution_start`'s `toolName`): the brief's sleeps run in it. */
+const C21_SHELL_TOOL = "bash";
+
 /** A stamped log's lines as C21's events: types, and the usage only usage events carry. */
-function c21EventsOf(lines: [number, string][]): C21Event[] {
+export function c21EventsOf(lines: [number, string][]): C21Event[] {
   return lines.map(([at, text]) => {
     const v = parseJson(text);
     if (!isObject(v)) return { at, type: "(not json)" };
@@ -2310,7 +2318,10 @@ function c21EventsOf(lines: [number, string][]): C21Event[] {
     const requests = e.type === "assistant.message" && Array.isArray(data.toolRequests) ? data.toolRequests : e.type === "tool.execution_start" ? [data] : [];
     const calls = requests.flatMap((q) => {
       if (!isObject(q) || typeof q.toolCallId !== "string") return [];
-      const sleep = /\bsleep\s+(\d+)\b/.exec(JSON.stringify(q.arguments ?? null))?.[1];
+      // Only the shell tool's command, exactly `sleep <n>`: another call's text (a report naming its sleeps) is no sleep.
+      const tool = e.type === "tool.execution_start" ? q.toolName : q.name;
+      const command = tool === C21_SHELL_TOOL && isObject(q.arguments) && typeof q.arguments.command === "string" ? q.arguments.command : undefined;
+      const sleep = command === undefined ? undefined : /^sleep (\d+)$/.exec(command.trim())?.[1];
       return [{ id: q.toolCallId, ...(sleep === undefined ? {} : { sleep: Number(sleep) }) }];
     });
     if (calls.length > 0) e.calls = calls;
