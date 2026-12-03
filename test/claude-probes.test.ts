@@ -13,9 +13,12 @@ import { neutralDenies } from "../src/run/profile.ts";
 import {
   APPROVERS,
   copiesAt,
+  eventsOf,
   holdingUnder,
   leasePick,
+  MANUAL,
   PROBES,
+  q30Record,
   q30Verdict,
   q31Verdict,
   q31SteerOf,
@@ -140,6 +143,14 @@ test("manual prints the owner's procedure and starts nothing", (t) => {
   for (const step of ["q30", "q31", "q32", "q33-setup", "q33-report", "q34-reading", "q34-account", "q34-method", "q34-report", "ulimit"]) {
     assert.ok(ran.stdout.includes(step), step);
   }
+});
+
+test("USAGE and MANUAL name --model sonnet, the floor, never the cheapest model", () => {
+  assert.ok(USAGE.includes("--model sonnet"));
+  assert.ok(USAGE.includes("model haiku is below the floor"));
+  assert.doesNotMatch(USAGE, /cheapest/);
+  for (const q of ["q30", "q31", "q32"]) assert.ok(MANUAL.some((l) => l.includes(`${q} --send --model sonnet`)), q);
+  assert.ok(!MANUAL.some((l) => /cheapest/.test(l)));
 });
 
 test("--send with a prompting probe needs --model", (t) => {
@@ -302,7 +313,11 @@ test("a run's report is read without following a link, and its STATUS word kept 
 const FOUR = { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 50 };
 const sumOf = (u: Record<string, number>): number => Object.values(u).reduce((a, b) => a + b, 0);
 
-/** A healthy Q30 run: a sleep 60 call, its result 60 s later, two model calls, a result at 1.0 × the meter. */
+/**
+ * A healthy Q30 run: a sleep 60 call, its result 60 s later, two model calls, a result at 1.0 × the
+ * main thread's meter. A streamed subagent's usage is in the stream and not in the result's `usage`
+ * (Claude Code 2.1.335's shape); a silent one's is in neither the stream nor, here, the meter.
+ */
 function q30Run(o: { total?: number; subagent?: "streamed" | "silent" } = {}): Q30Shapes {
   const events: Ev[] = [
     { at: 1000, type: "system", subtype: "init" },
@@ -311,16 +326,50 @@ function q30Run(o: { total?: number; subagent?: "streamed" | "silent" } = {}): Q
     { at: 63_000, type: "assistant", id: "b", usage: { ...FOUR } },
   ];
   if (o.subagent !== undefined) {
-    events.push({ at: 63_500, type: "assistant", id: "b", usage: { ...FOUR }, uses: [{ id: "k", name: "Task", task: true }] });
+    events.push({ at: 63_500, type: "assistant", id: "b", usage: { ...FOUR }, uses: [{ id: "k", name: "Agent", task: true }] });
     if (o.subagent === "streamed") events.push({ at: 64_000, type: "assistant", id: "c", sub: true, usage: { ...FOUR } });
     events.push({ at: 65_000, type: "user", results: [{ id: "k", length: 2, marker: false }] });
   }
-  const meter = sumOf(FOUR) * (o.subagent === "streamed" ? 3 : 2);
+  const meter = sumOf(FOUR) * 2;
   const final = o.subagent === "silent" ? meter * 2 : meter;
   const total = o.total ?? 1;
   const usage = { input_tokens: Math.round((final / total) * 1000) / 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
   events.push({ at: 70_000, type: "result", usage });
   return { events, endMs: 70_100 };
+}
+
+const only = (n: number): Record<string, number> => ({ input_tokens: n, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 });
+
+/**
+ * The owner's first real Q30 run (Claude Code 2.1.335, --model sonnet), as shapes: a foreground sleep
+ * 60 refused, a background one and a subagent, a first result, 57 s of silence, the background task's
+ * notification, the session waking and a second result.
+ */
+function q30Real(): Q30Shapes {
+  const events: Ev[] = [
+    { at: 0, type: "system", subtype: "init" },
+    { at: 1898, type: "assistant", id: "m1", usage: only(20_000), uses: [{ id: "s1", name: "Bash", sleep: 60 }] },
+    { at: 1903, type: "user", results: [{ id: "s1", length: 90, marker: false, error: true }] },
+    { at: 4410, type: "assistant", id: "m2", usage: only(25_000), uses: [{ id: "s2", name: "Bash", sleep: 60 }] },
+    { at: 4730, type: "assistant", id: "m2", usage: only(25_000), uses: [{ id: "t", name: "Agent", task: true }] },
+    { at: 4854, type: "system", subtype: "task_started", taskId: "task-sub" },
+    { at: 4911, type: "system", subtype: "task_started", taskId: "task-sleep" },
+    { at: 4913, type: "user", results: [{ id: "s2", length: 80, marker: false, background: "task-sleep" }] },
+    { at: 5464, type: "assistant", id: "x", sub: true, usage: only(11_017) },
+    { at: 5518, type: "system", subtype: "task_notification", taskId: "task-sub" },
+    { at: 5520, type: "user", results: [{ id: "t", length: 4, marker: false }] },
+    { at: 6425, type: "assistant", id: "m3", usage: only(25_000), uses: [{ id: "w", name: "Write" }] },
+    { at: 6430, type: "user", results: [{ id: "w", length: 40, marker: false }] },
+    { at: 7777, type: "assistant", id: "m4", usage: only(25_892) },
+    { at: 7787, type: "result", subtype: "success", usage: only(96_538), modelUsage: { "claude-sonnet-x": 107_555 } },
+    { at: 64_926, type: "system", subtype: "task_updated", taskId: "task-sleep" },
+    { at: 64_926, type: "system", subtype: "task_notification", taskId: "task-sleep" },
+    { at: 64_926, type: "system", subtype: "background_tasks_changed" },
+    { at: 64_944, type: "system", subtype: "init" },
+    { at: 66_032, type: "assistant", id: "m5", usage: only(21_437) },
+    { at: 66_045, type: "result", subtype: "success", usage: only(21_506), modelUsage: { "claude-sonnet-x": 21_506 } },
+  ];
+  return { events, endMs: 66_300 };
 }
 
 const part = (v: Verdict[], name: string): Verdict => {
@@ -374,6 +423,113 @@ test("q30Verdict meter: a subagent's usage that never reached the stream still p
   assert.equal(part(q30Verdict(q30Run({ subagent: "streamed", total: 0.8 })), "meter").result, "FAIL");
 });
 
+test("q30Verdict meter: the final account is every result's usage summed, against the main thread's messages", () => {
+  const two: Q30Shapes = {
+    events: [
+      { at: 1000, type: "assistant", id: "a", usage: only(1000) },
+      { at: 2000, type: "result", usage: only(1005) },
+      { at: 3000, type: "assistant", id: "b", usage: only(130) },
+      { at: 4000, type: "result", usage: only(131) },
+    ],
+    endMs: 4100,
+  };
+  assert.equal(part(q30Verdict(two), "meter").result, "PASS");
+  // The last result alone would have been the account: 1130 / 131 is 8.63.
+  const last = { ...two, events: two.events.filter((_, i) => i !== 1) };
+  assert.deepEqual(part(q30Verdict(last), "meter").why, ["the meter's total is 8.63 of the final account, outside 0.90 to 1.10"]);
+});
+
+test("q30Verdict on the real run's shapes: meter and silence pass", () => {
+  assert.deepEqual(
+    q30Verdict(q30Real()).map((x) => [x.part, x.result, x.why]),
+    [
+      ["meter", "PASS", []],
+      ["silence", "PASS", []],
+    ],
+  );
+});
+
+test("q30Verdict silence: a refused foreground sleep 60, then a background one, is measured to its task's notification", () => {
+  const notifiedAt = (ms: number): Q30Shapes => {
+    const s = q30Real();
+    for (const e of s.events) if (e.taskId === "task-sleep" && e.subtype === "task_notification") e.at = 4410 + ms;
+    s.events.sort((a, b) => a.at - b.at);
+    return s;
+  };
+  assert.equal(part(q30Verdict(notifiedAt(60_000)), "silence").result, "PASS");
+  assert.deepEqual(part(q30Verdict(notifiedAt(10_000)), "silence").why, ["the 60 s wait ended 10 s after its call, under 50"]);
+
+  // With no taskId on any notification, the first notification after the call ends it (here the subagent's).
+  const untagged = q30Real();
+  for (const e of untagged.events) delete e.taskId;
+  assert.deepEqual(part(q30Verdict(untagged), "silence").why, ["the 60 s wait ended 1 s after its call, under 50"]);
+
+  const noEnd = q30Real();
+  noEnd.events = noEnd.events.filter((e) => !(e.subtype === "task_notification" && e.taskId === "task-sleep"));
+  assert.deepEqual(part(q30Verdict(noEnd), "silence").why, ["not run: sleep 60's end"]);
+
+  const onlyRefused = q30Real();
+  onlyRefused.events = onlyRefused.events.filter((e) => e.id !== "m2" && !e.results?.some((r) => r.id === "s2"));
+  assert.deepEqual(part(q30Verdict(onlyRefused), "silence").why, ["not run: sleep 60"]);
+});
+
+test("q30Record: results, the wait's form, the subagent's usage, the meter with it and modelUsage per result", () => {
+  assert.deepEqual(q30Record(q30Real()), [
+    "- results: 2",
+    "- wait: refused, then background",
+    "- subagent usage in the stream: 11017",
+    "- meter with subagents: 1.09 of the final account",
+    "- modelUsage per result: 107555, 21506",
+  ]);
+  const plain = q30Record(q30Run());
+  assert.deepEqual(plain, [
+    "- results: 1",
+    "- wait: foreground",
+    "- subagent usage in the stream: 0",
+    "- meter with subagents: 1.00 of the final account",
+    "- modelUsage per result: none",
+  ]);
+  const background = q30Real();
+  background.events = background.events.filter((e) => e.id !== "m1" && !e.results?.some((r) => r.id === "s1"));
+  assert.equal(q30Record(background)[1], "- wait: background");
+});
+
+test("eventsOf reads a tool result's error, a background task's id, a task event's id and a result's modelUsage", () => {
+  const lines: Line[] = [
+    [1, JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s1", content: "refused", is_error: true }] }, tool_use_result: "Error: refused" })],
+    [
+      2,
+      JSON.stringify({
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s2", content: "Command running in background" }] },
+        tool_use_result: { stdout: "", backgroundTaskId: "bg1" },
+      }),
+    ],
+    [3, JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "s3", content: '{"backgroundTaskId":"bg9"}' }] }, tool_use_result: { stdout: '"backgroundTaskId":"bg9"' } })],
+    [4, JSON.stringify({ type: "system", subtype: "task_notification", task_id: "bg1", summary: "done" })],
+    [5, JSON.stringify({ type: "system", subtype: "task_started", task_id: "bg2" })],
+    [6, JSON.stringify({ type: "system", subtype: "init", task_id: "bg3" })],
+    [
+      7,
+      JSON.stringify({
+        type: "result",
+        usage: { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 },
+        modelUsage: { m: { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 4, costUSD: 0.5, webSearchRequests: 7 }, n: { inputTokens: "9" } },
+      }),
+    ],
+    [8, JSON.stringify({ type: "result", usage: {} })],
+  ];
+  const e = eventsOf(lines);
+  assert.deepEqual(e[0]?.results, [{ id: "s1", length: 7, marker: false, error: true }]);
+  assert.deepEqual(e[1]?.results, [{ id: "s2", length: 29, marker: false, background: "bg1" }]);
+  assert.deepEqual(e[2]?.results, [{ id: "s3", length: 26, marker: false }]);
+  assert.equal(e[3]?.taskId, "bg1");
+  assert.equal(e[4]?.taskId, "bg2");
+  assert.equal(e[5]?.taskId, undefined);
+  assert.deepEqual(e[6]?.modelUsage, { m: 10, n: 0 });
+  assert.equal(e[7]?.modelUsage, undefined);
+});
+
 test("q30Verdict silence: late lines, a short sleep, buffered calls and a missing sleep 60 each fail", () => {
   const late = q30Run();
   for (const e of late.events) e.at = 66_000 + e.at / 1000;
@@ -383,7 +539,7 @@ test("q30Verdict silence: late lines, a short sleep, buffered calls and a missin
   const r = short.events[2];
   assert.ok(r);
   r.at = 51_000;
-  assert.deepEqual(part(q30Verdict(short), "silence").why, ["sleep 60's result came 49 s after its call, under 50"]);
+  assert.deepEqual(part(q30Verdict(short), "silence").why, ["the 60 s wait ended 49 s after its call, under 50"]);
 
   const buffered = q30Run();
   const b = buffered.events[3];

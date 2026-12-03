@@ -97,7 +97,8 @@ export const USAGE =
   "usage: node test/probes/claude-probes.ts <probe>… [--model <id>] [--send] [--out <dir>] [--case <name>] [--answers <file>] [--other <folder>]\n" +
   `  <probe>: ${PROBES.join(" ")}\n` +
   "  --send: run the probe (without it, each probe only says what it would run, and starts nothing);\n" +
-  "          q30, q31 and q32 send prompts and need --model <id>, the cheapest model your plan offers\n" +
+  "          q30, q31 and q32 send prompts and need --model <id>: --model sonnet (a model below the factory's\n" +
+  "          floor, haiku, is refused: `model haiku is below the floor`)\n" +
   "  --out: the folder the probes' records go to (~/.factory-worktrees/claude-probes/out-<date>, mode 0700; refused\n" +
   "          inside a git work tree); the -report probes read it. Copies of your data never go there\n" +
   `  --case: q33-chain's call (${CHAIN_CASES.join(" ")}), q33-lease's case\n` +
@@ -166,8 +167,16 @@ export interface Ev {
   usage?: Record<string, number>;
   /** An `assistant` event's tool calls: the `sleep N` a Bash command runs, and whether it starts a subagent. */
   uses?: { id: string; name: string; sleep?: number; task?: boolean }[];
-  /** A `user` event's tool results: their length in bytes, and whether they hold the Q34 marker. */
-  results?: { id: string; length: number; marker: boolean }[];
+  /**
+   * A `user` event's tool results: their length in bytes, whether they hold the Q34 marker, whether
+   * the result is an error (`is_error`), and the background task it started (the line's
+   * `tool_use_result.backgroundTaskId`, on a line carrying one tool result).
+   */
+  results?: { id: string; length: number; marker: boolean; error?: true; background?: string }[];
+  /** A `system` `task_started`, `task_updated` or `task_notification` event's `task_id`. */
+  taskId?: string;
+  /** A `result`'s `modelUsage`: per model, its input, output, cache-read and cache-creation tokens summed. */
+  modelUsage?: Record<string, number>;
 }
 
 export interface Q30Shapes {
@@ -177,6 +186,27 @@ export interface Q30Shapes {
 }
 
 const usageSum = (u: Record<string, number> | undefined): number => USAGE_KEYS.reduce((a, k) => a + (u?.[k] ?? 0), 0);
+
+/** The usage of the `assistant` messages of one thread (the subagents' or the main one's), each `message.id` once at its largest. */
+function threadTotal(s: Q30Shapes, sub: boolean): number {
+  const largest = new Map<string, Record<string, number>>();
+  for (const e of s.events) {
+    if (e.type !== "assistant" || (e.sub === true) !== sub) continue;
+    const id = e.id ?? "";
+    const before = largest.get(id) ?? {};
+    for (const k of USAGE_KEYS) before[k] = Math.max(before[k] ?? 0, e.usage?.[k] ?? 0);
+    largest.set(id, before);
+  }
+  return [...largest.values()].reduce((a, u) => a + usageSum(u), 0);
+}
+
+/** The final account: every `result` line's `usage` summed (each covers the run since the one before); undefined with none. */
+function finalAccount(s: Q30Shapes): number | undefined {
+  const results = s.events.filter((e) => e.type === "result" && e.usage !== undefined);
+  return results.length === 0 ? undefined : results.reduce((a, e) => a + usageSum(e.usage), 0);
+}
+
+const ratioOf = (meter: number, final: number): number => (final === 0 ? (meter === 0 ? 1 : Infinity) : Math.round((meter / final) * 1e4) / 1e4);
 
 /** The meter's first broken clause, or none. */
 function meterWhy(s: Q30Shapes): string | undefined {
@@ -201,11 +231,10 @@ function meterWhy(s: Q30Shapes): string | undefined {
   }
   const line = s.events.findIndex((e) => e.type === "(not json)");
   if (line >= 0) return `line ${line + 1} is not an event (a tool's output on its own?)`;
-  const result = [...s.events].reverse().find((e) => e.type === "result");
-  if (result?.usage === undefined) return "not run: result";
-  const meter = [...largest.values()].reduce((a, u) => a + usageSum(u), 0);
-  const final = usageSum(result.usage);
-  const ratio = final === 0 ? (meter === 0 ? 1 : Infinity) : Math.round((meter / final) * 1e4) / 1e4;
+  const final = finalAccount(s);
+  if (final === undefined) return "not run: result";
+  // Each result's usage holds the main thread only, so the meter compared is the main thread's.
+  const ratio = ratioOf(threadTotal(s, false), final);
   // A subagent whose usage never reached the stream: its spend counts at the end, so only the upper bound holds.
   const subagent = assistants.some((e) => e.uses?.some((u) => u.task === true));
   const silentSub = subagent && !assistants.some((e) => e.sub === true);
@@ -213,16 +242,54 @@ function meterWhy(s: Q30Shapes): string | undefined {
   return undefined;
 }
 
+interface SleepCall {
+  /** The call's event's index and arrival. */
+  index: number;
+  at: number;
+  result?: { at: number; error?: true; background?: string };
+}
+
+/** Every Bash `sleep 60` call, in order, with its result. */
+function sleepCalls(s: Q30Shapes): SleepCall[] {
+  const calls: SleepCall[] = [];
+  for (const [index, e] of s.events.entries()) {
+    for (const u of e.uses ?? []) {
+      if (u.name !== "Bash" || u.sleep !== 60) continue;
+      const call: SleepCall = { index, at: e.at };
+      for (const r of s.events) {
+        const found = r.results?.find((x) => x.id === u.id);
+        if (found === undefined) continue;
+        call.result = { at: r.at, ...(found.error ? { error: true as const } : {}), ...(found.background === undefined ? {} : { background: found.background }) };
+        break;
+      }
+      calls.push(call);
+    }
+  }
+  return calls;
+}
+
+/** The 60-second wait: the last Bash `sleep 60` call whose result isn't an error. */
+const waitOf = (calls: SleepCall[]): SleepCall | undefined => calls.filter((c) => c.result?.error !== true).at(-1);
+
+/**
+ * When the wait ended: a background one at its task's first `task_notification` after the call (the
+ * first notification after it when none carries a task id), a foreground one at its result.
+ */
+function waitEnd(s: Q30Shapes, wait: SleepCall): number | undefined {
+  const background = wait.result?.background;
+  if (background === undefined) return wait.result?.at;
+  const notes = s.events.slice(wait.index + 1).filter((e) => e.type === "system" && e.subtype === "task_notification");
+  if (notes.every((e) => e.taskId === undefined)) return notes[0]?.at;
+  return notes.find((e) => e.taskId === background)?.at;
+}
+
 function silenceWhy(s: Q30Shapes): string[] {
   const why: string[] = [];
-  const call = s.events.find((e) => e.uses?.some((u) => u.sleep === 60));
-  const use = call?.uses?.find((u) => u.sleep === 60);
-  if (call === undefined || use === undefined) return ["not run: sleep 60"];
-  const result = s.events.find((e) => e.results?.some((r) => r.id === use.id));
-  if (result === undefined) why.push("not run: sleep 60's result");
-  else if (result.at - call.at < 50_000) {
-    why.push(`sleep 60's result came ${Math.round((result.at - call.at) / 1000)} s after its call, under 50`);
-  }
+  const wait = waitOf(sleepCalls(s));
+  if (wait === undefined) return ["not run: sleep 60"];
+  const end = waitEnd(s, wait);
+  if (end === undefined) why.push("not run: sleep 60's end");
+  else if (end - wait.at < 50_000) why.push(`the 60 s wait ended ${Math.round((end - wait.at) / 1000)} s after its call, under 50`);
   const first = s.events[0];
   if (first !== undefined && s.endMs - first.at <= 5000) why.push("every line arrived within the last 5 s");
   const firsts: number[] = [];
@@ -243,6 +310,26 @@ function silenceWhy(s: Q30Shapes): string[] {
 export function q30Verdict(s: Q30Shapes): Verdict[] {
   const meter = meterWhy(s);
   return [verdictOf("meter", meter === undefined ? [] : [meter]), verdictOf("silence", silenceWhy(s))];
+}
+
+/** Q30's record lines, after its verdict: the results, the wait's form, the subagents' usage, the meter with it, and each result's modelUsage. */
+export function q30Record(s: Q30Shapes): string[] {
+  const results = s.events.filter((e) => e.type === "result");
+  const calls = sleepCalls(s);
+  const wait = waitOf(calls);
+  const refused = wait !== undefined && calls.some((c) => c.index < wait.index && c.result?.error === true);
+  const form = wait === undefined ? "not run" : wait.result?.background === undefined ? "foreground" : refused ? "refused, then background" : "background";
+  const sub = threadTotal(s, true);
+  const final = finalAccount(s);
+  const withSubs = final === undefined ? "not run" : `${ratioOf(threadTotal(s, false) + sub, final).toFixed(2)} of the final account`;
+  const sums = results.map((e) => (e.modelUsage === undefined ? "none" : String(Object.values(e.modelUsage).reduce((a, n) => a + n, 0))));
+  return [
+    `- results: ${results.length}`,
+    `- wait: ${form}`,
+    `- subagent usage in the stream: ${sub}`,
+    `- meter with subagents: ${withSubs}`,
+    `- modelUsage per result: ${sums.every((x) => x === "none") ? "none" : sums.join(", ")}`,
+  ];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -968,15 +1055,35 @@ export function eventsOf(lines: Line[]): Ev[] {
     if (e.type === "user" && m !== undefined) {
       const results = (Array.isArray(m.content) ? m.content : []).filter((c): c is Record<string, unknown> => isObject(c) && c.type === "tool_result");
       if (results.length > 0) {
+        // The line's own background task id (never a result's text), for the one tool result it carries.
+        const background = results.length === 1 && isObject(v.tool_use_result) ? str(v.tool_use_result.backgroundTaskId) : undefined;
         e.results = results.map((c) => {
           const t = textOf(c.content);
-          return { id: str(c.tool_use_id) ?? "", length: Buffer.byteLength(t), marker: t.includes(String(MARKER)) };
+          return {
+            id: str(c.tool_use_id) ?? "",
+            length: Buffer.byteLength(t),
+            marker: t.includes(String(MARKER)),
+            ...(c.is_error === true ? { error: true as const } : {}),
+            ...(background === undefined ? {} : { background }),
+          };
         });
       }
+    }
+    if (e.type === "system" && (sub === "task_started" || sub === "task_updated" || sub === "task_notification")) {
+      const id = str(v.task_id);
+      if (id !== undefined) e.taskId = id;
     }
     if (e.type === "result") {
       const u = usageOf(v.usage);
       if (u !== undefined) e.usage = u;
+      if (isObject(v.modelUsage)) {
+        const per: Record<string, number> = {};
+        for (const [model, m] of Object.entries(v.modelUsage)) {
+          if (!isObject(m)) continue;
+          per[model] = ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"].reduce((a, k) => a + (num(m[k]) ?? 0), 0);
+        }
+        e.modelUsage = per;
+      }
     }
     return e;
   });
@@ -1530,11 +1637,12 @@ function q30(o: Options): void {
   sayRun(o, "q30", r);
   const shapes: Q30Shapes = { events: eventsOf(r.lines), endMs: r.endMs };
   const v = q30Verdict(shapes);
-  writeJson(o, "q30/shapes.json", shapes);
+  const record = q30Record(shapes);
+  writeJson(o, "q30/shapes.json", { ...shapes, record });
   writeJson(o, "q30/verdict.json", v);
   writeJson(o, "q34/runs/q30.json", q34RunOf(r.lines));
   writeFileSync(join(o.out, "version.txt"), `${version}\n`);
-  sayVerdict(o, version, v);
+  sayVerdict(o, version, v, record);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2739,9 +2847,9 @@ function q34Report(o: Options): number {
 
 export const MANUAL = [
   "The Claude probes for 0.5.0 (Q30 to Q34). Run each in your own terminal, with `ulimit -c 0`, from the plugin's folder; one --out folder for all (by default ~/.factory-worktrees/claude-probes/out-<date>; never inside a git work tree).",
-  "1. q30 --send --model <cheapest>: one worker-form run (a sleep 60 call, a subagent, a report); prints the meter and silence parts.",
-  "2. q31 --send --model <cheapest>: the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
-  "3. q32 --send --model <cheapest>: 144 prompts, -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
+  "1. q30 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): one worker-form run (a sleep 60 call, a subagent, a report); prints the meter and silence parts.",
+  "2. q31 --send --model sonnet: the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
+  "3. q32 --send --model sonnet: 144 prompts, -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
   "4. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q33-…), never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal. It refuses (65) while <out>/q33/copies.txt names a copies folder still there, or a user-level settings file holds the probe hook's command.",
   "   The session runs q33-chain (--case plain, timeout, sh, background, cd, clear, compact, resume, ide, desktop) and the SessionStart hook runs q33-lease.",
   "5. q33-report: refuses (65) while a user-level settings file differs from its copy, naming what it holds of the probe's, or holds the probe hook's command, or while the copies folder is gone with no <out>/q33/restored naming it; once they match it leaves that marker and deletes the copies folder; prints hook, chain, chain-fallback, lease-ancestor and the record lines.",
