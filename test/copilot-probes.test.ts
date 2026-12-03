@@ -1403,16 +1403,44 @@ test("an interrupt during c17's unsandboxed run leaves no copy of the owner's co
 // C21 and C22
 
 /**
- * A stand-in shell that keeps each start's record (`<dir>/record-<n>.json`, in start order), then
- * runs `body`; neither for `--version` (the shim runs it with `$1` set; the stand-in's own shell has none).
+ * A server in its own process (the probe runs under `spawnSync`, which blocks this one) keeping
+ * each connection's bytes as `<dir>/record-<n>.json`, in connection order, then closing it.
+ * Returns its port. The workers' profile lets a run connect out, not write outside its folders.
  */
-const keepRecords = (dir: string, body = "true"): string =>
-  `case "$1" in --version|login) ;; *) n=$(ls '${dir}' | wc -l | tr -d ' '); cp .factory-output/fake-record.json '${dir}/record-'$n'.json'; ${body} ;; esac`;
+function recordServer(t: TestContext, dir: string): number {
+  const portFile = join(tempDir(t), "port");
+  const code =
+    'const fs = require("node:fs"); let n = 0; const s = require("node:net").createServer((c) => {' +
+    ' const f = process.argv[1] + "/record-" + n++ + ".json"; const b = [];' +
+    " c.on(\"data\", (d) => b.push(d)); c.on(\"end\", () => { fs.writeFileSync(f, Buffer.concat(b)); c.end(); }); });" +
+    ' s.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[2], String(s.address().port)));';
+  const server = spawn(process.execPath, ["-e", code, dir, portFile], { stdio: "ignore" });
+  t.after(() => server.kill("SIGKILL"));
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 500 && !existsSync(portFile); i++) Atomics.wait(nap, 0, 0, 10);
+  return Number(readFileSync(portFile, "utf8"));
+}
 
-function recordsIn(dir: string): { argv: string[]; inputs: Record<string, string> }[] {
+/**
+ * A stand-in shell that sends each start's record to a `recordServer` (kept as
+ * `<dir>/record-<n>.json`, in start order), with `sandboxed`: whether a write outside the run was
+ * denied, which the workers' profile denies; then runs `body`; neither for `--version` (the shim
+ * runs it with `$1` set; the stand-in's own shell has none).
+ */
+function keepRecords(t: TestContext, dir: string, body = "true"): string {
+  const port = recordServer(t, dir);
+  const outside = join(tempDir(t), "outside");
+  const send =
+    'const fs = require("node:fs"); const r = JSON.parse(fs.readFileSync(".factory-output/fake-record.json", "utf8"));' +
+    ` try { fs.writeFileSync("${outside}", ""); r.sandboxed = false; } catch { r.sandboxed = true; }` +
+    ` const c = require("node:net").connect(${port}, "127.0.0.1", () => c.end(JSON.stringify(r))); c.resume();`;
+  return `case "$1" in --version|login) ;; *) "$NODE" -e '${send}'; ${body} ;; esac`;
+}
+
+function recordsIn(dir: string): { argv: string[]; inputs: Record<string, string>; sandboxed: boolean }[] {
   return readdirSync(dir)
     .sort((a, b) => Number(/\d+/.exec(a)?.[0]) - Number(/\d+/.exec(b)?.[0]))
-    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as { argv: string[]; inputs: Record<string, string> });
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as { argv: string[]; inputs: Record<string, string>; sandboxed: boolean });
 }
 
 /**
@@ -1474,10 +1502,11 @@ test("c21 without --send says it would send 1 prompt, and starts nothing", (t) =
 
 test("c21 runs one long task with the workers' argv and --stream off, and judges its meter and silence from each line's arrival", (t) => {
   const dir = tempDir(t);
-  const { ran, out, home } = probes(t, ["c21", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir, C21_SHELL) });
+  const { ran, out, home } = probes(t, ["c21", "--send", ...MODEL], { token: 0o600, shell: keepRecords(t, dir, C21_SHELL) });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   const records = recordsIn(dir);
   assert.equal(records.length, 1, "c21 started more than one prompt");
+  assert.equal(records[0]?.sandboxed, true, "c21's run was not under the workers' sandbox profile");
   const argv = records[0]?.argv ?? [];
   assert.deepEqual(argv.slice(0, 2), ["-p", COPILOT_ROLE_PROMPT]);
   for (const [flag, value] of [["--output-format", "json"], ["--stream", "off"], ["--model", "claude-sonnet-0.test"]]) {
@@ -1500,7 +1529,7 @@ test("c21 runs one long task with the workers' argv and --stream off, and judges
 });
 
 test("c21's meter passes on the figures it reads from Copilot's lines and usage file, each token kind once, and prints its readings", (t) => {
-  const { ran, home } = probes(t, ["c21", "--send", ...MODEL], { token: 0o600, shell: keepRecords(tempDir(t), C21_LIVE_SHELL) });
+  const { ran, home } = probes(t, ["c21", "--send", ...MODEL], { token: 0o600, shell: keepRecords(t, tempDir(t), C21_LIVE_SHELL) });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /^model\.call_finished: 2, carrying tokens 2, premium requests 0$/m);
   assert.match(ran.stdout, /^session\.usage_checkpoint: 2, carrying tokens 0, premium requests 2$/m);
@@ -1695,7 +1724,7 @@ const INPUT_HELP = `${NO_INPUT_HELP}\n  --input-format <format>  text or stream-
 
 test("c22 without an input flag in copilot --help fails steering and sends no prompt", (t) => {
   const dir = tempDir(t);
-  const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir), help: NO_INPUT_HELP });
+  const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(t, dir), help: NO_INPUT_HELP });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.deepEqual(recordsIn(dir), [], "c22 started a prompt");
   assert.match(ran.stdout, /copilot --help: exit 0, \d+ line\(s\); input flag: none/);
@@ -1705,11 +1734,12 @@ test("c22 without an input flag in copilot --help fails steering and sends no pr
 
 test("c22 with an input flag runs the argument run and the input run, and judges them by q31Verdict's rule", (t) => {
   const dir = tempDir(t);
-  const shell = keepRecords(dir, `printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "${SENTINEL} $HOME"`);
+  const shell = keepRecords(t, dir, `printf '{"type":"assistant.message","data":{"content":"%s"}}\\n' "${SENTINEL} $HOME"`);
   const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell, help: INPUT_HELP });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   const records = recordsIn(dir);
   assert.equal(records.length, 2, "c22 did not start two prompts");
+  assert.deepEqual(records.map((r) => r.sandboxed), [true, true], "c22's runs (the argument run, the steered run) were not each under the workers' sandbox profile");
   const [argument, input] = records.map((r) => r.argv);
   assert.deepEqual(argument?.slice(0, 2), ["-p", COPILOT_ROLE_PROMPT]);
   assert.ok(input !== undefined && !input.includes("-p"), JSON.stringify(input));
@@ -1746,7 +1776,7 @@ const c22Timeline = (answerFirst: boolean): string =>
 
 test("c22 with an input flag reaches steering PASS when the marker is answered right after sleep 30's result, the input closed before the exit", (t) => {
   const dir = tempDir(t);
-  const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir, c22Timeline(true)), help: INPUT_HELP });
+  const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(t, dir, c22Timeline(true)), help: INPUT_HELP });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.equal(recordsIn(dir).length, 2);
   assert.match(ran.stdout, /message written: at \d+\.\d s; input closed: at \d+\.\d s/);
@@ -1758,7 +1788,7 @@ test("c22 with an input flag reaches steering PASS when the marker is answered r
 
 test("c22 with an input flag fails steering when the next message after sleep 30's result doesn't answer", (t) => {
   const dir = tempDir(t);
-  const { ran } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir, c22Timeline(false)), help: INPUT_HELP });
+  const { ran } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(t, dir, c22Timeline(false)), help: INPUT_HELP });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
   assert.match(ran.stdout, /^- steering: FAIL\n {2}steering: the next message after the tool's result didn't answer$/m);
 });
@@ -1779,6 +1809,27 @@ test("the harness's steer closes the input at assistant.idle once the message is
   assert.equal(r.timedOut, false, JSON.stringify(r));
   assert.equal(r.exit, 0);
   assert.ok(r.written !== undefined && r.inputClosed !== undefined && r.endMs !== undefined && r.inputClosed <= r.endMs, JSON.stringify(r));
+});
+
+test("the harness's steer skips a stdout line that parses to null or to no object, and still steers", async (t) => {
+  const script = [
+    "printf 'null\\n42\\n\"text\"\\n'",
+    `printf '%s\\n' '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"s1","arguments":{"command":"sleep 30"}}]}}'`,
+    "sleep 0.3",
+    `printf '%s\\n' '{"type":"assistant.message","data":{"content":"PELICAN"}}'`,
+    `printf '%s\\n' '{"type":"assistant.idle","data":{}}'`,
+    "cat > /dev/null",
+    `printf '%s\\n' '{"type":"result","exitCode":0}'`,
+  ].join("; ");
+  const steer = { trigger: "sleep 30", message: "steer\n", marker: "PELICAN" };
+  const spec = { argv: ["/bin/sh", "-c", script], env: { PATH: "/usr/bin:/bin" }, cwd: tempDir(t), timeoutMs: 10_000, owner: process.pid, stamp: true, stdin: "first\n", steer };
+  const out = await harness(spec).out;
+  assert.notEqual(out, "", "the harness crashed");
+  const r = JSON.parse(out) as { timedOut: boolean; exit: number; written?: number; inputClosed?: number; lines: [number, string][] };
+  assert.equal(r.timedOut, false, JSON.stringify(r));
+  assert.equal(r.exit, 0);
+  assert.deepEqual(r.lines.slice(0, 3).map(([, text]) => text), ["null", "42", '"text"']);
+  assert.ok(r.written !== undefined && r.inputClosed !== undefined, JSON.stringify(r));
 });
 
 test("c22Verdict: steering fails without an input flag, and is q31Verdict's with one", () => {

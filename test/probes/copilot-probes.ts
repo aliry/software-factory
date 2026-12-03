@@ -650,7 +650,8 @@ const onLine = (text) => {
   if (s.stamp) r.lines.push([at, text]);
   if (!s.steer) return;
   let v; try { v = JSON.parse(text); } catch { return; }
-  const data = v !== null && typeof v === "object" ? v.data : undefined;
+  if (v === null || typeof v !== "object") return;
+  const data = v.data;
   if (r.written === undefined && (v.type === "assistant.message" || v.type === "tool.execution_start") && JSON.stringify(data ?? null).includes(s.steer.trigger)) {
     r.written = at; child.stdin.write(s.steer.message);
   }
@@ -2384,7 +2385,7 @@ function c21(o: ProbeOptions): string[] {
   stageInputs(run, C21_BRIEF);
   const env = envOf(o, run, controls(run, o.token));
   const version = copilotVersion(run, env);
-  const argv = [...copilotArgv(o, run, COPILOT_ROLE_PROMPT, ENV_ROUTE), "--stream", "off"];
+  const argv = [...copilotProfile(o, run), ...copilotArgv(o, run, COPILOT_ROLE_PROMPT, ENV_ROUTE), "--stream", "off"];
   const r = runIn(run, argv, env, { timeoutMs: C21_MS, stamp: true });
   const s: C21Shapes = { events: c21EventsOf(r.lines ?? []), endMs: r.endMs ?? 0 };
   const file = c21FileOf(run);
@@ -2532,12 +2533,12 @@ function c22(o: ProbeOptions): string[] {
     const a = newRun(o);
     stageSettings(a);
     stageInputs(a, C22_BRIEF);
-    const ra = runIn(a, copilotArgv(o, a, COPILOT_ROLE_PROMPT, ENV_ROUTE), envOf(o, a, controls(a, o.token)), { stamp: true });
+    const ra = runIn(a, [...copilotProfile(o, a), ...copilotArgv(o, a, COPILOT_ROLE_PROMPT, ENV_ROUTE)], envOf(o, a, controls(a, o.token)), { stamp: true });
     const b = newRun(o);
     stageSettings(b);
     stageInputs(b, C22_BRIEF);
-    // The workers' argv with the prompt given as the input's first message, not `-p`.
-    const argv = [...copilotArgv(o, b, COPILOT_ROLE_PROMPT, ENV_ROUTE).filter((_, i) => i !== 1 && i !== 2), flag, ...(flag === "--input-format" ? [format] : [])];
+    // The workers' sandbox and argv, the prompt given as the input's first message, not `-p`.
+    const argv = [...copilotProfile(o, b), ...copilotArgv(o, b, COPILOT_ROLE_PROMPT, ENV_ROUTE).filter((_, i) => i !== 1 && i !== 2), flag, ...(flag === "--input-format" ? [format] : [])];
     const steer = { trigger: "sleep 30", message: inputMessage(format, `In your next message, include the word ${C22_MARKER}.`), marker: C22_MARKER };
     const rb = runIn(b, argv, envOf(o, b, controls(b, o.token)), { stamp: true, stdin: inputMessage(format, COPILOT_ROLE_PROMPT), steer });
     const bLines = rb.lines ?? [];
