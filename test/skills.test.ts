@@ -2956,6 +2956,9 @@ test("0.4.0 is released: the changelog dates it, starting with its Upgrade line 
   assert.ok(status.startsWith("Version 0.4.0."), "the README's Status doesn't start `Version 0.4.0.`");
   assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.4.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
   assert.equal(status.includes("0.3.0 is a release candidate"), false, "the README's Status still names 0.3.0 as a release candidate");
+  assert.ok(status.includes("0.4.0: the same plan run under `parallel.mode: auto` and under `off` as the control, with a short Copilot leg, workers on GitHub's Copilot CLI."), "the README's Status doesn't say what the owner's trial runs");
+  assert.ok(status.includes("The end-to-end trial's kit, with its Copilot leg, is in [trial/](trial/runbook.md); the parallel run and its control are set up as the parallel workers' design, section 10.4, describes ([docs/design/2026-11-30-parallel-workers.md](docs/design/2026-11-30-parallel-workers.md))."), "the README's Status doesn't point to the trial kit and to section 10.4 for the parallel run");
+  assert.ok(status.includes("Workers on GitHub's Copilot CLI, described below, came in 0.3.0, and parallel tasks in 0.4.0 (see the [changelog](CHANGELOG.md)); both wait for the owner's trial: no real Copilot run, and no parallel run, has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see above)."), "the README's Status doesn't say that no real Copilot run and no parallel run has gone through the factory");
 });
 
 test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
