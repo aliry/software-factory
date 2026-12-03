@@ -1418,7 +1418,7 @@ function recordsIn(dir: string): { argv: string[]; inputs: Record<string, string
 /**
  * C21's run, its clock compressed: two model calls 0.2 s apart, each line on its own, the tokens
  * on `model.call_finished` as parts (640 and 860) and the premium requests on
- * `session.usage_checkpoint` as running totals (1, 1), a `sleep 150` call between the calls; the
+ * `session.usage_checkpoint` as running totals (1, 1), a `sleep 150` call after each call; the
  * usage file 1500 tokens, 1 premium request. One event holds model text and the home, which no
  * printed line may hold. A real run's clock would pass; this one's lines all come within its last
  * 5 s, and its sleeps return at once, as a log held to the end would.
@@ -1433,6 +1433,7 @@ const C21_SHELL = [
   `e '{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true}}'`,
   `e '{"type":"model.call_start","data":{}}'`,
   `e '{"type":"model.call_finished","data":{"inputTokens":800,"outputTokens":60}}'`,
+  `e '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"t2","name":"bash","arguments":{"command":"sleep 150"}}]}}'`,
   `e '{"type":"session.usage_checkpoint","data":{"premiumRequests":1}}'`,
   `printf '%s\\n' '{"totalPremiumRequestCost":1,"tokenDetails":{"input":{"tokenCount":1400},"output":{"tokenCount":100}}}' > "$COPILOT_HOME/../copilot-usage.json"`,
   `printf '%s\\n' '{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}'`,
@@ -1460,12 +1461,12 @@ test("c21 runs one long task with the workers' argv and --stream off, and judges
   assert.match(ran.stdout, /^\s*\+\d+\.\d s model\.call_start data$/m);
   assert.match(ran.stdout, /^model\.call_finished: 2, carrying tokens 2, premium requests 0$/m);
   assert.match(ran.stdout, /^session\.usage_checkpoint: 2, carrying tokens 0, premium requests 2$/m);
-  assert.match(ran.stdout, /^sleep 150 calls: 1, their results 1, the shortest \d+\.\d s after its call$/m);
+  assert.match(ran.stdout, /^sleep 150 calls: 2, the least gap between two \d+\.\d s; their results 1, the shortest \d+\.\d s after its call$/m);
   // The compressed clock is a held log's: both parts fail on time, never on the figures.
   assert.match(ran.stdout, /^\*\*Verdict \(\d{4}-\d\d-\d\d, GitHub Copilot CLI [^)]*\):\*\*\n- meter \(units: none\): FAIL\n- silence: FAIL$/m);
-  assert.match(ran.stdout, /^ {2}meter: tokens: no event type's figures meter it: model\.call_finished carried none before model call 2 started$/m);
-  assert.match(ran.stdout, /^ {2}meter: premium-requests: no event type's figures meter it: session\.usage_checkpoint carried none before model call 2 started$/m);
-  assert.match(ran.stdout, /^ {2}silence: a sleep 150's result came 0 s after its call, under 140$/m);
+  assert.match(ran.stdout, /^ {2}meter: not run: tokens usage before the last model call$/m);
+  assert.match(ran.stdout, /^ {2}meter: not run: premium-requests usage before the last model call$/m);
+  assert.match(ran.stdout, /^ {2}silence: a sleep 150 call came \d+ s after the one before, under 140$/m);
   const printed = ran.stdout + ran.stderr + readFileSync(join(out, "C21.txt"), "utf8");
   for (const s of [SENTINEL, home, COPILOT_ROLE_PROMPT, SYNTHETIC_TOKEN]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
   assert.deepEqual(runsLeft(home), []);
@@ -1538,10 +1539,7 @@ test("c21Verdict: the meter fails a sum 11% off either way, and usage that came 
   }
   const late = c21Run();
   late.events = late.events.map((e) => (e.type === "model.call_finished" || e.type === "session.usage_checkpoint" ? { ...e, at: 332_500 } : e));
-  assert.deepEqual(c21Part(late, "meter")?.why, [
-    "tokens: no event type's figures meter it: model.call_finished carried none before model call 2 started",
-    "premium-requests: no event type's figures meter it: session.usage_checkpoint carried none before model call 2 started",
-  ]);
+  assert.deepEqual(c21Part(late, "meter")?.why, ["not run: tokens usage before the last model call", "not run: premium-requests usage before the last model call"]);
   assert.deepEqual(c21Part(late, "meter")?.units, []);
 });
 
@@ -1552,22 +1550,24 @@ test("c21Verdict: the meter counts only the lines carrying a unit, before each l
   a.events.splice(-1, 0, { at: 332_000, type: "session.usage_checkpoint", tokens: 1500, premiumRequests: 1 });
   const ma = c21Part(a, "meter");
   assert.equal(ma?.result, "FAIL", JSON.stringify(ma));
-  assert.deepEqual(ma?.why, [
-    "tokens: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two",
-    "premium-requests: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two",
-  ]);
+  assert.deepEqual(ma?.why, ["not run: tokens usage before the last model call", "not run: premium-requests usage before the last model call"]);
   assert.deepEqual(ma?.units, []);
-  // B: the tokens arrive live, the premium requests only on the last checkpoint.
+  // B: the tokens arrive live, the premium requests on the first checkpoint alone.
   const b = c21Run();
-  b.events = b.events.map((e) => (e.type === "session.usage_checkpoint" && e.at < 332_000 ? { at: e.at, type: e.type } : e));
+  b.events = b.events.map((e) => (e.type === "session.usage_checkpoint" && e.at > 11_000 ? { at: e.at, type: e.type } : e));
   const mb = c21Part(b, "meter");
   assert.equal(mb?.result, "FAIL", JSON.stringify(mb));
   assert.deepEqual(mb?.why, ["premium-requests: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two"]);
   assert.deepEqual(mb?.units, ["tokens"]);
-  // A live figure before only some of the later calls.
-  const gap = c21Run();
-  gap.events = gap.events.map((e) => (e.type === "session.usage_checkpoint" && e.at === 172_000 ? { at: e.at, type: e.type } : e));
-  assert.deepEqual(c21Part(gap, "meter")?.why, ["premium-requests: no event type's figures meter it: session.usage_checkpoint carried none before model call 3 started"]);
+  // A live token figure before only some of the later calls; a figure of 0 shows no usage.
+  for (const at of [undefined, 0]) {
+    const gap = c21Run();
+    gap.events = gap.events.map((e) => (e.type === "model.call_finished" && e.at === 170_000 ? { at: e.at, type: e.type, ...(at === undefined ? {} : { tokens: at }) } : e));
+    assert.deepEqual(c21Part(gap, "meter")?.why, ["tokens: no event type's figures meter it: model.call_finished showed no usage before model call 3 started"]);
+  }
+  // A premium request once, early, and running totals that hold: still metered.
+  const once = c21Run();
+  assert.equal(c21Part(once, "meter")?.units?.includes("premium-requests"), true);
   // C: a 0x model, every premium figure 0 and the file's too.
   const c = c21Run();
   c.events = c.events.map((e) => (e.premiumRequests !== undefined ? { ...e, premiumRequests: 0 } : e));
@@ -1576,6 +1576,26 @@ test("c21Verdict: the meter counts only the lines carrying a unit, before each l
   assert.equal(mc?.result, "FAIL", JSON.stringify(mc));
   assert.deepEqual(mc?.why, ["not run: a non-zero premium-requests in the usage file"]);
   assert.deepEqual(mc?.units, ["tokens"]);
+});
+
+test("c21Verdict: figures of 0 while the run ran, all the usage in its last 5 s, meter nothing", () => {
+  const zeros = c21Run();
+  const tokens = [0, 0, 1500];
+  const premium = [0, 0, 1];
+  zeros.events = zeros.events.map((e) =>
+    e.type === "model.call_finished" ? { ...e, tokens: tokens.shift() ?? 0 } : e.type === "session.usage_checkpoint" ? { ...e, premiumRequests: premium.shift() ?? 0 } : e,
+  );
+  const m = c21Part(zeros, "meter");
+  assert.equal(m?.result, "FAIL", JSON.stringify(m));
+  assert.deepEqual(m?.why, ["not run: tokens usage before the last model call", "not run: premium-requests usage before the last model call"]);
+  assert.deepEqual(m?.units, []);
+  // The same on the checkpoints' tokens.
+  const checkpoints = c21Run();
+  const running = [0, 0, 1500];
+  checkpoints.events = checkpoints.events.map((e) =>
+    e.type === "model.call_finished" ? { at: e.at, type: e.type } : e.type === "session.usage_checkpoint" ? { at: e.at, type: e.type, tokens: running.shift() ?? 0 } : e,
+  );
+  assert.deepEqual(c21Part(checkpoints, "meter")?.why, ["not run: tokens usage before the last model call"]);
 });
 
 test("c21Verdict: the meter fails, not run, without usage in the events or the file", () => {
@@ -1598,19 +1618,23 @@ test("c21Verdict: the meter fails, not run, without usage in the events or the f
   assert.deepEqual(c21Part(noCalls, "silence")?.why, ["not run: model calls"]);
 });
 
-test("c21Verdict: silence fails a sleep 150 whose result came under 140 s on, a call begun in the run's last 5 s, and one call's line with the last's", () => {
+test("c21Verdict: silence fails a sleep 150 call under 140 s after the one before, a call begun in the run's last 5 s, and one call's line with the last's", () => {
+  // The shell tool returns at its own wait (30 s), the model waits on, and the next sleep comes 155 s on: a live log.
+  const waited = c21Run();
+  waited.events = waited.events.map((e) => (e.completes === "t1" ? { ...e, at: 40_000 } : e.calls?.[0]?.id === "t2" ? { ...e, at: 165_000 } : e));
+  assert.deepEqual(c21Part(waited, "silence")?.why, []);
   const short = c21Run();
-  short.events = short.events.map((e) => (e.completes === "t2" ? { ...e, at: 300_000 } : e));
-  assert.deepEqual(c21Part(short, "silence")?.why, ["a sleep 150's result came 129 s after its call, under 140"]);
+  short.events = short.events.map((e) => (e.calls?.[0]?.id === "t2" ? { ...e, at: 139_000 } : e));
+  assert.deepEqual(c21Part(short, "silence")?.why, ["a sleep 150 call came 129 s after the one before, under 140"]);
   const joined = c21Run();
   joined.events = joined.events.map((e) => (e.at === 323_000 ? { ...e, at: 162_000 } : e));
   assert.deepEqual(c21Part(joined, "silence")?.why, ["model call 3's first line came with call 2's"]);
   const noSleep = c21Run();
   noSleep.events = noSleep.events.map((e) => ({ at: e.at, type: e.type, ...(e.tokens === undefined ? {} : { tokens: e.tokens }) }));
   assert.deepEqual(c21Part(noSleep, "silence")?.why, ["not run: sleep 150"]);
-  const noResult = c21Run();
-  noResult.events = noResult.events.filter((e) => e.completes === undefined);
-  assert.deepEqual(c21Part(noResult, "silence")?.why, ["not run: sleep 150's result"]);
+  const oneSleep = c21Run();
+  oneSleep.events = oneSleep.events.filter((e) => e.calls?.[0]?.id !== "t2");
+  assert.deepEqual(c21Part(oneSleep, "silence")?.why, ["not run: two sleep 150 calls"]);
 });
 
 test("c21Verdict: a log held to the end of a twenty-minute run, its first line alone early, fails both parts", () => {
@@ -1621,7 +1645,7 @@ test("c21Verdict: a log held to the end of a twenty-minute run, its first line a
   assert.equal(meter?.result, "FAIL", JSON.stringify(meter));
   assert.deepEqual(meter?.units, []);
   assert.equal(silence?.result, "FAIL", JSON.stringify(silence));
-  assert.deepEqual(silence?.why, ["a sleep 150's result came 0 s after its call, under 140", "2 model call(s) before the last began within the run's last 5 s"]);
+  assert.deepEqual(silence?.why, ["a sleep 150 call came 0 s after the one before, under 140", "2 model call(s) before the last began within the run's last 5 s"]);
 });
 
 const NO_INPUT_HELP = "Usage: copilot [options]\n  -p, --prompt <text>  run one prompt\n  --output-format <format>  text or json";

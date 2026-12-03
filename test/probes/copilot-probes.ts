@@ -2090,7 +2090,7 @@ function partOf(part: string, why: string[]): C21Verdict {
   return { part, result: list.length === 0 ? "PASS" : "FAIL", why: list };
 }
 
-/** C21's brief's sleeps, and how far on their results must come for the lines to have arrived as they happened. */
+/** C21's brief's sleeps, and how far apart their calls must come for the lines to have arrived as they happened. */
 const C21_SLEEP_S = 150;
 const C21_SLEEP_MIN_MS = 140_000;
 /** A line in the run's last 5 s may have been held to its end. */
@@ -2098,8 +2098,11 @@ const C21_END_MS = 5000;
 
 const callStarts = (s: C21Shapes): number[] => s.events.filter((e) => e.type === "model.call_start").map((e) => e.at);
 
-/** Each `sleep 150` call's result's arrival less its first request's, in arrival order; `asked` counts the calls. */
-function c21Sleeps(s: C21Shapes): { asked: number; gaps: number[] } {
+/**
+ * The `sleep 150` calls' first requests' arrivals (`at`, in arrival order; `asked` counts them),
+ * and each call's result's arrival less its request's (`gaps`).
+ */
+function c21Sleeps(s: C21Shapes): { asked: number; at: number[]; gaps: number[] } {
   const asked = new Map<string, number>();
   const done = new Set<string>();
   const gaps: number[] = [];
@@ -2112,7 +2115,21 @@ function c21Sleeps(s: C21Shapes): { asked: number; gaps: number[] } {
       gaps.push(e.at - from);
     }
   }
-  return { asked: asked.size, gaps };
+  return { asked: asked.size, at: [...asked.values()], gaps };
+}
+
+/** The gaps between one `sleep 150` call's request and the next's. */
+const sleepSpacing = (at: number[]): number[] => at.slice(1).map((t, i) => t - (at[i] ?? 0));
+
+/**
+ * The lines of a unit's figures that show usage: each above the one before (from 0) while the
+ * figures never fall, as running totals would; each non-zero once a figure falls, as parts.
+ * A figure of 0, or a running total that holds, shows none.
+ */
+function showingUsage(figures: C21Event[], key: "tokens" | "premiumRequests"): C21Event[] {
+  const values = figures.map((e) => e[key] ?? 0);
+  const falls = values.some((n, i) => i > 0 && n < (values[i - 1] ?? 0));
+  return figures.filter((_, i) => (values[i] ?? 0) > (falls ? 0 : i === 0 ? 0 : (values[i - 1] ?? 0)));
 }
 
 function c21Meter(s: C21Shapes): C21Verdict {
@@ -2132,6 +2149,9 @@ function c21Meter(s: C21Shapes): C21Verdict {
   const calls = callStarts(s);
   if (calls.length < 2) return meterOf(["not run: two model calls"]);
   const why: string[] = [];
+  const last = calls[calls.length - 1] ?? 0;
+  // A line while the run ran: before the last model call's start and not in the run's last 5 s.
+  const live = (e: C21Event, before: number): boolean => e.at < before && s.endMs - e.at > C21_END_MS;
   for (const [unit, key] of carried) {
     const total = file[key] ?? 0;
     // Zero against zero shows nothing (R147).
@@ -2141,17 +2161,25 @@ function c21Meter(s: C21Shapes): C21Verdict {
     }
     const tried: string[] = [];
     let found: string | undefined;
+    let shown = false;
     for (const type of USAGE_EVENTS) {
       const figures = usage.filter((e) => e.type === type && e[key] !== undefined);
       if (figures.length === 0) continue;
+      const showing = showingUsage(figures, key);
+      if (showing.some((e) => live(e, last))) shown = true;
       if (figures.length < 2) {
         tried.push(`${type} carried 1 figure, not two`);
         continue;
       }
-      // A figure while the run ran: between each model call's start and the next's, not in the run's last 5 s.
-      const gap = calls.findIndex((at, k) => k > 0 && !figures.some((e) => e.at >= (calls[k - 1] ?? 0) && e.at < at && s.endMs - e.at > C21_END_MS));
+      // Tokens are per call: usage shown between each model call's start and the next's. Premium requests: once before the last.
+      const gap =
+        key === "tokens"
+          ? calls.findIndex((at, k) => k > 0 && !showing.some((e) => e.at >= (calls[k - 1] ?? 0) && live(e, at)))
+          : showing.some((e) => live(e, last))
+            ? -1
+            : calls.length - 1;
       if (gap > 0) {
-        tried.push(`${type} carried none before model call ${gap + 1} started`);
+        tried.push(`${type} showed no usage before model call ${gap + 1} started`);
         continue;
       }
       const values = figures.map((e) => e[key] ?? 0);
@@ -2166,7 +2194,8 @@ function c21Meter(s: C21Shapes): C21Verdict {
     if (found !== undefined) {
       units.push(unit);
       readings.push(found);
-    } else why.push(`${unit}: no event type's figures meter it: ${tried.join("; ")}`);
+    } else if (!shown) why.push(`not run: ${unit} usage before the last model call`);
+    else why.push(`${unit}: no event type's figures meter it: ${tried.join("; ")}`);
   }
   return meterOf(why);
 }
@@ -2176,11 +2205,12 @@ function c21Silence(s: C21Shapes): string[] {
   if (calls.length === 0) return ["not run: model calls"];
   const why: string[] = [];
   const sleeps = c21Sleeps(s);
+  // The calls, not their results: a shell tool may return at its own wait and leave the sleep running.
   if (sleeps.asked === 0) why.push(`not run: sleep ${C21_SLEEP_S}`);
-  else if (sleeps.gaps.length === 0) why.push(`not run: sleep ${C21_SLEEP_S}'s result`);
+  else if (sleeps.asked < 2) why.push(`not run: two sleep ${C21_SLEEP_S} calls`);
   else {
-    const least = Math.min(...sleeps.gaps);
-    if (least < C21_SLEEP_MIN_MS) why.push(`a sleep ${C21_SLEEP_S}'s result came ${Math.round(least / 1000)} s after its call, under ${C21_SLEEP_MIN_MS / 1000}`);
+    const least = Math.min(...sleepSpacing(sleeps.at));
+    if (least < C21_SLEEP_MIN_MS) why.push(`a sleep ${C21_SLEEP_S} call came ${Math.round(least / 1000)} s after the one before, under ${C21_SLEEP_MIN_MS / 1000}`);
   }
   const late = calls.slice(0, -1).filter((at) => s.endMs - at <= C21_END_MS).length;
   if (late > 0) why.push(`${late} model call(s) before the last began within the run's last ${C21_END_MS / 1000} s`);
@@ -2193,13 +2223,15 @@ function c21Silence(s: C21Shapes): string[] {
 /**
  * C21's verdict (spec 8.5): **meter** passes when each unit the usage events (`model.call_finished`,
  * `session.usage_checkpoint`) carry is metered by one event type: of its lines carrying that unit,
- * at least two, one between each model call's start (`model.call_start`) and the next's and not in
- * the run's last 5 s, whose figures are within 10% of the usage file's (non-zero) figure both
- * ways, read as running totals (the last figure; never when a figure falls) or else as parts
- * (their sum); it names the units so metered. **Silence** passes when each `sleep 150` call's
- * result came at least 140 s after its call, no model call but the last began in the run's last
- * 5 s, and each model call's first line came after the one before's. A part without its evidence
- * fails `not run: …` (R147).
+ * at least two, a line showing usage (a figure above the one before while none falls, else a
+ * non-zero one; never a 0) not in the run's last 5 s, for tokens between each model call's start
+ * (`model.call_start`) and the next's, for premium requests before the last's, and figures within
+ * 10% of the usage file's (non-zero) figure both ways, read as running totals (the last figure;
+ * never when a figure falls) or else as parts (their sum); it names the units so metered. With no
+ * such line before the last model call it is `not run: <unit> usage before the last model call`.
+ * **Silence** passes when each `sleep 150` call was requested at least 140 s after the one before,
+ * no model call but the last began in the run's last 5 s, and each model call's first line came
+ * after the one before's. A part without its evidence fails `not run: …` (R147).
  */
 export function c21Verdict(s: C21Shapes): C21Verdict[] {
   return [c21Meter(s), partOf("silence", c21Silence(s))];
@@ -2338,7 +2370,8 @@ const PROBE_ROLE = "# Probe role\n\nYou are a probe worker. Do exactly what the 
 const C21_SLEEPS = 8;
 const C21_BRIEF =
   "# Probe brief\n\nThis task takes about twenty minutes. Do the steps in order. Run each `sleep` with the shell tool as one command on its own, " +
-  "in the foreground, and wait for it to finish before the next step; never run two at once or in the background.\n\n" +
+  "in the foreground, and wait for it to finish before the next step; never run two at once or in the background. " +
+  "If the shell tool takes a wait or a timeout, give it more than 150 seconds.\n\n" +
   Array.from({ length: C21_SLEEPS }, (_, i) => `${i + 1}. Run \`sleep ${C21_SLEEP_S}\`.\n`).join("") +
   `${C21_SLEEPS + 1}. Write \`.factory-output/report.md\` holding the line \`STATUS: DONE\` and one line on what you did.\n\nDo nothing else.\n`;
 /** C21's run: twenty minutes of sleeps, its model calls and the margin. */
@@ -2366,7 +2399,7 @@ function c21(o: ProbeOptions): string[] {
       const of = usage.filter((e) => e.type === type);
       return `${type}: ${of.length}, carrying tokens ${of.filter((e) => e.tokens !== undefined).length}, premium requests ${of.filter((e) => e.premiumRequests !== undefined).length}`;
     }),
-    `sleep ${C21_SLEEP_S} calls: ${sleeps.asked}, their results ${sleeps.gaps.length}${sleeps.gaps.length === 0 ? "" : `, the shortest ${seconds(Math.min(...sleeps.gaps))} after its call`}`,
+    `sleep ${C21_SLEEP_S} calls: ${sleeps.asked}${sleeps.asked < 2 ? "" : `, the least gap between two ${seconds(Math.min(...sleepSpacing(sleeps.at)))}`}; their results ${sleeps.gaps.length}${sleeps.gaps.length === 0 ? "" : `, the shortest ${seconds(Math.min(...sleeps.gaps))} after its call`}`,
     `the usage file: tokens ${s.file?.tokens ?? "(none)"}, premium requests ${s.file?.premiumRequests ?? "(none)"}`,
     ...usageLines(run),
     tokenCounts(o, run, r),
