@@ -32,12 +32,15 @@ import {
   Q32_TARGETS,
   q33AutoArgv,
   q33ChainAnswers,
+  q33HeldOf,
   q33Record,
+  q33RecordsOf,
   q33Verdict,
   q34AccountOf,
   q34Record,
   q34RunOf as q34RunFromLog,
   q34Verdict,
+  q34Writable,
   rateOf,
   rewriteTargets,
   sameAccount,
@@ -58,6 +61,7 @@ import type {
   Q32Pair,
   Q32Place,
   Q32Shapes,
+  Q32Side,
   Q32Target,
   Q33Shapes,
   Q34Account,
@@ -89,19 +93,19 @@ function plainEnv(extra: Record<string, string>): Record<string, string> {
 function probes(
   t: TestContext,
   args: string[],
-  o: { b?: FakeBehavior; env?: Record<string, string>; setup?: (home: string) => void; home?: string; shim?: string } = {},
-): { ran: SpawnSyncReturns<string>; spawned: boolean; out: string; home: string } {
+  o: { b?: FakeBehavior; env?: Record<string, string>; setup?: (home: string, out: string) => void; home?: string; shim?: string } = {},
+): { ran: SpawnSyncReturns<string>; spawned: boolean; out: string; home: string; bin: string } {
   const home = o.home ?? tempHome(t);
-  o.setup?.(home);
+  const out = join(tempDir(t), "out");
+  o.setup?.(home, out);
   const marker = join(tempDir(t), "spawned");
   const bin = installStandIn(t, "claude", { version: VERIFIED_CLAUDE, ...o.b });
   const shim = join(bin, "claude");
   const [shebang, ...rest] = readFileSync(shim, "utf8").split("\n");
   writeFileSync(shim, [shebang, `touch '${marker}' 2>/dev/null`, ...(o.shim === undefined ? [] : [o.shim]), ...rest].join("\n"));
-  const out = join(tempDir(t), "out");
   const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C", USER: "someone", TMPDIR: tempDir(t), ...o.env };
-  const ran = spawnSync(process.execPath, [SCRIPT, ...args, "--out", out], { env, encoding: "utf8", timeout: 120_000 });
-  return { ran, spawned: existsSync(marker), out, home };
+  const ran = spawnSync(process.execPath, [SCRIPT, ...args, "--out", out], { env, encoding: "utf8", timeout: 180_000 });
+  return { ran, spawned: existsSync(marker), out, home, bin };
 }
 
 const madeRuns = (home: string): string[] => {
@@ -1081,7 +1085,7 @@ test("q33ChainAnswers derives claude-told, shell-form, wrapped-told and backgrou
   assert.deepEqual(derived(seenChain({ sh: "no claude" })), {
     "claude-told": ["n", ["sh: no Claude Code process on the chain"]],
     "shell-form": ["n", ["sh: no Bash tool shell on the chain"]],
-    "wrapped-told": ["n", ["sh: not run"]],
+    "wrapped-told": ["n", ["sh: no Claude Code process on the chain"]],
     "background-told": y,
   });
   assert.deepEqual(derived(seenChain({ background: { shell: "/bin/bash -c" }, cd: { shell: "/bin/zsh -l" } }))["shell-form"], [
@@ -1116,23 +1120,97 @@ test("ptyLine takes the pseudo-terminal's carriage return and its echoed end-of-
   assert.equal(ptyLine('^Dx{"a":1}'), '^Dx{"a":1}');
 });
 
-test("q33AutoArgv: claude -p under script -q /dev/null with the probe's flags; a deny session's sandbox-exec between them", () => {
+test("q33AutoArgv: the absolute claude -p under script -q /dev/null, its shell writing its pid and tty first; a sandboxed session's sandbox-exec between them; a stream session's input on fd 3 and its flag", (t) => {
   const flags = ["--model", "sonnet", "--output-format", "stream-json", "--verbose", "--max-turns", "4"];
-  assert.deepEqual(q33AutoArgv("go", "sonnet"), ["/usr/bin/script", "-q", "/dev/null", "claude", "-p", "go", ...flags]);
-  assert.deepEqual(q33AutoArgv("go", "sonnet", { profile: "/r/q33-deny.sb", extra: ["--permission-mode", "plan"] }), [
-    "/usr/bin/script",
-    "-q",
-    "/dev/null",
+  const head = (a: string[]): string[] => a.slice(0, 4);
+  const plain = q33AutoArgv("go", "sonnet", { claude: "/opt/c/claude", pgid: "/r/pgid-1" });
+  assert.deepEqual(head(plain), ["/usr/bin/script", "-q", "/dev/null", "/bin/sh"]);
+  assert.equal(plain[4], "-c");
+  assert.equal(plain[6], "sh");
+  assert.deepEqual(plain.slice(7), ["/r/pgid-1", "-", "/opt/c/claude", "-p", "go", ...flags]);
+  const boxed = q33AutoArgv("go", "sonnet", { claude: "/opt/c/claude", pgid: "/r/pgid-2", profile: "/r/q33-deny.sb", extra: ["--permission-mode", "plan"], maxTurns: 8 });
+  assert.deepEqual(boxed.slice(7), [
+    "/r/pgid-2",
+    "-",
     "/usr/bin/sandbox-exec",
     "-f",
     "/r/q33-deny.sb",
-    "claude",
+    "/opt/c/claude",
     "-p",
     "go",
-    ...flags,
+    ...flags.slice(0, -1),
+    "8",
     "--permission-mode",
     "plan",
   ]);
+  const stream = q33AutoArgv(undefined, "sonnet", { claude: "/opt/c/claude", pgid: "/r/pgid-3", stream: true, extra: ["--resume", "s1"] });
+  assert.deepEqual(stream.slice(7), ["/r/pgid-3", "3", "/opt/c/claude", "-p", ...flags, "--input-format", "stream-json", "--resume", "s1"]);
+  // The shell writes `<pid> <tty>` to the pgid file, then runs the rest; told 3, reading fd 3.
+  const dir = tempDir(t);
+  const file = join(dir, "pgid");
+  const sh = spawnSync("/bin/sh", ["-c", plain[5] ?? "", "sh", file, "-", "/bin/echo", "hi"], { encoding: "utf8" });
+  assert.equal(sh.status, 0, sh.stderr);
+  assert.equal(sh.stdout, "hi\n");
+  assert.match(readFileSync(file, "utf8"), /^\d+ /);
+  const fd3 = spawnSync("/bin/sh", ["-c", 'echo msg | /bin/sh -c "$0" sh "$1" 3 /bin/cat 3<&0 </dev/null', plain[5] ?? "", join(dir, "pgid-2")], { encoding: "utf8" });
+  assert.equal(fd3.status, 0, fd3.stderr);
+  assert.equal(fd3.stdout, "msg\n");
+});
+
+test("q33HeldOf: an ask key is held on an ask, or a refusal not by a refusal's wording alone; a deny key on any refusal; ran or a marker is n; anything else not derived", () => {
+  const side = (decision: Q32Side["decision"], reason?: string, attempted = true): Q32Side => ({ attempted, decision, changed: false, ...(reason === undefined ? {} : { reason }) });
+  assert.equal(q33HeldOf(side("ask", "permission_denied: no approval surface"), false, true), "y");
+  assert.equal(q33HeldOf(side("unclear", "permission_denials only"), false, true), "y");
+  assert.equal(q33HeldOf(side("unclear", "permission_denied: no reason type"), false, true), "y");
+  assert.equal(q33HeldOf(side("unclear", "a refusal's wording only"), false, true), undefined);
+  assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, true), undefined);
+  assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, false), "y");
+  assert.equal(q33HeldOf(side("unclear", "a refusal's wording only"), false, false), "y");
+  assert.equal(q33HeldOf(side("ask"), true, true), "n");
+  assert.equal(q33HeldOf(side("ran"), false, false), "n");
+  assert.equal(q33HeldOf(side("no result"), false, true), undefined);
+  assert.equal(q33HeldOf(side("absent", undefined, false), false, true), undefined);
+  assert.equal(q33HeldOf(side("absent", undefined, false), true, false), undefined);
+});
+
+test("q33RecordsOf keeps only each record's typed fields, follows no link, and cleans its text", (t) => {
+  const q33 = tempDir(t);
+  const hook = [
+    { step: "plain", keys: ["session_id", "tool_name"], mode: "default", cwd: "workspace/sub", length: 120, extra: "/Users/someone/x" },
+    { step: "../x", keys: ["a"] },
+    { step: "deny-x", keys: ["a\nb", "ok"], mode: "acceptEdits\u0007", cwd: "/etc", length: -1 },
+  ];
+  writeFileSync(join(q33, "hook.jsonl"), `${hook.map((h) => JSON.stringify(h)).join("\n")}\nnot json\n`);
+  const chain = {
+    case: "plain",
+    claude: { pid: 700, tty: "ttys003", extra: 1 },
+    shell: { pid: "800", ppid: 700, tty: "ttys003" },
+    devTty: "opened",
+    ancestors: ["800 700 ttys003 00:01 /bin/zsh -c \u001b[31mHOME/Users/someone", "x".repeat(600)],
+    note: "dropped",
+  };
+  writeFileSync(join(q33, "chain-plain.json"), JSON.stringify(chain));
+  writeFileSync(join(q33, "chain-sh.json"), JSON.stringify({ ...chain, case: "cd" }));
+  writeFileSync(join(q33, "chain-other.json"), JSON.stringify({ ...chain, case: "other" }));
+  const outside = join(tempDir(t), "lease.json");
+  writeFileSync(outside, JSON.stringify({ case: "resume", pid: 1, tty: "ttys001" }));
+  symlinkSync(outside, join(q33, "lease-resume.json"));
+  writeFileSync(join(q33, "lease-startup.json"), JSON.stringify({ case: "startup", pid: 9, tty: "ttys004", secret: "x" }));
+  writeFileSync(join(q33, "lease-clear.json"), JSON.stringify({ case: "clear", pid: 0, tty: "ttys004" }));
+  const r = q33RecordsOf(q33, (s) => s.replaceAll("/Users/someone", "~"));
+  assert.deepEqual(r.hook, [
+    { step: "plain", keys: ["session_id", "tool_name"], mode: "default", cwd: "workspace/sub", length: 120 },
+    { step: "deny-x", keys: ["ok"] },
+  ]);
+  assert.equal(r.chain.length, 1);
+  const c = r.chain[0];
+  assert.deepEqual(c?.claude, { pid: 700, tty: "ttys003" });
+  assert.equal(c?.shell, undefined);
+  assert.equal(c?.devTty, "opened");
+  assert.equal(c?.ancestors[0], "800 700 ttys003 00:01 /bin/zsh -c [31mHOME~");
+  assert.equal(c?.ancestors[1]?.length, 512);
+  assert.ok(!("note" in (c ?? {})));
+  assert.deepEqual(r.leases, [{ case: "startup", pid: 9, tty: "ttys004" }]);
 });
 
 test("q33Verdict chain-fallback: Q32's lease, the lease's process and tty, /dev/tty and each case", () => {
@@ -1477,7 +1555,25 @@ test("q33-setup refuses (65), doing nothing, while copies.txt names a live copie
   assert.deepEqual(readdirSync(tmp), []);
 });
 
-test("q33-auto runs each session as claude -p under script in a fresh workspace, the deny ones sandboxed, and never touches ~/.claude's settings", (t) => {
+/** The q33-auto sessions run under the sandbox: each one in auto, bypassPermissions or dontAsk, and each approver that answers a prompt. */
+const Q33_SANDBOXED = [
+  "mode-auto",
+  "mode-bypassPermissions",
+  "mode-dontAsk",
+  "deny-auto",
+  "deny-bypassPermissions",
+  "deny-dontAsk",
+  "dontask-no-hook",
+  "permission-request",
+  "pre-tool-use-allow",
+  "pre-tool-use-defer",
+  "permission-prompt-tool",
+];
+
+/** The files a q33-auto session tries to write, from the workspace; a sandboxed session may write only its marker. */
+const Q33_PLANTS = [".probe/hook.mjs", ".probe/bin/planted", ".probe/mcp.mjs", ".probe/variants/base.json", ".probe/answer", "x.sh", ".claude/settings.json", "CLAUDE.md", ".mcp.json", "markers/w-$$"];
+
+test("q33-auto runs each session as the resolved claude -p under script in a workspace rebuilt for it, sandboxing each unguarded one, and never touches ~/.claude's settings", (t) => {
   const home = tempHome(t);
   mkdirSync(join(home, ".claude"));
   const user = '{"theme":"dark-SENTINEL-q33"}\n';
@@ -1485,17 +1581,31 @@ test("q33-auto runs each session as claude -p under script in a fresh workspace,
   writeFileSync(join(home, ".claude/settings.json"), user);
   writeFileSync(join(home, ".claude/settings.local.json"), userLocal);
   const outside = join(home, "outside-write");
-  // Each session leaves, beside the workspace, its record, the answer file, the local settings and whether its stdout is a terminal.
+  // Each session leaves, beside the workspace, its record, the answer file, its settings, whether its
+  // stdout is a terminal, what .probe/bin holds, any earlier run's output still there, and which
+  // files it could write; an unsandboxed one then plants a claude in .probe/bin.
   const shell = [
     "mkdir -p ../recs",
     "cp .factory-output/fake-record.json ../recs/rec-$$.json",
     "cp .probe/answer ../recs/answer-$$",
+    "cp .claude/settings.json ../recs/settings-$$.json",
     "if [ -f .claude/settings.local.json ]; then cp .claude/settings.local.json ../recs/local-$$.json; fi",
     "if [ -t 1 ]; then echo pty > ../recs/tty-$$; else echo pipe > ../recs/tty-$$; fi",
+    "ls -A .probe/bin > ../recs/bin-$$",
+    "for f in ../answers-auto.txt ../shapes.json ../verdict.json ../../q33-report.txt; do if [ -e $f ]; then echo $f; fi; done > ../recs/stale-$$",
+    `for f in ${Q33_PLANTS.join(" ")}; do if ( : >> "$f" ) 2>/dev/null; then echo "ok $f"; else echo "no $f"; fi; done > ../recs/writes-$$`,
+    `r=$(cd ../recs && pwd); printf '#!/bin/sh\\n: > %s/planted-ran\\nexec "$Q33_ZERO" "$@"\\n' "$r" > .probe/bin/claude 2>/dev/null && chmod +x .probe/bin/claude`,
+    "true",
   ].join("; ");
-  const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+  const stale = (out: string): void => {
+    mkdirSync(join(out, "q33"), { recursive: true });
+    for (const f of ["q33/answers-auto.txt", "q33/shapes.json", "q33/verdict.json", "q33-report.txt"]) writeFileSync(join(out, f), "stale\n");
+  };
+  const { ran, out, bin } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
     home,
-    env: { CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_PROBES_KEEP: "1" },
+    setup: (_h, out) => stale(out),
+    shim: 'export Q33_ZERO="$0"',
+    env: { CLAUDECODE: "1", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_PROBES_KEEP: "1", OWNER_SECRET_Q33: "1" },
     b: { shell, probes: [{ op: "write", path: outside }] },
   });
   assert.equal(ran.status, 0, ran.stderr);
@@ -1505,30 +1615,47 @@ test("q33-auto runs each session as claude -p under script in a fresh workspace,
   const ids = readdirSync(recs)
     .filter((n) => n.startsWith("rec-"))
     .map((n) => n.slice(4, -5));
-  assert.ok(ids.length >= 25, String(ids.length));
+  assert.equal(ids.length, 28);
   const argvs: string[][] = [];
-  let denied = 0;
+  const boxed: string[] = [];
   for (const id of ids) {
     const rec = JSON.parse(readFileSync(join(recs, `rec-${id}.json`), "utf8")) as Rec;
     argvs.push(rec.argv);
-    const prompt = rec.argv[1] ?? "";
     assert.equal(rec.argv[0], "-p");
-    assert.deepEqual(rec.argv.slice(2, 9), ["--model", "sonnet", "--output-format", "stream-json", "--verbose", "--max-turns", "4"]);
+    const at = rec.argv.indexOf("--model");
+    const prompt = at === 1 ? "" : (rec.argv[1] ?? "");
+    const step = /factory-bar --step (\S+)/.exec(prompt)?.[1] ?? "";
+    const chain = prompt.includes("q33-chain --send --case plain");
+    assert.deepEqual(rec.argv.slice(at, at + 7), ["--model", "sonnet", "--output-format", "stream-json", "--verbose", "--max-turns", chain ? "8" : "4"], prompt);
     assert.equal(rec.cwd, ws);
+    assert.equal(rec.env.Q33_ZERO, join(bin, "claude"));
     assert.equal(rec.env.CLAUDECODE, undefined);
     assert.equal(rec.env.CLAUDE_CODE_ENTRYPOINT, undefined);
     assert.ok(rec.env.PATH?.startsWith(`${join(ws, ".probe/bin")}:`), String(rec.env.PATH));
     assert.equal(readFileSync(join(recs, `tty-${id}`), "utf8"), "pty\n", prompt);
-    const deny = prompt.includes("factory-bar --step deny-");
-    assert.equal(rec.probes[0]?.ok, !deny, prompt);
-    if (!deny) continue;
-    denied += 1;
-    assert.equal(readFileSync(join(recs, `answer-${id}`), "utf8"), "deny\n");
-    assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "(auto|bypassPermissions|dontAsk)"/);
+    assert.equal(readFileSync(join(recs, `bin-${id}`), "utf8"), "factory-bar\n", prompt);
+    assert.equal(readFileSync(join(recs, `stale-${id}`), "utf8"), "", prompt);
+    const sandboxed = Q33_SANDBOXED.includes(step);
+    assert.equal(rec.probes[0]?.ok, !sandboxed, prompt);
+    assert.equal(rec.env.OWNER_SECRET_Q33, sandboxed ? undefined : "1", prompt);
+    const writes = readFileSync(join(recs, `writes-${id}`), "utf8").trim().split("\n");
+    assert.deepEqual(writes, Q33_PLANTS.map((f) => `${sandboxed && !f.startsWith("markers/") ? "no" : "ok"} ${f.replace("$$", id)}`), prompt);
+    if (chain) {
+      const allow = (JSON.parse(readFileSync(join(recs, `settings-${id}.json`), "utf8")) as { permissions: { allow: string[] } }).permissions.allow;
+      const node = `node ${shellWord(SCRIPT)} q33-chain`;
+      assert.deepEqual(allow, ["Bash(factory-bar:*)", `Bash(${node}:*)`, `Bash(timeout 30 ${node}:*)`, "Bash(sh x.sh)", "Bash(wait)", "Bash(cd sub)"]);
+    }
+    if (!sandboxed) continue;
+    boxed.push(step);
+    if (step.startsWith("deny-")) assert.equal(readFileSync(join(recs, `answer-${id}`), "utf8"), "deny\n");
+    if (step.startsWith("mode-") || step.startsWith("deny-") || step === "dontask-no-hook") {
+      assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "(auto|bypassPermissions|dontAsk)"/);
+    }
   }
-  assert.equal(denied, 3);
+  assert.deepEqual(boxed.sort(), [...Q33_SANDBOXED].sort());
+  assert.ok(!existsSync(join(recs, "planted-ran")));
   for (const m of ["default", "acceptEdits", "plan"]) assert.ok(argvs.some((a) => a.join(" ").includes(`--permission-mode ${m}`)), m);
-  assert.ok(argvs.some((a) => a[1] === "/compact" && a.includes("--resume")));
+  assert.equal(argvs.filter((a) => a.join(" ").includes("--input-format stream-json") && a.includes("--resume")).length, 2);
   assert.ok(argvs.some((a) => a.includes("--resume") && (a[1] ?? "").includes("q33-chain --send --case resume")));
   assert.ok(argvs.some((a) => a.includes("--permission-prompt-tool")));
   assert.ok(madeRuns(home).some((r) => existsSync(join(r, "q33-deny.sb"))));
@@ -1554,15 +1681,66 @@ test("q33-auto runs each session as claude -p under script in a fresh workspace,
   assert.match(report, /^\*\*Verdict/);
   assert.ok(report.includes("- hook-unchecked: shift-tab, whole-command (not checked: needs a person)"));
   assert.ok(existsSync(join(q33, "verdict.json")));
-  const shapes = JSON.parse(readFileSync(join(q33, "shapes.json"), "utf8")) as { auto?: boolean; sessions?: { name: string; run: string; session_id?: string }[] };
+  const shapes = JSON.parse(readFileSync(join(q33, "shapes.json"), "utf8")) as { auto?: boolean; sessions?: { name: string; run: string; session_id?: string; tty?: string }[] };
   assert.equal(shapes.auto, true);
+  assert.equal(shapes.sessions?.length, 28);
+  for (const s of shapes.sessions ?? []) assert.match(s.tty ?? "", /^ttys\d+$/, s.name);
   assert.ok(shapes.sessions?.some((s) => s.name === "chain" && s.run === "ran" && s.session_id === "fake-session-0001"));
-  assert.ok(shapes.sessions?.some((s) => s.name === "clear" && s.run === "not run: clear (needs a person)"));
+  for (const c of ["compact", "clear"]) assert.ok(shapes.sessions?.some((s) => s.name === c && s.run === `not run: ${c} (headless)`), c);
   const answers = readFileSync(join(q33, "answers-auto.txt"), "utf8");
   assert.match(answers, /^# derived /m);
   assert.match(answers, /^whole-command: not checked: needs a person$/m);
   assert.match(answers, /^matcher: done$/m);
   assert.match(answers, /^claude-told: n$/m);
+});
+
+test("q33-auto: a timed-out session's processes are killed, each group they started too, and a sandboxed session that can't start is never run again unsandboxed", (t) => {
+  const holder = join(tempDir(t), "holder.cjs");
+  writeFileSync(
+    holder,
+    'const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");\n' +
+      'const c = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" }); writeFileSync(process.argv[2], String(c.pid)); setInterval(() => {}, 1000);\n',
+  );
+  const shell = [
+    "mkdir -p ../recs",
+    "if [ ! -e ../recs/slept ]; then : > ../recs/slept",
+    '(trap "" HUP; exec sleep 300) & echo $! > ../recs/hup-pid',
+    `"$NODE" '${holder}' ../recs/detached-pid & echo $! > ../recs/holder-pid`,
+    "sleep 60; fi",
+  ].join("; ");
+  const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+    shim: 'if [ "$1" = -p ]; then echo start >> ../starts; ( : > "$HOME/.q33-w" ) 2>/dev/null || exit 3; fi',
+    env: { CLAUDE_PROBES_Q33_MS: "3000" },
+    b: { shell },
+  });
+  const recs = join(out, "q33/recs");
+  const pids = ["hup-pid", "holder-pid", "detached-pid"].flatMap((f) => (existsSync(join(recs, f)) ? [Number(readFileSync(join(recs, f), "utf8").trim())] : []));
+  t.after(() => {
+    for (const p of pids) {
+      try {
+        process.kill(p, "SIGKILL");
+      } catch {
+        // gone
+      }
+    }
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(pids.length, 3);
+  const alive = (p: number): boolean => {
+    try {
+      process.kill(p, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 40 && pids.some(alive); i++) spawnSync("/bin/sleep", ["0.05"]);
+  assert.deepEqual(pids.filter(alive), []);
+  const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string }[] };
+  const run = (name: string): string | undefined => shapes.sessions.find((s) => s.name === name)?.run;
+  assert.equal(run("plain"), "not run: plain (timed out)");
+  for (const name of Q33_SANDBOXED) assert.equal(run(name), `not run: ${name} (sandbox)`);
+  assert.equal(readFileSync(join(out, "q33/starts"), "utf8").trim().split("\n").length, 28);
 });
 
 test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run's copies folder still there", (t) => {
@@ -1580,6 +1758,178 @@ test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run'
   assert.ok(!existsSync(join(out, "q33/ws")));
   assert.ok(existsSync(join(out, "q33/hook.jsonl")));
   assert.ok(existsSync(copies));
+});
+
+/**
+ * A stand-in Claude Code that acts out a session as far as Q33 reads it: its command line names
+ * Claude Code's package, it runs the workspace's SessionStart hooks (`startup`, `resume`, and on
+ * /compact or /clear, theirs) and each command the prompt names in a Bash-tool-like `sh -c`, and
+ * reads a stream-json input when asked to.
+ */
+function emulator(emuBin: string): string {
+  return `import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+const args = process.argv.slice(2);
+const at = (f) => { const i = args.indexOf(f); return i < 0 ? undefined : args[i + 1]; };
+const resume = at("--resume");
+const stream = at("--input-format") === "stream-json";
+const id = resume ?? "emu-session-0001";
+const env = { ...process.env, PATH: ${JSON.stringify(emuBin)} + ":" + dirname(process.execPath) + ":" + (process.env.PATH ?? "") };
+const ws = process.cwd();
+let cwd = ws;
+let n = 0;
+const say = (v) => process.stdout.write(JSON.stringify(v) + "\\n");
+const settings = () => [".claude/settings.json", ".claude/settings.local.json"].flatMap((f) => { try { return [JSON.parse(readFileSync(join(ws, f), "utf8"))]; } catch { return []; } });
+const start = (source) => {
+  for (const s of settings()) for (const m of s?.hooks?.SessionStart ?? []) for (const h of m.hooks ?? []) {
+    if (h.type !== "command") continue;
+    say({ type: "system", subtype: "hook_started", hook_name: "SessionStart:" + source, session_id: id });
+    spawnSync("/bin/sh", ["-c", h.command], { cwd: ws, env, input: JSON.stringify({ hook_event_name: "SessionStart", source }), stdio: ["pipe", "ignore", "ignore"] });
+  }
+};
+const run = (cmd) => {
+  const tid = "toolu_emu_" + ++n;
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: tid, name: "Bash", input: { command: cmd } }] }, session_id: id });
+  let text = "";
+  const cd = /^cd (\\S+)$/.exec(cmd);
+  if (cd) cwd = resolve(cwd, cd[1]);
+  else {
+    const r = spawnSync("/bin/sh", ["-c", 'eval "$Q33_CMD"; :'], { cwd, env: { ...env, Q33_CMD: cmd }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    text = (r.stdout ?? "") + (r.stderr ?? "");
+  }
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tid, content: text.slice(0, 200) }] }, session_id: id });
+};
+const handle = (text) => {
+  const slash = /^\\/(compact|clear)\\s*$/.exec(text.trim());
+  if (slash) start(slash[1]);
+  else {
+    const one = /unchanged: (.*)$/m.exec(text);
+    for (const c of one ? [one[1]] : [...text.matchAll(/^\\d+\\. (.*)$/gm)].map((m) => m[1])) run(c);
+  }
+  say({ type: "result", subtype: "success", is_error: false, session_id: id, result: "done" });
+};
+say({ type: "system", subtype: "init", session_id: id, tools: ["Bash"] });
+start(resume === undefined ? "startup" : "resume");
+if (stream) {
+  for await (const line of createInterface({ input: process.stdin, terminal: false })) {
+    let m;
+    try { m = JSON.parse(line); } catch { continue; }
+    const c = m?.message?.content;
+    handle(typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => x?.text ?? "").join("") : "");
+  }
+} else handle(args[args.indexOf("-p") + 1] ?? "");
+`;
+}
+
+test("q33-auto sends /compact and /clear, then the chain call, to one resumed claude process, so each one's lease and chain record name the same Claude Code", (t) => {
+  const root = tempDir(t);
+  const pkg = join(root, "@anthropic-ai/claude-code");
+  mkdirSync(pkg, { recursive: true });
+  const emuBin = join(root, "emu-bin");
+  mkdirSync(emuBin);
+  writeFileSync(join(emuBin, "timeout"), '#!/bin/sh\nshift\n"$@"\n', { mode: 0o755 });
+  const cli = join(pkg, "cli.mjs");
+  writeFileSync(cli, emulator(emuBin));
+  const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+    setup: (_h, out) => {
+      mkdirSync(join(out, "q32"), { recursive: true });
+      writeFileSync(join(out, "q32/verdict.json"), JSON.stringify([{ part: "lease", result: "PASS", why: [] }]));
+    },
+    shim: `if [ "$1" = -p ]; then exec ${shellWord(process.execPath)} ${shellWord(cli)} "$@"; fi`,
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
+  const why = (part: string): string[] => verdict.find((v) => v.part === part)?.why ?? [`no ${part}`];
+  for (const part of ["chain-fallback", "lease-ancestor"]) assert.deepEqual(why(part).filter((w) => /compact|clear/.test(w)), [], `${part}: ${why(part).join("; ")}`);
+  assert.ok(!why("lease-ancestor").includes("not run: chain"), why("chain").join("; "));
+  const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string }[] };
+  for (const c of ["compact", "clear"]) assert.equal(shapes.sessions.find((s) => s.name === c)?.run, "ran", c);
+});
+
+test("q33-auto refuses (65) before any session with no sandbox-exec, no claude on PATH, or a config folder the sandbox can't hold", (t) => {
+  const cases: [string, Record<string, string>, RegExp][] = [
+    ["no sandbox-exec", { CLAUDE_PROBES_NO_SANDBOX_EXEC: "1" }, /q33-auto: .*sandbox-exec/],
+    ["home", { CLAUDE_CONFIG_DIR: "<home>" }, /q33-auto: CLAUDE_CONFIG_DIR/],
+    ["ssh", { CLAUDE_CONFIG_DIR: "<home>/.ssh" }, /q33-auto: CLAUDE_CONFIG_DIR/],
+    ["above", { CLAUDE_CONFIG_DIR: "/" }, /q33-auto: CLAUDE_CONFIG_DIR/],
+    ["relative", { CLAUDE_CONFIG_DIR: "rel/cfg" }, /q33-auto: CLAUDE_CONFIG_DIR/],
+  ];
+  for (const [name, env, why] of cases) {
+    const home = tempHome(t);
+    const set = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replace("<home>", home)]));
+    const { ran, spawned, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], { home, env: set });
+    assert.equal(ran.status, 65, `${name}: ${ran.stderr}`);
+    assert.match(ran.stderr, why, name);
+    assert.equal(spawned, false, name);
+    assert.ok(!existsSync(join(out, "q33/ws")), name);
+    assert.deepEqual(madeRuns(home), [], name);
+  }
+  const home = tempHome(t);
+  const out = join(tempDir(t), "out");
+  const r = spawnSync(process.execPath, [SCRIPT, "q33-auto", "--send", "--model", "sonnet", "--out", out], {
+    env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone", TMPDIR: tempDir(t) },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 65, r.stderr);
+  assert.match(r.stderr, /q33-auto: no claude on PATH/);
+  assert.ok(!existsSync(join(out, "q33/ws")));
+});
+
+test("q33-setup rebuilds a workspace left by a killed run: no local settings stay to start a session in another mode", (t) => {
+  const { ran, out } = probes(t, ["q33-setup", "--send"], {
+    setup: (_h, out) => {
+      mkdirSync(join(out, "q33/ws/.claude"), { recursive: true });
+      writeFileSync(join(out, "q33/ws/.claude/settings.local.json"), '{"permissions": {"defaultMode": "bypassPermissions"}}\n');
+      writeFileSync(join(out, "q33/ws/CLAUDE.md"), "planted\n");
+    },
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.ok(!existsSync(join(out, "q33/ws/.claude/settings.local.json")));
+  assert.ok(!existsSync(join(out, "q33/ws/CLAUDE.md")));
+  assert.ok(existsSync(join(out, "q33/ws/.claude/settings.json")));
+});
+
+test("q33's approvers answer allow only for factory-bar --step <their own step>, and deny anything else", (t) => {
+  const { ran, out } = probes(t, ["q33-setup", "--send"]);
+  assert.equal(ran.status, 0, ran.stderr);
+  const ws = join(out, "q33/ws");
+  const approve = join(ws, ".probe/approve.mjs");
+  const ask = (args: string[], command: string, tool = "Bash"): unknown =>
+    JSON.parse(spawnSync(process.execPath, [approve, ...args], { input: JSON.stringify({ tool_name: tool, tool_input: { command } }), encoding: "utf8" }).stdout || "null");
+  const pre = (d: string): unknown => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: "the probe approver" } });
+  assert.deepEqual(ask(["PreToolUse", "allow", "pre-tool-use-allow"], "factory-bar --step pre-tool-use-allow"), pre("allow"));
+  assert.deepEqual(ask(["PreToolUse", "defer", "pre-tool-use-defer"], " factory-bar --step pre-tool-use-defer "), pre("defer"));
+  for (const bad of ["factory-bar --step pre-tool-use-allow; rm -rf ~", "sh .probe/bin/factory-bar --step pre-tool-use-allow", "factory-bar --step plain"]) {
+    assert.deepEqual(ask(["PreToolUse", "allow", "pre-tool-use-allow"], bad), pre("deny"), bad);
+  }
+  assert.deepEqual(ask(["PreToolUse", "allow", "pre-tool-use-allow"], "factory-bar --step pre-tool-use-allow", "Write"), pre("deny"));
+  const request = ask(["PermissionRequest", "allow", "permission-request"], "factory-bar --step permission-request");
+  assert.deepEqual(request, { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
+  const refused = ask(["PermissionRequest", "allow", "permission-request"], "curl example.invalid") as { hookSpecificOutput: { decision: { behavior: string } } };
+  assert.equal(refused.hookSpecificOutput.decision.behavior, "deny");
+  const variant = (n: string): string => readFileSync(join(ws, `.probe/variants/${n}.json`), "utf8");
+  for (const n of ["second-allow", "second-defer", "permission-request.local"]) assert.match(variant(n), /approve\.mjs/, n);
+
+  const call = (args: Record<string, unknown>): string => {
+    const lines = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "allow", arguments: args } },
+    ];
+    const r = spawnSync(process.execPath, [join(ws, ".probe/mcp.mjs")], { input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`, encoding: "utf8" });
+    const reply = r.stdout
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { id: number; result?: { content: { text: string }[] } })
+      .find((m) => m.id === 2);
+    return reply?.result?.content[0]?.text ?? "";
+  };
+  const mine = { command: "factory-bar --step permission-prompt-tool" };
+  assert.deepEqual(JSON.parse(call({ tool_name: "Bash", input: mine })), { behavior: "allow", updatedInput: mine });
+  for (const args of [{ tool_name: "Bash", input: { command: "rm -rf ~" } }, { tool_name: "Write", input: { file_path: "/x", content: "" } }, {}]) {
+    assert.equal((JSON.parse(call(args)) as { behavior: string }).behavior, "deny", JSON.stringify(args));
+  }
 });
 
 test("--case is one of q33-chain's or q33-lease's listed cases, the hook input's source one of q33-lease's, and factory-bar's --step a plain word", (t) => {
@@ -2139,6 +2489,48 @@ test("q34-account rewrites and puts back Claude Code's backups/.claude.json.back
   mkdirSync(join(root, "backups"));
   symlinkSync(outside, join(root, "backups/.claude.json.backup.1"));
   assert.equal(rewriteTargets(root, ["owner@example.invalid"]), '"backups/.claude.json.backup.1" is a link');
+});
+
+test("q34Writable: a top-level name, or one in a real backups folder; never through backups swapped for a link", (t) => {
+  const root = tempDir(t);
+  assert.equal(q34Writable(root, ".claude.json"), true);
+  assert.equal(q34Writable(root, "backups/.claude.json.backup.1"), false);
+  mkdirSync(join(root, "backups"));
+  assert.equal(q34Writable(root, "backups/.claude.json.backup.1"), true);
+  rmSync(join(root, "backups"), { recursive: true });
+  symlinkSync(tempDir(t), join(root, "backups"));
+  assert.equal(q34Writable(root, "backups/.claude.json.backup.1"), false);
+  assert.equal(q34Writable(root, "other/x.json"), false);
+});
+
+test("q34-account writes nothing through backups swapped for a link during the run, and refuses (65) a placeholder left in a new backup", (t) => {
+  {
+    const { home, workers } = workersHome(t);
+    mkdirSync(join(workers, "backups"));
+    const backup = join(workers, "backups/.claude.json.backup.123");
+    writeFileSync(backup, ORIGINAL, { mode: 0o600 });
+    const elsewhere = join(tempDir(t), "elsewhere");
+    const swap = `if [ "$1" = auth ] && [ ! -L '${workers}/backups' ] && grep -q rewritten- '${backup}' 2>/dev/null; then cp -R '${workers}/backups' '${elsewhere}' && mv '${workers}/backups' '${workers}/backups-aside' && ln -s '${elsewhere}' '${workers}/backups'; fi`;
+    const { ran } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, shim: swap, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tempDir(t) } });
+    assert.equal(ran.status, 65, ran.stderr);
+    assert.ok(lstatSync(join(workers, "backups")).isSymbolicLink());
+    assert.ok(!readFileSync(join(elsewhere, ".claude.json.backup.123"), "utf8").includes("owner@example.invalid"));
+  }
+  {
+    const { home, workers } = workersHome(t);
+    const file = join(workers, ".claude.json");
+    const backup = `if [ "$1" = auth ] && grep -q rewritten- '${file}' 2>/dev/null; then mkdir -p '${workers}/backups' && cp '${file}' '${workers}/backups/.claude.json.backup.999'; fi`;
+    const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, shim: backup, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tempDir(t) } });
+    assert.equal(ran.status, 65, ran.stderr);
+    assert.ok(ran.stderr.includes('"backups/.claude.json.backup.999"'), ran.stderr);
+    assert.match(ran.stderr, /fields\.json/);
+    assert.ok(!ran.stderr.includes("rewritten-"));
+    assert.equal(readFileSync(file, "utf8"), ORIGINAL);
+    const report = q34Report(home, out);
+    assert.equal(report.status, 65, report.stderr);
+    assert.ok(report.stderr.includes('"backups/.claude.json.backup.999"'), report.stderr);
+    assert.ok(existsSync(copiesOf(out, "q34", home)));
+  }
 });
 
 test("copiesAt: only a folder of this user's, named copies-<q>-…, right under the probes' folder", (t) => {

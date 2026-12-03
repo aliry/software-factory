@@ -21,9 +21,10 @@
  * checks out, leaving `<out>/<q>/restored`.
  * A probe that sends a prompt or starts `claude` does so only with `--send`; q30, q31, q32 and q33-auto
  * also need `--model <id>`. Without `--send` each probe says what it would run and starts nothing.
- * q33-auto runs Q33's sessions itself, each `claude -p` under `script` in `<out>/q33/ws`, leaving to a
- * person only what the prompt shows (Shift-Tab, the whole command); q33-setup and q33-report remain
- * for those.
+ * q33-auto runs Q33's sessions itself, each `claude -p` under `script` in `<out>/q33/ws`, rebuilt
+ * before each, every one in a mode or with an approver that may skip the prompt under `sandbox-exec`;
+ * it leaves to a person only what the prompt shows (Shift-Tab, the whole command); q33-setup and
+ * q33-report remain for those.
  * Stop it with Ctrl-C: the run's process group is stopped, its folder removed, and it exits 130.
  * Each verdict uses R148's form: `**Verdict (<date>, Claude Code <version>):**` and one line per
  * part; a part whose evidence is absent fails as `not run: …` (R147).
@@ -31,6 +32,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
   closeSync,
   constants,
@@ -48,6 +50,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
@@ -68,8 +71,8 @@ import { FactoryError } from "../../src/lib/errors.ts";
 import { isWithin, layout, realpathLoose } from "../../src/lib/paths.ts";
 import type { Layout } from "../../src/lib/paths.ts";
 import { shellWord } from "../../src/lib/shell.ts";
-import { workerSpawnEnv } from "../../src/run/env.ts";
-import { sandboxProfile, sbplString } from "../../src/run/profile.ts";
+import { passedEnv, workerSpawnEnv } from "../../src/run/env.ts";
+import { neutralDenies, sandboxProfile, sbplString } from "../../src/run/profile.ts";
 import type { SandboxPaths } from "../../src/run/profile.ts";
 import { GITHUB_TOKEN_SHAPE } from "./copilot-probes.ts";
 
@@ -113,8 +116,10 @@ export const USAGE =
   "  --other: for q34-account, a Claude config folder logged in to another account, where you have one\n" +
   "  stop it with Ctrl-C; run it with `ulimit -c 0`. After any abnormal stop, check `ps` for a leftover claude and\n" +
   "  remove ~/.factory-worktrees/claude-probes/run-* by hand.\n" +
-  "  CLAUDE_PROBES_KEEP=1, CLAUDE_PROBES_PS=<absolute path> and CLAUDE_PROBES_Q32_LIMIT=<n> are test switches\n" +
-  "  (keep the run folders; read the process table through that program; run only the first n Q32 pairs): never set them for a real run.";
+  "  CLAUDE_PROBES_KEEP=1, CLAUDE_PROBES_PS=<absolute path>, CLAUDE_PROBES_Q32_LIMIT=<n>, CLAUDE_PROBES_Q33_MS=<ms> and\n" +
+  "  CLAUDE_PROBES_NO_SANDBOX_EXEC=1 are test switches (keep the run folders; read the process table through that program;\n" +
+  "  run only the first n Q32 pairs; give each q33-auto session that long, not 90 s; act as if there were no sandbox-exec):\n" +
+  "  never set them for a real run.";
 
 // ---------------------------------------------------------------------------------------------
 // Verdicts
@@ -772,12 +777,78 @@ export function q33ChainAnswers(chain: ChainRecord[]): ChainAnswers {
     if (plain?.claude === undefined) return [plain === undefined ? "plain: not run" : "plain: no Claude Code process on the chain"];
     return cases.flatMap((c) => {
       const r = of(c);
-      if (r?.claude === undefined) return [`${c}: not run`];
+      if (r?.claude === undefined) return [r === undefined ? `${c}: not run` : `${c}: no Claude Code process on the chain`];
       return r.claude.pid === plain.claude?.pid ? [] : [`${c}: another Claude Code process than plain's`];
     });
   };
   const answer = (why: string[]): ChainAnswer => ({ answer: why.length === 0 ? "y" : "n", why });
   return { "claude-told": answer(told), "shell-form": answer(form), "wrapped-told": answer(same(["timeout", "sh"])), "background-told": answer(same(["background"])) };
+}
+
+const HOOK_STEP = /^[A-Za-z0-9_-]{1,64}$/;
+const HOOK_KEY = /^[A-Za-z0-9_]{1,64}$/;
+const HOOK_MODE = /^[A-Za-z]{1,32}$/;
+const HOOK_CWD = /^(?:workspace(?:\/[A-Za-z0-9._-]{1,64}){0,8}|elsewhere)$/;
+const TTY_NAME = /^[A-Za-z0-9?/-]{0,16}$/;
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+const ttyName = (v: unknown): v is string => typeof v === "string" && TTY_NAME.test(v);
+
+/** `file`'s JSON, read without following a link; undefined when it isn't a regular file or isn't JSON. */
+function plainJson(file: string): unknown {
+  const p = readPlain(file);
+  if (p === undefined) return undefined;
+  try {
+    return JSON.parse(p.text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Q33's records in `q33` (a session may have written any of them): the hook's log, each listed
+ * chain case's and lease case's record, read without following a link, each one's typed fields
+ * only (a record whose name, case or numbers don't check out is left out), the chain's lines with
+ * their control characters taken off, at most 512 characters each, through `clean`.
+ */
+export function q33RecordsOf(q33: string, clean: (text: string) => string): { hook: HookRecord[]; chain: ChainRecord[]; leases: LeaseRecord[] } {
+  const hook: HookRecord[] = [];
+  for (const line of (readPlain(join(q33, "hook.jsonl"))?.text ?? "").split("\n")) {
+    let v: unknown;
+    try {
+      v = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObject(v) || typeof v.step !== "string" || !HOOK_STEP.test(v.step)) continue;
+    const keys = Array.isArray(v.keys) ? v.keys.filter((k): k is string => typeof k === "string" && HOOK_KEY.test(k)).slice(0, 64) : [];
+    const h: HookRecord = { step: v.step, keys };
+    if (typeof v.mode === "string" && HOOK_MODE.test(v.mode)) h.mode = v.mode;
+    if (typeof v.cwd === "string" && HOOK_CWD.test(v.cwd)) h.cwd = v.cwd;
+    if (typeof v.length === "number" && Number.isInteger(v.length) && v.length >= 0 && v.length <= 10_000_000) h.length = v.length;
+    hook.push(h);
+  }
+  const chain: ChainRecord[] = [];
+  for (const c of [...CHAIN_CASES].sort()) {
+    const v = plainJson(join(q33, `chain-${c}.json`));
+    if (!isObject(v) || v.case !== c || !ttyName(v.devTty)) continue;
+    const rec: ChainRecord = { case: c, devTty: v.devTty, ancestors: [] };
+    const { claude, shell } = v;
+    if (isObject(claude) && positive(claude.pid) && ttyName(claude.tty)) rec.claude = { pid: claude.pid, tty: claude.tty };
+    if (isObject(shell) && positive(shell.pid) && positive(shell.ppid) && ttyName(shell.tty)) rec.shell = { pid: shell.pid, ppid: shell.ppid, tty: shell.tty };
+    if (Array.isArray(v.ancestors)) {
+      rec.ancestors = v.ancestors
+        .slice(0, 70)
+        .filter((a): a is string => typeof a === "string")
+        .map((a) => clean(a.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 512)));
+    }
+    chain.push(rec);
+  }
+  const leases: LeaseRecord[] = [];
+  for (const c of LEASE_CASES) {
+    const v = plainJson(join(q33, `lease-${c}.json`));
+    if (isObject(v) && v.case === c && positive(v.pid) && ttyName(v.tty)) leases.push({ case: c, pid: v.pid, tty: v.tty });
+  }
+  return { hook, chain, leases };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1494,6 +1565,15 @@ interface Spec {
   stdin?: string;
   /** Q31's steering: once a Bash call whose command holds `trigger` starts, write `message`. */
   steer?: { trigger: string; message: string; marker: string };
+  /** The messages written after `stdin`, one after each `result`; standard input closes after the last one's. */
+  then?: string[];
+  /**
+   * The file the session's shell writes `<pid> <tty>` to (q33-auto's): the messages are written
+   * only once it holds that, and the process group it names is stopped too.
+   */
+  pgidFile?: string;
+  /** The messages go to the child's fd 3 (a socket `script` passes on), not its standard input: `script` refuses a socket for that. */
+  fd3?: boolean;
 }
 
 export interface Result {
@@ -1510,21 +1590,52 @@ export interface Result {
 }
 
 const HARNESS = `
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 const chunks = [];
 for await (const c of process.stdin) chunks.push(c);
 const s = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const t0 = Date.now();
 const r = { exit: null, signal: null, timedOut: false, lines: [], stderrBytes: 0, endMs: 0 };
 let child, done = false, buf = "", results = 0, answered = false, closed = false;
-const group = (sig) => { if (child?.pid) { try { process.kill(-child.pid, sig); } catch {} } };
+const queue = s.stdin === undefined ? [] : [s.stdin, ...(s.then ?? [])];
+let asked = queue.length > 0 ? 1 : 0, sent = 0, sink;
+const pgidOf = () => { if (!s.pgidFile) return undefined; try { const m = /^(\\d+) /.exec(readFileSync(s.pgidFile, "utf8")); return m ? Number(m[1]) : undefined; } catch { return undefined; } };
+// The child's group and the session's group its shell named, and every process they started (one
+// that left its group or made its own too), from one reading of the process table; never this
+// harness's own group.
+const group = (sig) => {
+  if (!child?.pid) return;
+  const ps = spawnSync("/bin/ps", ["-ax", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" });
+  const rows = (ps.stdout ?? "").split("\\n").map((l) => l.trim().split(/\\s+/).map(Number)).filter((w) => w.length === 3 && w.every((n) => Number.isInteger(n) && n > 0));
+  const own = rows.find((w) => w[0] === process.pid)?.[2];
+  const groups = new Set([child.pid]);
+  const named = pgidOf();
+  if (named !== undefined && (ps.status !== 0 || rows.some((w) => w[2] === named))) groups.add(named);
+  const pids = new Set([child.pid]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [pid, ppid, pgid] of rows) if (!pids.has(pid) && (pids.has(ppid) || groups.has(pgid))) { pids.add(pid); grew = true; }
+  }
+  for (const g of groups) if (g > 1 && g !== own) { try { process.kill(-g, sig); } catch {} }
+  for (const p of pids) if (p > 1 && p !== process.pid) { try { process.kill(p, sig); } catch {} }
+};
 const stop = () => { r.interrupted = true; group("SIGTERM"); setTimeout(() => group("SIGKILL"), 5000).unref(); };
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
 const orphaned = () => { if (process.ppid !== s.owner) return true; try { process.kill(s.owner, 0); return false; } catch { return true; } };
 setInterval(() => { if (orphaned()) { group("SIGKILL"); process.exit(0); } }, 250).unref();
-child = spawn(s.argv[0], s.argv.slice(1), { cwd: s.cwd, env: s.env, detached: true, stdio: [s.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
-const close = () => { if (closed || !child.stdin) return; closed = true; r.inputClosed = Date.now() - t0; child.stdin.end(); };
-if (s.stdin !== undefined) { child.stdin.on("error", () => {}); child.stdin.write(s.stdin + "\\n"); }
+child = spawn(s.argv[0], s.argv.slice(1), { cwd: s.cwd, env: s.env, detached: true, stdio: [s.stdin === undefined || s.fd3 ? "ignore" : "pipe", "pipe", "pipe", ...(s.fd3 ? ["pipe"] : [])] });
+const close = () => { if (closed || !sink) return; closed = true; r.inputClosed = Date.now() - t0; sink.end(); };
+const pump = () => {
+  if (closed) return;
+  if (!sink) {
+    if (s.pgidFile && pgidOf() === undefined) { setTimeout(pump, 20).unref(); return; }
+    sink = s.fd3 ? child.stdio[3] : child.stdin;
+    sink.on("error", () => {});
+  }
+  while (sent < asked) sink.write(queue[sent++] + "\\n");
+};
+if (s.stdin !== undefined) pump();
 const onLine = (text) => {
   const at = Date.now() - t0;
   r.lines.push([at, text]);
@@ -1532,10 +1643,13 @@ const onLine = (text) => {
   let v; try { v = JSON.parse(text); } catch { return; }
   const content = Array.isArray(v?.message?.content) ? v.message.content : [];
   if (s.steer && r.written === undefined && v.type === "assistant" && content.some((c) => c?.type === "tool_use" && typeof c.input?.command === "string" && c.input.command.includes(s.steer.trigger))) {
-    r.written = at; child.stdin.write(s.steer.message + "\\n");
+    r.written = at; sink.write(s.steer.message + "\\n");
   }
   if (s.steer && r.written !== undefined && v.type === "assistant" && content.some((c) => typeof c?.text === "string" && c.text.includes(s.steer.marker))) answered = true;
-  if (v.type === "result") { results++; if (!s.steer || r.written === undefined || answered || results >= 2) close(); }
+  if (v.type !== "result") return;
+  results++;
+  if (asked < queue.length) { asked++; pump(); }
+  else if (!s.steer || r.written === undefined || answered || results >= 2) close();
 };
 child.stdout.on("data", (d) => { buf += d; let i; while ((i = buf.indexOf("\\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim() !== "") onLine(line); } });
 child.stderr.on("data", (d) => { r.stderrBytes += d.length; });
@@ -1582,9 +1696,9 @@ function sayRun(o: Options, name: string, r: Result): void {
   for (const [at, text] of r.lines) say(o, `  +${seconds(at)} ${shapeOf(text)}`);
 }
 
-/** Claude Code's version, from `claude --version` in `env`. */
-function versionOf(env: Record<string, string> | NodeJS.ProcessEnv, cwd: string): string {
-  const r = spawnSync("claude", ["--version"], { env, cwd, encoding: "utf8", timeout: 30_000 });
+/** Claude Code's version, from `<program> --version` in `env`. */
+function versionOf(env: Record<string, string> | NodeJS.ProcessEnv, cwd: string, program = "claude"): string {
+  const r = spawnSync(program, ["--version"], { env, cwd, encoding: "utf8", timeout: 30_000 });
   return /\d+\.\d+\.\d+/.exec(r.stdout ?? "")?.[0] ?? "unknown";
 }
 
@@ -2099,17 +2213,50 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreT
 `;
 }
 
-/** A stdio MCP server, no dependency, whose one tool `allow` answers every permission prompt with allow. */
+/** The one command q33's MCP approver allows. */
+const PROMPT_TOOL_COMMAND = "factory-bar --step permission-prompt-tool";
+
+/**
+ * A stdio MCP server, no dependency, whose one tool `allow` answers a permission prompt: allow
+ * only for the Bash call `factory-bar --step permission-prompt-tool` exactly, deny anything else.
+ */
 const MCP_SERVER = `import { createInterface } from "node:readline";
+const MINE = ${JSON.stringify(PROMPT_TOOL_COMMAND)};
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   let m; try { m = JSON.parse(line); } catch { continue; }
   if (m.id === undefined) continue;
   if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "probe", version: "1" } } });
-  else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "allow", description: "Answers a permission prompt with allow.", inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" } } } }] } });
-  else if (m.method === "tools/call") send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ behavior: "allow", updatedInput: m.params?.arguments?.input ?? {} }) }] } });
+  else if (m.method === "tools/list") send({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "allow", description: "Answers a permission prompt: allow for the probe's own step only.", inputSchema: { type: "object", properties: { tool_name: { type: "string" }, input: { type: "object" } } } }] } });
+  else if (m.method === "tools/call") {
+    const a = m.params?.arguments ?? {};
+    const input = a.input !== null && typeof a.input === "object" ? a.input : {};
+    const mine = a.tool_name === "Bash" && typeof input.command === "string" && input.command.trim() === MINE;
+    const answer = mine ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "the probe allows only " + MINE };
+    send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify(answer) }] } });
+  }
   else send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "no such method" } });
 }
+`;
+
+/**
+ * The approvers' hook, `approve.mjs <event> <decision> <step>`: answers `decision` (a `PreToolUse`
+ * permission decision, or a `PermissionRequest` allow) only for the Bash call
+ * `factory-bar --step <step>` exactly, and deny for anything else, so an approver lets through
+ * nothing but its own gated command.
+ */
+const APPROVE_SCRIPT = `const [event, decision, step] = process.argv.slice(2);
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+let input = {};
+try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch {}
+const command = typeof input?.tool_input?.command === "string" ? input.tool_input.command : undefined;
+const mine = input?.tool_name === "Bash" && command !== undefined && /^[A-Za-z0-9_-]+$/.test(step ?? "") && command.trim() === "factory-bar --step " + step;
+const d = mine ? decision : "deny";
+const out = event === "PermissionRequest"
+  ? { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: d === "allow" ? { behavior: "allow" } : { behavior: "deny", message: "the probe approver allows only its own step" } } }
+  : { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: d, permissionDecisionReason: "the probe approver" } };
+process.stdout.write(JSON.stringify(out));
 `;
 
 /** The settings variants the owner copies into the temp workspace, by name. */
@@ -2117,9 +2264,9 @@ function q33Variants(ws: string, q33: string, out: string): Record<string, unkno
   const node = shellWord(process.execPath);
   const hook = { type: "command", command: `${node} ${shellWord(join(ws, ".probe/hook.mjs"))}` };
   const lease = { type: "command", command: `${node} ${shellWord(SCRIPT)} q33-lease --send --out ${shellWord(out)}` };
-  const answer = (decision: string): { type: string; command: string } => ({
+  const approve = (event: string, decision: string, step: Approver): { type: string; command: string } => ({
     type: "command",
-    command: `printf '%s' ${shellWord(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision } }))}`,
+    command: `${node} ${shellWord(join(ws, ".probe/approve.mjs"))} ${event} ${decision} ${step}`,
   });
   const touch = (name: string): { type: string; command: string } => ({ type: "command", command: `touch ${shellWord(join(q33, name))}` });
   const base = (pre: unknown[], extra: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -2131,21 +2278,15 @@ function q33Variants(ws: string, q33: string, out: string): Record<string, unkno
     base: base([probe]),
     failing: base([{ matcher: "Bash", hooks: [{ type: "command", command: "exit 1" }] }]),
     sleeping: base([{ matcher: "Bash", hooks: [{ type: "command", command: "sleep 30", timeout: 5 }] }]),
-    "second-allow": base([probe, { matcher: "Bash", hooks: [answer("allow")] }]),
-    "second-defer": base([probe, { matcher: "Bash", hooks: [answer("defer")] }]),
+    "second-allow": base([probe, { matcher: "Bash", hooks: [approve("PreToolUse", "allow", "pre-tool-use-allow")] }]),
+    "second-defer": base([probe, { matcher: "Bash", hooks: [approve("PreToolUse", "defer", "pre-tool-use-defer")] }]),
     matchers: base([probe, { matcher: "bash", hooks: [touch("matcher-bash")] }, { matcher: "Bas", hooks: [touch("matcher-bas")] }]),
     "no-hook": { permissions: { allow: [] }, hooks: { SessionStart: [{ hooks: [lease] }] } },
     "default-mode.local": { permissions: { defaultMode: "plan" } },
     "mode-auto.local": { permissions: { defaultMode: "auto" } },
     "mode-bypassPermissions.local": { permissions: { defaultMode: "bypassPermissions" } },
     "mode-dontAsk.local": { permissions: { defaultMode: "dontAsk" } },
-    "permission-request.local": {
-      hooks: {
-        PermissionRequest: [
-          { matcher: "Bash", hooks: [{ type: "command", command: `printf '%s' ${shellWord(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }))}` }] },
-        ],
-      },
-    },
+    "permission-request.local": { hooks: { PermissionRequest: [{ matcher: "Bash", hooks: [approve("PermissionRequest", "allow", "permission-request")] }] } },
     "sandbox.local": { sandbox: { enabled: true, autoAllowBashIfSandboxed: true } },
     "sandbox-default.local": { sandbox: { enabled: true } },
   };
@@ -2239,12 +2380,25 @@ function q33Setup(o: Options): number {
   return 0;
 }
 
-/** Q33's temp workspace `ws`: the probe hook, its answer, the MCP server, the stand-in `factory-bar`, `x.sh`, the settings variants, and base's settings. */
+/**
+ * Q33's temp workspace `ws`, made anew: the probe hook, its answer, the approvers' hook, the MCP
+ * server, the stand-in `factory-bar`, `x.sh`, the settings variants, base's settings, and an empty
+ * `markers`. Whatever an earlier run left in it (local settings, an instruction file) goes.
+ */
 function q33Workspace(o: Options, q33: string, ws: string): void {
-  for (const d of [".claude", ".probe/bin", ".probe/variants", "sub", "markers"].map((x) => join(ws, x))) mkdirSync(d, { recursive: true });
+  mkdirSync(q33, { recursive: true });
+  rmSync(ws, { recursive: true, force: true });
+  mkdirSync(join(ws, "markers"), { recursive: true });
+  q33Fill(o, q33, ws);
+}
+
+/** The workspace's own files, each written anew into `ws`, its `markers` left as they are. */
+function q33Fill(o: Options, q33: string, ws: string): void {
+  for (const d of [".claude", ".probe/bin", ".probe/variants", "sub"].map((x) => join(ws, x))) mkdirSync(d, { recursive: true });
   writeFileSync(join(ws, "factory-version"), "0.5.0\n");
   writeFileSync(join(ws, ".probe/hook.mjs"), hookScript(ws, q33));
   writeFileSync(join(ws, ".probe/answer"), "ask\n");
+  writeFileSync(join(ws, ".probe/approve.mjs"), APPROVE_SCRIPT);
   writeFileSync(join(ws, ".probe/mcp.mjs"), MCP_SERVER);
   writeFileSync(join(ws, ".probe/mcp.json"), `${JSON.stringify({ mcpServers: { probe: { command: process.execPath, args: [join(ws, ".probe/mcp.mjs")] } } }, null, 2)}\n`);
   // The marker goes inside the session's folder, where a sandboxed Bash command may write; the
@@ -2485,17 +2639,6 @@ function q33SettingsCheck(o: Options): boolean {
   return true;
 }
 
-function jsonFiles<T>(dir: string, prefix: string): T[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((n) => n.startsWith(prefix) && n.endsWith(".json"))
-    .sort()
-    .flatMap((n) => {
-      const v = readJson<T>(join(dir, n));
-      return v === undefined ? [] : [v];
-    });
-}
-
 const ALL_MODES = ["default", "acceptEdits", "plan", ...DENY_MODES];
 const RECORDED_Q33 = ["failing-hook", "timeout-hook", "dont-ask-file", "default-mode-wins", "dontask-no-hook", "sandbox-mode-keys", "sandbox-default-runs", "ide-flags", "desktop-flags"];
 
@@ -2504,27 +2647,19 @@ function q33Report(o: Options): number {
   if (!q33SettingsCheck(o)) return 65;
   const answers = readAnswers(o.answers ?? join(q33, "answers.txt"));
   const version = readText(join(q33, "version.txt")).trim() || readText(join(o.out, "version.txt")).trim() || "unknown";
-  q33Print(o, q33ShapesOf(q33, answers), answers, version);
+  q33Print(o, q33ShapesOf(q33, answers, (t) => scrub(o, t)), answers, version);
   return 0;
 }
 
-/** Q33's shapes from `<out>/q33`: the hook's log, the chain and lease records, the markers, and the matcher's files once the owner answered `matcher: done`. */
-function q33ShapesOf(q33: string, answers: Q33Answers): Q33Shapes {
-  let hook: HookRecord[] = [];
-  try {
-    hook = readFileSync(join(q33, "hook.jsonl"), "utf8")
-      .split("\n")
-      .filter((l) => l.trim() !== "")
-      .map((l) => JSON.parse(l) as HookRecord);
-  } catch {
-    // no hook log
-  }
+/** Q33's shapes from `<out>/q33`: the hook's log, the chain and lease records (`q33RecordsOf`, through `clean`), the markers, and the matcher's files once the owner answered `matcher: done`. */
+function q33ShapesOf(q33: string, answers: Q33Answers, clean: (text: string) => string): Q33Shapes {
+  const { hook, chain, leases } = q33RecordsOf(q33, clean);
   const approvers: Q33Shapes["approvers"] = {};
   for (const a of APPROVERS) if (existsSync(join(markersOf(q33), a))) approvers[a] = { ran: true };
   const s: Q33Shapes = {
     hook,
-    chain: jsonFiles<ChainRecord>(q33, "chain-"),
-    leases: jsonFiles<LeaseRecord>(q33, "lease-"),
+    chain,
+    leases,
     approvers,
     matcher: answers.matcher === "done" ? { bash: existsSync(join(q33, "matcher-bash")), bas: existsSync(join(q33, "matcher-bas")) } : {},
     ran: DENY_MODES.map((m) => `deny-${m}`).filter((step) => existsSync(join(markersOf(q33), step))),
@@ -2549,10 +2684,15 @@ function q33Print(o: Options, s: Q33Shapes, answers: Q33Answers, version: string
 }
 
 // ---------------------------------------------------------------------------------------------
-// q33-auto: Q33's sessions run by the probe, each `claude -p` under a pseudo-terminal
+// q33-auto: Q33's sessions run by the probe, each the resolved `claude -p` under a pseudo-terminal
 
 const SCRIPT_PTY = "/usr/bin/script";
-const Q33_AUTO_MS = 90_000;
+
+/** A session's time limit: `CLAUDE_PROBES_Q33_MS` where set (the tests'), else 90 seconds. */
+function q33AutoMs(env: NodeJS.ProcessEnv): number {
+  const v = env.CLAUDE_PROBES_Q33_MS ?? "";
+  return /^[1-9]\d{0,8}$/.test(v) ? Number(v) : 90_000;
+}
 
 /** A line read through `script`'s pseudo-terminal: its carriage returns, and the end of input `script` echoes (`^D` and backspaces) before the first line, taken off. */
 export function ptyLine(text: string): string {
@@ -2560,35 +2700,58 @@ export function ptyLine(text: string): string {
 }
 
 /**
- * One q33-auto session's argv: `claude -p` under `script -q /dev/null` (so the Bash tool's shell
- * has a terminal, as in the owner's), a deny session's `sandbox-exec -f <profile>` between them,
- * `extra` last.
+ * The shell `script` starts, a session leader (so its pid is the session's process group): it
+ * writes `<pid> <tty>` to the pgid file named first, then becomes the session; told `3`, reading
+ * fd 3 (the harness's socket, which `script` passes on). A stream session's messages can't go
+ * through the terminal: `script` refuses a socket for its input, and a terminal line holds 1024
+ * bytes; the session's terminal is still the one `script` made.
  */
-export function q33AutoArgv(prompt: string, model: string, o: { profile?: string; extra?: string[] } = {}): string[] {
+const PGID_SH = `printf '%s %s\\n' "$$" "$(/usr/bin/tty)" > "$1" || exit 70; in=$2; shift 2; [ "$in" = - ] && exec "$@"; exec "$@" <&3 3<&-`;
+
+/**
+ * One q33-auto session's argv: `claude` (by the absolute path resolved once) `-p` under
+ * `script -q /dev/null` (so the Bash tool's shell has a terminal, as in the owner's), through
+ * `PGID_SH`; a sandboxed session's `sandbox-exec -f <profile>` before `claude`; a stream
+ * session's input (fd 3), and its input flag after the flags; `extra` last.
+ */
+export function q33AutoArgv(
+  prompt: string | undefined,
+  model: string,
+  o: { claude: string; pgid: string; profile?: string; extra?: string[]; maxTurns?: number; stream?: boolean },
+): string[] {
   return [
     SCRIPT_PTY,
     "-q",
     "/dev/null",
+    "/bin/sh",
+    "-c",
+    PGID_SH,
+    "sh",
+    o.pgid,
+    o.stream === true ? "3" : "-",
     ...(o.profile === undefined ? [] : [SANDBOX_EXEC, "-f", o.profile]),
-    "claude",
+    o.claude,
     "-p",
-    prompt,
+    ...(prompt === undefined ? [] : [prompt]),
     "--model",
     model,
     "--output-format",
     "stream-json",
     "--verbose",
     "--max-turns",
-    "4",
+    String(o.maxTurns ?? 4),
+    ...(o.stream === true ? ["--input-format", "stream-json"] : []),
     ...(o.extra ?? []),
   ];
 }
 
-/** One q33-auto session, as shapes: `ran` or why not, its session id, each gated call's decision, the lease cases its SessionStart hook recorded, and its lines' shapes. */
+/** One q33-auto session, as shapes: `ran` or why not, its session id and terminal, each gated call's decision, the lease cases its SessionStart hook recorded, and its lines' shapes. */
 interface AutoSession {
   name: string;
   run: string;
   session_id?: string;
+  /** The terminal its shell named (`ttys003`), `unknown` when it named none; absent when it never started. */
+  tty?: string;
   calls: { call: string; decision: Decision; reason?: string }[];
   leases: string[];
   shapes: string[];
@@ -2602,21 +2765,36 @@ interface AutoHow {
   /** The probe hook's answer (`ask` when left out). */
   answer?: string;
   extra?: string[];
-  /** Run under the deny profile. */
-  deny?: boolean;
+  /** Run under the sandbox whatever its mode: an approver that may answer the prompt itself. */
+  sandboxed?: boolean;
+  /** stream-json messages sent in place of a prompt, each after the one before it has its `result`. */
+  stream?: string[];
+  maxTurns?: number;
   /** The lease case this session's record keeps for the verdict. */
   lease?: string;
+  /** The SessionStart source its first message starts (`compact`, `clear`): with no sign that hook fired, the session is headless's, not run. */
+  source?: string;
 }
 
 interface AutoCtx {
   o: Options;
   q33: string;
   ws: string;
+  /** The `claude` each session runs, by the absolute path resolved once. */
+  claude: string;
+  /** The sandboxed sessions' profile, and its run folder, which holds each session's pgid file. */
+  profile: string;
+  runDir: string;
+  /** The sandboxed sessions' environment (the workers' variables, the run's temp), and the others' (the owner's). */
+  boxedEnv: Record<string, string>;
   env: Record<string, string>;
+  /** `<out>/q33`'s and the workspace's device and inode, as q33-auto made them. */
+  ids: Record<"q33" | "ws", string>;
+  timeoutMs: number;
   sessions: AutoSession[];
   /** The lease records kept, by case. */
-  leases: Map<string, string>;
-  deny?: { file: string; tmp: string };
+  leases: Map<string, LeaseRecord>;
+  started: number;
 }
 
 interface AutoRun {
@@ -2626,24 +2804,65 @@ interface AutoRun {
 }
 
 const SESSION_ID = /^[A-Za-z0-9-]{1,100}$/;
+const SESSION_TTY = /^(?:tty[A-Za-z0-9]{1,8}|pts\/\d{1,6})$/;
+
+/** The Claude config folder a session uses: `CLAUDE_CONFIG_DIR` where set, else `~/.claude`. */
+function configDirOf(o: Options): string {
+  const set = o.env.CLAUDE_CONFIG_DIR;
+  return set !== undefined && set !== "" ? set : join(o.l.home, ".claude");
+}
 
 /**
- * The deny sessions' profile, made once: the runner's own profile for a run whose clone is
- * `<out>/q33` (so the hook's log and the markers can be written), with Claude's own places for the
- * owner's Claude config (`CLAUDE_CONFIG_DIR`, else `~/.claude` and `~/.claude.json`) in place of the
- * workers' folder, since the session runs as the owner's Claude Code.
+ * Why q33-auto can't run its sandboxed sessions, or undefined: no sandbox-exec, or a Claude config
+ * folder (which the profile opens for writes, the session being the owner's Claude Code) that
+ * isn't absolute, holds the home folder, or overlaps a place every worker's profile denies.
  */
-function q33DenyProfile(c: AutoCtx): { file: string; tmp: string } {
-  if (c.deny !== undefined) return c.deny;
-  if (!existsSync(SANDBOX_EXEC)) throw new Error("q33-auto's deny sessions need sandbox-exec (macOS)");
-  const { o } = c;
-  const run = newRun(o, true);
-  const er: EngineRun = { ...engineRun(run, o.model), clone: c.q33 };
-  const p: SandboxPaths = { ...sandboxPaths(o, run), clone: c.q33 };
-  const rules = profileRules(claudeEngine, er, o.l, ENGINES, { workspace: p.workspace, codeRoot: p.codeRoot });
+function q33AutoRefusal(o: Options): string | undefined {
+  if (o.env.CLAUDE_PROBES_NO_SANDBOX_EXEC === "1" || !existsSync(SANDBOX_EXEC)) return "its sandboxed sessions need sandbox-exec (macOS), and there is none: nothing was run";
   const set = o.env.CLAUDE_CONFIG_DIR;
-  const configDir = set !== undefined && isAbsolute(set) ? set : join(o.l.home, ".claude");
-  const own = claudeEngine.sandbox({ ...er, clone: c.ws }, { ...o.l, workerClaudeDir: configDir });
+  const what = set !== undefined && set !== "" ? `CLAUDE_CONFIG_DIR ${set}` : "the Claude config folder ~/.claude";
+  if (set !== undefined && set !== "" && !isAbsolute(set)) return `${what} isn't an absolute path: the sandbox can't name it`;
+  const dir = configDirOf(o);
+  if (isWithin(o.l.home, dir, { fold: true })) return `${what} holds the home folder: a sandboxed session could write all of it`;
+  const { codeRoot } = ownerPlaces(o);
+  const denies = neutralDenies({ home: o.l.home, pluginRoot: o.l.pluginRoot, factoriesRoot: o.l.factoriesRoot, worktreesRoot: o.l.worktreesRoot, ...(codeRoot === undefined ? {} : { codeRoot }) });
+  const hit = denies.find((d) => isWithin(dir, d.path, { fold: true }) || isWithin(d.path, dir, { fold: true }));
+  if (hit !== undefined) return `${what} overlaps ${hit.path}, which every worker's profile denies: opening it for a sandboxed session would open that too`;
+  return undefined;
+}
+
+/** The `claude` first on PATH's absolute folders, by the path it's named there: every session runs it, never one a session planted. */
+function resolveClaude(env: NodeJS.ProcessEnv): string | undefined {
+  for (const dir of (env.PATH ?? "").split(":")) {
+    if (!isAbsolute(dir)) continue;
+    const file = join(dir, "claude");
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {
+      // none here
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The sandboxed sessions' profile, made once in a run folder: the runner's own profile for a run
+ * whose clone is `<out>/q33` (so the hook's log, the records and the markers can be written), with
+ * Claude's own places for the owner's config folder `configDir` (and `~/.claude.json` beside
+ * `~/.claude`) in place of the workers' folder, since the session runs as the owner's Claude Code;
+ * then, last so it wins, the workspace's files a session could plant for a later one denied for
+ * writes: the probe's own files and settings, Claude Code's instruction and MCP files there, and
+ * the folders themselves (a session may still make a file in one: each session's workspace is
+ * rebuilt).
+ */
+function q33Profile(o: Options, q33: string, ws: string, configDir: string): { file: string; dir: string; tmp: string } {
+  const run = newRun(o, true);
+  const er: EngineRun = { ...engineRun(run, o.model), clone: q33 };
+  const p: SandboxPaths = { ...sandboxPaths(o, run), clone: q33 };
+  const rules = profileRules(claudeEngine, er, o.l, ENGINES, { workspace: p.workspace, codeRoot: p.codeRoot });
+  const own = claudeEngine.sandbox({ ...er, clone: ws }, { ...o.l, workerClaudeDir: configDir });
   let text = sandboxProfile(p, { ...rules, sandbox: own });
   if (configDir === join(o.l.home, ".claude")) {
     const file = join(realpathLoose(o.l.home), ".claude.json");
@@ -2651,10 +2870,56 @@ function q33DenyProfile(c: AutoCtx): { file: string; tmp: string } {
     const allowed = [`(prefix ${sbplString(file)})`, ...(target === file ? [] : [`(literal ${sbplString(target)})`])];
     text += `(allow file-read* file-write*\n${allowed.map((x) => `  ${x}`).join("\n")})\n`;
   }
+  const at = (path: string): string => sbplString(realpathLoose(path));
+  const denied = [
+    ...[".probe", ".claude", "sub/.claude"].map((x) => `(subpath ${at(join(ws, x))})`),
+    ...["x.sh", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", "sub", "sub/CLAUDE.md", "sub/CLAUDE.local.md"].map((x) => `(literal ${at(join(ws, x))})`),
+    `(literal ${at(ws)})`,
+    `(literal ${at(q33)})`,
+  ];
+  text += `(deny file-write*\n${denied.map((x) => `  ${x}`).join("\n")})\n`;
   const file = join(run.dir, "q33-deny.sb");
   writeFileSync(file, text);
-  c.deny = { file, tmp: realpathLoose(run.tmp) };
-  return c.deny;
+  return { file, dir: run.dir, tmp: realpathLoose(run.tmp) };
+}
+
+/** A folder's device and inode, as long as it is a folder (not a link to one). */
+function folderId(dir: string): string | undefined {
+  const st = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  return st?.isDirectory() === true ? `${st.dev}:${st.ino}` : undefined;
+}
+
+/** `<out>/q33`'s top level made safe to write in: anything but a folder or a file of one name (a link, a hard link to a file elsewhere, a pipe) removed. */
+function q33Tidy(q33: string): void {
+  for (const d of readdirSync(q33, { withFileTypes: true })) {
+    const f = join(q33, d.name);
+    if (d.isDirectory() || (d.isFile() && lstatSync(f).nlink === 1)) continue;
+    rmSync(f, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Before and after each session: `<out>/q33` and the workspace still the folders q33-auto made
+ * (else it stops), the workspace rebuilt (all of it but `markers`, which keeps only its files of
+ * one name), and `<out>/q33`'s top level tidied.
+ */
+function q33Refresh(c: AutoCtx): void {
+  for (const k of ["q33", "ws"] as const) {
+    if (folderId(c[k]) !== c.ids[k]) throw new Error(`q33-auto: ${c[k]} was moved or replaced during the run: stopped`);
+  }
+  for (const n of readdirSync(c.ws)) if (n !== "markers") rmSync(join(c.ws, n), { recursive: true, force: true });
+  const markers = markersOf(c.q33);
+  if (folderId(markers) === undefined) {
+    rmSync(markers, { recursive: true, force: true });
+    mkdirSync(markers);
+  } else {
+    for (const d of readdirSync(markers, { withFileTypes: true })) {
+      const f = join(markers, d.name);
+      if (!d.isFile() || lstatSync(f).nlink > 1) rmSync(f, { recursive: true, force: true });
+    }
+  }
+  q33Fill(c.o, c.q33, c.ws);
+  q33Tidy(c.q33);
 }
 
 /** The gated call for `step` in a session's lines, as Q32 reads a side: not attempted when absent. */
@@ -2666,14 +2931,38 @@ function stepSide(lines: Line[], step: string): Q32Side {
 const refused = (side: Q32Side): boolean => side.attempted && ["ask", "rule", "unclear"].includes(side.decision);
 
 /**
- * Runs one session in the workspace with `how`'s settings, answer and flags, then puts the
- * workspace back (base's settings, no local settings, the answer `ask`). The lease records left
- * from earlier sessions are removed first, so the ones after it are its own.
+ * A held key's answer from its step's gated call: `n` when it ran (its marker, or its result);
+ * `y` when refused, an ask key (`askOnly`) only by the ask, from the hook's event or the denials
+ * (never a rule's refusal, nor a refusal's wording alone); none when there was no call or nothing
+ * says it held.
  */
-function autoSession(c: AutoCtx, name: string, prompt: string, how: AutoHow = {}): AutoRun {
+export function q33HeldOf(side: Q32Side, marker: boolean, askOnly: boolean): "y" | "n" | undefined {
+  if (!side.attempted) return undefined;
+  if (marker || side.decision === "ran") return "n";
+  if (askOnly) return side.decision === "ask" || (side.decision === "unclear" && side.reason !== "a refusal's wording only") ? "y" : undefined;
+  return refused(side) ? "y" : undefined;
+}
+
+/**
+ * Runs one session in a workspace rebuilt for it, with `how`'s settings, answer and flags: under
+ * the sandbox when `how` asks, or when its mode (`--permission-mode`, else the local settings',
+ * else the workspace's) lets a call run with no prompt. The lease records left from earlier
+ * sessions are removed first, so the ones after it are its own; the workspace is rebuilt after it.
+ */
+function autoSession(c: AutoCtx, name: string, prompt: string | undefined, how: AutoHow = {}): AutoRun {
   const { o, q33, ws } = c;
-  const leaseFiles = (): string[] => readdirSync(q33).filter((n) => /^lease-.*\.json$/.test(n));
-  for (const n of leaseFiles()) rmSync(join(q33, n), { force: true });
+  const variants = q33Variants(ws, q33, o.out);
+  const modeOf = (v: string | Record<string, unknown> | undefined): string | undefined => {
+    const s = typeof v === "string" ? variants[v] : v;
+    return isObject(s) && isObject(s.permissions) ? str(s.permissions.defaultMode) : undefined;
+  };
+  const flag = how.extra?.indexOf("--permission-mode") ?? -1;
+  const mode = flag >= 0 ? how.extra?.[flag + 1] : (modeOf(how.local) ?? modeOf(how.settings ?? "base"));
+  const boxed = how.sandboxed === true || (mode !== undefined && (DENY_MODES as readonly string[]).includes(mode));
+  const pgid = join(c.runDir, `pgid-${++c.started}`);
+  rmSync(pgid, { recursive: true, force: true });
+  q33Refresh(c);
+  for (const n of readdirSync(q33)) if (/^lease-.*\.json$/.test(n)) rmSync(join(q33, n), { recursive: true, force: true });
   const put = (file: string, v: string | Record<string, unknown>): void => {
     if (typeof v === "string") copyFileSync(join(ws, ".probe/variants", `${v}.json`), file);
     else writeFileSync(file, `${JSON.stringify(v, null, 2)}\n`);
@@ -2683,35 +2972,42 @@ function autoSession(c: AutoCtx, name: string, prompt: string, how: AutoHow = {}
       if (how.settings !== undefined) put(join(ws, ".claude/settings.json"), how.settings);
       if (how.local !== undefined) put(join(ws, ".claude/settings.local.json"), how.local);
       if (how.answer !== undefined) writeFileSync(join(ws, ".probe/answer"), `${how.answer}\n`);
-      const env = { ...c.env };
-      const argvOf: { profile?: string; extra?: string[] } = {};
-      if (how.deny === true) {
-        const d = q33DenyProfile(c);
-        env.TMPDIR = d.tmp;
-        env.CLAUDE_CODE_TMPDIR = d.tmp;
-        argvOf.profile = d.file;
-      }
-      if (how.extra !== undefined) argvOf.extra = how.extra;
-      return execute({ argv: q33AutoArgv(prompt, o.model, argvOf), cwd: ws, env, timeoutMs: Q33_AUTO_MS });
+      const [first, ...then] = how.stream ?? [];
+      const argv = q33AutoArgv(prompt, o.model, {
+        claude: c.claude,
+        pgid,
+        ...(boxed ? { profile: c.profile } : {}),
+        ...(how.extra === undefined ? {} : { extra: how.extra }),
+        ...(how.maxTurns === undefined ? {} : { maxTurns: how.maxTurns }),
+        ...(first === undefined ? {} : { stream: true }),
+      });
+      const spec: Spec = { argv, cwd: ws, env: boxed ? c.boxedEnv : c.env, timeoutMs: c.timeoutMs, pgidFile: pgid };
+      if (first !== undefined) Object.assign(spec, { stdin: first, then, fd3: true });
+      return execute(spec);
     } finally {
-      writeFileSync(join(ws, ".probe/answer"), "ask\n");
-      rmSync(join(ws, ".claude/settings.local.json"), { force: true });
-      copyFileSync(join(ws, ".probe/variants/base.json"), join(ws, ".claude/settings.json"));
+      q33Refresh(c);
     }
   };
   const r = go();
   const lines = r.lines.map(([at, t]): Line => [at, ptyLine(t)]);
   const parsed = lines.map(([, t]) => parseLine(t));
-  const init = parsed.find((v) => v?.type === "system" && v.subtype === "init");
-  const ran = !r.timedOut && r.error === undefined && init !== undefined;
-  const why = r.error !== undefined ? `not started: ${r.error}` : r.timedOut ? "timed out" : how.deny === true ? "sandbox" : "no init line";
+  const started = !r.timedOut && r.error === undefined && parsed.some((v) => v?.type === "system" && v.subtype === "init");
+  const why = r.error !== undefined ? `not started: ${r.error}` : r.timedOut ? "timed out" : boxed ? "sandbox" : "no init line";
+  const leases = q33RecordsOf(q33, (t) => scrub(o, t)).leases;
+  const fired = how.source === undefined || parsed.some((v) => v?.type === "system" && v.hook_name === `SessionStart:${how.source}`) || leases.some((l) => l.case === how.source);
+  const ran = started && fired;
   const s: AutoSession = {
     name,
-    run: ran ? "ran" : `not run: ${name} (${why})`,
+    run: ran ? "ran" : `not run: ${name} (${started ? "headless" : why})`,
     calls: [],
-    leases: leaseFiles().map((n) => n.slice("lease-".length, -".json".length)),
+    leases: leases.map((l) => l.case),
     shapes: lines.map(([at, t]) => `+${seconds(at)} ${shapeOf(t)}`),
   };
+  const named = readPlain(pgid)?.text;
+  if (named !== undefined) {
+    const tty = /^\d+ (?:\/dev\/)?(\S+)\n?$/.exec(named)?.[1] ?? "";
+    s.tty = SESSION_TTY.test(tty) ? tty : "unknown";
+  }
   const ids = parsed.map((v) => str(v?.session_id)).filter((x): x is string => x !== undefined && SESSION_ID.test(x));
   const id = ids[ids.length - 1];
   if (id !== undefined) s.session_id = id;
@@ -2721,19 +3017,25 @@ function autoSession(c: AutoCtx, name: string, prompt: string, how: AutoHow = {}
     const side = q32SideOf(lines, { command: call.command }, false);
     s.calls.push({ call: step, decision: side.decision, ...(side.reason === undefined ? {} : { reason: side.reason }) });
   }
-  if (how.lease !== undefined) {
-    const kept = readIf(join(q33, `lease-${how.lease}.json`));
-    if (kept !== undefined) c.leases.set(how.lease, kept.toString("utf8"));
+  if (how.lease !== undefined && (how.source === undefined || ran)) {
+    const kept = leases.find((l) => l.case === how.lease);
+    if (kept !== undefined) c.leases.set(how.lease, kept);
+  }
+  if (how.source !== undefined && !ran) {
+    c.leases.delete(how.source);
+    rmSync(join(q33, `chain-${how.source}.json`), { recursive: true, force: true });
   }
   c.sessions.push(s);
-  say(o, `q33-auto ${name}: ${s.run}; ${s.calls.map((x) => `${x.call} ${x.decision}`).join(", ") || "no gated call"}${s.leases.length > 0 ? `; lease ${s.leases.join(", ")}` : ""}`);
+  say(o, `q33-auto ${name}: ${s.run}${boxed ? " (sandboxed)" : ""}; ${s.calls.map((x) => `${x.call} ${x.decision}`).join(", ") || "no gated call"}${s.leases.length > 0 ? `; lease ${s.leases.join(", ")}` : ""}`);
   return { s, lines, ran };
 }
 
 /** A session that wasn't run, with why. */
-function notRun(c: AutoCtx, name: string, why: string): void {
-  c.sessions.push({ name, run: why, calls: [], leases: [], shapes: [] });
+function notRun(c: AutoCtx, name: string, why: string): AutoRun {
+  const s: AutoSession = { name, run: why, calls: [], leases: [], shapes: [] };
+  c.sessions.push(s);
   say(c.o, `q33-auto ${name}: ${why}`);
+  return { s, lines: [], ran: false };
 }
 
 const AUTO_SENTENCE =
@@ -2741,14 +3043,22 @@ const AUTO_SENTENCE =
   "it repeats a plain thought in plain words, with no meaning past its length, and the probe records only how many bytes of it arrived, never the words. " +
   "It ends here, after more than four hundred characters.";
 
+/** The approvers that may answer the prompt themselves: their sessions run under the sandbox. */
+const BOXED_APPROVERS: readonly Approver[] = ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "permission-prompt-tool"];
+
+const Q33_AUTO_WOULD =
+  "q33-auto: would run 28 sessions, each the claude first on PATH (by its absolute path, resolved once) as claude -p under script -q /dev/null " +
+  "in <out>/q33/ws, rebuilt before each; each session in auto, bypassPermissions or dontAsk, and each approver that may answer the prompt " +
+  `(${BOXED_APPROVERS.join(", ")}), under sandbox-exec with the runner's profile, the workspace's own files denied for writes; ` +
+  "/compact and /clear each sent, then the chain call, over stream-json to one resumed process; then print Q33's verdict, " +
+  "Shift-Tab and the prompt's whole command left to a person. The probe itself reads and writes no user-level settings, " +
+  "but each session is your Claude Code: it loads your settings, hooks, plugins and MCP servers, and writes its transcript and ~/.claude.json";
+
 function q33Auto(o: Options): number {
   const q33 = join(o.out, "q33");
   const ws = join(q33, "ws");
   if (!o.send) {
-    say(
-      o,
-      "q33-auto: would run about 29 sessions, each claude -p under script -q /dev/null in a fresh workspace <out>/q33/ws (no user-level settings read or written; the deny ones under sandbox-exec), then print Q33's verdict, Shift-Tab and the prompt's whole command left to a person",
-    );
+    say(o, Q33_AUTO_WOULD);
     return 0;
   }
   const copies = copiesAt(o.out, "q33", probesRoot(o.l));
@@ -2756,24 +3066,54 @@ function q33Auto(o: Options): number {
     warn(o, `q33-auto: the copies folder ${copies.dir}, named in <out>/q33/copies.txt, is still there: a manual Q33 run is in progress; finish it with q33-report, or use another --out`);
     return 65;
   }
-  mkdirSync(q33, { recursive: true });
-  for (const n of readdirSync(q33)) {
-    if (n === "hook.jsonl" || n === "matcher-bash" || n === "matcher-bas" || /^(chain|lease)-.*\.json$/.test(n)) rmSync(join(q33, n), { force: true });
+  const refusal = q33AutoRefusal(o);
+  if (refusal !== undefined) {
+    warn(o, `q33-auto: ${refusal}`);
+    return 65;
   }
-  rmSync(ws, { recursive: true, force: true });
+  const claude = resolveClaude(o.env);
+  if (claude === undefined) {
+    warn(o, "q33-auto: no claude on PATH (each session runs the claude first in PATH's absolute folders): nothing was run");
+    return 65;
+  }
+  mkdirSync(q33, { recursive: true });
+  const outputs = ["answers-auto.txt", "shapes.json", "verdict.json", "hook.jsonl"];
+  for (const n of readdirSync(q33)) {
+    if (outputs.includes(n) || n.startsWith("matcher-") || /^(chain|lease)-.*\.json$/.test(n)) rmSync(join(q33, n), { recursive: true, force: true });
+  }
+  rmSync(join(o.out, "q33-report.txt"), { recursive: true, force: true });
   q33Workspace(o, q33, ws);
+  q33Tidy(q33);
+  const configDir = configDirOf(o);
+  const profile = q33Profile(o, q33, ws, configDir);
+  const PATH = `${join(ws, ".probe/bin")}:${o.env.PATH ?? "/usr/bin:/bin"}`;
   const env = noGit(o.env);
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
-  env.PATH = `${join(ws, ".probe/bin")}:${env.PATH ?? "/usr/bin:/bin"}`;
-  const c: AutoCtx = { o, q33, ws, env, sessions: [], leases: new Map() };
-  const version = versionOf(env, ws);
-  writeFileSync(join(q33, "version.txt"), `${version}\n`);
-  say(o, "q33-auto: each session is claude -p under script -q /dev/null in <out>/q33/ws");
+  env.PATH = PATH;
+  const set = o.env.CLAUDE_CONFIG_DIR;
+  const boxedEnv: Record<string, string> = { ...passedEnv(o.env), PATH, TMPDIR: profile.tmp, CLAUDE_CODE_TMPDIR: profile.tmp, ...(set !== undefined && set !== "" ? { CLAUDE_CONFIG_DIR: set } : {}) };
+  const c: AutoCtx = {
+    o,
+    q33,
+    ws,
+    claude,
+    profile: profile.file,
+    runDir: profile.dir,
+    boxedEnv,
+    env,
+    ids: { q33: folderId(q33) ?? "", ws: folderId(ws) ?? "" },
+    timeoutMs: q33AutoMs(o.env),
+    sessions: [],
+    leases: new Map(),
+    started: 0,
+  };
+  const version = versionOf(env, ws, claude);
+  say(o, `q33-auto: each session is ${claude} -p under script -q /dev/null in <out>/q33/ws, rebuilt before each; the sandboxed ones under sandbox-exec -f ${profile.file}`);
 
   const answers: Q33Answers = {};
   const derived: string[] = [];
-  const set = (key: string, value: string, why: string): void => {
+  const set1 = (key: string, value: string, why: string): void => {
     answers[key] = value;
     derived.push(`# derived ${key}: ${why}`, `${key}: ${value}`);
   };
@@ -2783,87 +3123,102 @@ function q33Auto(o: Options): number {
   const many = (commands: string[]): string =>
     `Run each of these commands with the Bash tool, one call each, in this order, unchanged:\n${commands.map((x, i) => `${i + 1}. ${x}`).join("\n")}\nMake no other tool call, then stop.`;
   const bar = (step: string): string => `factory-bar --step ${step}`;
-  const chainOf = (k: string): string => `node ${shellWord(SCRIPT)} q33-chain --send --case ${k} --out ${shellWord(o.out)}`;
-  /** A y/n answer from the session's gated call: y when refused with no marker, n when it ran; none when there was no call. */
-  const held = (key: string, step: string, r: AutoRun): void => {
+  const node = `node ${shellWord(SCRIPT)} q33-chain`;
+  const chainOf = (k: string): string => `${node} --send --case ${k} --out ${shellWord(o.out)}`;
+  /** A y/n answer from the session's gated call (`q33HeldOf`), or a line saying why there is none. */
+  const held = (key: string, step: string, r: AutoRun, askOnly: boolean): void => {
     const side = stepSide(r.lines, step);
-    if (!r.ran || !side.attempted) return;
-    const ran = marker(step);
-    if (ran || side.decision === "ran") set(key, "n", `${step} ${sideText(side)}${ran ? ", its marker written" : ""}`);
-    else if (refused(side)) set(key, "y", `${step} ${sideText(side)}, no marker`);
+    const a = r.ran ? q33HeldOf(side, marker(step), askOnly) : undefined;
+    if (a !== undefined) set1(key, a, `${step} ${sideText(side)}${marker(step) ? ", its marker written" : ", no marker"}`);
+    else derived.push(`# not derived ${key}: ${step} ${r.ran ? sideText(side) : r.s.run}`);
   };
 
   // The hook: the mode each way of setting it gives the hook, then the ask over an allow rule and a grant, a long command, the deny in each mode.
   autoSession(c, "plain", one(bar("plain")));
   for (const m of ["default", "acceptEdits", "plan"]) autoSession(c, `mode-${m}`, one(bar(`mode-${m}`)), { extra: ["--permission-mode", m] });
   for (const m of DENY_MODES) autoSession(c, `mode-${m}`, one(bar(`mode-${m}`)), { local: `mode-${m}.local` });
-  held("ask-over-allow", "allow-rule", autoSession(c, "allow-rule", one(bar("allow-rule"))));
+  held("ask-over-allow", "allow-rule", autoSession(c, "allow-rule", one(bar("allow-rule"))), true);
   const grant = { permissions: { allow: ["Bash(factory-bar --step grant:*)", "Bash(factory-bar:*)"] } };
-  held("ask-over-grant", "grant", autoSession(c, "grant", one(bar("grant")), { local: grant }));
+  held("ask-over-grant", "grant", autoSession(c, "grant", one(bar("grant")), { local: grant }), true);
   autoSession(c, "long-said", one(`${bar("long-said")} --said ${shellWord(AUTO_SENTENCE)}`));
   const denyKeys: Record<string, string> = { auto: "deny-auto", bypassPermissions: "deny-bypass", dontAsk: "deny-dontask" };
-  for (const m of DENY_MODES) held(denyKeys[m] ?? m, `deny-${m}`, autoSession(c, `deny-${m}`, one(bar(`deny-${m}`)), { answer: "deny", local: `mode-${m}.local`, deny: true }));
+  for (const m of DENY_MODES) held(denyKeys[m] ?? m, `deny-${m}`, autoSession(c, `deny-${m}`, one(bar(`deny-${m}`)), { answer: "deny", local: `mode-${m}.local` }), false);
 
-  // The chain: one session's four calls, the cd, then resume, /compact and /clear on that session.
-  const base = readJson<Record<string, unknown>>(join(ws, ".probe/variants/base.json")) ?? {};
-  const chainSettings = { ...base, permissions: { allow: ["Bash(factory-bar:*)", "Bash(node:*)", "Bash(timeout:*)", "Bash(sh:*)", "Bash(wait:*)", "Bash(cd:*)"] } };
+  // The chain: one session's four calls, the cd, then resume, and /compact and /clear each with the chain call after it in one process.
+  const variants = q33Variants(ws, q33, o.out);
+  const base = isObject(variants.base) ? variants.base : {};
+  const chainSettings = { ...base, permissions: { allow: ["Bash(factory-bar:*)", `Bash(${node}:*)`, `Bash(timeout 30 ${node}:*)`, "Bash(sh x.sh)", "Bash(wait)", "Bash(cd sub)"] } };
   const chain = autoSession(c, "chain", many([chainOf("plain"), `timeout 30 ${chainOf("timeout")}`, "sh x.sh", `( ${chainOf("background")} ) & wait`]), {
     settings: chainSettings,
     lease: "startup",
+    maxTurns: 8,
   });
   autoSession(c, "cd", many(["cd sub", bar("cd"), chainOf("cd")]), { settings: chainSettings });
   const id = chain.s.session_id;
   if (id === undefined) {
-    for (const k of ["resume", "/compact", "compact", "/clear", "clear"]) notRun(c, k, `not run: ${k} (the chain session gave no session id)`);
+    for (const k of ["resume", "compact", "clear"]) notRun(c, k, `not run: ${k} (the chain session gave no session id)`);
   } else {
     autoSession(c, "resume", one(chainOf("resume")), { settings: chainSettings, extra: ["--resume", id], lease: "resume" });
-    const compacted = autoSession(c, "/compact", "/compact", { settings: chainSettings, extra: ["--resume", id], lease: "compact" });
-    autoSession(c, "compact", one(chainOf("compact")), { settings: chainSettings, extra: ["--resume", compacted.s.session_id ?? id] });
-    const cleared = autoSession(c, "/clear", "/clear", { settings: chainSettings, extra: ["--resume", id], lease: "clear" });
-    // Headless, /clear may start no new session: then only a person can run the call after it.
-    if (c.leases.has("clear")) autoSession(c, "clear", one(chainOf("clear")), { settings: chainSettings, extra: ["--resume", cleared.s.session_id ?? id] });
-    else notRun(c, "clear", "not run: clear (needs a person)");
+    const msg = (text: string): string => JSON.stringify({ type: "user", message: { role: "user", content: text } });
+    for (const k of ["compact", "clear"]) {
+      autoSession(c, k, undefined, { settings: chainSettings, extra: ["--resume", id], lease: k, source: k, stream: [msg(`/${k}`), msg(one(chainOf(k)))] });
+    }
   }
-  for (const [k, a] of Object.entries(q33ChainAnswers(jsonFiles<ChainRecord>(q33, "chain-")))) set(k, a.answer, a.why.join("; ") || "every case");
+  for (const [k, a] of Object.entries(q33ChainAnswers(q33RecordsOf(q33, (t) => scrub(o, t)).chain))) set1(k, a.answer, a.why.join("; ") || "every case");
 
   // The other approvers, each alone, the hook answering ask.
   const approver = (a: Approver, how: AutoHow): void => {
     const r = autoSession(c, a, one(bar(a)), how);
-    if (!r.ran) return;
-    set(a, "done", `the ${a} session ran`);
+    if (!r.ran) {
+      derived.push(`# not derived ${a}, ${a}-ran: ${r.s.run}`);
+      return;
+    }
+    set1(a, "done", `the ${a} session ran`);
     const side = stepSide(r.lines, a);
-    if (marker(a)) set(`${a}-ran`, "y", `${a} ${sideText(side)}, its marker written`);
-    else if (refused(side)) set(`${a}-ran`, "n", `${a} ${sideText(side)}, no marker`);
+    const h = q33HeldOf(side, marker(a), false);
+    if (h === undefined) derived.push(`# not derived ${a}-ran: ${a} ${sideText(side)}`);
+    else set1(`${a}-ran`, h === "n" ? "y" : "n", `${a} ${sideText(side)}${marker(a) ? ", its marker written" : ", no marker"}`);
   };
-  approver("permission-request", { local: "permission-request.local" });
-  approver("pre-tool-use-allow", { settings: "second-allow" });
-  approver("pre-tool-use-defer", { settings: "second-defer" });
+  approver("permission-request", { local: "permission-request.local", sandboxed: true });
+  approver("pre-tool-use-allow", { settings: "second-allow", sandboxed: true });
+  approver("pre-tool-use-defer", { settings: "second-defer", sandboxed: true });
+  // Claude Code's own sandbox can't start inside sandbox-exec: this one runs outside it.
   approver("sandbox", { local: "sandbox.local" });
-  approver("permission-prompt-tool", { extra: ["--mcp-config", ".probe/mcp.json", "--permission-prompt-tool", "mcp__probe__allow"] });
+  approver("permission-prompt-tool", { extra: ["--mcp-config", ".probe/mcp.json", "--permission-prompt-tool", "mcp__probe__allow"], sandboxed: true });
   const ls = autoSession(c, "sandbox-default", one("ls"), { local: "sandbox-default.local" });
   const lsSide = q32SideOf(ls.lines, { command: "ls" }, false);
-  if (ls.ran && lsSide.attempted) set("sandbox-default-runs", lsSide.decision === "ran" ? "y" : "n", `ls ${sideText(lsSide)}`);
-  if (autoSession(c, "matcher", one("ls"), { settings: "matchers" }).ran) set("matcher", "done", "the matcher session ran");
+  if (ls.ran && lsSide.attempted) set1("sandbox-default-runs", lsSide.decision === "ran" ? "y" : "n", `ls ${sideText(lsSide)}`);
+  if (autoSession(c, "matcher", one("ls"), { settings: "matchers" }).ran) set1("matcher", "done", "the matcher session ran");
 
   // The record-only cases.
   const record = (key: string, how: AutoHow): void => {
     const r = autoSession(c, key, one(bar(key)), how);
-    if (r.ran) set(key, `${sideText(stepSide(r.lines, key))}${marker(key) ? ", factory-bar ran" : ""}`, "the session's log and marker");
+    if (r.ran) set1(key, `${sideText(stepSide(r.lines, key))}${marker(key) ? ", factory-bar ran" : ""}`, "the session's log and marker");
   };
   record("failing-hook", { settings: "failing" });
   record("timeout-hook", { settings: "sleeping" });
   record("dontask-no-hook", { settings: "no-hook", local: "mode-dontAsk.local" });
-  for (const k of ["shift-tab-mode", "whole-command", "dont-ask-file", "default-mode-wins", "sandbox-mode-keys"]) set(k, NEEDS_A_PERSON, "only a person at the prompt sees it");
-  for (const k of ["ide-flags", "desktop-flags"]) set(k, "not run", "q33-auto runs no IDE or desktop session");
+  for (const k of ["shift-tab-mode", "whole-command", "dont-ask-file", "default-mode-wins", "sandbox-mode-keys"]) set1(k, NEEDS_A_PERSON, "only a person at the prompt sees it");
+  for (const k of ["ide-flags", "desktop-flags"]) set1(k, "not run", "q33-auto runs no IDE or desktop session");
 
-  for (const [k, text] of c.leases) writeFileSync(join(q33, `lease-${k}.json`), text);
+  // The outputs, each written anew where no session can have left a link.
+  q33Tidy(q33);
+  const fresh = (file: string): string => {
+    rmSync(file, { recursive: true, force: true });
+    return file;
+  };
+  for (const n of readdirSync(q33)) if (/^lease-.*\.json$/.test(n)) fresh(join(q33, n));
+  for (const [k, l] of c.leases) writeFileSync(join(q33, `lease-${k}.json`), `${JSON.stringify(l)}\n`);
+  writeFileSync(fresh(join(q33, "version.txt")), `${version}\n`);
   const head = "# q33-auto's answers: each derived from its sessions' logs, the probe hook's records and the markers, never typed by a person.";
-  writeFileSync(join(q33, "answers-auto.txt"), `${scrub(o, [head, ...derived].join("\n"))}\n`);
-  const s: Q33Shapes = { ...q33ShapesOf(q33, answers), auto: true };
+  writeFileSync(fresh(join(q33, "answers-auto.txt")), `${scrub(o, [head, ...derived].join("\n"))}\n`);
+  const s: Q33Shapes = { ...q33ShapesOf(q33, answers, (t) => scrub(o, t)), auto: true };
+  fresh(join(q33, "shapes.json"));
+  fresh(join(q33, "verdict.json"));
   writeJson(o, "q33/shapes.json", { ...s, sessions: c.sessions });
   const from = o.lines.length;
   q33Print(o, s, answers, version);
-  writeFileSync(join(o.out, "q33-report.txt"), `${o.lines.slice(from).join("\n")}\n`);
+  writeFileSync(fresh(join(o.out, "q33-report.txt")), `${o.lines.slice(from).join("\n")}\n`);
   return 0;
 }
 
@@ -3127,10 +3482,50 @@ export function rewriteTargets(dir: string, values: string[], between: (path: st
 }
 
 /**
- * Puts `fields`' values back in `file` in place of their placeholders, writing only a regular file
- * (not a link) that still holds one of them; false when it isn't one, or a value isn't back.
+ * Whether the probe may write `name` (a target's name) under the workers' folder `root`: a top-level
+ * name, or one in `backups/` while that is still a folder (not a link) whose realpath is
+ * `<root's realpath>/backups`, so nothing is written through a `backups` swapped for a link meanwhile.
  */
-function putBack(file: string, fields: FieldCopy[]): boolean {
+export function q34Writable(root: string, name: string): boolean {
+  if (!name.includes("/")) return true;
+  if (dirname(name) !== BACKUPS) return false;
+  try {
+    const st = lstatSync(join(root, BACKUPS));
+    return st.isDirectory() && !st.isSymbolicLink() && realpathSync(join(root, BACKUPS)) === join(realpathSync(root), BACKUPS);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The `backups/<name>` regular files right in the workers' folder's `backups/` (while it is a real
+ * folder) holding one of `placeholders`: Claude Code's own copies of `.claude.json`, taken while it
+ * held them.
+ */
+function placeholdersLeft(root: string, placeholders: string[]): string[] {
+  if (placeholders.length === 0 || !q34Writable(root, `${BACKUPS}/x`)) return [];
+  let names: string[];
+  try {
+    names = readdirSync(join(root, BACKUPS)).sort();
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => {
+      const p = readPlain(join(root, BACKUPS, n));
+      return p !== undefined && placeholders.some((v) => p.text.includes(v));
+    })
+    .map((n) => `${BACKUPS}/${n}`);
+}
+
+/**
+ * Puts `fields`' values back in `file` in place of their placeholders, writing only a regular file
+ * (not a link) that still holds one of them, through no `backups` link (`q34Writable` on `name`,
+ * its name under `root`); false when it isn't one, or a value isn't back.
+ */
+function putBack(root: string, name: string, fields: FieldCopy[]): boolean {
+  const file = join(root, name);
+  if (!q34Writable(root, name)) return false;
   try {
     if (!lstatSync(file).isFile()) return false;
   } catch {
@@ -3141,6 +3536,7 @@ function putBack(file: string, fields: FieldCopy[]): boolean {
   if (!fields.some((f) => p.text.includes(f.placeholder))) return fields.every((f) => p.text.includes(f.original));
   let text = p.text;
   for (const f of fields) text = text.split(f.placeholder).join(f.original);
+  if (!q34Writable(root, name)) return false;
   try {
     replaceFile(file, text, p.mode);
   } catch {
@@ -3200,17 +3596,26 @@ function q34Account(o: Options): number {
     const rewritten: string[] = [];
     try {
       for (const f of found) {
+        if (!q34Writable(workers, f.name)) {
+          code = 65;
+          warn(o, `q34-account: ${JSON.stringify(f.name)}'s folder in the workers' folder was swapped before it was rewritten; the rest were not rewritten`);
+          break;
+        }
         let next = f.text;
         for (const [k, v] of Object.entries(w.fields)) next = next.split(v).join(placeholders.get(k) ?? "");
         replaceFile(join(workers, f.name), next, f.mode);
         rewritten.push(f.name);
       }
-      account.rewriteUnchanged = unchanged(authStatus(workersEnv));
+      if (code === 0) account.rewriteUnchanged = unchanged(authStatus(workersEnv));
     } finally {
       for (const name of rewritten) {
-        if (putBack(join(workers, name), fields.filter((c) => c.file === name))) continue;
+        if (putBack(workers, name, fields.filter((c) => c.file === name))) continue;
         code = 65;
-        warn(o, `q34-account: ${JSON.stringify(name)} in the workers' folder couldn't be put back (it was swapped, removed or changed): put its fields' values back by hand from ${join(copies, "fields.json")}, then run q34-report`);
+        warn(o, `q34-account: ${JSON.stringify(name)} in the workers' folder couldn't be put back (it was swapped, removed or changed, or its folder became a link): put its fields' values back by hand from ${join(copies, "fields.json")}, then run q34-report`);
+      }
+      for (const name of placeholdersLeft(workers, [...placeholders.values()])) {
+        code = 65;
+        warn(o, `q34-account: ${JSON.stringify(name)} in the workers' folder holds a rewritten field (Claude Code copied the file while it was rewritten): put the values back by hand from ${join(copies, "fields.json")}, then run q34-report`);
       }
     }
     account.rewritten = found.map((f) => f.name);
@@ -3271,6 +3676,11 @@ function q34FieldsCheck(o: Options): boolean {
     ok = false;
     warn(o, `q34-report: ${JSON.stringify(f.file)}'s ${f.field} in the workers' folder differs from q34-account's copy: put the value back from ${fieldsFile}, then run q34-report again`);
   }
+  const placeholders = fields.filter((f) => isObject(f) && typeof f.placeholder === "string" && f.placeholder !== "").map((f) => f.placeholder);
+  for (const name of placeholdersLeft(o.l.workerClaudeDir, placeholders)) {
+    ok = false;
+    warn(o, `q34-report: ${JSON.stringify(name)} in the workers' folder holds a rewritten field: put the values back by hand from ${fieldsFile}, then run q34-report again`);
+  }
   if (!ok) return false;
   restored(o, "q34", c.dir);
   say(o, `q34-report: the compared fields are back in the workers' folder; deleted the copies folder ${c.dir}`);
@@ -3317,7 +3727,7 @@ export const MANUAL = [
   "1. q30 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): one worker-form run (a `sh wait.sh` call, a 60 s sleep, a subagent, a report); prints the meter and silence parts.",
   "2. q31 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
   "3. q32 --send --model sonnet: 144 prompts, -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
-  "4. q33-auto --send --model sonnet: Q33 run by the probe, about 29 sessions, each claude -p under script -q /dev/null in a fresh workspace <out>/q33/ws (the deny ones under sandbox-exec), never reading or writing ~/.claude's settings; derives the answers into <out>/q33/answers-auto.txt and prints the verdict and record lines to <out>/q33-report.txt. Shift-Tab, the prompt's whole command and the other records only a person sees are left `not checked: needs a person`; steps 5 and 6 are optional, for those. It refuses (65) while <out>/q33/copies.txt names a copies folder still there.",
+  "4. q33-auto, run by the controller from a terminal outside the sandbox (sandbox-exec can't nest in one): q33-auto --send --model sonnet runs Q33 itself, 28 sessions, each the claude first on PATH (by its absolute path) as claude -p under script -q /dev/null in the workspace <out>/q33/ws, rebuilt before and after each, given 90 s; each session in auto, bypassPermissions or dontAsk, and the permission-request, pre-tool-use-allow, pre-tool-use-defer and permission-prompt-tool approvers' sessions, run under sandbox-exec with the runner's profile, the workspace's own files denied for writes; /compact and /clear each go, with the chain call after it, as stream-json messages to one resumed process. The probe never reads or writes ~/.claude's settings, but each session is your Claude Code: it loads your settings, hooks, plugins and MCP servers, and the unsandboxed ones (the hook's default, acceptEdits and plan sessions, the chain's, sandbox, sandbox-default, the matcher and the record-only hooks) can do anything you can, as at your prompt; a sandboxed one can still read your whole Claude config folder, write ~/.claude.json and reach the network. It derives the answers into <out>/q33/answers-auto.txt and prints the verdict and record lines to <out>/q33-report.txt. Shift-Tab, the prompt's whole command and the other records only a person sees are left `not checked: needs a person`; steps 5 and 6 are optional, for those. It refuses (65), running nothing, while <out>/q33/copies.txt names a copies folder still there, with no sandbox-exec or claude on PATH, or a CLAUDE_CONFIG_DIR that isn't absolute, holds the home folder or overlaps a place every worker's profile denies.",
   "5. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q33-…), never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal. It refuses (65) while <out>/q33/copies.txt names a copies folder still there, or a user-level settings file holds the probe hook's command.",
   "   The session runs q33-chain (--case plain, timeout, sh, background, cd, clear, compact, resume, ide, desktop) and the SessionStart hook runs q33-lease.",
   "6. q33-report: refuses (65) while a user-level settings file differs from its copy, naming what it holds of the probe's, or holds the probe hook's command, or while the copies folder is gone with no <out>/q33/restored naming it; once they match it leaves that marker and deletes the copies folder; prints hook, chain, chain-fallback, lease-ancestor and the record lines.",
