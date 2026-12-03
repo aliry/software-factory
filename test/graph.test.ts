@@ -515,3 +515,9 @@ test("factory-plan graph takes a plan and nothing else", (t) => {
     assert.match(r.stderr, /usage: factory-plan check <plan> \| task <plan> <n> --out <file> \| graph <plan>\n/);
   }
 });
+
+test("the README's factory-plan bullet says what graph prints and refuses", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  assert.ok(readme.includes("`graph` prints each milestone's edges, barriers and waves, as if every earlier milestone were merged: a draft's view, never the source of a wave."));
+  assert.ok(readme.includes("It refuses what `check` refuses, a `Depends on` line naming a later task or a task the plan lacks, or one that is malformed, included."));
+});
