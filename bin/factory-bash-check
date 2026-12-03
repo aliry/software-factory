@@ -1,0 +1,29 @@
+#!/bin/sh
+# factory-bash-check: the plugin's PreToolUse hook for the Bash tool (hooks/hooks.json). It acts
+# only in a factory workspace, a folder holding factory.md and ledger/: the session's folder
+# ($CLAUDE_PROJECT_DIR when it is absolute, else the current one) or one of its parents. Elsewhere
+# it allows the command, prints nothing and starts no node, so the owner's other sessions are
+# untouched. In a workspace, src/hooks/bash-check.ts reads the hook's input and refuses (exit 2) a
+# command that detaches. Builtins only, until node: a hook may run with a bare PATH.
+
+in_workspace() {
+  d=$1
+  while :; do
+    if [ -f "$d/factory.md" ] && [ -d "$d/ledger" ]; then return 0; fi
+    [ -z "$d" ] || [ "$d" = / ] && return 1
+    d=${d%/*}
+  done
+}
+
+found=
+case ${CLAUDE_PROJECT_DIR:-} in
+/*) in_workspace "$CLAUDE_PROJECT_DIR" && found=yes ;;
+esac
+[ -z "$found" ] && in_workspace "$PWD" && found=yes
+[ -z "$found" ] && exit 0
+
+case $0 in
+*/*) here=${0%/*} ;;
+*) here=. ;;
+esac
+here=$(cd "$here" && pwd -P); tool=factory-bash-check; . "$here/../src/lib/need-node.sh"; exec node "$here/../src/hooks/bash-check.ts"
