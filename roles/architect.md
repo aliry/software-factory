@@ -122,6 +122,7 @@ code, in that task's own step style.]
 **Files:**
 - Create: `exact/path/to/file.py`
 - Modify: `exact/path/to/existing.py:123-145`
+- Modify: `./pyproject.toml`
 - Test: `tests/exact/path/to/test.py`
 
 **Interfaces:**
@@ -164,8 +165,8 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 
 **The task's lines.** Tasks may run in parallel, and a tool reads these lines to decide which can:
 
-- **Files:** each path in full from the repo's root, one to a backticked span, with an optional `:<lines>` after it; a root file with no extension is written with `./` (`./Makefile`); nothing else in backticks on a Files line: what a file gains goes under Interfaces.
-- **Interfaces:** each bullet begins `Consumes:` or `Produces:`, with each name in backticks, or `none`.
+- **Files:** each path in full from the repo's root, one to a backticked span, with an optional `:<lines>` after it; every file at the repo's root is written with `./` (`./README.md`, `./CHANGELOG.md`, `./package.json`, `./Makefile`), because a bare root name makes the task wait; nothing else in backticks on a Files line: what a file gains goes under Interfaces.
+- **Interfaces:** each bullet begins `Consumes:` or `Produces:`, with each name in backticks, or `none`: `Consumes:` names what the task uses from earlier tasks and `Produces:` what later tasks rely on, each in backticks with its exact signature, or `none`.
 - **Depends on:** every task has this line: `none`, or the earlier tasks whose work it needs, as `Task <n>` separated by `,` or `and` (`**Depends on:** Task 5, Task 6`). A task of an earlier milestone may be named.
 - **Alone:** optional, written without the brackets as `**Alone:** <why>` on one line: the task then runs by itself, for instance when it changes how the product parses untrusted input, or touches what every other task relies on.
 
@@ -180,7 +181,8 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 3. **Consistency:** do the types, signatures and names used in later tasks match the ones defined earlier?
 4. **Review Focus:** for each input class or failure mode the design implies, is there a task whose tests exercise it? The five uncovered ones most likely to bite a person go in Review Focus, each with its test added to the owning task. An empty section means you checked and found none.
 5. **Install and verify:** does every task name its install command and its verify command, and say its dependencies are installed in each clone of its own?
-6. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
+6. **Task lines:** is every root file in a Files line written with `./`, and does every Alone line start `**Alone:**`, with no brackets?
+7. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline. There is no closing question: the plan is done when it is written and checked.
 

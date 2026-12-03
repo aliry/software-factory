@@ -125,3 +125,52 @@ test("the template's example task names its install and verify commands and says
     "the self-review checks every task names both commands",
   );
 });
+
+/** The guidance's bullet for the Files lines. */
+function filesGuidance(): string {
+  const line = architect.split("\n").find((l) => l.startsWith("- **Files:**"));
+  assert.ok(line, "architect.md has no **Files:** guidance bullet");
+  return line;
+}
+
+test("every root file in a Files line is written with ./, in the template, its guidance and the self-review", () => {
+  const guidance = filesGuidance();
+  assert.ok(guidance.includes("every file at the repo's root is written with `./`"), "the guidance says every root file takes ./");
+  for (const s of ["`./README.md`", "`./CHANGELOG.md`", "`./package.json`", "`./Makefile`"]) {
+    assert.ok(guidance.includes(s), `the Files guidance lacks ${s}`);
+  }
+  const files = exampleTask().filter((l) => /^- (?:Create|Modify|Test):/.test(l));
+  assert.ok(
+    files.some((l) => spans(l).some((s) => /^\.\/[^/]+$/.test(s))),
+    "the example task shows a root file written with ./",
+  );
+  assert.ok(
+    architect.includes("is every root file in a Files line written with `./`"),
+    "the self-review checks root files are written with ./",
+  );
+});
+
+test("readTaskLines reads the guidance's root files written with ./ with no barrier, and bare as a barrier", () => {
+  const roots = spans(filesGuidance()).filter((s) => /^\.\/[^/]+\.[a-z]+$/.test(s));
+  assert.ok(roots.includes("./README.md") && roots.includes("./package.json"), "the guidance shows ./README.md and ./package.json");
+  const task = (names: string[]): string =>
+    ["**Files:**", ...names.map((n) => `- Modify: \`${n}\``), "", "**Depends on:** none"].join("\n");
+  const lines = readTaskLines(task(roots));
+  assert.deepEqual(lines.barriers, []);
+  assert.ok(lines.paths.includes("README.md") && lines.paths.includes("package.json"), "the root files are read as paths");
+  const bare = readTaskLines(task(roots.map((s) => s.slice(2))));
+  assert.ok(bare.barriers.includes("bare-name README.md"), "a bare root name is a barrier");
+});
+
+test("the self-review checks an Alone line has no brackets, and the guidance says what Consumes and Produces name", () => {
+  assert.ok(
+    architect.includes("does every Alone line start `**Alone:**`, with no brackets"),
+    "the self-review checks the Alone line's brackets",
+  );
+  assert.ok(
+    architect.includes(
+      "`Consumes:` names what the task uses from earlier tasks and `Produces:` what later tasks rely on, each in backticks with its exact signature, or `none`",
+    ),
+    "the Interfaces guidance says what Consumes and Produces name",
+  );
+});
