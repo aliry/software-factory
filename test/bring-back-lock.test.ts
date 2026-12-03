@@ -12,7 +12,7 @@ import type { TakenClone } from "../src/run/clone.ts";
 import { alive, factory, hasRef, record, runDir, runIn, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
-import type { FakeRecord } from "./helpers/fake-claude.ts";
+import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome, tempRepo, TEST_RUN } from "./helpers/tmp.ts";
 
 /*
@@ -140,7 +140,7 @@ describe("bringBranchBack takes the runs' lock in turns", { skip: process.platfo
  * A factory whose fake waits for `go` after its commit and report, so a test can act while the
  * run is under way (as `gated` in run-lifecycle.test.ts).
  */
-function gated(t: TestContext): { f: Factory; go: string } {
+function gated(t: TestContext, b: Omit<FakeBehavior, "commit" | "waitFor"> = {}): { f: Factory; go: string } {
   const gate = tempDir(t);
   const go = join(gate, "go");
   t.after(() => {
@@ -148,7 +148,7 @@ function gated(t: TestContext): { f: Factory; go: string } {
     writeFileSync(go, "");
   });
   const f = factory(t);
-  f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
+  f.env.PATH = `${installFakeClaude(t, { ...b, commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
   return { f, go };
 }
 
@@ -274,6 +274,26 @@ describe("factory-run's bring-back waits for the runs' lock in turns", { skip: p
     assert.deepEqual(rec.integrity, ["main-checkout-changed:.git/hooks/pre-commit"]);
     assert.ok(rec.kept && rec.kept.length > 0, "the clone is kept");
     assert.equal(hasRef(f, `refs/heads/${BRANCH}`), false);
+  });
+
+  test("a worker ended at a usage limit, then SIGTERM at the held lock → stopped-limit (3), its reset kept, nothing fetched (code M5)", async (t) => {
+    const { f, go } = gated(t, { exit: 1, result: { is_error: true, result: "You've hit your session limit · resets 3pm" } });
+    const runner = startBin(t, f);
+    const fake = await fakeStarted(f, "r0001");
+    await holdLock(t, join(f.workspace, "runs"));
+    writeFileSync(go, "");
+    await until(() => !alive(fake.pid), 30_000);
+    await atBringBack(f, "r0001");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 3, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode, rec.fetched], ["stopped-limit", "usage-limit", 3, false]);
+    assert.match(rec.resetsAt ?? "", /^\d{4}-\d{2}-\d{2}T15:00:00[+-]\d{2}:\d{2}$/);
+    assert.match(r.stderr, /SIGTERM came while the bring-back waited for the runs' lock: nothing was brought back/);
+    assert.ok(rec.kept && rec.kept.length > 0, "the clone is kept");
+    assert.equal(hasRef(f, `refs/heads/${BRANCH}`), false);
+    assert.doesNotMatch(r.stderr, LATE);
   });
 
   test("SIGTERM during the worker, the lock held → the runner waits, then brings the branch back", async (t) => {

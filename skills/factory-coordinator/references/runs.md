@@ -333,7 +333,7 @@ A Copilot run may also have waited on a usage limit: how Copilot behaves at one 
 factory-run --stop <run-id>
 ```
 
-- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run. The one exception: a run stopped while its bring-back waits for the lock ends `stopped` with nothing brought back (`fetched: false`, its clone kept), so it is started again at its old base, or, for a stop you sent, handled as the ledger says.
+- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run. The one exception: a run stopped while its bring-back waits for the lock ends `stopped` with nothing brought back (`fetched: false`, its clone kept), so it is started again at its old base, or, for a stop you sent, handled as the ledger says; one whose worker had already ended at a usage limit stays `stopped-limit` (exit 3), its reset time kept.
 - **Send it once, then wait** for the completion notice. A second stop hurries the run: its worker's processes are killed at once, with no grace to finish what they were writing.
 - **`run-not-live`** (65): the run isn't `running`, or its runner is gone, or can't be shown to be the run's. Look at the briefing: a runner gone is "process gone" (above), and a pid that can't be shown to be the runner's goes to the owner.
 - **Ledger it** as `<run-id> stopped: <why>`, in your words. Once the run has ended, give it one of the two fixed entries, `<run-id> abandoned` when nothing takes over its work or `<run-id> replaced by <run-id>` when a run does, and close it ("Runs the briefing lists" and "Closing a run", above).
