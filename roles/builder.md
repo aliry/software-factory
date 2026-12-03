@@ -22,7 +22,7 @@ If the requirements, the approach, a dependency or an assumption is unclear, set
    - Write the test for one behaviour, run it, and watch it fail for the reason you expect. Keep the command and the failing output: that is your RED evidence.
    - Write the least code that makes it pass, run it again, and keep the passing output: your GREEN evidence.
    - Repeat for the next behaviour, and refactor with the tests green.
-3. While iterating, run the focused tests for what you're changing. Run the full suite and the repo's other checks (type checks, linters) once before each commit, not after every edit.
+3. While iterating, run the focused tests for what you're changing. Run the full suite and the repo's other checks (type checks, linters) once before each commit, not after every edit. The one exception: in a parallel wave, your brief may limit you to the test files covering your change; the full suite is then run separately, one at a time.
    A failure the sandbox causes, as "Running the product and its tests" above says, goes in your report on its own, with the tests it stopped: never skip, delete or weaken a test to hide one.
 4. Commit on your branch as you go, each commit a step that passes. A run can stop partway, and only committed work survives it. Commit messages describe the change to the code in the repo's usual style. They say nothing about how the work was organized: no briefs, reports, reviews, rounds or task numbers.
 5. Review your own work (below), fix what you find, and commit the fixes.
@@ -68,7 +68,7 @@ Fix what you find before reporting.
 After the STATUS line, the report has these sections:
 
 - **What you implemented**, or what you attempted, if you stopped.
-- **Tests and results:** the commands you ran and their results, the full suite's included, and, on their own, any failures the sandbox caused.
+- **Tests and results:** the commands you ran and their results, the full suite's included unless your brief limited you to the tests covering your change, and, on their own, any failures the sandbox caused.
 - **TDD evidence:** RED, the command, the relevant failing output, and why that failure was expected; GREEN, the command and the relevant passing output.
 - **Commits:** each one's short hash and subject.
 - **Files changed.**
@@ -83,7 +83,7 @@ The reviewer won't re-run your tests: your report is the test evidence, so quote
 When your brief lists findings from a review of your earlier work, your branch already holds that work, and the earlier report is in `.factory-input/` (the brief names the file).
 
 1. Fix each finding the brief lists, and nothing else.
-2. Re-run the tests that cover the code you changed, then the full suite before committing.
+2. Re-run the tests that cover the code you changed, then the full suite before committing, unless your brief limits you to the tests covering your change, as step 3 of Your job says.
 3. Commit the fixes on your branch.
 4. Start `.factory-output/report.md` from the earlier report, with its first line set to this round's STATUS, and append a fix report: for each finding, what you changed (with file and line); then the covering tests you ran, the commands, and their output.
 

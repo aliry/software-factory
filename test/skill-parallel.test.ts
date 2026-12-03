@@ -301,11 +301,13 @@ test("a held task: its wave closes without it, and it rejoins on its own line at
 test("the breaker's thresholds and its fallback to waves of one (call 15)", () => {
   says("references/parallel.md", [
     "a second merge conflict in one milestone",
-    "a suite run that fails on what no task's own suite showed",
+    "a suite run that fails on what no task's tests showed",
     "two missing edges in one wave",
     "waves of one",
     "say why in the milestone summary",
   ]);
+  // A parallel builder may run only the test files covering its change, so the breaker never counts on its own suite.
+  saysNot("references/parallel.md", ["what no task's own suite showed"]);
 });
 
 test("milestones, triage fix tasks and the final fix wave run one at a time in both modes (call 13)", () => {

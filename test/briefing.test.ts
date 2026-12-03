@@ -45,7 +45,7 @@ function first(ws: string): string {
 const STEPS = "Last steps, quoted from the workspace ledger:";
 const NEXT = "Next step, quoted from the workspace ledger:";
 const LAST_LINE =
-  "Load the software-factory:factory-coordinator skill, and follow its start-up steps: check-ins only when auto-resume is on.";
+  "Load the software-factory:factory-coordinator skill, and follow its start-up steps: check-ins as step 4 says, an acting one at auto-resume on, a notify-only one at off, while a run is live.";
 
 /** Every bash on this Mac the hook might be run by (`bash` on the owner's PATH): macOS's 3.2 first. */
 const BASHES = ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"].filter((b) => existsSync(b));

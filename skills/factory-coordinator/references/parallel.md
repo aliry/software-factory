@@ -99,7 +99,7 @@ Nothing rebases a task's branch: it merges as built and reviewed. A conflict is 
 
 Every parallel builder's brief says points 1 and 3, in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.
 
-**Full suites one at a time.** Full test suites of parallel tasks run one at a time on one machine (or within a small cap), while builders run only the test files covering their change. With several suites, builders and builds at once, a load average of 60 made timing tests fail in every task, and builders then edited shared tests' timing, out of scope. A test failing outside a task's files is not that task's to change. It is a finding for the suite run and its fix task.
+**Full suites one at a time.** Full test suites of parallel tasks run one at a time on one machine (or within a small cap), while builders run only the test files covering their change. With several suites, builders and builds at once, a load average of 60 made timing tests fail in every task, and builders then edited shared tests' timing, out of scope. A test failing outside a task's files is not that task's to change. It is a finding for the suite run and its fix task. Every parallel builder's brief limits it to the test files covering its change, as the builder role allows in a parallel wave: the suite run after its merge runs the full suite.
 
 ## The factors
 
@@ -146,7 +146,7 @@ A run that reported DONE and brought back no commit of its own has no head: `--t
 
 ### The breaker
 
-After a second merge conflict in one milestone, or a suite run that fails on what no task's own suite showed, or two missing edges in one wave, run the rest of that milestone in waves of one, as a decision of your own, and say why in the milestone summary. The next milestone starts in `auto` again.
+After a second merge conflict in one milestone, or a suite run that fails on what no task's tests showed, or two missing edges in one wave, run the rest of that milestone in waves of one, as a decision of your own, and say why in the milestone summary. The next milestone starts in `auto` again.
 
 ## The ledger and a resume
 

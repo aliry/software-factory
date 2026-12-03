@@ -598,7 +598,15 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.",
       ],
     ],
-    ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
+    [
+      "learning.md",
+      coordinatorFile("references/learning.md"),
+      [
+        "A change of `auto-resume`",
+        "a run that hangs",
+        "at `off`, nothing spends the owner's usage pool while they are away, though a notify-only check-in still tells them what finished while a run is live",
+      ],
+    ],
     ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
     [
       "trial/onboarding/runbook.md",
@@ -708,6 +716,26 @@ test("parallel.md: full suites of parallel tasks one at a time; builders run onl
   ]) {
     assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
   }
+});
+
+test("a parallel builder's brief limits it to the tests covering its change, as the builder role's exception allows", () => {
+  const parallel = coordinatorFile("references/parallel.md");
+  const anchor = "Every parallel builder's brief limits it to the test files covering its change, as the builder role allows in a parallel wave";
+  assert.ok(parallel.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  const role = readFileSync(join(root, "roles/builder.md"), "utf8");
+  for (const exception of [
+    "in a parallel wave, your brief may limit you to the test files covering your change; the full suite is then run separately, one at a time",
+    "unless your brief limits you to the tests covering your change, as step 3 of Your job says",
+  ]) {
+    assert.ok(role.includes(exception), `roles/builder.md doesn't say ${exception}`);
+  }
+  const rebuild = coordinatorFile("references/milestones.md")
+    .split("\n")
+    .find((line) => line.includes("**Its brief** is the task's own brief as before"));
+  assert.ok(
+    rebuild?.includes("then run the full suite, or, in a parallel wave, only the test files covering its change when the brief limits it so, as the builder role allows"),
+    `milestones.md's rebuild brief doesn't say what the builder role says: ${rebuild}`,
+  );
 });
 
 test("factory-merge --main's not-on-main and the reserved main-branch names are named, with what to do", () => {
