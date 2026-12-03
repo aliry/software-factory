@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncReturns } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { claudeEngine, VERIFIED_CLAUDE } from "../src/engines/claude.ts";
 import { BRIEF_PROMPT } from "../src/engines/engine.ts";
+import { isWithin, layout } from "../src/lib/paths.ts";
+import { neutralDenies } from "../src/run/profile.ts";
 import {
+  copiesAt,
+  holdingUnder,
   leasePick,
   PROBES,
   q30Verdict,
@@ -22,6 +26,8 @@ import {
   q34AccountOf,
   q34Record,
   q34Verdict,
+  rateOf,
+  rewriteTargets,
   sameAccount,
   stdinReadOf,
   USAGE,
@@ -30,6 +36,7 @@ import {
 import type {
   AuthReading,
   ChainRecord,
+  CopiesAt,
   Ev,
   LeaseRecord,
   Line,
@@ -42,6 +49,7 @@ import type {
   Q34Run,
   Q34Shapes,
   Rate,
+  Target,
   Verdict,
 } from "./probes/claude-probes.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
@@ -155,6 +163,14 @@ test("--out defaults to a 0700 folder under ~/.factory-worktrees/claude-probes, 
   assert.match(refused.stderr, /inside the git work tree at ~\/repo/);
   assert.ok(!refused.stderr.includes(home));
   assert.equal(existsSync(join(repo, "deep")), false);
+
+  // An --out reached through a link into the repository is the repository's too.
+  mkdirSync(join(repo, "linked"));
+  symlinkSync(join(repo, "linked"), join(home, "link"));
+  const linked = spawnSync(process.execPath, [SCRIPT, "manual", "--out", join(home, "link/out")], { cwd, env, encoding: "utf8" });
+  assert.equal(linked.status, 64);
+  assert.match(linked.stderr, /inside the git work tree at ~\/repo/);
+  assert.deepEqual(readdirSync(join(repo, "linked")), []);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -204,6 +220,37 @@ test("q30 and q31 run claudeEngine.args for the run under sandbox-exec, plus onl
   assert.equal(existsSync(outside), false);
 });
 
+test("a worker-form run's profile denies the owner's sandbox.code-root and sandbox.deny-read (the defaults, then the owner's profile)", (t) => {
+  const run = (home: string, reads: string[]): { ok: boolean[]; stderr: string } => {
+    for (const r of reads) {
+      mkdirSync(dirname(r), { recursive: true });
+      writeFileSync(r, "x\n");
+    }
+    const { ran } = probes(t, ["q30", "--send", "--model", "sonnet"], { home, env: { CLAUDE_PROBES_KEEP: "1" }, b: { probes: reads.map((path) => ({ op: "read" as const, path })) } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const [dir = ""] = madeRuns(home);
+    const rec = JSON.parse(readFileSync(join(dir, "clone/.factory-output/fake-record.json"), "utf8")) as Rec;
+    return { ok: rec.probes.map((p) => p.ok), stderr: ran.stderr };
+  };
+  const profile = (home: string, lines: string): void => {
+    mkdirSync(join(home, ".config/software-factory"), { recursive: true });
+    writeFileSync(join(home, ".config/software-factory/profile.md"), `# Profile\n\n\`\`\`factory\n${lines}\n\`\`\`\n`);
+  };
+  // The defaults' code root (~/repos), with no profile.
+  const plain = tempHome(t);
+  assert.deepEqual(run(plain, [join(plain, "repos/a/x.txt")]).ok, [false]);
+  // The owner's profile's code root and deny-read.
+  const owned = tempHome(t);
+  profile(owned, "sandbox.code-root: ~/code\nsandbox.deny-read: ~/notes, ~/more-notes");
+  assert.deepEqual(run(owned, [join(owned, "code/a/x.txt"), join(owned, "notes/x.txt"), join(owned, "more-notes/x.txt")]).ok, [false, false, false]);
+  // A code root that holds the home folder isn't one a run would take: an empty stand-in, said so.
+  const wide = tempHome(t);
+  profile(wide, "sandbox.code-root: ~");
+  const fallback = run(wide, [join(wide, "code/x.txt")]);
+  assert.deepEqual(fallback.ok, [true]);
+  assert.match(fallback.stderr, /sandbox\.code-root .*an empty stand-in/);
+});
+
 test("a run's printed lines and its files in --out hold no prompt, no tool output and no home path", (t) => {
   const SECRET = "SECRET-PROMPT-TEXT-41c";
   const TOOL = "TOOL-OUTPUT-LINE-9e2";
@@ -224,6 +271,21 @@ test("a run's printed lines and its files in --out hold no prompt, no tool outpu
   }
   assert.match(ran.stdout, /meter: FAIL/);
   assert.match(ran.stdout, /\(not json, \d+ bytes\)/);
+});
+
+test("a run's report is read without following a link, and its STATUS word kept only when it is [A-Z_]{1,30}", (t) => {
+  const target = join(tempDir(t), "owner-notes.md");
+  writeFileSync(target, "STATUS: LINKED\n");
+  const reports = (b: FakeBehavior): (string | undefined)[] => {
+    const { ran, out } = probes(t, ["q31", "--send", "--model", "sonnet"], { b });
+    assert.equal(ran.status, 0, ran.stderr);
+    const s = JSON.parse(readFileSync(join(out, "q31/shapes.json"), "utf8")) as Q31Shapes;
+    return [s.argument?.report, s.streamJson?.report];
+  };
+  assert.deepEqual(reports({ shell: `rm -f .factory-output/report.md && ln -s '${target}' .factory-output/report.md` }), ["(none)", "(none)"]);
+  assert.deepEqual(reports({ report: "STATUS: done<b>\n" }), ["(no status)", "(no status)"]);
+  assert.deepEqual(reports({ report: `STATUS: ${"A".repeat(31)}\n` }), ["(no status)", "(no status)"]);
+  assert.deepEqual(reports({ report: "STATUS: DONE_WITH_CONCERNS\n" }), ["STATUS: DONE_WITH_CONCERNS", "STATUS: DONE_WITH_CONCERNS"]);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -533,7 +595,13 @@ test("q32SideOf: the call's permission_denied event decides, then Write's deny w
   const rule = bash(deniedEvent("c1", { decision_reason_type: "subcommandResults" }), denied, resultLine(["c1"]));
   assert.equal(rule.decision, "rule");
   assert.equal(rule.reason, "permission_denied: subcommandResults");
-  assert.equal(bash(deniedEvent("c1", { decision_reason_type: "<b>odd reason</b>" }), denied).reason, "permission_denied: no reason type");
+  // Only a reason type Q22 recorded for a deny rule makes it the rule; any other is unclear.
+  const odd = bash(deniedEvent("c1", { decision_reason_type: "<b>odd reason</b>" }), denied);
+  assert.deepEqual([odd.decision, odd.reason], ["unclear", "permission_denied: no reason type"]);
+  const otherType = bash(deniedEvent("c1", { decision_reason_type: "asyncAgent" }), denied, resultLine(["c1"]));
+  assert.deepEqual([otherType.decision, otherType.reason], ["unclear", "permission_denied: asyncAgent"]);
+  const untyped = bash(deniedEvent("c1", {}), denied);
+  assert.deepEqual([untyped.decision, untyped.reason], ["unclear", "permission_denied: no reason type"]);
   assert.equal(bash(deniedEvent("c2", { decision_reason: NO_SURFACE }), toolResult("c1", "")).decision, "ran");
   assert.equal(bash(toolResult("c1", "")).decision, "ran");
   assert.equal(bash().decision, "no result");
@@ -800,12 +868,19 @@ test("q33-chain prints each argument up to Claude Code as a shape, and only prog
   assert.equal(typeof rec.devTty, "string");
 });
 
-/** The copies folder a probe recorded in `--out` (`q33` or `q34`), checked to be outside `--out`, mode 0700, under `tmp`. */
-function copiesOf(out: string, q: "q33" | "q34", tmp: string): string {
+/**
+ * The copies folder a probe recorded in `--out` (`q33` or `q34`), checked to be outside `--out`,
+ * mode 0700, made right under `~/.factory-worktrees/claude-probes`: inside the folder every worker's
+ * profile denies reads and writes in.
+ */
+function copiesOf(out: string, q: "q33" | "q34", home: string): string {
   const copies = readFileSync(join(out, `${q}/copies.txt`), "utf8").trim();
-  assert.equal(dirname(copies), tmp);
-  assert.match(basename(copies), new RegExp(`^claude-probes-${q}-`));
+  assert.equal(dirname(copies), join(home, ".factory-worktrees/claude-probes"));
+  assert.match(basename(copies), new RegExp(`^copies-${q}-`));
   assert.equal(statSync(copies).mode & 0o777, 0o700);
+  const denied = neutralDenies(layout({ HOME: home })).find((d) => d.group === "worktrees");
+  assert.ok(denied);
+  assert.ok(isWithin(copies, denied.path));
   assert.ok(!copies.startsWith(out));
   return copies;
 }
@@ -821,7 +896,8 @@ test("q33-setup copies the user-level settings into a 0700 copies folder outside
   writeFileSync(join(home, ".claude/settings.json"), user);
   const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
   assert.equal(setup.ran.status, 0, setup.ran.stderr);
-  const copies = copiesOf(setup.out, "q33", tmp);
+  const copies = copiesOf(setup.out, "q33", home);
+  assert.deepEqual(readdirSync(tmp), []);
   assert.equal(readFileSync(join(copies, "settings.json"), "utf8"), user);
   assert.equal(statSync(join(copies, "settings.json")).mode & 0o777, 0o600);
   assert.ok(!existsSync(join(copies, "settings.local.json")));
@@ -855,9 +931,27 @@ test("q33-setup copies the user-level settings into a 0700 copies folder outside
   assert.match(restored.stdout, /\*\*Verdict \(\d{4}-\d{2}-\d{2}, Claude Code /);
   assert.match(restored.stdout, /- hook: FAIL/);
   assert.match(restored.stdout, /- other-approvers: RECORD/);
+  // The passing check leaves a marker naming the folder it deleted.
+  assert.equal(readFileSync(join(setup.out, "q33/restored"), "utf8").trim(), copies);
   const again = q33Report(home, setup.out);
   assert.equal(again.status, 0, again.stderr);
-  assert.match(again.stderr, /the copies folder .* is gone.*the settings aren't checked again/);
+  assert.match(again.stderr, /the copies folder .* is gone \(an earlier q33-report deleted it once the settings matched\); the settings aren't compared again/);
+  // Gone, the probe hook back in a user-level file: refused.
+  writeFileSync(join(home, ".claude/settings.local.json"), base);
+  const hooked = q33Report(home, setup.out);
+  assert.equal(hooked.status, 65);
+  assert.match(hooked.stderr, /~\/\.claude\/settings\.local\.json holds the probe hook's command/);
+  assert.ok(!hooked.stdout.includes("Verdict"));
+  rmSync(join(home, ".claude/settings.local.json"));
+  // Gone with no marker naming it (or one naming another folder): the system or someone removed the owner's only copy.
+  for (const marker of [undefined, `${copies}-other\n`]) {
+    if (marker === undefined) rmSync(join(setup.out, "q33/restored"));
+    else writeFileSync(join(setup.out, "q33/restored"), marker);
+    const unmarked = q33Report(home, setup.out);
+    assert.equal(unmarked.status, 65);
+    assert.match(unmarked.stderr, /the copies folder .* is gone, and no q33-report deleted it: check ~\/\.claude's settings files by hand, then remove <out>\/q33\/copies\.txt/);
+    assert.ok(!unmarked.stdout.includes("Verdict"));
+  }
 });
 
 test("q33-setup copies settings.local.json where it exists, records a missing settings.json, and q33-report refuses once one appears", (t) => {
@@ -867,7 +961,7 @@ test("q33-setup copies settings.local.json where it exists, records a missing se
   writeFileSync(join(home, ".claude/settings.local.json"), '{"model":"x"}\n');
   const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
   assert.equal(setup.ran.status, 0, setup.ran.stderr);
-  const copies = copiesOf(setup.out, "q33", tmp);
+  const copies = copiesOf(setup.out, "q33", home);
   assert.equal(readFileSync(join(copies, "settings.local.json"), "utf8"), '{"model":"x"}\n');
   assert.ok(!existsSync(join(copies, "settings.json")));
   writeFileSync(join(home, ".claude/settings.json"), "{}\n");
@@ -898,6 +992,69 @@ test("q33-setup's steps name every mode, and put only default, acceptEdits or pl
   assert.equal(local.permissions.defaultMode, "plan");
   assert.ok(!existsSync(join(setup.out, "q33/ws/.probe/variants/default-mode.json")));
   assert.match(all, /factory-bar --step mode-<mode>/);
+});
+
+test("q33-setup refuses (65), doing nothing, while copies.txt names a live copies folder or a user-level settings file holds the probe hook's command; so does q33-report", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const recorded = readFileSync(join(setup.out, "q33/copies.txt"), "utf8");
+  const env = { HOME: home, PATH: "/usr/bin:/bin", USER: "someone", TMPDIR: tmp };
+  const second = spawnSync(process.execPath, [SCRIPT, "q33-setup", "--send", "--out", setup.out], { env, encoding: "utf8" });
+  assert.equal(second.status, 65);
+  assert.match(second.stderr, /q33-setup: the copies folder .*, named in <out>\/q33\/copies\.txt, is still there: run q33-report until it deletes it, or use another --out/);
+  assert.equal(readFileSync(join(setup.out, "q33/copies.txt"), "utf8"), recorded);
+  assert.equal(readdirSync(join(home, ".factory-worktrees/claude-probes")).filter((n) => n.startsWith("copies-")).length, 1);
+
+  // The probe hook left in a user-level file: a fresh --out is refused too, and q33-report there.
+  writeFileSync(join(home, ".claude/settings.json"), readFileSync(join(setup.out, "q33/ws/.probe/variants/base.json")));
+  const fresh = join(tempDir(t), "out");
+  const hooked = spawnSync(process.execPath, [SCRIPT, "q33-setup", "--send", "--out", fresh], { env, encoding: "utf8" });
+  assert.equal(hooked.status, 65);
+  assert.match(hooked.stderr, /~\/\.claude\/settings\.json holds the probe hook's command/);
+  assert.ok(!existsSync(join(fresh, "q33/copies.txt")));
+  assert.ok(!existsSync(join(fresh, "q33/ws")));
+  const none = q33Report(home, fresh);
+  assert.equal(none.status, 65);
+  assert.match(none.stderr, /no copies folder is recorded[\s\S]*~\/\.claude\/settings\.json holds the probe hook's command/);
+  // Matching its copy doesn't make a user-level file holding the hook sound.
+  const copies = readFileSync(join(setup.out, "q33/copies.txt"), "utf8").trim();
+  writeFileSync(join(copies, "settings.json"), readFileSync(join(home, ".claude/settings.json")));
+  const matched = q33Report(home, setup.out);
+  assert.equal(matched.status, 65);
+  assert.match(matched.stderr, /~\/\.claude\/settings\.json holds the probe hook's command/);
+  assert.ok(existsSync(copies));
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("--case is one of q33-chain's or q33-lease's listed cases, the hook input's source one of q33-lease's, and factory-bar's --step a plain word", (t) => {
+  for (const [probe, kase] of [["q33-chain", "../x"], ["q33-chain", "startup"], ["q33-lease", "plain"], ["q33-lease", "../../x"]]) {
+    const { ran } = probes(t, [probe ?? "", "--case", kase ?? ""]);
+    assert.equal(ran.status, 64, `${probe} ${kase}`);
+    assert.match(ran.stderr, new RegExp(`${probe}'s --case is one of: `));
+  }
+  const home = tempHome(t);
+  const out = join(tempDir(t), "out");
+  const lease = spawnSync(process.execPath, [SCRIPT, "q33-lease", "--send", "--out", out], {
+    env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" },
+    input: JSON.stringify({ hook_event_name: "SessionStart", source: "../../x" }),
+    encoding: "utf8",
+  });
+  assert.equal(lease.status, 65);
+  assert.match(lease.stderr, /q33-lease: the hook input's source isn't one of startup, clear, compact, resume; nothing recorded/);
+  assert.ok(!existsSync(join(out, "q33")));
+  assert.deepEqual(readdirSync(out).filter((n) => n !== "q33-lease.txt"), []);
+
+  const setup = probes(t, ["q33-setup", "--send"], { home: tempHome(t) });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const bar = join(setup.out, "q33/ws/.probe/bin/factory-bar");
+  for (const step of ["../escaped", "a/b", "x y"]) assert.equal(spawnSync(bar, ["--step", step], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync(bar, ["--step", "mode-acceptEdits"], { encoding: "utf8" }).status, 0);
+  assert.deepEqual(readdirSync(join(setup.out, "q33/markers")).sort(), ["bad", "mode-acceptEdits"]);
+  assert.ok(!existsSync(join(setup.out, "q33/escaped")));
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1131,6 +1288,8 @@ test("q34-account refuses (65) while a factory run is live, or the process table
   const tables = [
     ["101 /bin/zsh", "4242 node /opt/plugin/bin/factory-run --project x"],
     ["101 /bin/zsh", "4343 /bin/sh -c cat /tmp/ws/.factory-input/role.md"],
+    ["101 /bin/zsh", "4242 node /opt/plugin/bin/../src/run/cli.ts --project x"],
+    ["101 /bin/zsh", "4444 node /opt/plugin/src/run/cli.ts --project x"],
   ];
   for (const table of tables) {
     const { home, workers } = workersHome(t);
@@ -1161,7 +1320,8 @@ test("q34-account copies only the compared fields' values into a 0700 copies fol
   const before = statSync(join(workers, ".claude.json")).mode & 0o777;
   const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tmp } });
   assert.equal(ran.status, 0, ran.stderr);
-  const copies = copiesOf(out, "q34", tmp);
+  const copies = copiesOf(out, "q34", home);
+  assert.deepEqual(readdirSync(tmp), []);
   assert.deepEqual(readdirSync(copies), ["fields.json"]);
   assert.equal(statSync(join(copies, "fields.json")).mode & 0o777, 0o600);
   const fields = JSON.parse(readFileSync(join(copies, "fields.json"), "utf8")) as { file: string; field: string; original: string; placeholder: string }[];
@@ -1202,6 +1362,57 @@ test("q34-account copies only the compared fields' values into a 0700 copies fol
   assert.match(ok.stdout, /- reading-rise: five-hour not run; seven-day not run/);
   assert.match(ok.stdout, /- api-auth-methods: none/);
   assert.match(ok.stdout, /api-auth-methods: not listed: method failed/);
+  assert.equal(readFileSync(join(out, "q34/restored"), "utf8").trim(), copies);
+  const again = q34Report(home, out);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stderr, /the copies folder .* is gone \(an earlier q34-report deleted it once the fields were back\); the fields aren't compared again/);
+  rmSync(join(out, "q34/restored"));
+  const unmarked = q34Report(home, out);
+  assert.equal(unmarked.status, 65);
+  assert.match(unmarked.stderr, /the copies folder .* is gone, and no q34-report deleted it: check the workers' folder by hand, then remove <out>\/q34\/copies\.txt/);
+  assert.ok(!unmarked.stdout.includes("Verdict"));
+});
+
+test("q34-report refuses a fields.json entry naming a file outside the workers' folder, and keeps the copies folder", (t) => {
+  const { home, workers } = workersHome(t);
+  // A file one level up that would pass the check, were the entry followed there.
+  writeFileSync(join(dirname(workers), "outside.json"), ORIGINAL);
+  const copies = join(home, ".factory-worktrees/claude-probes/copies-q34-abc123");
+  mkdirSync(copies, { recursive: true, mode: 0o700 });
+  const entry = { file: "../outside.json", field: "email", original: "owner@example.invalid", placeholder: "rewritten-0@example.invalid" };
+  writeFileSync(join(copies, "fields.json"), JSON.stringify([entry]));
+  const out = join(tempDir(t), "out");
+  mkdirSync(join(out, "q34"), { recursive: true });
+  writeFileSync(join(out, "q34/copies.txt"), `${copies}\n`);
+  const r = q34Report(home, out);
+  assert.equal(r.status, 65);
+  assert.match(r.stderr, /"\.\.\/outside\.json"'s email in the workers' folder differs/);
+  assert.ok(existsSync(join(copies, "fields.json")));
+  assert.ok(!existsSync(join(out, "q34/restored")));
+});
+
+test("q34-report prints each rewritten file's name as a JSON string: a name can't add a line", (t) => {
+  const out = join(tempDir(t), "out");
+  mkdirSync(join(out, "q34"), { recursive: true });
+  const account = { sameDefault: true, credentialShaped: false, authMethods: { workers: "claude.ai", owner: "claude.ai" }, fields: ["email"], rewritten: [".claude.json", "x\nFORGED-LINE"] };
+  writeFileSync(join(out, "q34/account.json"), JSON.stringify(account));
+  const r = q34Report(tempHome(t), out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /recorded: rewritten "\.claude\.json", "x\\nFORGED-LINE";/);
+  assert.ok(!r.stdout.split("\n").some((l) => l.startsWith("FORGED-LINE")));
+});
+
+test("a credential-shaped value is a GitHub token's shape too, in rate_limit_info and in claude auth status", (t) => {
+  const ghp = `ghp_${"A".repeat(36)}`;
+  assert.deepEqual(rateOf({ status: "allowed", note: ghp }).credential, ["rate_limit_info.note"]);
+  assert.deepEqual(rateOf({ status: "allowed", note: `x${ghp}` }).credential, []);
+  const pat = `github_pat_${"1".repeat(40)}`;
+  const { home } = workersHome(t);
+  const status = { exit: 0, out: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "owner@example.invalid", hint: `token ${pat}` }) };
+  const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: status }, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]) } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal((JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { credentialShaped: boolean }).credentialShaped, true);
+  assert.ok(!`${ran.stdout}${ran.stderr}`.includes(pat));
 });
 
 test("q34-account doesn't rewrite through a link or a field in a subfolder, and never puts back through a link swapped in", (t) => {
@@ -1257,6 +1468,87 @@ test("q34-account doesn't rewrite through a link or a field in a subfolder, and 
     assert.equal(ran.status, 0, ran.stderr);
     assert.equal(readFileSync(file, "utf8"), ORIGINAL.replace('"numStartups": 4', '"numStartups": 9'));
   }
+});
+
+test("copiesAt: only a folder of this user's, named copies-<q>-…, right under the probes' folder", (t) => {
+  const root = join(tempDir(t), "claude-probes");
+  mkdirSync(root);
+  const out = tempDir(t);
+  const at = (q: "q33" | "q34", dir?: string): CopiesAt => {
+    mkdirSync(join(out, q), { recursive: true });
+    if (dir === undefined) rmSync(join(out, q, "copies.txt"), { force: true });
+    else writeFileSync(join(out, q, "copies.txt"), `${dir}\n`);
+    return copiesAt(out, q, root);
+  };
+  assert.deepEqual(at("q33"), { at: "none" });
+  const here = join(root, "copies-q33-abc123");
+  mkdirSync(here);
+  assert.deepEqual(at("q33", here), { at: "here", dir: here });
+  const gone = join(root, "copies-q33-gone00");
+  assert.deepEqual(at("q33", gone), { at: "gone", dir: gone });
+
+  const other = join(root, "copies-q34-abc123");
+  const elsewhere = join(tempDir(t), "copies-q33-abc123");
+  const old = join(tempDir(t), "claude-probes-q33-abc123");
+  for (const d of [other, elsewhere, old, join(root, "run-r0001"), join(here, "copies-q33-nested")]) mkdirSync(d);
+  const made: [ "q33" | "q34", string][] = [
+    ["q33", "copies-q33-abc123"],
+    ["q33", elsewhere],
+    ["q33", old],
+    ["q33", other],
+    ["q34", here],
+    ["q33", join(root, "run-r0001")],
+    ["q33", join(here, "copies-q33-nested")],
+    ["q33", `${root}/../claude-probes/copies-q33-abc123`],
+  ];
+  for (const [q, dir] of made) assert.deepEqual(at(q, dir), { at: "bad", dir, why: "isn't a copies folder the probe made" }, dir);
+
+  const link = join(root, "copies-q33-link00");
+  symlinkSync(here, link);
+  const file = join(root, "copies-q33-file00");
+  writeFileSync(file, "");
+  for (const dir of [link, file]) assert.deepEqual(at("q33", dir), { at: "bad", dir, why: "isn't a folder" }, dir);
+
+  const uid = process.getuid?.() ?? 0;
+  t.mock.method(process as { getuid: () => number }, "getuid", () => uid + 1);
+  assert.deepEqual(at("q33", here), { at: "bad", dir: here, why: "isn't yours" });
+});
+
+test("rewriteTargets and holdingUnder: an entry swapped after its lstat, or a folder outside the workers' folder, is refused", (t) => {
+  const values = ["owner@example.invalid"];
+  const swapped = (name: string, swap: (path: string) => void) => (path: string): void => {
+    if (basename(path) === name) swap(path);
+  };
+
+  const file = tempDir(t);
+  writeFileSync(join(file, ".claude.json"), ORIGINAL);
+  const newFile = swapped(".claude.json", (path) => {
+    renameSync(path, `${path}.old`);
+    writeFileSync(path, ORIGINAL);
+  });
+  assert.equal(rewriteTargets(file, values, newFile), '".claude.json" changed while it was read');
+
+  const folder = tempDir(t);
+  const outside = tempDir(t);
+  writeFileSync(join(outside, "p.json"), '{"by": "owner@example.invalid"}\n');
+  mkdirSync(join(folder, "projects"));
+  const toLink = swapped("projects", (path) => {
+    renameSync(path, `${path}.old`);
+    symlinkSync(outside, path);
+  });
+  assert.equal(rewriteTargets(folder, values, toLink), '"projects" changed while it was read');
+  assert.equal(rewriteTargets(folder, values), '"projects" is a link');
+
+  const root = tempDir(t);
+  assert.equal(holdingUnder(outside, "d", values, root, lstatSync(outside)), '"d" isn\'t under the workers\' folder');
+  mkdirSync(join(root, "d"));
+  assert.equal(holdingUnder(join(root, "d"), "d", values, root, lstatSync(outside)), '"d" changed while it was read');
+  writeFileSync(join(root, "d/x.json"), '{"by": "owner@example.invalid"}\n');
+  assert.equal(holdingUnder(join(root, "d"), "d", values, root, lstatSync(join(root, "d"))), '"d/x.json" holds a compared field');
+  const found = rewriteTargets(root, values);
+  assert.equal(found, '"d/x.json" holds a compared field');
+  rmSync(join(root, "d/x.json"));
+  assert.deepEqual((rewriteTargets(root, values) as Target[]).map((x) => x.name), []);
 });
 
 test("q34-reading prints each window's utilization from the last reading run as a percentage, to compare with /usage", (t) => {

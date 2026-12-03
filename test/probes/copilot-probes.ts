@@ -145,7 +145,7 @@ export function countToken(text: string, token: string): number {
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Any GitHub token's shape (`gh[opsur]_…`, `github_pat_…`): a backstop for the owner's own tokens. */
-const GITHUB_TOKEN_SHAPE = "(?<![A-Za-z0-9_])(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})";
+export const GITHUB_TOKEN_SHAPE = "(?<![A-Za-z0-9_])(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})";
 
 /**
  * `text` with `token` as `<token>`, any other GitHub token's shape as `<github token>`, the

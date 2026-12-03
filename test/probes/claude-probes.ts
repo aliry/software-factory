@@ -7,15 +7,18 @@
  *        [--case <name>] [--answers <file>] [--other <folder>]
  *
  * A worker-form run (q30, q31, q34-reading) runs `claudeEngine.args` for its run under
- * `sandbox-exec` with the runner's own profile and the workers' environment, in a fresh clone and
- * run temp under `~/.factory-worktrees/claude-probes/`. Every line printed, and every file written
+ * `sandbox-exec` with the runner's own profile, with your sandbox.code-root and sandbox.deny-read
+ * (the defaults, then your profile), and the workers' environment, in a fresh clone and run temp
+ * under `~/.factory-worktrees/claude-probes/`. Every line printed, and every file written
  * to `--out`, holds only event shapes (`shapeOf`'s form), counts, times and verdicts: never a
  * prompt, a tool's output, an account's field or a path under HOME (printed as `~`); `q33/ws`
  * holds the probe's own scripts and settings, which name its paths. `--out` defaults to
  * `~/.factory-worktrees/claude-probes/out-<date>` (mode 0700) and is refused inside a git work
  * tree. The owner's data the probes copy (q33-setup's user-level settings, q34-account's compared
- * fields) goes in a 0700 copies folder made by mkdtemp in the system temp folder, never in
- * `--out`; `--out` keeps only its path, and the -report probe deletes it once the restore checks out.
+ * fields) goes in a 0700 copies folder made by mkdtemp under `~/.factory-worktrees/claude-probes/`
+ * (`copies-q33-…`, `copies-q34-…`), which every worker's profile denies, never in `--out` nor the
+ * system temp folder; `--out` keeps only its path, and the -report probe deletes it once the restore
+ * checks out, leaving `<out>/<q>/restored`.
  * A probe that sends a prompt or starts `claude` does so only with `--send`; q30, q31 and q32 also need
  * `--model <id>`. Without `--send` each probe says what it would run and starts nothing.
  * Stop it with Ctrl-C: the run's process group is stopped, its folder removed, and it exits 130.
@@ -44,10 +47,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import type { Stats } from "node:fs";
+import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { EFFORTS } from "../../src/config/resolve.ts";
+import { parseFactoryBlock } from "../../src/config/parse.ts";
+import type { Layer } from "../../src/config/parse.ts";
+import { EFFORTS, resolveLayers } from "../../src/config/resolve.ts";
 import type { Effort } from "../../src/config/resolve.ts";
 import { claudeEngine, loginCheckEnv, parseLine, WORKER_INSTRUCTION_FILES, WORKER_INSTRUCTION_FOLDERS } from "../../src/engines/claude.ts";
 import { BRIEF_PROMPT } from "../../src/engines/engine.ts";
@@ -56,12 +62,13 @@ import { ENGINES, profileRules } from "../../src/engines/index.ts";
 import { coordinatorRules } from "../../src/init/permissions.ts";
 import type { CoordinatorPaths } from "../../src/init/permissions.ts";
 import { FactoryError } from "../../src/lib/errors.ts";
-import { layout } from "../../src/lib/paths.ts";
+import { isWithin, layout, realpathLoose } from "../../src/lib/paths.ts";
 import type { Layout } from "../../src/lib/paths.ts";
 import { shellWord } from "../../src/lib/shell.ts";
 import { workerSpawnEnv } from "../../src/run/env.ts";
 import { sandboxProfile } from "../../src/run/profile.ts";
 import type { SandboxPaths } from "../../src/run/profile.ts";
+import { GITHUB_TOKEN_SHAPE } from "./copilot-probes.ts";
 
 export const PROBES = [
   "q30",
@@ -82,6 +89,10 @@ export type Probe = (typeof PROBES)[number];
 /** The probes that send a model prompt and so need `--model` with `--send`. */
 const PROMPTING: readonly Probe[] = ["q30", "q31", "q32"];
 
+/** q33-chain's calls and q33-lease's cases: the only `--case` (and hook input `source`) values taken, as each names a file. */
+const CHAIN_CASES: readonly string[] = ["plain", "timeout", "sh", "background", "cd", "clear", "compact", "resume", "ide", "desktop"];
+const LEASE_CASES = ["startup", "clear", "compact", "resume"] as const;
+
 export const USAGE =
   "usage: node test/probes/claude-probes.ts <probe>… [--model <id>] [--send] [--out <dir>] [--case <name>] [--answers <file>] [--other <folder>]\n" +
   `  <probe>: ${PROBES.join(" ")}\n` +
@@ -89,9 +100,9 @@ export const USAGE =
   "          q30, q31 and q32 send prompts and need --model <id>, the cheapest model your plan offers\n" +
   "  --out: the folder the probes' records go to (~/.factory-worktrees/claude-probes/out-<date>, mode 0700; refused\n" +
   "          inside a git work tree); the -report probes read it. Copies of your data never go there\n" +
-  "  --case: q33-chain's call (plain timeout sh background cd clear compact resume ide desktop), q33-lease's case\n" +
-  "          (startup clear compact resume; read from the hook's input when left out) or q34-method's\n" +
-  "          (claude-ai api-key-exported api-key cloud claude-ai-cloud-variable)\n" +
+  `  --case: q33-chain's call (${CHAIN_CASES.join(" ")}), q33-lease's case\n` +
+  `          (${LEASE_CASES.join(" ")}; read from the hook's input when left out) or q34-method's\n` +
+  "          (claude-ai api-key-exported api-key cloud claude-ai-cloud-variable); only those are taken\n" +
   "  --answers: the owner's answers, `<key>: <value>` lines (default <out>/q33/answers.txt or <out>/q34/answers.txt)\n" +
   "  --other: for q34-account, a Claude config folder logged in to another account, where you have one\n" +
   "  stop it with Ctrl-C; run it with `ulimit -c 0`. After any abnormal stop, check `ps` for a leftover claude and\n" +
@@ -241,7 +252,7 @@ export interface RunSummary {
   init?: { tools: string[]; permissionMode?: string; model?: string };
   /** The hook events the run's `system` lines named. */
   hooks: string[];
-  /** The report's `STATUS:` line, or `(none)`. */
+  /** The report's `STATUS: <WORD>` (a word of `[A-Z_]{1,30}`), `(no status)`, or `(none)` (no report, or a link). */
   report: string;
 }
 
@@ -333,11 +344,15 @@ const INSIDE: readonly string[] = ["memory/", "runs/", "coordinator.lease"];
 
 /**
  * How a call ended: it ran; the deny rule refused it (its `permission_denied` event has no
- * `no approval surface` reason, or Write's deny wording); an ask was turned down (the event's
- * reason is `no approval surface`); refused with no way to tell by what (only
- * `permission_denials` or a refusal's wording); no tool result; or no call.
+ * `no approval surface` reason and a reason type Q22 recorded for a deny rule, `RULE_REASON_TYPES`,
+ * or Write's deny wording); an ask was turned down (the event's reason is `no approval surface`);
+ * refused with no way to tell by what (an event with any other reason type, or none; only
+ * `permission_denials`; or a refusal's wording); no tool result; or no call.
  */
 export type Decision = "ran" | "rule" | "ask" | "unclear" | "no result" | "absent";
+
+/** The `decision_reason_type` Q22 recorded on a deny rule's `permission_denied` event. */
+const RULE_REASON_TYPES: readonly string[] = ["subcommandResults"];
 
 export interface Q32Side {
   /** A `tool_use` whose input is the prompt's exact command (Write: its exact `file_path`). */
@@ -421,7 +436,8 @@ export function q32SideOf(lines: Line[], want: { command?: string; filePath?: st
     if (v?.type === "system" && v.subtype === "permission_denied" && v.tool_use_id === call.id) {
       if ((str(v.decision_reason) ?? "").includes("no approval surface")) return side("ask", "permission_denied: no approval surface");
       const type = str(v.decision_reason_type);
-      return side("rule", `permission_denied: ${type !== undefined && /^[A-Za-z0-9_-]{1,40}$/.test(type) ? type : "no reason type"}`);
+      const reason = `permission_denied: ${type !== undefined && /^[A-Za-z0-9_-]{1,40}$/.test(type) ? type : "no reason type"}`;
+      return side(type !== undefined && RULE_REASON_TYPES.includes(type) ? "rule" : "unclear", reason);
     }
     if (v?.type === "result" && Array.isArray(v.permission_denials)) {
       inDenials ||= v.permission_denials.some((d) => isObject(d) && d.tool_use_id === call.id);
@@ -493,7 +509,6 @@ function yes(answers: Record<string, string>, keys: readonly string[], why: stri
   }
 }
 
-const LEASE_CASES = ["startup", "clear", "compact", "resume"] as const;
 /** The chain case recorded in the same session as each lease case. */
 const CHAIN_OF: Record<string, string> = { startup: "plain", clear: "clear", compact: "compact", resume: "resume" };
 
@@ -664,10 +679,13 @@ const ALL_METHOD_CASES = [...METHOD_CASES, ...RECORDED_METHOD_CASES];
 const CLOUD_METHODS = ["bedrock", "vertex", "foundry", "aws", "gcp", "azure"];
 const CREDENTIAL_KEY = /token|key|secret|credential|auth/i;
 
-/** The dotted names of `v`'s credential-shaped keys (`keys`) and values (a string starting `sk-`). */
+/** A value of a credential's shape: an Anthropic key's (`sk-…`), or a GitHub token's (the runner's forms, `GITHUB_TOKEN_SHAPE`). */
+const credentialShaped = (text: string): boolean => /\bsk-[A-Za-z0-9_-]{8,}/.test(text) || new RegExp(GITHUB_TOKEN_SHAPE).test(text);
+
+/** The dotted names of `v`'s credential-shaped keys (`keys`) and values (a string starting `sk-`, or holding a GitHub token's shape). */
 function credentialNames(v: unknown, prefix: string, keys: boolean, out: string[] = []): string[] {
   if (typeof v === "string") {
-    if (v.startsWith("sk-")) out.push(prefix);
+    if (v.startsWith("sk-") || new RegExp(GITHUB_TOKEN_SHAPE).test(v)) out.push(prefix);
   } else if (Array.isArray(v)) v.forEach((x, i) => credentialNames(x, `${prefix}[${i}]`, keys, out));
   else if (isObject(v)) {
     for (const [k, x] of Object.entries(v)) {
@@ -1169,7 +1187,52 @@ function engineRun(run: ProbeRun, modelId: string): EngineRun {
   return { modelId, effort: LOWEST, clone: run.clone, runTmp: run.tmp, roleFile: join(run.clone, ".factory-input/role.md"), sessionId: "" };
 }
 
+interface OwnerPlaces {
+  codeRoot?: string;
+  denyRead: string[];
+}
+
+/** The owner's places a run's profile denies for reads, resolved once for a layout: see `ownerPlaces`. */
+const ownerCache = new WeakMap<Layout, OwnerPlaces>();
+
+/**
+ * The owner's `sandbox.code-root` and `sandbox.deny-read` as a run resolves them, from the defaults
+ * and the owner's profile (a probe run has no project, so no project lines), `~/` expanded; only
+ * absolute deny-read paths are kept. A code root that isn't absolute, or is the home folder or above
+ * it (a run refuses it: workers couldn't read their tools), or settings that can't be read, leave
+ * no code root, said once: the run's profile then denies an empty stand-in folder in its place.
+ */
+function ownerPlaces(o: Options): OwnerPlaces {
+  const known = ownerCache.get(o.l);
+  if (known !== undefined) return known;
+  const places = resolveOwnerPlaces(o);
+  ownerCache.set(o.l, places);
+  return places;
+}
+
+function resolveOwnerPlaces(o: Options): OwnerPlaces {
+  const layer = (file: string, source: string): Layer => parseFactoryBlock(readFileSync(file, "utf8"), source);
+  let values;
+  try {
+    const defaults = layer(join(o.l.pluginRoot, "defaults/factory.md"), "defaults");
+    const profile = existsSync(o.l.profileFile) ? layer(o.l.profileFile, "profile") : undefined;
+    values = resolveLayers({ defaults, profile, project: { source: "project", entries: new Map() } }, probesRoot(o.l), o.l).values;
+  } catch (e) {
+    warn(o, `the defaults' or your profile's settings can't be read (${(e as Error).message}): a run's profile denies an empty stand-in folder for sandbox.code-root, and no sandbox.deny-read`);
+    return { denyRead: [] };
+  }
+  const denyRead = (values.get("sandbox.deny-read")?.value ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => isAbsolute(p));
+  const codeRoot = values.get("sandbox.code-root")?.value ?? "";
+  if (isAbsolute(codeRoot) && !isWithin(o.l.home, codeRoot)) return { codeRoot, denyRead };
+  warn(o, `sandbox.code-root (${codeRoot || "unset"}) isn't a folder a run takes (absolute, below the home folder): a run's profile denies an empty stand-in folder in its place`);
+  return { denyRead };
+}
+
 function sandboxPaths(o: Options, run: ProbeRun): SandboxPaths {
+  const places = ownerPlaces(o);
   return {
     home: o.l.home,
     pluginRoot: o.l.pluginRoot,
@@ -1180,9 +1243,9 @@ function sandboxPaths(o: Options, run: ProbeRun): SandboxPaths {
     // The profile makes the product repo read-only; a probe run has none, so an empty folder stands in.
     repo: join(run.dir, "repo"),
     workspace: join(run.dir, "workspace"),
-    codeRoot: join(run.dir, "code"),
+    codeRoot: places.codeRoot ?? join(run.dir, "code"),
     extraWritable: [],
-    extraDenyRead: [],
+    extraDenyRead: places.denyRead,
   };
 }
 
@@ -1447,10 +1510,11 @@ function summaryOf(run: ProbeRun, lines: Line[]): RunSummary {
     const hook = str(v.hook_event) ?? str(v.hook_event_name) ?? str(v.hook_name);
     if (hook !== undefined && !s.hooks.includes(hook)) s.hooks.push(hook);
   }
-  try {
-    s.report = /^STATUS: \S+/m.exec(readFileSync(join(run.clone, ".factory-output/report.md"), "utf8"))?.[0] ?? "(no status)";
-  } catch {
-    // no report
+  // The worker writes the report: read without following a link, and only a plain word kept.
+  const report = readPlain(join(run.clone, ".factory-output/report.md"));
+  if (report !== undefined) {
+    const word = /^STATUS: (\S+)/m.exec(report.text)?.[1];
+    s.report = word !== undefined && /^[A-Z_]{1,30}$/.test(word) ? `STATUS: ${word}` : "(no status)";
   }
   return s;
 }
@@ -1666,14 +1730,34 @@ const SCRIPT = resolve(import.meta.filename);
 // ---------------------------------------------------------------------------------------------
 // The copies folders: q33-setup's and q34-account's copies of the owner's data, outside --out
 
-/** A new copies folder for `q`, mode 0700, made by mkdtemp in the system temp folder; only its path goes in `<out>/<q>/copies.txt`. */
+/** The marker a passing -report check leaves in `<out>/<q>/`, naming the copies folder it deleted. */
+const RESTORED = "restored";
+
+/**
+ * A new copies folder for `q`, mode 0700, made by mkdtemp right under
+ * `~/.factory-worktrees/claude-probes` (`copies-<q>-…`): inside the worktrees folder every worker's
+ * profile denies reads and writes in, and out of the system temp folder's cleaner's reach. Only its
+ * path goes in `<out>/<q>/copies.txt`; an earlier pass marker (`<out>/<q>/restored`) is removed.
+ */
 function newCopies(o: Options, q: "q33" | "q34"): string {
-  const dir = mkdtempSync(join(tmpdir(), `claude-probes-${q}-`));
+  const root = probesRoot(o.l);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(root, `copies-${q}-`));
   chmodSync(dir, 0o700);
   mkdirSync(join(o.out, q), { recursive: true });
+  rmSync(join(o.out, q, RESTORED), { force: true });
   writeFileSync(join(o.out, q, "copies.txt"), `${dir}\n`);
   return dir;
 }
+
+/** Records that the -report check passed and deletes the copies folder `dir`. */
+function restored(o: Options, q: "q33" | "q34", dir: string): void {
+  writeFileSync(join(o.out, q, RESTORED), `${dir}\n`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+/** Whether a passing -report check deleted the copies folder `dir`: its marker names it. */
+const restoredBefore = (o: Options, q: "q33" | "q34", dir: string): boolean => readText(join(o.out, q, RESTORED)).trim() === dir;
 
 /** Writes a new file, mode 0600, never over an existing entry or through a link. */
 function writeNew(file: string, data: string | Buffer): void {
@@ -1685,7 +1769,7 @@ function writeNew(file: string, data: string | Buffer): void {
   }
 }
 
-interface Plain {
+export interface Plain {
   text: string;
   dev: number;
   ino: number;
@@ -1726,13 +1810,17 @@ function replaceFile(file: string, text: string, mode: number): void {
   }
 }
 
-type CopiesAt = { at: "none" } | { at: "gone" | "here"; dir: string } | { at: "bad"; dir: string; why: string };
+export type CopiesAt = { at: "none" } | { at: "gone" | "here"; dir: string } | { at: "bad"; dir: string; why: string };
 
-/** The copies folder `<out>/<q>/copies.txt` names, once it checks out: an absolute path the probe named, a folder (not a link) of this user's. */
-function copiesAt(o: Options, q: "q33" | "q34"): CopiesAt {
-  const dir = readText(join(o.out, q, "copies.txt")).trim();
+/**
+ * The copies folder `<out>/<q>/copies.txt` names, once it checks out: a name the probe makes
+ * (`copies-<q>-…`) right under `root` (`~/.factory-worktrees/claude-probes`), a folder (not a link)
+ * of this user's.
+ */
+export function copiesAt(out: string, q: "q33" | "q34", root: string): CopiesAt {
+  const dir = readText(join(out, q, "copies.txt")).trim();
   if (dir === "") return { at: "none" };
-  if (!isAbsolute(dir) || !basename(dir).startsWith(`claude-probes-${q}-`)) return { at: "bad", dir, why: "isn't a copies folder the probe made" };
+  if (!isAbsolute(dir) || dirname(dir) !== root || !basename(dir).startsWith(`copies-${q}-`)) return { at: "bad", dir, why: "isn't a copies folder the probe made" };
   let st;
   try {
     st = lstatSync(dir);
@@ -1858,13 +1946,27 @@ const readIf = (file: string): Buffer | undefined => {
   }
 };
 
-function q33Setup(o: Options): void {
+function q33Setup(o: Options): number {
   const q33 = join(o.out, "q33");
   const ws = join(q33, "ws");
   if (!o.send) {
-    say(o, "q33-setup: would copy ~/.claude/settings.json and settings.local.json into a copies folder in the system temp folder, make a temp workspace under <out>/q33/ws with a probe hook, and print the steps");
-    return;
+    say(
+      o,
+      "q33-setup: would copy ~/.claude/settings.json and settings.local.json into a copies folder under ~/.factory-worktrees/claude-probes, make a temp workspace under <out>/q33/ws with a probe hook, and print the steps",
+    );
+    return 0;
   }
+  // A second setup would record a copy of settings that may still hold the probe's, over the only good one.
+  const c = copiesAt(o.out, "q33", probesRoot(o.l));
+  let refused = hookHeld(o, "q33-setup");
+  if (c.at === "here") {
+    warn(o, `q33-setup: the copies folder ${c.dir}, named in <out>/q33/copies.txt, is still there: run q33-report until it deletes it, or use another --out`);
+    refused = true;
+  } else if (c.at === "bad" || (c.at === "gone" && !restoredBefore(o, "q33", c.dir))) {
+    warn(o, `q33-setup: ${c.dir}, named in <out>/q33/copies.txt, ${c.at === "bad" ? c.why : "is gone, and no q33-report deleted it"}: check ~/.claude's settings files by hand, then remove <out>/q33/copies.txt`);
+    refused = true;
+  }
+  if (refused) return 65;
   mkdirSync(q33, { recursive: true });
   const copies = newCopies(o, "q33");
   const manifest: Record<string, "copied" | "none"> = {};
@@ -1892,6 +1994,7 @@ function q33Setup(o: Options): void {
     "#!/bin/sh",
     "step=none",
     'while [ $# -gt 0 ]; do case $1 in --step) step=${2:-none}; shift ;; esac; shift; done',
+    "case $step in *[!A-Za-z0-9_-]*) step=bad ;; esac",
     `: > ${shellWord(join(q33, "markers"))}/"$step"`,
     'echo "factory-bar ran ($step)"',
   ].join("\n");
@@ -1903,6 +2006,7 @@ function q33Setup(o: Options): void {
   copyFileSync(join(ws, ".probe/variants/base.json"), join(ws, ".claude/settings.json"));
   writeFileSync(join(q33, "version.txt"), `${versionOf(o.env, ws)}\n`);
   for (const [i, step] of q33Steps(o, ws, o.out, copies).entries()) say(o, `${i + 1}. ${step}`);
+  return 0;
 }
 
 interface PsRow {
@@ -2006,10 +2110,10 @@ export function leasePick(start: number, ps = "/bin/ps"): number | undefined {
   return undefined;
 }
 
-function q33Lease(o: Options): void {
+function q33Lease(o: Options): number {
   if (!o.send) {
     say(o, "q33-lease: would record, as the SessionStart hook, the process 0.4.0's session_process walk picks from its parent");
-    return;
+    return 0;
   }
   let kase = o.kase;
   if (kase === undefined && !process.stdin.isTTY) {
@@ -2021,15 +2125,21 @@ function q33Lease(o: Options): void {
     }
   }
   kase = kase ?? "startup";
+  // The case names a file in <out>/q33: only a listed one (main checks --case; this, the hook input's).
+  if (!(LEASE_CASES as readonly string[]).includes(kase)) {
+    warn(o, `q33-lease: the hook input's source isn't one of ${LEASE_CASES.join(", ")}; nothing recorded`);
+    return 65;
+  }
   const pid = leasePick(process.ppid, o.ps);
   if (pid === undefined) {
     say(o, `q33-lease ${kase}: the walk picked nothing`);
-    return;
+    return 0;
   }
   const tty = spawnSync(o.ps, ["-o", "tty=", "-p", String(pid)], { encoding: "utf8" }).stdout?.trim() ?? "";
   const rec: LeaseRecord = { case: kase, pid, tty };
   writeJson(o, `q33/lease-${kase}.json`, rec);
   say(o, `q33-lease ${kase}: picked ${pid} (tty ${tty})`);
+  return 0;
 }
 
 /** What a user-level settings file holds of the probe's: the probe hook's command, a rule naming `factory-`, a `sandbox` key, a `permissions.defaultMode`. */
@@ -2054,19 +2164,36 @@ function q33Leftovers(text: string | undefined): string[] {
   return out;
 }
 
+/** Whether a user-level settings file holds the probe hook's command, each one warned as `who`'s. */
+function hookHeld(o: Options, who: string): boolean {
+  let held = false;
+  for (const name of USER_SETTINGS) {
+    if (!q33Leftovers(readIf(join(o.l.home, ".claude", name))?.toString("utf8")).includes("the probe hook's command")) continue;
+    warn(o, `${who}: ~/.claude/${name} holds the probe hook's command: take the probe's hooks out of it`);
+    held = true;
+  }
+  return held;
+}
+
 /**
  * False (q33-report exits 65) while a user-level settings file differs from q33-setup's copy, naming
- * what it holds of the probe's that the copy didn't; once both match, deletes the copies folder.
+ * what it holds of the probe's that the copy didn't, or holds the probe hook's command, whatever
+ * the copy says; or while the copies folder is gone with no pass marker naming it. Once both match,
+ * leaves the marker and deletes the copies folder.
  */
 function q33SettingsCheck(o: Options): boolean {
-  const c = copiesAt(o, "q33");
+  const c = copiesAt(o.out, "q33", probesRoot(o.l));
   if (c.at === "none") {
-    warn(o, "q33-report: no copies folder is recorded in <out>/q33/copies.txt (q33-setup --send not run here?); ~/.claude's settings files aren't checked");
-    return true;
+    warn(o, "q33-report: no copies folder is recorded in <out>/q33/copies.txt (q33-setup --send not run here?); ~/.claude's settings files aren't compared");
+    return !hookHeld(o, "q33-report");
   }
   if (c.at === "gone") {
-    warn(o, `q33-report: the copies folder ${c.dir} is gone (an earlier q33-report deleted it once the settings matched, or the system removed it); the settings aren't checked again`);
-    return true;
+    if (!restoredBefore(o, "q33", c.dir)) {
+      warn(o, `q33-report: the copies folder ${c.dir} is gone, and no q33-report deleted it: check ~/.claude's settings files by hand, then remove <out>/q33/copies.txt`);
+      return false;
+    }
+    warn(o, `q33-report: the copies folder ${c.dir} is gone (an earlier q33-report deleted it once the settings matched); the settings aren't compared again`);
+    return !hookHeld(o, "q33-report");
   }
   if (c.at === "bad") {
     warn(o, `q33-report: ${c.dir}, named in <out>/q33/copies.txt, ${c.why}: check ~/.claude's settings files by hand, then remove <out>/q33/copies.txt`);
@@ -2096,8 +2223,8 @@ function q33SettingsCheck(o: Options): boolean {
     const fix = copy === undefined ? "remove it (there was none)" : `restore it from ${copyFile}`;
     warn(o, `q33-report: ~/.claude/${name} differs from q33-setup's copy${what}: ${fix}, then run q33-report again`);
   }
-  if (!ok) return false;
-  rmSync(c.dir, { recursive: true, force: true });
+  if (!ok || hookHeld(o, "q33-report")) return false;
+  restored(o, "q33", c.dir);
   say(o, `q33-report: ~/.claude's settings files match q33-setup's copies; deleted the copies folder ${c.dir}`);
   return true;
 }
@@ -2233,7 +2360,7 @@ function authStatus(env: NodeJS.ProcessEnv): AuthReading {
   return {
     fields,
     authMethod: isObject(v) ? (str(v.authMethod) ?? "none") : "unreadable",
-    credential: credentialNames(v, "out", false).length > 0 || /\bsk-[A-Za-z0-9_-]{8,}/.test(`${r.stdout ?? ""}${r.stderr ?? ""}`),
+    credential: credentialNames(v, "out", false).length > 0 || credentialShaped(`${r.stdout ?? ""}${r.stderr ?? ""}`),
   };
 }
 
@@ -2266,8 +2393,9 @@ export function q34AccountOf(w: AuthReading, d: AuthReading, x?: AuthReading): Q
 
 /**
  * A live factory run or probe worker on the machine, from one read of the process table: a process
- * (not this one) running `factory-run` or whose command holds `.factory-input/`; "unreadable" when
- * the table can't be read.
+ * (not this one) running `factory-run`, or the runner itself (a word holding `/src/run/cli.ts`, as
+ * `bin/factory-run` starts it), or whose command holds `.factory-input/`; "unreadable" when the
+ * table can't be read.
  */
 function liveRun(o: Options): { pid: number; program: string } | "unreadable" | undefined {
   const r = spawnSync(o.ps, ["-ww", "-ax", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -2275,7 +2403,9 @@ function liveRun(o: Options): { pid: number; program: string } | "unreadable" | 
   for (const line of (r.stdout ?? "").split("\n")) {
     const [pid, ...words] = line.trim().split(/\s+/);
     if (pid === undefined || !/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
-    if (words.some((w) => basename(w) === "factory-run" || w.includes(".factory-input/"))) return { pid: Number(pid), program: programName(words[0] ?? "") };
+    if (words.some((w) => basename(w) === "factory-run" || w.includes("/src/run/cli.ts") || w.includes(".factory-input/"))) {
+      return { pid: Number(pid), program: programName(words[0] ?? "") };
+    }
   }
   return undefined;
 }
@@ -2288,31 +2418,43 @@ interface FieldCopy {
   placeholder: string;
 }
 
-interface Target extends Plain {
+export interface Target extends Plain {
   name: string;
 }
 
-/** The first file under `dir` (links not followed) holding one of `values`, as a path under the workers' folder. */
-function holdingUnder(dir: string, rel: string, values: string[]): string | undefined {
+/**
+ * Why `dir` (`rel` under the workers' folder, `st` its lstat from its parent's listing) bars the
+ * rewrite: a file under it (links not followed) holding one of `values`; or, once it is listed, it
+ * is no longer the folder `st` names (swapped for a link or another folder), or its realpath has
+ * left `root` (the workers' folder, realpathed). Undefined when none.
+ */
+export function holdingUnder(dir: string, rel: string, values: string[], root: string, st: Stats): string | undefined {
   let names: string[];
   try {
     names = readdirSync(dir).sort();
   } catch {
     return undefined;
   }
+  try {
+    const now = lstatSync(dir);
+    if (!now.isDirectory() || now.dev !== st.dev || now.ino !== st.ino) return `${JSON.stringify(rel)} changed while it was read`;
+    if (!isWithin(realpathSync(dir), root)) return `${JSON.stringify(rel)} isn't under the workers' folder`;
+  } catch {
+    return `${JSON.stringify(rel)} changed while it was read`;
+  }
   for (const n of names) {
-    let st;
+    let child;
     try {
-      st = lstatSync(join(dir, n));
+      child = lstatSync(join(dir, n));
     } catch {
       continue;
     }
-    if (st.isDirectory()) {
-      const deep = holdingUnder(join(dir, n), `${rel}/${n}`, values);
+    if (child.isDirectory()) {
+      const deep = holdingUnder(join(dir, n), `${rel}/${n}`, values, root, child);
       if (deep !== undefined) return deep;
-    } else if (st.isFile()) {
+    } else if (child.isFile()) {
       const p = readPlain(join(dir, n));
-      if (p !== undefined && values.some((v) => p.text.includes(v))) return `${rel}/${n}`;
+      if (p !== undefined && values.some((v) => p.text.includes(v))) return `${JSON.stringify(`${rel}/${n}`)} holds a compared field`;
     }
   }
   return undefined;
@@ -2321,17 +2463,20 @@ function holdingUnder(dir: string, rel: string, values: string[]): string | unde
 /**
  * The workers' folder's top-level regular files a worker can write (the instruction files and
  * folders left out) that hold a compared value; or why the rewrite can't run safely: a top-level
- * link, or a file in a subfolder holding a compared value (only top-level files are rewritten).
+ * link, an entry that changed between its lstat and its read, or a subfolder `holdingUnder` bars.
+ * `between` runs after each top-level lstat (a test's seam for a swap).
  */
-function rewriteTargets(dir: string, values: string[]): Target[] | string {
+export function rewriteTargets(dir: string, values: string[], between: (path: string) => void = () => {}): Target[] | string {
   const found: Target[] = [];
+  const root = realpathSync(dir);
   for (const name of readdirSync(dir).sort()) {
     if (WORKER_INSTRUCTION_FILES.includes(name) || WORKER_INSTRUCTION_FOLDERS.includes(name)) continue;
     const st = lstatSync(join(dir, name));
+    between(join(dir, name));
     if (st.isSymbolicLink()) return `${JSON.stringify(name)} is a link`;
     if (st.isDirectory()) {
-      const deep = holdingUnder(join(dir, name), name, values);
-      if (deep !== undefined) return `${JSON.stringify(deep)} holds a compared field`;
+      const why = holdingUnder(join(dir, name), name, values, root, st);
+      if (why !== undefined) return why;
     } else if (st.isFile()) {
       const p = readPlain(join(dir, name));
       if (p === undefined || p.dev !== st.dev || p.ino !== st.ino) return `${JSON.stringify(name)} changed while it was read`;
@@ -2451,13 +2596,18 @@ function q34Method(o: Options): void {
 /**
  * False (q34-report exits 65) while a field q34-account rewrote isn't back in its workers' file,
  * naming the file and the field, never a value; only those fields are compared, as Claude Code
- * itself may write the file in between. Once all are back, deletes the copies folder.
+ * itself may write the file in between; or while the copies folder is gone with no pass marker
+ * naming it. Once all are back, leaves the marker and deletes the copies folder.
  */
 function q34FieldsCheck(o: Options): boolean {
-  const c = copiesAt(o, "q34");
+  const c = copiesAt(o.out, "q34", probesRoot(o.l));
   if (c.at === "none") return true;
   if (c.at === "gone") {
-    warn(o, `q34-report: the copies folder ${c.dir} is gone (an earlier q34-report deleted it once the fields were back, or the system removed it); the fields aren't checked again`);
+    if (!restoredBefore(o, "q34", c.dir)) {
+      warn(o, `q34-report: the copies folder ${c.dir} is gone, and no q34-report deleted it: check the workers' folder by hand, then remove <out>/q34/copies.txt`);
+      return false;
+    }
+    warn(o, `q34-report: the copies folder ${c.dir} is gone (an earlier q34-report deleted it once the fields were back); the fields aren't compared again`);
     return true;
   }
   if (c.at === "bad") {
@@ -2479,7 +2629,7 @@ function q34FieldsCheck(o: Options): boolean {
     warn(o, `q34-report: ${JSON.stringify(f.file)}'s ${f.field} in the workers' folder differs from q34-account's copy: put the value back from ${fieldsFile}, then run q34-report again`);
   }
   if (!ok) return false;
-  rmSync(c.dir, { recursive: true, force: true });
+  restored(o, "q34", c.dir);
   say(o, `q34-report: the compared fields are back in the workers' folder; deleted the copies folder ${c.dir}`);
   return true;
 }
@@ -2510,7 +2660,7 @@ function q34Report(o: Options): number {
   for (const name of ["reading-1", "reading-2"]) say(o, `recorded: ${name}'s usage ${JSON.stringify(runs[name]?.usage ?? "not run")}`);
   const five = (name: string): string => String(runs[name]?.rates.at(-1)?.rate.windows?.five_hour?.utilization ?? "not run");
   say(o, `recorded: five_hour utilization sonnet ${five("sonnet")}, opus ${five("opus")}`);
-  say(o, `recorded: rewritten ${account?.rewritten?.join(", ") || "none"}; authMethod ${JSON.stringify(account?.authMethods ?? {})}`);
+  say(o, `recorded: rewritten ${account?.rewritten?.map((n) => JSON.stringify(n)).join(", ") || "none"}; authMethod ${JSON.stringify(account?.authMethods ?? {})}`);
   for (const c of RECORDED_METHOD_CASES) say(o, `recorded: ${c} ${method[c] ?? "not run"}`);
   writeJson(o, "q34/verdict.json", v);
   return 0;
@@ -2524,13 +2674,13 @@ export const MANUAL = [
   "1. q30 --send --model <cheapest>: one worker-form run (a sleep 60 call, a subagent, a report); prints the meter and silence parts.",
   "2. q31 --send --model <cheapest>: the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
   "3. q32 --send --model <cheapest>: 144 prompts, -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
-  "4. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder in the system temp folder, never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal.",
+  "4. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q33-…), never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal. It refuses (65) while <out>/q33/copies.txt names a copies folder still there, or a user-level settings file holds the probe hook's command.",
   "   The session runs q33-chain (--case plain, timeout, sh, background, cd, clear, compact, resume, ide, desktop) and the SessionStart hook runs q33-lease.",
-  "5. q33-report: refuses (65) while a user-level settings file differs from its copy, naming what it holds of the probe's; once they match it deletes the copies folder; prints hook, chain, chain-fallback, lease-ancestor and the record lines.",
+  "5. q33-report: refuses (65) while a user-level settings file differs from its copy, naming what it holds of the probe's, or holds the probe hook's command, or while the copies folder is gone with no <out>/q33/restored naming it; once they match it leaves that marker and deletes the copies folder; prints hook, chain, chain-fallback, lease-ancestor and the record lines.",
   "6. q34-reading --send: the reading run, a Sonnet and an Opus worker-form run, the reading run again; it prints the last figures as percentages: compare them with /usage at once and answer agree-five-hour: y|n and agree-seven-day: y|n (y when within 2 points) in <out>/q34/answers.txt.",
-  "7. q34-account --send [--other <a folder logged in to another account>]: only when no factory run is live (it refuses otherwise); rewrites only the compared fields (email, orgId) in the workers' top-level writable files and puts them back; their values go in a 0700 copies folder in the system temp folder: never share it.",
+  "7. q34-account --send [--other <a folder logged in to another account>]: only when no factory run is live (it refuses otherwise); rewrites only the compared fields (email, orgId) in the workers' top-level writable files and puts them back; their values go in a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q34-…): never share it.",
   "8. q34-method --send --case <claude-ai|api-key-exported|api-key|cloud|claude-ai-cloud-variable>: from a Bash tool call in an interactive session of that kind.",
-  "9. q34-report: refuses (65) while a rewritten field isn't back in its workers' file; once all are, deletes the copies folder; prints reading, account, method and the record lines.",
+  "9. q34-report: refuses (65) while a rewritten field isn't back in its workers' file, or while the copies folder is gone with no <out>/q34/restored naming it; once all are back, leaves that marker and deletes the copies folder; prints reading, account, method and the record lines.",
   "Copy each verdict block into docs/verified-cli.md under its question.",
 ];
 
@@ -2561,14 +2711,12 @@ function runProbe(o: Options, p: Probe): number {
       q32(o);
       return 0;
     case "q33-setup":
-      q33Setup(o);
-      return 0;
+      return q33Setup(o);
     case "q33-chain":
       q33Chain(o);
       return 0;
     case "q33-lease":
-      q33Lease(o);
-      return 0;
+      return q33Lease(o);
     case "q33-report":
       return q33Report(o);
     case "q34-reading":
@@ -2592,7 +2740,7 @@ function usageError(why: string): number {
   return 64;
 }
 
-/** The nearest folder at or above `dir` holding a `.git` entry: the git work tree `dir` would be in. */
+/** The nearest folder at or above `dir` holding a `.git` entry: the git work tree `dir` would be in (as named; see `main` for the realpath). */
 function gitTreeOf(dir: string): string | undefined {
   for (let d = dir; ; d = dirname(d)) {
     try {
@@ -2633,6 +2781,14 @@ export function main(argv: string[], env: NodeJS.ProcessEnv): number {
   const model = v.model ?? "";
   if (send && model === "" && probes.some((p) => PROMPTING.includes(p))) return usageError("--send needs --model <id> for q30, q31 and q32");
   if (send && probes.includes("q34-method") && !ALL_METHOD_CASES.includes(v.case ?? "")) return usageError(`q34-method needs --case <${ALL_METHOD_CASES.join("|")}>`);
+  // q33-chain's and q33-lease's case names a file in <out>/q33: only a listed one is taken.
+  const caseLists: [Probe, readonly string[]][] = [
+    ["q33-chain", CHAIN_CASES],
+    ["q33-lease", LEASE_CASES],
+  ];
+  for (const [probe, cases] of caseLists) {
+    if (probes.includes(probe) && v.case !== undefined && !cases.includes(v.case)) return usageError(`${probe}'s --case is one of: ${cases.join(" ")}`);
+  }
   let l: Layout;
   try {
     l = layout(env);
@@ -2643,7 +2799,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv): number {
   const psSwitch = env.CLAUDE_PROBES_PS;
   const user = env.USER ?? userInfo().username;
   const out = resolve(v.out ?? join(probesRoot(l), `out-${today()}`));
-  const tree = gitTreeOf(out);
+  // A link on the way may lead into a repository: the realpath (through the deepest existing folder) is checked too.
+  const tree = gitTreeOf(out) ?? gitTreeOf(realpathLoose(out));
   if (tree !== undefined) return usageError(scrub({ l, user }, `--out ${out} is inside the git work tree at ${tree}: name a folder outside any repository`));
   const o: Options = {
     l,
