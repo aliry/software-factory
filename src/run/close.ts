@@ -5,7 +5,9 @@ import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { ENGINES } from "../engines/index.ts";
-import type { CloseArgs } from "./args.ts";
+import { latestRun } from "../work/merged.ts";
+import { checkedRun, readRecords } from "../work/records.ts";
+import type { CloseArgs, DropArgs } from "./args.ts";
 import { markerGone } from "./clone.ts";
 import { whyRunMayLive } from "./control.ts";
 import { runMarker } from "./profile.ts";
@@ -18,7 +20,8 @@ import type { RunRecord } from "./status.ts";
 
 /*
  * `factory-run --close`: the coordinator's record that a run which didn't end `done` is dealt
- * with, so the briefing stops listing it. The ledger keeps its own entry.
+ * with, so the briefing stops listing it. The ledger keeps its own entry. `factory-run --drop`:
+ * its record that a task is given up, on the task's latest run (spec 5.4, 6.4).
  */
 
 function refuse(code: string, message: string): FactoryError {
@@ -74,6 +77,21 @@ function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo):
   }
 }
 
+/** The workspace's project, runs folder and worktrees root, once its config loads and it is registered (ruling S13). */
+function opened(workspace: string, io: RunIo): { project: string; runsDir: string; worktreesRoot: string } {
+  const l = layout(io.env);
+  const c = loadConfig(workspace, l);
+  checkRegistered(c.workspace, l);
+  const project = c.values.get("project")?.value ?? "";
+  if (project === "") throw refuse("bad-config", "project is not set");
+  return { project, runsDir: join(c.workspace, "runs"), worktreesRoot: l.worktreesRoot };
+}
+
+/** A copy of `r`, a `running` record shown dead made `failed`, with reason `runner-gone`. */
+function runnerGone(r: RunRecord): RunRecord {
+  return r.state === "running" ? { ...r, state: "failed", reason: "runner-gone" } : { ...r };
+}
+
 /**
  * Closes run `args.close`, under the runs' lock, and returns the exit code: 0 when it is closed (or
  * already closed the same way), and a refusal (65) otherwise:
@@ -92,12 +110,7 @@ function scrub(r: RunRecord, project: string, worktreesRoot: string, io: RunIo):
  * its run temp scrubbed the same way when something is left there.
  */
 export function closeRun(args: CloseArgs, io: RunIo): number {
-  const l = layout(io.env);
-  const c = loadConfig(args.workspace, l);
-  checkRegistered(c.workspace, l);
-  const project = c.values.get("project")?.value ?? "";
-  if (project === "") throw refuse("bad-config", "project is not set");
-  const runsDir = join(c.workspace, "runs");
+  const { project, runsDir, worktreesRoot } = opened(args.workspace, io);
   const runDir = join(runsDir, args.close);
   if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${args.close} in runs/`);
   if (args.replacedBy !== undefined && !existsSync(join(runsDir, args.replacedBy))) {
@@ -121,13 +134,67 @@ export function closeRun(args: CloseArgs, io: RunIo): number {
     if (settled && !toScrub(r, io)) return r;
     const live = whyRunMayLive(r, project);
     if (live !== undefined) throw refuse("run-live", live);
-    scrub(r, project, l.worktreesRoot, io);
+    scrub(r, project, worktreesRoot, io);
     if (settled) return r;
-    const next: RunRecord = r.state === "running" ? { ...r, state: "failed", reason: "runner-gone" } : { ...r };
+    const next = runnerGone(r);
     next.handled = handled;
     writeStatus(runDir, next);
     return next;
   });
   io.stdout.write(`run ${closed.id}: ${closed.state} (${closed.reason ?? "-"}), handled: ${closed.handled ?? "-"}\n`);
+  return 0;
+}
+
+/**
+ * Records that run `args.drop`'s task is given up (spec 5.4, 6.4 `--drop`): `handled: dropped` in
+ * its `run.json`, under the runs' lock, once its run temp is emptied as `--close` empties it
+ * (`scrub`). The run may have ended in any state, and been closed `--abandoned` or not; a dead
+ * `running` record becomes `failed`, with reason `runner-gone`. A run already dropped is left as it
+ * is. It prints `run <id>: <state>, handled: dropped (T<n>)` and returns 0, or refuses (65), in
+ * this order, with nothing written:
+ * - `unknown-run`: no such run folder
+ * - `bad-run-record`: its record, or any run's, can't be read (`checkedRun`, `readRecords`): the
+ *   task's latest run can't be told without them all
+ * - `not-a-task`: it has no task of the plan (none, `F<n>` or `suite`), or no work
+ * - `run-live`: it may still live (`whyRunMayLive`), or a process carries its marker at the scrub
+ * - `already-handled`: it was closed `--replaced-by` (its replacement is the task's latest run)
+ * - `not-latest`: it isn't its task's latest run, by id, of any role (`latestRun`), naming that run
+ * - `scrub-incomplete`: its run temp still holds something after the scrub
+ * - `workspace-unregistered`: the workspace isn't one `factory-init` made (ruling S13)
+ */
+export function dropRun(args: DropArgs, io: RunIo): number {
+  const { project, runsDir, worktreesRoot } = opened(args.workspace, io);
+  const runDir = join(runsDir, args.drop);
+  if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${args.drop} in runs/`);
+  const dropped = withLock(runsDir, () => {
+    let r: RunRecord;
+    try {
+      r = checkedRun(readRun(runDir), args.drop);
+    } catch (e) {
+      throw refuse("bad-run-record", toFactoryError(e).message);
+    }
+    const records = readRecords(runsDir);
+    const task = r.task;
+    if (task === undefined || !/^[1-9]\d*$/.test(task) || r.work === undefined) {
+      const what = task === undefined ? "no task" : r.work === undefined ? "no work" : `task ${task}`;
+      throw refuse("not-a-task", `run ${r.id} is not a run of a task of the plan (${what}): only a task is dropped`);
+    }
+    const live = whyRunMayLive(r, project);
+    if (live !== undefined) throw refuse("run-live", live);
+    if (r.handled !== undefined && r.handled !== "abandoned" && r.handled !== "dropped") {
+      throw refuse("already-handled", `run ${r.id} is already closed as ${r.handled}; its replacement is T${task}'s latest run`);
+    }
+    const latest = latestRun(records, r.work, task);
+    if (latest === undefined || latest.id !== r.id) {
+      throw refuse("not-latest", `${r.id} is not T${task}'s latest run; drop ${latest?.id ?? "its latest run"}`);
+    }
+    scrub(r, project, worktreesRoot, io);
+    if (r.handled === "dropped" && r.state !== "running") return r;
+    const next = runnerGone(r);
+    next.handled = "dropped";
+    writeStatus(runDir, next);
+    return next;
+  });
+  io.stdout.write(`run ${dropped.id}: ${dropped.state}, handled: dropped (T${dropped.task ?? "?"})\n`);
   return 0;
 }
