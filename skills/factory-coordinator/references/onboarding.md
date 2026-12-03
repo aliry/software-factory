@@ -212,15 +212,15 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
        ```
 
        - Exit 0 from each, read alone: go on.
-       - Exit 1 with nothing printed: that file differs, and is repaired. A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands. `test -L` on the file, and on each folder between `<integration>` and it, exits 0 for a link. Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again. Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.
+       - Exit 1 with nothing printed: that file differs, and is repaired. A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands. `test -L` on the file, and on each folder between `<integration>` and it, exits 0 for a link. Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again. The compares read the integration worktree's files, but only the commit lands, so `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> status --porcelain --untracked-files=all` must then print nothing: anything printed means the repair isn't all committed, and it goes to the owner. Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.
        - Anything else: read the error, and decide nothing. A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.
      - **Then the names.** `work/onboarding` is meant to hold the main branch with only the documents' commits and merges on top, so it may differ from the main branch in the two documents and nothing else. Once step 2's check exits 0 again (at exit 1, the main branch moved again: back to step 1), this must list only `CLAUDE.md` and `<promote.design-dir>/current-system.md`:
 
        ```sh
-       git -C <repo> diff --name-only --no-renames <main-branch> work/onboarding
+       git -C <repo> diff --name-only --no-renames --ignore-submodules=none <main-branch> work/onboarding
        ```
 
-       Any other name: nothing lands, and it goes to the owner, with the names: the owner approved two documents. Anything else: read the error, and decide nothing. With `--no-renames`, a file the branch deleted keeps its own name in the list, never paired with an added file under that one's name. The command asks the owner, as every `git diff` does. So a builder's resolution never lands unchecked: its two documents are compared byte for byte, and any other file it changed stops the landing.
+       Any other name: nothing lands, and it goes to the owner, with the names: the owner approved two documents. Anything else: read the error, and decide nothing. With `--no-renames`, a file the branch deleted keeps its own name in the list, never paired with an added file under that one's name, and with `--ignore-submodules=none` a submodule's changed pointer is listed even where `.gitmodules` sets it `ignore = all`. The command asks the owner, as every `git diff` does. So a builder's resolution never lands unchecked: its two documents are compared byte for byte, and any other file it changed stops the landing.
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh

@@ -114,6 +114,11 @@ test("onboarding.md: the main branch comes in by factory-merge --main onboarding
     "Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.",
     "Anything else: read the error, and decide nothing.",
     "A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.",
+    // Security m7: the control sentences, and the repeat compare reading only what is committed.
+    "Exit 0 from each, read alone: go on.",
+    "Exit 1 with nothing printed: that file differs, and is repaired.",
+    "Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge",
+    "The compares read the integration worktree's files, but only the commit lands, so `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> status --porcelain --untracked-files=all` must then print nothing: anything printed means the repair isn't all committed, and it goes to the owner.",
   ]);
   assert.equal(compare.includes("-v<n>.md"), false, "one <n> still stands for both documents' versions");
   says(compare, "step 3's compare", [
@@ -124,7 +129,8 @@ test("onboarding.md: the main branch comes in by factory-merge --main onboarding
   }
   const names = section(moved, "**Then the names.**", "- **The baseline again,**");
   says(names, "step 3's names check", [
-    "git -C <repo> diff --name-only --no-renames <main-branch> work/onboarding",
+    "git -C <repo> diff --name-only --no-renames --ignore-submodules=none <main-branch> work/onboarding",
+    "with `--ignore-submodules=none` a submodule's changed pointer is listed even where `.gitmodules` sets it `ignore = all`",
     "must list only `CLAUDE.md` and `<promote.design-dir>/current-system.md`",
     "Any other name: nothing lands, and it goes to the owner",
     "a builder's resolution never lands unchecked",
@@ -184,6 +190,9 @@ test("briefs.md: the S31 line, the rebuild's cherry-pick, flaky tests on a share
     "factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md\n",
     "`plan-drift`",
     "`<promote.plan-dir>/<slug>.md`",
+    // Security m7: the control sentences.
+    "That is a finding, never a reason to read the copy",
+    "Any other refusal: read its message, and start no run of the task until it is settled.",
   ]);
   assert.equal(text.includes("<integration>/docs/plans/"), false, "briefs.md still takes the task from the work branch's copy");
   const env = section(builder, "### Dependencies and the environment");
@@ -204,7 +213,9 @@ test("briefs.md: the S31 line, the rebuild's cherry-pick, flaky tests on a share
     "reports that and stops: it never reviews blind.",
     "is never a pass",
     "never accepted because the tests pass",
+    "5. **The plan file's path:** `<promote.plan-dir>/<slug>.md`, with the work's folder and slug filled in",
   ]);
+  says(reference("briefs.md"), "briefs.md's modes table", ["the task reviewer's also the task and the plan file's path, as its first brief gave them"]);
 });
 
 test("learning.md: the owner's parallel settings, a shared-files entry, and commits: true needing kind: builder", () => {
@@ -233,7 +244,8 @@ test("design-phase.md: a slug is never reused nor software, and the plan's form 
 
 test("roles/task-reviewer.md: a change outside the Files list or to the plan is a finding, as is an environment workaround", () => {
   says(readRepo("roles/task-reviewer.md"), "task-reviewer.md", [
-    "Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`.",
+    "Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`, whose path your brief gives.",
+    "Part 1's Outside the task and Environment workarounds rules hold for the fix diff: every file it changes outside the task's Files list, any change to the plan file, and any environment workaround is a finding.",
     "A change outside the list may be right; the finding makes it a decision rather than a silence.",
     "Any environment workaround is a finding",
     "even when every test passes because of it",

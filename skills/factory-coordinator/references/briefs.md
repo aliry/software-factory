@@ -46,7 +46,7 @@ The role prompts switch mode on these words. Use them as written:
 |---|---|---|---|
 | Fix round | builder, stand-in builder | it "lists findings from a review of your earlier work", then the findings | the earlier report, `runs/<id>/report.md`; `--base factory/<id>` |
 | Continue | builder, stand-in builder | "continue from your branch `factory/<id>`; read the previous report", in those words | the previous report, if there is one; `--base factory/<id>` |
-| Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
+| Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD; the task reviewer's also the task and the plan file's path, as its first brief gave them | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
 | Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and every earlier verifier report of the milestone |
 | Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name. The architect's cut, of a design or a plan over its budget, gives the budget and says "keep every decision, drop the rest" | the current draft |
 | Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
@@ -103,6 +103,7 @@ Every builder's brief, in both modes, says points 1 and 3 in your words: its clo
 2. **The builder's requirements:** the same task text, interfaces, resolutions of ambiguity and global constraints the builder got. Append the same files, and copy the same interfaces and resolutions. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
 3. **BASE and HEAD:** BASE is the task base, the base of the run that began the task's current line (its first build, a fresh build or a rebuild; the ledger's `line base`), and HEAD its latest branch's head (`head` in its `run.json`), both as full shas. In serial work that is the commit the builder started from.
 4. **The builder's report:** "the builder's report is `.factory-input/report.md`", passed with `--input runs/<id>/report.md`.
+5. **The plan file's path:** `<promote.plan-dir>/<slug>.md`, with the work's folder and slug filled in, so the role's finding for a change to it names a real path.
 
 `--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff. Its role file makes every file the diff changes outside the task's Files list a finding, and any change to `<promote.plan-dir>/<slug>.md`, so a brief never excuses one ahead of the review.
 

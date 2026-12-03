@@ -575,7 +575,8 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "it starts, restarts and continues nothing",
         "no one-shot at a reset",
         // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
-        "When CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete first: at `off` it must never fire.",
+        "first, when CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete, whether a run is live or not: at `off` it must never fire.",
+        "At `off`, an acting check-in CronList shows is deleted whenever you see it, a run live or not.",
         "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
         "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
         "A listed check-in of the other kind is deleted with CronDelete first.",
