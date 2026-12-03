@@ -1,7 +1,7 @@
 {
   "name": "software-factory",
   "description": "Sets up a software factory for a project and runs the project through it: one coordinator session starts sandboxed worker sessions, one per role.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": {
     "name": "Ali"
   },
