@@ -1271,7 +1271,7 @@ const MODE_WORDING: [role: string, phrase: string][] = [
 
 test("briefs.md says how a brief is made: factory-plan, the modes' wording, and what never goes in", () => {
   const text = coordinatorFile("references/briefs.md");
-  const anchors = ["factory-plan check <integration>/", "factory-plan task <integration>/"];
+  const anchors = ["factory-plan check proposals/<slug>/plan-v<n>.md", "factory-plan task --work <slug> <n> --out briefs/"];
   anchors.push("FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/");
   anchors.push("## Onboarding", "first error line", "current-system.md");
   anchors.push("## The toolchain check", "refused by the sandbox", "needs a service outside the sandbox");

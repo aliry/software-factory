@@ -60,16 +60,17 @@ Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a 
 In this order:
 
 1. **One line of context:** where this task fits in the project.
-2. **The task's full text,** from the plan in the repo. Check the plan with `factory-plan`, then extract the task into `briefs/`, from your integration worktree, `<integration>` (`~/.factory-worktrees/<project>/integration`):
+2. **The task's full text,** from the approved plan, `proposals/<slug>/plan-v<n>.md` in this folder, in both modes, never from the work branch's copy. Check the approved version with `factory-plan`, then extract the task into `briefs/` with `task --work`, from this folder:
 
    ```sh
-   factory-plan check <integration>/docs/plans/<slug>.md
-   factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
+   factory-plan check proposals/<slug>/plan-v<n>.md
+   factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md
    ```
 
-   - The plan's path follows `promote.plan-dir`.
-   - `check` prints the plan's outline: each milestone, with its tasks. `task` writes Task `<n>`'s text, up to the next heading of level 3 or less, outside a fence.
-   - A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule.
+   - In `check`, `<n>` is the approved version, the last `plan-v<n>: promoted <sha7>` line in `STATUS.md`; in `task --work`, it is the task's number.
+   - `check` prints the plan's outline: each milestone, with its tasks. `task --work` writes Task `<n>`'s text from that approved version, up to the next heading of level 3 or less, outside a fence.
+   - Before it writes, `task --work` compares the work branch's copy, `<promote.plan-dir>/<slug>.md`, with the approved version. A copy that isn't byte for byte the same is refused (`plan-drift`), and the message names the commit that last changed it. That is a finding, never a reason to read the copy: its fix is a fix task that restores the approved copy, or, if the plan should change, the architect's amended plan, promoted as [changing-course.md](changing-course.md) says.
+   - A refusal of the plan's form, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule. Any other refusal: read its message, and start no run of the task until it is settled.
    - Append the extracted file to the brief with `cat`, rather than retyping it.
 3. **The interfaces from earlier tasks** that this task touches, and that the plan can't know: names, signatures, the files they live in.
 4. **Your resolution of any ambiguity** you noticed in the task, each as a decision.
@@ -85,6 +86,15 @@ Every builder's brief, in both modes, also says:
 - **A rebuild's or a fresh build's brief** says that when a test outside its task fails, it is to report it, not fix it: the report names the test and its output, and the coordinator rules.
 
 In small work, the approved change note is the task's text: append `proposals/<slug>/change-v<n>.md` with `cat`. There is no plan, so there are no Global Constraints ([small-work.md](small-work.md)).
+
+### Dependencies and the environment
+
+1. **Each clone installs its own.** Every run's clone, and every parallel clone or worktree, installs its own dependencies, with the project's own install command (lifecycle scripts off where the toolchain allows). A dependency folder (`node_modules`, a virtualenv, `vendor`) is never linked or shared between clones, and never points outside its clone.
+2. **Why:** a link out of the clone is untracked in git, because an ignore rule ending in a slash (`node_modules/`) matches folders, not links, so every dirty-tree check fails. And under the worker sandbox a lookup that leaves the clone fails (`EPERM`) while a real install passes, so the same tests fail only in the linked clone.
+3. **When the environment fails, the builder stops** and reports `NEEDS_CONTEXT` with the failure. It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.
+4. **A task is verified in its own clone,** with its own install and with every `GIT_*` variable unset: some tools put them into the shell, and they break tests that drive git. A controller outside the factory, when one checks the work, does that. You never do, since you run no product code ([SKILL.md](../SKILL.md), Isolation): your check of a task is its workers' reports and its suite run, each in its own clone with its own install. Never put that `GIT_*` clause into a worker's brief: a worker keeps the runner's own git variables ([runs.md](runs.md)).
+
+Every builder's brief, in both modes, says points 1 and 3 in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.
 
 ## The task reviewer
 

@@ -98,11 +98,31 @@ test("onboarding.md: the main branch comes in by factory-merge --main onboarding
   ]);
   assert.equal(text.includes("A conflict in any other file goes to the owner."), false);
   const moved = section(text, "3. **It moved.**", "4. **Fast-forward the main branch,**");
-  says(moved, "step 3", [
-    "**Then, by either route, both documents are checked against the approved drafts,**",
-    "git diff --no-index --quiet proposals/onboarding/conventions-v<n>.md <integration>/CLAUDE.md",
-    "git diff --no-index --quiet proposals/onboarding/current-system-v<n>.md <integration>/<promote.design-dir>/current-system.md",
+  const bring = section(moved, "- **Bring it in,**", "\n     - **No conflict:**");
+  says(bring, "the bring-in", [
+    "It refuses `not-on-main` when the main checkout isn't on the main branch: tell the owner, who switches it back, then run it again.",
+    "A `bad-config` that says `main-branch` names a factory branch means it names a `factory/`, `spike/` or `work/` branch, which is never the main branch: the owner's to fix, and nothing lands until it is.",
+  ]);
+  const compare = section(moved, "**Then, by either route, both documents are checked against the approved drafts,**", "**Then the names.**");
+  says(compare, "step 3's compare", [
+    "Each is compared with its own approved version, the last one `STATUS.md` marks `promoted` for that document",
+    "git diff --no-index --quiet proposals/onboarding/conventions-v<k>.md <integration>/CLAUDE.md",
+    "git diff --no-index --quiet proposals/onboarding/current-system-v<m>.md <integration>/<promote.design-dir>/current-system.md",
+    "A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands.",
+    "`test -L`",
+    "then `factory-guard <base>..work/onboarding` again",
+    "Then both compares run again, and the work goes on only at exit 0 for both; otherwise it goes to the owner.",
+    "Anything else: read the error, and decide nothing.",
+    "A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.",
+  ]);
+  assert.equal(compare.includes("-v<n>.md"), false, "one <n> still stands for both documents' versions");
+  const names = section(moved, "**Then the names.**", "- **The baseline again,**");
+  says(names, "step 3's names check", [
+    "git -C <repo> diff --name-only --no-renames <main-branch> work/onboarding",
+    "must list only `CLAUDE.md` and `<promote.design-dir>/current-system.md`",
+    "Any other name: nothing lands, and it goes to the owner",
     "a builder's resolution never lands unchecked",
+    "Anything else: read the error, and decide nothing.",
   ]);
 });
 
@@ -150,6 +170,24 @@ test("briefs.md: the S31 line, the rebuild's cherry-pick, flaky tests on a share
     "cherry-pick",
     "report it, not fix it",
     "`Flaky`",
+  ]);
+  const text = section(builder, "2. **The task's full text,**", "3. **The interfaces");
+  says(text, "the builder's task text", [
+    "from the approved plan, `proposals/<slug>/plan-v<n>.md` in this folder, in both modes, never from the work branch's copy",
+    "factory-plan check proposals/<slug>/plan-v<n>.md\n",
+    "factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md\n",
+    "`plan-drift`",
+    "`<promote.plan-dir>/<slug>.md`",
+  ]);
+  assert.equal(text.includes("<integration>/docs/plans/"), false, "briefs.md still takes the task from the work branch's copy");
+  const env = section(builder, "### Dependencies and the environment");
+  says(env, "the builder's dependencies and environment", [
+    "1. **Each clone installs its own.** Every run's clone, and every parallel clone or worktree, installs its own dependencies, with the project's own install command (lifecycle scripts off where the toolchain allows). A dependency folder (`node_modules`, a virtualenv, `vendor`) is never linked or shared between clones, and never points outside its clone.",
+    "2. **Why:** a link out of the clone is untracked in git, because an ignore rule ending in a slash (`node_modules/`) matches folders, not links, so every dirty-tree check fails. And under the worker sandbox a lookup that leaves the clone fails (`EPERM`) while a real install passes, so the same tests fail only in the linked clone.",
+    "3. **When the environment fails, the builder stops** and reports `NEEDS_CONTEXT` with the failure. It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.",
+    "4. **A task is verified in its own clone,** with its own install and with every `GIT_*` variable unset: some tools put them into the shell, and they break tests that drive git.",
+    "Never put that `GIT_*` clause into a worker's brief",
+    "Every builder's brief, in both modes, says points 1 and 3 in your words",
   ]);
   const reviewer = section(reference("briefs.md"), "## The task reviewer", "## The milestone checks");
   says(reviewer, "the task reviewer's brief", [
