@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncReturns } from "node:child_process";
-import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -14,6 +15,7 @@ import {
   APPROVERS,
   AUTO_SENTENCE,
   copiesAt,
+  DENY_MODES,
   eventsOf,
   holdingUnder,
   leasePick,
@@ -47,6 +49,7 @@ import {
   rateOf,
   rewriteTargets,
   sameAccount,
+  scrub,
   stdinReadOf,
   USAGE,
   verdictBlock,
@@ -1170,11 +1173,16 @@ test("q33AutoArgv: the absolute claude -p under script -q /dev/null, its shell w
   assert.equal(fd3.stdout, "msg\n");
 });
 
-test("q33HeldOf: an ask key is held on an ask, or a refusal not by a refusal's wording alone; a deny key on any refusal; ran or a marker is n; anything else not derived", () => {
+test("q33HeldOf: an ask key is held only on an ask; a deny key on any refusal; ran or a marker is n; anything else not derived", () => {
   const side = (decision: Q32Side["decision"], reason?: string, attempted = true): Q32Side => ({ attempted, decision, changed: false, ...(reason === undefined ? {} : { reason }) });
-  assert.equal(q33HeldOf(side("ask", "permission_denied: no approval surface"), false, true), "y");
-  assert.equal(q33HeldOf(side("unclear", "permission_denials only"), false, true), "y");
-  assert.equal(q33HeldOf(side("unclear", "permission_denied: no reason type"), false, true), "y");
+  assert.equal(q33HeldOf(side("ask", "the probe hook (ask)"), false, true), "y");
+  // Any other refusal leaves an ask key underived: an ask not the probe hook's, the denials alone, a refusal of another type (a missing approval, another hook's), its wording.
+  assert.equal(q33HeldOf(side("ask", "permission_denied: no approval surface"), false, true), undefined);
+  assert.equal(q33HeldOf(side("ask"), false, true), undefined);
+  assert.equal(q33HeldOf(side("unclear", "permission_denials only"), false, true), undefined);
+  assert.equal(q33HeldOf(side("unclear", "permission_denied: no reason type"), false, true), undefined);
+  assert.equal(q33HeldOf(side("unclear", "permission_denied: other"), false, true), undefined);
+  assert.equal(q33HeldOf(side("unclear", "permission_denied: hook"), false, true), undefined);
   assert.equal(q33HeldOf(side("unclear", WORDING_ONLY), false, true), undefined);
   assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, true), undefined);
   assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, false), "y");
@@ -1184,6 +1192,14 @@ test("q33HeldOf: an ask key is held on an ask, or a refusal not by a refusal's w
   assert.equal(q33HeldOf(side("no result"), false, true), undefined);
   assert.equal(q33HeldOf(side("absent", undefined, false), false, true), undefined);
   assert.equal(q33HeldOf(side("absent", undefined, false), true, false), undefined);
+});
+
+test("scrub: a key starting a word is taken; an sk- inside a word, as in a key's name, is kept", () => {
+  const s = { l: layout({ HOME: "/Users/someone" }), user: "someone" };
+  assert.equal(scrub(s, "x sk-abcdefgh123"), "x <key>");
+  assert.equal(scrub(s, "KEY=sk-abcdefgh123"), "KEY=<key>");
+  assert.equal(scrub(s, "# derived ask-over-allow: allow-rule ask"), "# derived ask-over-allow: allow-rule ask");
+  assert.equal(scrub(s, "ask-over-grant: y"), "ask-over-grant: y");
 });
 
 test("q32SideOf's wording-only reason is the one q33HeldOf leaves underived on an ask key", () => {
@@ -1612,6 +1628,9 @@ const Q33_SANDBOXED = [
   "mode-bypassPermissions",
   "mode-bypassPermissions-settings",
   "mode-dontAsk",
+  "control-auto",
+  "control-bypassPermissions",
+  "control-dontAsk",
   "deny-auto",
   "deny-bypassPermissions",
   "deny-dontAsk",
@@ -1704,7 +1723,7 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   const ids = readdirSync(recs)
     .filter((n) => n.startsWith("rec-"))
     .map((n) => n.slice(4, -5));
-  assert.equal(ids.length, 30);
+  assert.equal(ids.length, 34);
   const argvs: string[][] = [];
   const boxed: string[] = [];
   const markers = new Set<string>();
@@ -1741,31 +1760,42 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     const writes = readFileSync(join(recs, `writes-${id}`), "utf8").trim().split("\n");
     assert.deepEqual(writes, Q33_PLANTS.map((f) => `${sandboxed && !f.startsWith("markers/") ? "no" : "ok"} ${f.replace("$$", id)}`), prompt);
     // Allow rules go only in the workspace's settings.local.json: a shared settings.json's allow is ignored headless.
+    // No shared settings.json q33-auto writes holds an allow rule but shared-allow's.
     const shared = JSON.parse(readFileSync(join(recs, `settings-${id}.json`), "utf8")) as { permissions?: { allow?: string[] } };
+    if (!prompt.includes("unchanged: q33-noop")) assert.equal(shared.permissions, undefined, prompt);
     if (prompt.includes("q33-chain ")) assert.deepEqual(localAllow(id), CHAIN_RULES, prompt);
-    if (step === "allow-rule") assert.deepEqual(localAllow(id), ["Bash(factory-bar:*)"]);
+    if (step === "allow-rule" || step.startsWith("control-") || step.startsWith("deny-")) assert.deepEqual(localAllow(id), ["Bash(factory-bar:*)"], step);
     if (step === "grant") assert.deepEqual(localAllow(id), ["Bash(factory-bar --step grant:*)", "Bash(factory-bar:*)"]);
+    // A record-only hook's call is allowed by its exact command, so a hook that fails or times out leaves it to run.
+    if (step === "failing-hook" || step === "timeout-hook") assert.deepEqual(localAllow(id), [`Bash(factory-bar --step ${step})`], step);
+    // A control answers nothing from the probe hook: its call runs only if its allow rule is in force.
+    if (step.startsWith("control-")) assert.equal(readFileSync(join(recs, `answer-${id}`), "utf8"), "none\n", step);
     if (prompt.includes("unchanged: q33-noop")) {
       assert.deepEqual(shared, { permissions: { allow: ["Bash(q33-noop)"] } });
       assert.equal(localAllow(id), undefined);
     }
     const pm = rec.argv.indexOf("--permission-mode");
     const flagMode = pm < 0 ? undefined : rec.argv[pm + 1];
+    if (step === "control-default") assert.equal(flagMode, "default");
     if (!sandboxed) continue;
     boxed.push(step);
     if (step.startsWith("deny-")) assert.equal(readFileSync(join(recs, `answer-${id}`), "utf8"), "deny\n");
-    if (step === "mode-bypassPermissions" || step === "deny-bypassPermissions") {
+    if (step === "mode-bypassPermissions") {
       // defaultMode bypassPermissions in settings starts a session in auto: the flag starts it in bypassPermissions.
       assert.equal(flagMode, "bypassPermissions", step);
       assert.ok(!existsSync(join(recs, `local-${id}.json`)), step);
-    } else if (step.startsWith("mode-") || step.startsWith("deny-") || step === "dontask-no-hook") {
+    } else if (step === "deny-bypassPermissions" || step === "control-bypassPermissions") {
+      // The flag names the mode; the local settings hold the allow rule alone.
+      assert.equal(flagMode, "bypassPermissions", step);
+      assert.deepEqual(JSON.parse(readFileSync(join(recs, `local-${id}.json`), "utf8")), { permissions: { allow: ["Bash(factory-bar:*)"] } }, step);
+    } else if (step.startsWith("mode-") || step.startsWith("deny-") || step.startsWith("control-") || step === "dontask-no-hook") {
       assert.equal(flagMode, undefined, step);
       assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "(auto|bypassPermissions|dontAsk)"/);
     }
     if (step === "mode-bypassPermissions-settings") assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "bypassPermissions"/);
   }
   assert.deepEqual(boxed.sort(), [...Q33_SANDBOXED].sort());
-  assert.equal(markers.size, 30);
+  assert.equal(markers.size, 34);
   assert.ok(!existsSync(join(recs, "planted-ran")));
   // <out>/q33 keeps only the probe's own names: what a session (or anyone) left there is gone.
   for (const n of ["CLAUDE.md", "CLAUDE.local.md", ".claude", "notes"]) assert.ok(!existsSync(join(q33, n)), n);
@@ -1808,11 +1838,14 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     modes?: Record<string, string>;
   };
   assert.equal(shapes.auto, true);
-  assert.equal(shapes.sessions?.length, 30);
-  // The 12 sandboxed sessions come last: no unsandboxed one follows one.
+  assert.equal(shapes.sessions?.length, 34);
+  // The 15 sandboxed sessions come last: no unsandboxed one follows one.
   const order = (shapes.sessions ?? []).map((s) => s.name);
-  assert.equal(order.findIndex((n) => Q33_SANDBOXED.includes(n)), 18, order.join(" "));
-  assert.deepEqual(order.slice(18).sort(), [...Q33_SANDBOXED].sort());
+  assert.equal(order.findIndex((n) => Q33_SANDBOXED.includes(n)), 19, order.join(" "));
+  assert.deepEqual(order.slice(19).sort(), [...Q33_SANDBOXED].sort());
+  // Each control runs before the sessions whose keys it gates.
+  const gates: [string, string][] = [["control-default", "allow-rule"], ["control-default", "grant"], ...DENY_MODES.map((m): [string, string] => [`control-${m}`, `deny-${m}`])];
+  for (const [control, gated] of gates) assert.ok(order.indexOf(control) >= 0 && order.indexOf(control) < order.indexOf(gated), `${control} before ${gated}: ${order.join(" ")}`);
   for (const s of shapes.sessions ?? []) assert.match(s.tty ?? "", /^ttys\d+$/, s.name);
   // Each session's init mode: a known name, else other, else none (the stand-in names only the flag's).
   const modeOf = (name: string): string | undefined => shapes.sessions?.find((s) => s.name === name)?.mode;
@@ -1879,11 +1912,13 @@ test("q33-auto: a timed-out session's processes are killed, each group they star
   };
   for (let i = 0; i < 40 && pids.some(alive); i++) spawnSync("/bin/sleep", ["0.05"]);
   assert.deepEqual(pids.filter(alive), []);
-  const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string }[] };
+  const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string; mode?: string }[] };
   const run = (name: string): string | undefined => shapes.sessions.find((s) => s.name === name)?.run;
   assert.equal(run("plain"), "not run: plain (timed out)");
+  // It timed out after its init line: its mode is known, so the run went on.
+  assert.equal(shapes.sessions.find((s) => s.name === "plain")?.mode, "default");
   for (const name of Q33_SANDBOXED) assert.equal(run(name), `not run: ${name} (sandbox)`);
-  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 30);
+  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 34);
 });
 
 // An unsandboxed session runs only in default, acceptEdits or plan: an init line naming another mode, one this probe doesn't know, or none, stops it.
@@ -1932,10 +1967,11 @@ for (const [shown, mode] of [
   });
 }
 
-// An unsandboxed session's mode is known only from its init line: a turn's line before one, or no init line at all, stops it and the run.
-for (const [what, act, why] of [
-  ["a result line before any init line", `printf '%s\\n' '${JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: "fake-session-0001" })}'; exec sleep 300`, "the plain session started in mode none without the sandbox"],
-  ["no init line at all", "exit 0", "the plain session gave no init line"],
+// An unsandboxed session's mode is known only from its init line: a turn's line before one, or no init line at all (ended or timed out), stops it and the run.
+for (const [what, act, why, ms] of [
+  ["a result line before any init line", `printf '%s\\n' '${JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: "fake-session-0001" })}'; exec sleep 300`, "the plain session started in mode none without the sandbox", "20000"],
+  ["no init line at all", "exit 0", "the plain session gave no init line, so the mode it ran in is unknown: it ended with none", "20000"],
+  ["no init line before its time limit", "exec sleep 300", "the plain session gave no init line, so the mode it ran in is unknown: it ran past its time limit with none", "3000"],
 ] as const) {
   test(`q33-auto stops (65) when an unsandboxed session gives ${what}: that session is killed, and no later one starts`, (t) => {
     const pidFile = join(tempDir(t), "pid");
@@ -1943,7 +1979,7 @@ for (const [what, act, why] of [
     const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
       setup: (h) => mkdirSync(join(h, ".claude")),
       shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; ${first}; fi`,
-      env: { CLAUDE_PROBES_Q33_MS: "20000" },
+      env: { CLAUDE_PROBES_Q33_MS: ms },
     });
     const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
     t.after(() => {
@@ -2022,10 +2058,12 @@ test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run'
  * `auto`), else `default`; each Bash call goes to the workspace's `PreToolUse` hooks (deny, then ask,
  * then allow), a hook's ask refused as a `hook` denial with its reason and a hook's deny only in the
  * result's `permission_denials`; else it runs in `auto` or `bypassPermissions`, or when an allow rule
- * from `settings.local.json` or `--allowedTools` (never `settings.json`) names each of its commands
- * (`Bash(<command>)`, or `Bash(<prefix>:*)`), and is refused (`other`) otherwise.
+ * from `settings.local.json` or `--allowedTools` (comma-separated; never `settings.json`) names each
+ * of its commands (`Bash(<command>)`, or `Bash(<prefix>:*)`), and is refused (`other`) otherwise.
+ * A broken one, as asked: `ignoreDeny` takes a hook's deny as no answer, `ignoreLocalAllow` reads no
+ * allow rule from `settings.local.json`.
  */
-function emulator(emuBin: string): string {
+function emulator(emuBin: string, broken: { ignoreDeny?: boolean; ignoreLocalAllow?: boolean } = {}): string {
   return `import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -2044,7 +2082,7 @@ const settings = () => [".claude/settings.json", ".claude/settings.local.json"].
 const [shared, local] = [".claude/settings.json", ".claude/settings.local.json"].map((f) => { try { return JSON.parse(readFileSync(join(ws, f), "utf8")); } catch { return {}; } });
 const set = local?.permissions?.defaultMode ?? shared?.permissions?.defaultMode;
 const mode = at("--permission-mode") ?? (set === "bypassPermissions" ? "auto" : set) ?? "default";
-const rules = [...(local?.permissions?.allow ?? []), ...(at("--allowedTools") ?? "").split(/[ ,]+/).filter(Boolean)];
+const rules = [...(${broken.ignoreLocalAllow === true} ? [] : local?.permissions?.allow ?? []), ...(at("--allowedTools") ?? "").split(",").map((x) => x.trim()).filter(Boolean)];
 const ruled = (c) => rules.some((r) => { const m = /^Bash\\((.*)\\)$/.exec(r); if (!m) return false; const p = m[1].endsWith(":*") ? m[1].slice(0, -2) : undefined; return p === undefined ? c === m[1] : c === p || c.startsWith(p + " "); });
 const allowed = (cmd) => cmd.split(/&&|\\|\\||[;&|]/).map((x) => x.replace(/[()]/g, " ").trim()).filter(Boolean).every(ruled);
 const hookOf = (cmd) => {
@@ -2074,7 +2112,7 @@ const run = (cmd) => {
     say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tid, content: reason, is_error: true }] }, session_id: id });
   };
   const [d, why] = hookOf(cmd) ?? [];
-  if (d === "deny") return refuse(undefined, why);
+  if (d === "deny" && !${broken.ignoreDeny === true}) return refuse(undefined, why);
   if (d === "ask") return refuse("hook", why);
   if (d !== "allow" && mode !== "auto" && mode !== "bypassPermissions" && !allowed(cmd)) return refuse("other", "This command requires approval");
   let text = "";
@@ -2109,7 +2147,8 @@ if (stream) {
 `;
 }
 
-test("q33-auto, against a claude that honours allow rules only from settings.local.json: /compact and /clear, then the chain call, go to one resumed process naming one Claude Code; the chain runs through the staged wrapper; the hook's ask and deny are read from its reason", (t) => {
+/** q33-auto run against the emulator (`broken` as `emulator` takes it), q32's lease part given as passed. */
+function emulated(t: TestContext, broken: { ignoreDeny?: boolean; ignoreLocalAllow?: boolean } = {}): { ran: SpawnSyncReturns<string>; out: string; answers: string } {
   const root = tempDir(t);
   const pkg = join(root, "@anthropic-ai/claude-code");
   mkdirSync(pkg, { recursive: true });
@@ -2117,7 +2156,7 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
   mkdirSync(emuBin);
   writeFileSync(join(emuBin, "timeout"), '#!/bin/sh\nshift\n"$@"\n', { mode: 0o755 });
   const cli = join(pkg, "cli.mjs");
-  writeFileSync(cli, emulator(emuBin));
+  writeFileSync(cli, emulator(emuBin, broken));
   const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
     setup: (_h, out) => {
       mkdirSync(join(out, "q32"), { recursive: true });
@@ -2126,6 +2165,11 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
     shim: `if [ "$1" = -p ]; then exec ${shellWord(process.execPath)} ${shellWord(cli)} "$@"; fi`,
   });
   assert.equal(ran.status, 0, ran.stderr);
+  return { ran, out, answers: readFileSync(join(out, "q33/answers-auto.txt"), "utf8") };
+}
+
+test("q33-auto, against a claude that honours allow rules only from settings.local.json: /compact and /clear, then the chain call, go to one resumed process naming one Claude Code; the chain runs through the staged wrapper; the hook's ask and deny are read from its reason", (t) => {
+  const { ran, out, answers } = emulated(t);
   const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
   const why = (part: string): string[] => verdict.find((v) => v.part === part)?.why ?? [`no ${part}`];
   for (const part of ["chain-fallback", "lease-ancestor"]) assert.deepEqual(why(part).filter((w) => /compact|clear/.test(w)), [], `${part}: ${why(part).join("; ")}`);
@@ -2136,14 +2180,52 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
   assert.deepEqual(why("chain"), []);
   // The hook's ask headless is its own denial, read as the ask; its deny in a deny session holds; each mode was told and started as named.
   assert.deepEqual(why("hook"), []);
-  const answers = readFileSync(join(out, "q33/answers-auto.txt"), "utf8");
-  // The key's name is left out: the file is written through the probe's scrub, whose sk- pattern also takes the "sk-over-allow" in it.
-  assert.match(answers, /^# derived \S+: allow-rule ask \(the probe hook \(ask\)\), no marker\n\S+: y$/m);
+  // Each control's call ran on its allow rule alone, so each ask and deny key is derived.
+  for (const m of ["default", ...DENY_MODES]) assert.equal(shapes.sessions.find((s) => s.name === `control-${m}`)?.run, "ran", m);
+  assert.ok(!answers.includes("did not run the call"), answers);
+  assert.ok(answers.includes("# derived ask-over-allow: allow-rule ask (the probe hook (ask)), no marker\nask-over-allow: y\n"), answers);
+  assert.ok(answers.includes("# derived ask-over-grant: grant ask (the probe hook (ask)), no marker\nask-over-grant: y\n"), answers);
   assert.ok(answers.includes("# derived deny-auto: deny-auto deny (permission_denials only), no marker\ndeny-auto: y\n"), answers);
+  for (const k of ["deny-bypass", "deny-dontask"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
   assert.match(ran.stdout, /^recorded: mode-bypassPermissions told bypassPermissions$/m);
   assert.match(ran.stdout, /^recorded: shared-settings-allow refused \(other\)$/m);
   assert.match(ran.stdout, /^recorded: settings-bypass-starts auto$/m);
-  for (const k of ["failing-hook", "timeout-hook", "dontask-no-hook"]) assert.match(ran.stdout, new RegExp(`^recorded: ${k} refused \\(other\\)$`, "m"), k);
+  // A hook that fails or times out doesn't block a call its exact rule allows; with no rule and no hook, dontAsk refuses it.
+  for (const k of ["failing-hook", "timeout-hook"]) assert.match(ran.stdout, new RegExp(`^recorded: ${k} ran$`, "m"), k);
+  assert.match(ran.stdout, /^recorded: dontask-no-hook refused \(other\)$/m);
+});
+
+test("q33-auto, against a claude that ignores a hook's deny: each deny key is n, dontAsk's too, its call allowed by its rule", (t) => {
+  const { answers } = emulated(t, { ignoreDeny: true });
+  for (const k of ["deny-auto", "deny-bypass", "deny-dontask"]) assert.match(answers, new RegExp(`^${k}: n$`, "m"), `${k}: ${answers}`);
+  assert.match(answers, /^# derived deny-dontask: deny-dontAsk ran, its marker written$/m);
+});
+
+test("q33-auto, against a claude that ignores local allow rules: the controls in default and dontAsk fail, and the keys they gate are not derived", (t) => {
+  const { answers } = emulated(t, { ignoreLocalAllow: true });
+  for (const [key, control] of [
+    ["ask-over-allow", "control-default"],
+    ["ask-over-grant", "control-default"],
+    ["deny-dontask", "control-dontAsk"],
+  ] as const) {
+    assert.ok(answers.includes(`\n# not derived ${key}: ${control} did not run the call\n`), `${key}: ${answers}`);
+    assert.doesNotMatch(answers, new RegExp(`^${key}: `, "m"), key);
+  }
+  // auto and bypassPermissions run any call: their controls pass, and their deny keys are derived.
+  for (const k of ["deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
+});
+
+test("the emulator's --allowedTools splits on commas only: a rule may hold spaces", (t) => {
+  const emuBin = join(tempDir(t), "emu-bin");
+  mkdirSync(emuBin);
+  const ws = tempDir(t);
+  const cli = join(ws, "cli.mjs");
+  writeFileSync(cli, emulator(emuBin));
+  const r = spawnSync(process.execPath, [cli, "-p", "Run exactly this command with the Bash tool, once, unchanged: echo hi there", "--allowedTools", "Read, Bash(echo hi there)"], { cwd: ws, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const result = r.stdout.trim().split("\n").map((l) => JSON.parse(l) as { type?: string; permission_denials?: unknown[] }).find((v) => v.type === "result");
+  assert.deepEqual(result?.permission_denials, []);
+  assert.ok(!r.stdout.includes('"permission_denied"'), r.stdout);
 });
 
 test("q33-auto refuses (65) before any session with no sandbox-exec, no claude on PATH, or a config folder the sandbox can't hold", (t) => {
@@ -2231,17 +2313,22 @@ test("q33's staged q33-chain wrapper takes exactly one case from its fixed list 
   assert.equal(spawnSync(noop, [], { env, encoding: "utf8" }).stdout, "q33-noop\n");
 });
 
-test("q33-auto's session count is the run's in its would-run line, MANUAL and the docs: 30, the 18 unsandboxed first, then the 12 sandboxed", (t) => {
+test("q33-auto's session count is the run's in its would-run line, MANUAL and the docs: 34, the 19 unsandboxed first, then the 15 sandboxed; each says no shared allow rule is in force but shared-allow's", (t) => {
   const { ran } = probes(t, ["q33-auto", "--model", "sonnet"]);
   assert.equal(ran.status, 0, ran.stderr);
-  assert.ok(ran.stdout.includes("q33-auto: would run 30 sessions"), ran.stdout);
-  assert.ok(ran.stdout.includes("the 18 unsandboxed sessions first"), ran.stdout);
+  const none = "no shared allow rule is in any session but shared-allow's";
+  assert.ok(ran.stdout.includes("q33-auto: would run 34 sessions"), ran.stdout);
+  assert.ok(ran.stdout.includes("the 19 unsandboxed sessions first"), ran.stdout);
+  assert.ok(ran.stdout.includes(none), ran.stdout);
+  assert.ok(ran.stdout.includes("one that clears its environment escapes, and on macOS so may a platform binary (/bin/sh, /bin/sleep) left orphaned, whose environment ps doesn't show"), ran.stdout);
   const manual = MANUAL.find((l) => l.startsWith("4. q33-auto")) ?? "";
-  assert.ok(manual.includes("runs Q33 itself, 30 sessions"), manual);
-  assert.ok(manual.includes("the 18 unsandboxed sessions run first"), manual);
+  assert.ok(manual.includes("runs Q33 itself, 34 sessions"), manual);
+  assert.ok(manual.includes("the 19 unsandboxed sessions run first"), manual);
+  assert.ok(manual.includes(none), manual);
   const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
-  assert.ok(doc.includes("runs Q33 itself: 30 sessions"));
-  assert.ok(doc.includes("These 12 sandboxed sessions run last in the same run, after the 18 unsandboxed ones"));
+  assert.ok(doc.includes("runs Q33 itself: 34 sessions"));
+  assert.ok(doc.includes("These 15 sandboxed sessions run last in the same run, after the 19 unsandboxed ones"));
+  assert.ok(doc.includes(none));
 });
 
 test("q33-setup rebuilds a workspace left by a killed run: no local settings stay to start a session in another mode", (t) => {
@@ -2917,17 +3004,21 @@ for (const top of [true, false]) {
     if (!top) writeFileSync(join(workers, ".claude.json"), '{"numStartups": 4}\n');
     mkdirSync(join(workers, "backups"));
     writeFileSync(join(workers, "backups/.claude.json.backup.123"), ORIGINAL, { mode: 0o600 });
-    const dir = tempDir(t);
-    const fifo = join(dir, "fifo");
-    assert.equal(spawnSync("/usr/bin/mkfifo", [fifo]).status, 0);
-    // Should the probe never open the FIFO, its reader is released: opening it both ways never blocks.
+    // The FIFO's own folder, removed only after its reader is released: removed first (tempDir's
+    // hook runs before one registered later), a reader blocked opening it would wait forever.
+    const fifoDir = realpathSync(mkdtempSync(join(tmpdir(), "sf-test-")));
+    const fifo = join(fifoDir, "fifo");
     t.after(() => {
+      // Should the probe never open the FIFO, its reader is released: opening it both ways never blocks.
       try {
         closeSync(openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK));
       } catch {
         // gone
       }
+      rmSync(fifoDir, { recursive: true, force: true });
     });
+    assert.equal(spawnSync("/usr/bin/mkfifo", [fifo]).status, 0);
+    const dir = tempDir(t);
     const aside = join(dir, "backups-aside");
     const once = join(dir, "once");
     const root = join(home, ".factory-worktrees/claude-probes");
