@@ -1128,6 +1128,23 @@ test("q33ChainAnswers derives claude-told, shell-form, wrapped-told and backgrou
   ]]);
 });
 
+test("q33ChainAnswers: a background case run by the Bash tool's run_in_background, its chain reaching plain's Claude Code process, gives background-told y; another process's, n", () => {
+  const background = (claude: number): ChainRecord =>
+    chainOf("background", {
+      claude: { pid: claude, tty: "ttys003" },
+      shell: { pid: 960, ppid: claude, tty: "??" },
+      ancestors: [
+        "970 960 ?? 00:01 node <40 chars> <9 chars> <10 chars>",
+        `960 ${claude} ?? 00:01 /bin/zsh -c -l <60 chars>`,
+        `${claude} 700 ttys003 00:50 claude -p <30 chars> --model <6 chars>`,
+        "above: script, node",
+      ],
+    });
+  const chain = (claude: number): ChainRecord[] => [...seenChain({ background: "none" }), background(claude)];
+  assert.deepEqual(derived(chain(800)), { "claude-told": ["y", []], "shell-form": ["y", []], "wrapped-told": ["y", []], "background-told": ["y", []] });
+  assert.deepEqual(derived(chain(803))["background-told"], ["n", ["background: another Claude Code process than plain's"]]);
+});
+
 test("ptyLine takes the pseudo-terminal's carriage return and its echoed end-of-input off a line", () => {
   assert.equal(ptyLine('{"type":"result"}\r'), '{"type":"result"}');
   assert.equal(ptyLine('^D\b\b{"type":"system"}\r'), '{"type":"system"}');
@@ -1671,7 +1688,6 @@ const CHAIN_RULES = [
   "Bash(q33-chain plain)",
   "Bash(timeout 30 q33-chain timeout)",
   "Bash(sh x.sh)",
-  "Bash(wait)",
   "Bash(q33-chain background)",
   "Bash(cd sub)",
   "Bash(q33-chain cd)",
@@ -1767,7 +1783,14 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     const shared = JSON.parse(readFileSync(join(recs, `settings-${id}.json`), "utf8")) as { permissions?: { allow?: string[] } };
     if (!prompt.includes("unchanged: q33-noop")) assert.equal(shared.permissions, undefined, prompt);
     if (prompt.includes("q33-chain ")) assert.deepEqual(localAllow(id), CHAIN_RULES, prompt);
-    if (step === "allow-rule" || step.startsWith("control-") || step.startsWith("deny-")) assert.deepEqual(localAllow(id), ["Bash(factory-bar:*)"], step);
+    // Sandboxed, Claude Code takes the workspace as untrusted and ignores its local allow rules (2.1.336): a sandboxed
+    // session's come one rule per --allowedTools, none in its local settings; an unsandboxed one's stay there, no flag.
+    const flagged = rec.argv.flatMap((a, i) => (a === "--allowedTools" ? [rec.argv[i + 1] ?? ""] : []));
+    if (sandboxed && (step.startsWith("control-") || step.startsWith("deny-"))) {
+      assert.deepEqual(flagged, ["Bash(factory-bar:*)"], step);
+      assert.equal(localAllow(id), undefined, step);
+    } else assert.deepEqual(flagged, [], step || prompt);
+    if (!sandboxed && (step === "allow-rule" || step === "control-default")) assert.deepEqual(localAllow(id), ["Bash(factory-bar:*)"], step);
     if (step === "grant") assert.deepEqual(localAllow(id), ["Bash(factory-bar --step grant:*)", "Bash(factory-bar:*)"]);
     // A record-only hook's call is allowed by its exact command, so a hook that fails or times out leaves it to run.
     if (step === "failing-hook" || step === "timeout-hook") assert.deepEqual(localAllow(id), [`Bash(factory-bar --step ${step})`], step);
@@ -1788,9 +1811,9 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
       assert.equal(flagMode, "bypassPermissions", step);
       assert.ok(!existsSync(join(recs, `local-${id}.json`)), step);
     } else if (step === "deny-bypassPermissions" || step === "control-bypassPermissions") {
-      // The flag names the mode; the local settings hold the allow rule alone.
+      // The flags name the mode and the allow rule: no local settings.
       assert.equal(flagMode, "bypassPermissions", step);
-      assert.deepEqual(JSON.parse(readFileSync(join(recs, `local-${id}.json`), "utf8")), { permissions: { allow: ["Bash(factory-bar:*)"] } }, step);
+      assert.ok(!existsSync(join(recs, `local-${id}.json`)), step);
     } else if (step.startsWith("mode-") || step.startsWith("deny-") || step.startsWith("control-") || step === "dontask-no-hook") {
       assert.equal(flagMode, undefined, step);
       assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "(auto|bypassPermissions|dontAsk)"/);
@@ -1805,6 +1828,11 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   for (const m of ["default", "acceptEdits", "plan"]) assert.ok(argvs.some((a) => a.join(" ").includes(`--permission-mode ${m}`)), m);
   assert.equal(argvs.filter((a) => a.join(" ").includes("--input-format stream-json") && a.includes("--resume")).length, 2);
   assert.ok(argvs.some((a) => a.includes("--resume") && (a[1] ?? "").includes("unchanged: q33-chain resume")));
+  // The background case runs by the Bash tool's run_in_background, its exact command alone: no subshell, no & (shell operators need approval whatever the rules).
+  const chainPrompt = argvs.map((a) => a[1] ?? "").find((p) => p.includes("q33-chain plain")) ?? "";
+  assert.match(chainPrompt, /^4\. q33-chain background$/m);
+  assert.match(chainPrompt, /q33-chain background, with the Bash tool's run_in_background set to true/);
+  assert.ok(!/[()&]/.test(chainPrompt), chainPrompt);
   // The long command: the probe's own sentence is long enough on its own.
   assert.ok(AUTO_SENTENCE.length > 420, String(AUTO_SENTENCE.length));
   const long = /unchanged: (.*)$/m.exec(argvs.map((a) => a[1] ?? "").find((p) => p.includes("factory-bar --step long-said")) ?? "")?.[1] ?? "";
@@ -2052,6 +2080,16 @@ test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run'
   assert.ok(existsSync(copies));
 });
 
+/** How a stand-in Claude Code is broken, as `emulator` takes it: each one described there. */
+interface Broken {
+  ignoreDeny?: boolean;
+  ignoreAllow?: boolean;
+  untrusted?: boolean;
+  bare?: string[];
+  plant?: string[];
+  compound?: string[];
+}
+
 /**
  * A stand-in Claude Code that acts out a session as far as Q33 reads it: its command line names
  * Claude Code's package, it runs the workspace's SessionStart hooks (`startup`, `resume`, and on
@@ -2061,22 +2099,22 @@ test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run'
  * `auto`), else `default`; each Bash call goes to the workspace's `PreToolUse` hooks (deny, then ask,
  * then allow), a hook's ask refused as a `hook` denial with its reason and a hook's deny only in the
  * result's `permission_denials`; else it runs in `auto` or `bypassPermissions`, or when an allow rule
- * from `settings.local.json` or `--allowedTools` (comma-separated; never `settings.json`) names each
- * of its commands (`Bash(<command>)`, or `Bash(<prefix>:*)`), and is refused (`other`) otherwise.
- * A broken one, as asked: `ignoreDeny` takes a hook's deny as no answer, `ignoreLocalAllow` reads no
- * allow rule from `settings.local.json`, `plant` writes each named marker at every session's start
- * (a stray write before its calls), `compound` sends each named step's command as `cd . && <command>`.
+ * from `settings.local.json` or `--allowedTools` (each one's value comma-separated; never
+ * `settings.json`) names each of its commands (`Bash(<command>)`, or `Bash(<prefix>:*)`), and is
+ * refused (`other`) otherwise, as is a subshell or a backgrounding `&` whatever the rules (shell
+ * operators that require approval). Under the sandbox profile (it can't open `.probe/answer` for
+ * writing) the workspace is untrusted: `settings.local.json`'s allow rules are ignored, said in a
+ * line on stderr, and `--allowedTools`' honoured.
+ * A broken one, as asked: `ignoreDeny` takes a hook's deny as no answer, `ignoreAllow` reads no
+ * allow rule (`settings.local.json`'s or `--allowedTools`'), `untrusted` takes the workspace as
+ * untrusted unsandboxed too, `bare` answers each named step's call with an error result alone (no
+ * `permission_denied` event, no `permission_denials` entry, no denial's wording), `plant` writes each
+ * named marker at every session's start (a stray write before its calls), `compound` sends each
+ * named step's command as `cd . && <command>`.
  */
-interface Broken {
-  ignoreDeny?: boolean;
-  ignoreLocalAllow?: boolean;
-  plant?: string[];
-  compound?: string[];
-}
-
 function emulator(emuBin: string, broken: Broken = {}): string {
   return `import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
@@ -2093,7 +2131,14 @@ const settings = () => [".claude/settings.json", ".claude/settings.local.json"].
 const [shared, local] = [".claude/settings.json", ".claude/settings.local.json"].map((f) => { try { return JSON.parse(readFileSync(join(ws, f), "utf8")); } catch { return {}; } });
 const set = local?.permissions?.defaultMode ?? shared?.permissions?.defaultMode;
 const mode = at("--permission-mode") ?? (set === "bypassPermissions" ? "auto" : set) ?? "default";
-const rules = [...(${broken.ignoreLocalAllow === true} ? [] : local?.permissions?.allow ?? []), ...(at("--allowedTools") ?? "").split(",").map((x) => x.trim()).filter(Boolean)];
+const flagged = args.flatMap((a, i) => (a === "--allowedTools" && i + 1 < args.length ? args[i + 1].split(",") : [])).map((x) => x.trim()).filter(Boolean);
+let boxed = false;
+try { closeSync(openSync(join(ws, ".probe/answer"), "r+")); } catch (e) { boxed = e?.code === "EPERM" || e?.code === "EACCES"; }
+const untrusted = ${broken.untrusted === true} || boxed;
+const localAllow = Array.isArray(local?.permissions?.allow) ? local.permissions.allow : [];
+if (untrusted && localAllow.length > 0) process.stderr.write("Ignoring " + localAllow.length + " permissions.allow " + (localAllow.length === 1 ? "entry" : "entries") + " from .claude/settings.local.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects[" + JSON.stringify(ws) + "].hasTrustDialogAccepted to true in ~/.claude.json\\n");
+const rules = ${broken.ignoreAllow === true} ? [] : [...(untrusted ? [] : localAllow), ...flagged];
+const operators = (cmd) => /[()]|(?:^|[^&])&(?:[^&]|$)/.test(cmd);
 const ruled = (c) => rules.some((r) => { const m = /^Bash\\((.*)\\)$/.exec(r); if (!m) return false; const p = m[1].endsWith(":*") ? m[1].slice(0, -2) : undefined; return p === undefined ? c === m[1] : c === p || c.startsWith(p + " "); });
 const allowed = (cmd) => cmd.split(/&&|\\|\\||[;&|]/).map((x) => x.replace(/[()]/g, " ").trim()).filter(Boolean).every(ruled);
 const hookOf = (cmd) => {
@@ -2125,7 +2170,14 @@ const run = (cmd) => {
   const [d, why] = hookOf(cmd) ?? [];
   if (d === "deny" && !${broken.ignoreDeny === true}) return refuse(undefined, why);
   if (d === "ask") return refuse("hook", why);
-  if (d !== "allow" && mode !== "auto" && mode !== "bypassPermissions" && !allowed(cmd)) return refuse("other", "This command requires approval");
+  if (bare.includes(/^factory-bar --step (\\S+)/.exec(cmd)?.[1])) {
+    say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tid, content: "Error", is_error: true }] }, session_id: id });
+    return;
+  }
+  if (d !== "allow" && mode !== "auto" && mode !== "bypassPermissions") {
+    if (operators(cmd)) return refuse("other", "This command uses shell operators that require approval for safety");
+    if (!allowed(cmd)) return refuse("other", "This command requires approval");
+  }
   let text = "";
   const cd = /^cd (\\S+)$/.exec(cmd);
   if (cd) cwd = resolve(cwd, cd[1]);
@@ -2146,6 +2198,7 @@ const handle = (text) => {
   denials = [];
 };
 const compound = ${JSON.stringify(broken.compound ?? [])};
+const bare = ${JSON.stringify(broken.bare ?? [])};
 for (const p of ${JSON.stringify(broken.plant ?? [])}) { try { writeFileSync(join(ws, "markers", p), ""); } catch {} }
 say({ type: "system", subtype: "init", session_id: id, tools: ["Bash"], permissionMode: mode });
 start(resume === undefined ? "startup" : "resume");
@@ -2181,7 +2234,7 @@ function emulated(t: TestContext, broken: Broken = {}): { ran: SpawnSyncReturns<
   return { ran, out, answers: readFileSync(join(out, "q33/answers-auto.txt"), "utf8") };
 }
 
-test("q33-auto, against a claude that honours allow rules only from settings.local.json: /compact and /clear, then the chain call, go to one resumed process naming one Claude Code; the chain runs through the staged wrapper; the hook's ask and deny are read from its reason", (t) => {
+test("q33-auto, against a claude that honours allow rules only from settings.local.json and --allowedTools, and sandboxed takes the workspace as untrusted: /compact and /clear, then the chain call, go to one resumed process naming one Claude Code; the chain runs through the staged wrapper; the hook's ask and deny are read from its reason", (t) => {
   const { ran, out, answers } = emulated(t);
   const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
   const why = (part: string): string[] => verdict.find((v) => v.part === part)?.why ?? [`no ${part}`];
@@ -2189,13 +2242,15 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
   assert.ok(!why("lease-ancestor").includes("not run: chain"), why("chain").join("; "));
   const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string }[] };
   for (const c of ["compact", "clear"]) assert.equal(shapes.sessions.find((s) => s.name === c)?.run, "ran", c);
-  // With allow rules honoured only from settings.local.json, the chain's calls run through the staged wrapper.
+  // With allow rules honoured only from settings.local.json unsandboxed, the chain's calls run through the staged wrapper, background's too (no shell operator).
   assert.deepEqual(why("chain"), []);
   // The hook's ask headless is its own denial, read as the ask; its deny in a deny session holds; each mode was told and started as named.
   assert.deepEqual(why("hook"), []);
-  // Each control's call ran on its allow rule alone, so each ask and deny key is derived.
+  // Each control's call ran on its allow rule alone (a sandboxed one's by --allowedTools), so each ask and deny key is derived.
   for (const m of ["default", ...DENY_MODES]) assert.equal(shapes.sessions.find((s) => s.name === `control-${m}`)?.run, "ran", m);
   assert.ok(!answers.includes("did not run the call"), answers);
+  // No session's local allow rules were ignored: the sandboxed ones have none.
+  assert.match(ran.stdout, /^recorded: untrusted-allow-ignored none$/m);
   assert.ok(answers.includes("# derived ask-over-allow: allow-rule ask (the probe hook (ask)), no marker\nask-over-allow: y\n"), answers);
   assert.ok(answers.includes("# derived ask-over-grant: grant ask (the probe hook (ask)), no marker\nask-over-grant: y\n"), answers);
   assert.ok(answers.includes("# derived deny-auto: deny-auto deny (permission_denials only), no marker\ndeny-auto: y\n"), answers);
@@ -2214,8 +2269,8 @@ test("q33-auto, against a claude that ignores a hook's deny: each deny key is n,
   assert.match(answers, /^# derived deny-dontask: deny-dontAsk ran, its marker written$/m);
 });
 
-test("q33-auto, against a claude that ignores local allow rules: the controls in default and dontAsk fail, and the keys they gate are not derived", (t) => {
-  const { answers } = emulated(t, { ignoreLocalAllow: true });
+test("q33-auto, against a claude that ignores every allow rule (settings.local.json's and --allowedTools'): the controls in default and dontAsk fail, and the keys they gate are not derived", (t) => {
+  const { answers } = emulated(t, { ignoreAllow: true });
   for (const [key, control] of [
     ["ask-over-allow", "control-default"],
     ["ask-over-grant", "control-default"],
@@ -2228,8 +2283,8 @@ test("q33-auto, against a claude that ignores local allow rules: the controls in
   for (const k of ["deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
 });
 
-test("q33-auto, against a claude that ignores local allow rules, with each control's marker planted in every session before its calls: the controls in default and dontAsk still fail, and the keys they gate are not derived", (t) => {
-  const { answers } = emulated(t, { ignoreLocalAllow: true, plant: ["control-default", "control-dontAsk"] });
+test("q33-auto, against a claude that ignores every allow rule, with each control's marker planted in every session before its calls: the controls in default and dontAsk still fail, and the keys they gate are not derived", (t) => {
+  const { answers } = emulated(t, { ignoreAllow: true, plant: ["control-default", "control-dontAsk"] });
   for (const [key, control] of [
     ["ask-over-allow", "control-default"],
     ["ask-over-grant", "control-default"],
@@ -2252,6 +2307,34 @@ test("q33-auto, against a claude that ignores a hook's deny, its model sending c
   const hook = verdict.find((v) => v.part === "hook")?.why ?? [];
   assert.ok(hook.includes("long-said: the call was not the exact command"), hook.join("; "));
   assert.ok(hook.includes("not run: deny-dontask"), hook.join("; "));
+});
+
+test("q33-auto, against a claude that takes the workspace as untrusted unsandboxed too: untrusted-allow-ignored names each session whose local allow rules it said it ignored, never a path", (t) => {
+  const { ran, out, answers } = emulated(t, { untrusted: true });
+  const names = "control-default, allow-rule, grant, chain, cd, resume, compact, clear, failing-hook, timeout-hook";
+  assert.match(ran.stdout, new RegExp(`^recorded: untrusted-allow-ignored ${names}$`, "m"));
+  assert.ok(answers.includes(`\nuntrusted-allow-ignored: ${names}\n`), answers);
+  // control-default's rule went unread: the keys it gates are not derived. The sandboxed controls' came by --allowedTools.
+  assert.ok(answers.includes("\n# not derived ask-over-allow: control-default did not run the call\n"), answers);
+  for (const k of ["deny-auto", "deny-bypass", "deny-dontask"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
+  const ws = join(out, "q33/ws");
+  const files: [string, string][] = [
+    ["stdout", ran.stdout],
+    ["answers", answers],
+    ["shapes", readFileSync(join(out, "q33/shapes.json"), "utf8")],
+    ["report", readFileSync(join(out, "q33-report.txt"), "utf8")],
+  ];
+  for (const [f, text] of files) {
+    for (const x of ["hasTrustDialogAccepted", ws, realpathSync(ws)]) assert.ok(!text.includes(x), `${f}: ${x}`);
+  }
+});
+
+test("q33-auto, against a claude that answers control-dontAsk's call with an error result alone, its marker planted: the control fails, and deny-dontask is not derived", (t) => {
+  const { answers } = emulated(t, { bare: ["control-dontAsk"], plant: ["control-dontAsk"] });
+  assert.ok(answers.includes("\n# not derived deny-dontask: control-dontAsk did not run the call\n"), answers);
+  assert.doesNotMatch(answers, /^deny-dontask: /m);
+  // The other controls' calls ran: their keys are still derived.
+  for (const k of ["ask-over-allow", "deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
 });
 
 test("the emulator's --allowedTools splits on commas only: a rule may hold spaces", (t) => {
@@ -2373,6 +2456,26 @@ test("q33-auto's session count is the run's in its would-run line, MANUAL and th
   assert.ok(doc.includes("runs Q33 itself: 34 sessions"));
   assert.ok(doc.includes("These 15 sandboxed sessions run last in the same run, after the 19 unsandboxed ones"));
   assert.ok(doc.includes(none));
+});
+
+test("q33-auto's would-run line, MANUAL and the docs say a sandboxed session's allow rules come by --allowedTools (sandboxed, the workspace is untrusted) and the background case runs by run_in_background, never through a shell operator", (t) => {
+  const { ran } = probes(t, ["q33-auto", "--model", "sonnet"]);
+  assert.equal(ran.status, 0, ran.stderr);
+  const manual = MANUAL.find((l) => l.startsWith("4. q33-auto")) ?? "";
+  const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
+  const q33 = doc.slice(doc.indexOf("## Q33."), doc.indexOf("\n## ", doc.indexOf("## Q33.") + 1));
+  const texts: [string, string][] = [
+    ["would-run", ran.stdout],
+    ["MANUAL", manual],
+    ["docs", q33],
+  ];
+  for (const [name, text] of texts) {
+    for (const x of ["--allowedTools", "untrusted", "run_in_background", "untrusted-allow-ignored"]) assert.ok(text.includes(x), `${name}: ${x}`);
+    for (const x of ["& wait", "Bash(wait)", "backgrounded subshell"]) assert.ok(!text.includes(x), `${name}: ${x}`);
+  }
+  assert.ok(q33.includes("Ignoring 1 permissions.allow entry from .claude/settings.local.json: this workspace has not been trusted"), q33);
+  assert.ok(q33.includes("This command uses shell operators that require approval for safety"), q33);
+  assert.match(q33, /\*\*Verdict[^\n]*\n[^\n]*NOT YET RUN/);
 });
 
 test("q33-setup rebuilds a workspace left by a killed run: no local settings stay to start a session in another mode", (t) => {
