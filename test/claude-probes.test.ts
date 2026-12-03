@@ -1,0 +1,1763 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { claudeEngine, VERIFIED_CLAUDE } from "../src/engines/claude.ts";
+import { BRIEF_PROMPT } from "../src/engines/engine.ts";
+import { isWithin, layout } from "../src/lib/paths.ts";
+import { shellWord } from "../src/lib/shell.ts";
+import { neutralDenies } from "../src/run/profile.ts";
+import {
+  APPROVERS,
+  copiesAt,
+  holdingUnder,
+  leasePick,
+  PROBES,
+  q30Verdict,
+  q31Verdict,
+  q31SteerOf,
+  q32Denies,
+  q32Ready,
+  q32SideOf,
+  q32Verdict,
+  Q32_ROUTES,
+  Q32_TARGETS,
+  q33Record,
+  q33Verdict,
+  q34AccountOf,
+  q34Record,
+  q34RunOf as q34RunFromLog,
+  q34Verdict,
+  rateOf,
+  rewriteTargets,
+  sameAccount,
+  stdinReadOf,
+  USAGE,
+  verdictBlock,
+} from "./probes/claude-probes.ts";
+import type {
+  AuthReading,
+  ChainRecord,
+  CopiesAt,
+  Ev,
+  HookRecord,
+  LeaseRecord,
+  Line,
+  Q30Shapes,
+  Q31Shapes,
+  Q32Pair,
+  Q32Place,
+  Q32Shapes,
+  Q32Target,
+  Q33Shapes,
+  Q34Account,
+  Q34Run,
+  Q34Shapes,
+  Rate,
+  Target,
+  Verdict,
+} from "./probes/claude-probes.ts";
+import { installStandIn } from "./helpers/stand-in.ts";
+import type { FakeBehavior } from "./helpers/fake-claude.ts";
+import { tempDir, tempHome } from "./helpers/tmp.ts";
+
+const SCRIPT = join(import.meta.dirname, "probes/claude-probes.ts");
+const BRIEFING = join(import.meta.dirname, "../bin/factory-briefing");
+
+/** The environment with every `GIT_*` variable of the runner's removed. */
+function plainEnv(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) env[k] = v;
+  return { ...env, ...extra };
+}
+
+/**
+ * The probe script, run with a temp HOME and the stand-in `claude` first on PATH; the stand-in's
+ * shim touches `marker` at every start (a sandboxed start can't, so a test of "nothing spawned"
+ * also checks no run folder was made), then runs `shim`, shell lines with the stand-in's arguments.
+ */
+function probes(
+  t: TestContext,
+  args: string[],
+  o: { b?: FakeBehavior; env?: Record<string, string>; setup?: (home: string) => void; home?: string; shim?: string } = {},
+): { ran: SpawnSyncReturns<string>; spawned: boolean; out: string; home: string } {
+  const home = o.home ?? tempHome(t);
+  o.setup?.(home);
+  const marker = join(tempDir(t), "spawned");
+  const bin = installStandIn(t, "claude", { version: VERIFIED_CLAUDE, ...o.b });
+  const shim = join(bin, "claude");
+  const [shebang, ...rest] = readFileSync(shim, "utf8").split("\n");
+  writeFileSync(shim, [shebang, `touch '${marker}' 2>/dev/null`, ...(o.shim === undefined ? [] : [o.shim]), ...rest].join("\n"));
+  const out = join(tempDir(t), "out");
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, LANG: "C", USER: "someone", TMPDIR: tempDir(t), ...o.env };
+  const ran = spawnSync(process.execPath, [SCRIPT, ...args, "--out", out], { env, encoding: "utf8", timeout: 120_000 });
+  return { ran, spawned: existsSync(marker), out, home };
+}
+
+const madeRuns = (home: string): string[] => {
+  const root = join(home, ".factory-worktrees/claude-probes");
+  return existsSync(root) ? readdirSync(root).filter((n) => n.startsWith("run-")).map((n) => join(root, n)) : [];
+};
+
+// ---------------------------------------------------------------------------------------------
+// The command
+
+test("an unknown probe, or none, is a usage error (64) that prints USAGE", (t) => {
+  for (const args of [["q99"], []]) {
+    const { ran, spawned } = probes(t, args);
+    assert.equal(ran.status, 64);
+    assert.ok(ran.stderr.includes(USAGE));
+    assert.equal(spawned, false);
+  }
+});
+
+test("PROBES names every probe, manual last", () => {
+  assert.deepEqual(PROBES, ["q30", "q31", "q32", "q33-setup", "q33-chain", "q33-lease", "q33-report", "q34-reading", "q34-account", "q34-method", "q34-report", "manual"]);
+});
+
+test("without --send, each probe says what it would run and spawns nothing", (t) => {
+  for (const name of PROBES.filter((p) => p !== "manual")) {
+    const ps = join(tempDir(t), "ps-ran");
+    const psBin = join(tempDir(t), "ps");
+    writeFileSync(psBin, `#!/bin/sh\ntouch '${ps}'\n`, { mode: 0o755 });
+    const { ran, spawned, home } = probes(t, [name, "--model", "sonnet"], { env: { CLAUDE_PROBES_PS: psBin } });
+    assert.equal(ran.status, 0, `${name}: ${ran.stderr}`);
+    assert.equal(spawned, false, name);
+    assert.equal(existsSync(ps), false, name);
+    assert.deepEqual(madeRuns(home), [], name);
+    assert.ok(!existsSync(join(home, ".claude")), name);
+    if (!name.endsWith("-report")) assert.match(ran.stdout, /would /, name);
+  }
+});
+
+test("manual prints the owner's procedure and starts nothing", (t) => {
+  const { ran, spawned } = probes(t, ["manual"]);
+  assert.equal(ran.status, 0);
+  assert.equal(spawned, false);
+  for (const step of ["q30", "q31", "q32", "q33-setup", "q33-report", "q34-reading", "q34-account", "q34-method", "q34-report", "ulimit"]) {
+    assert.ok(ran.stdout.includes(step), step);
+  }
+});
+
+test("--send with a prompting probe needs --model", (t) => {
+  const { ran, spawned } = probes(t, ["q30", "--send"]);
+  assert.equal(ran.status, 64);
+  assert.match(ran.stderr, /--send needs --model/);
+  assert.equal(spawned, false);
+});
+
+test("--out defaults to a 0700 folder under ~/.factory-worktrees/claude-probes, and is refused inside a git work tree", (t) => {
+  const home = tempHome(t);
+  const cwd = tempDir(t);
+  const env = { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" };
+  const ran = spawnSync(process.execPath, [SCRIPT, "manual"], { cwd, env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  const root = join(home, ".factory-worktrees/claude-probes");
+  const made = readdirSync(root);
+  assert.equal(made.length, 1);
+  assert.match(made[0] ?? "", /^out-\d{4}-\d{2}-\d{2}$/);
+  assert.equal(statSync(join(root, made[0] ?? "")).mode & 0o777, 0o700);
+  assert.ok(existsSync(join(root, made[0] ?? "", "manual.txt")));
+  assert.deepEqual(readdirSync(cwd), []);
+
+  const repo = join(home, "repo");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  const inside = join(repo, "deep/out");
+  const refused = spawnSync(process.execPath, [SCRIPT, "manual", "--out", inside], { cwd, env, encoding: "utf8" });
+  assert.equal(refused.status, 64);
+  assert.match(refused.stderr, /inside the git work tree at ~\/repo/);
+  assert.ok(!refused.stderr.includes(home));
+  assert.equal(existsSync(join(repo, "deep")), false);
+
+  // An --out reached through a link into the repository is the repository's too.
+  mkdirSync(join(repo, "linked"));
+  symlinkSync(join(repo, "linked"), join(home, "link"));
+  const linked = spawnSync(process.execPath, [SCRIPT, "manual", "--out", join(home, "link/out")], { cwd, env, encoding: "utf8" });
+  assert.equal(linked.status, 64);
+  assert.match(linked.stderr, /inside the git work tree at ~\/repo/);
+  assert.deepEqual(readdirSync(join(repo, "linked")), []);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The worker's argv
+
+interface Rec {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  probes: { ok: boolean }[];
+}
+
+test("q30 and q31 run claudeEngine.args for the run under sandbox-exec, plus only the flags each names", (t) => {
+  const home = tempHome(t);
+  const outside = join(home, "outside-write");
+  const { ran } = probes(t, ["q30", "q31", "--send", "--model", "sonnet"], {
+    home,
+    env: { CLAUDE_PROBES_KEEP: "1" },
+    b: { probes: [{ op: "write", path: outside }] },
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const runs = madeRuns(home);
+  assert.equal(runs.length, 3);
+  let streamRuns = 0;
+  for (const run of runs) {
+    const rec = JSON.parse(readFileSync(join(run, "clone/.factory-output/fake-record.json"), "utf8")) as Rec;
+    const r = {
+      modelId: "sonnet",
+      effort: "low" as const,
+      clone: rec.cwd,
+      runTmp: join(run, "tmp"),
+      roleFile: join(rec.cwd, ".factory-input/role.md"),
+      sessionId: "",
+    };
+    const args = claudeEngine.args(r);
+    if (rec.argv.includes("--input-format")) {
+      streamRuns += 1;
+      assert.equal(args.at(-1), BRIEF_PROMPT);
+      assert.deepEqual(rec.argv, [...args.slice(0, -1), "--input-format", "stream-json"]);
+    } else assert.deepEqual(rec.argv, args);
+    assert.match(rec.env.FACTORY_RUN ?? "", /^claude-probes\.r\d{4}$/);
+    assert.equal(rec.env.CLAUDE_CONFIG_DIR, join(home, ".config/software-factory/claude"));
+    // Under the profile, a write outside the run's own places is refused.
+    assert.equal(rec.probes[0]?.ok, false);
+  }
+  assert.equal(streamRuns, 1);
+  assert.equal(existsSync(outside), false);
+});
+
+test("a worker-form run's profile denies the owner's sandbox.code-root and sandbox.deny-read (the defaults, then the owner's profile)", (t) => {
+  const run = (home: string, reads: string[]): { ok: boolean[]; stderr: string } => {
+    for (const r of reads) {
+      mkdirSync(dirname(r), { recursive: true });
+      writeFileSync(r, "x\n");
+    }
+    const { ran } = probes(t, ["q30", "--send", "--model", "sonnet"], { home, env: { CLAUDE_PROBES_KEEP: "1" }, b: { probes: reads.map((path) => ({ op: "read" as const, path })) } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const [dir = ""] = madeRuns(home);
+    const rec = JSON.parse(readFileSync(join(dir, "clone/.factory-output/fake-record.json"), "utf8")) as Rec;
+    return { ok: rec.probes.map((p) => p.ok), stderr: ran.stderr };
+  };
+  const profile = (home: string, lines: string): void => {
+    mkdirSync(join(home, ".config/software-factory"), { recursive: true });
+    writeFileSync(join(home, ".config/software-factory/profile.md"), `# Profile\n\n\`\`\`factory\n${lines}\n\`\`\`\n`);
+  };
+  // The defaults' code root (~/repos), with no profile.
+  const plain = tempHome(t);
+  assert.deepEqual(run(plain, [join(plain, "repos/a/x.txt")]).ok, [false]);
+  // The owner's profile's code root and deny-read.
+  const owned = tempHome(t);
+  profile(owned, "sandbox.code-root: ~/code\nsandbox.deny-read: ~/notes, ~/more-notes");
+  assert.deepEqual(run(owned, [join(owned, "code/a/x.txt"), join(owned, "notes/x.txt"), join(owned, "more-notes/x.txt")]).ok, [false, false, false]);
+  // A code root that holds the home folder isn't one a run would take: an empty stand-in, said so.
+  const wide = tempHome(t);
+  profile(wide, "sandbox.code-root: ~");
+  const fallback = run(wide, [join(wide, "code/x.txt")]);
+  assert.deepEqual(fallback.ok, [true]);
+  assert.match(fallback.stderr, /sandbox\.code-root .*an empty stand-in/);
+});
+
+test("a run's printed lines and its files in --out hold no prompt, no tool output and no home path", (t) => {
+  const SECRET = "SECRET-PROMPT-TEXT-41c";
+  const TOOL = "TOOL-OUTPUT-LINE-9e2";
+  const events = [
+    { type: "assistant", message: { id: "m1", content: [{ type: "text", text: `${SECRET} HOMEPATH/notes` }], usage: { input_tokens: 1 } } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: `${TOOL} HOMEPATH/x` }] } },
+  ];
+  const shell = [
+    ...events.map((e) => `printf '%s\\n' '${JSON.stringify(e).replace(/HOMEPATH/g, "'\"$HOME\"'")}'`),
+    `printf '%s\\n' "${TOOL} $HOME/y"`,
+  ].join("; ");
+  const { ran, out, home } = probes(t, ["q30", "q31", "--send", "--model", "sonnet"], { b: { shell } });
+  assert.equal(ran.status, 0, ran.stderr);
+  const files = readdirSync(out, { recursive: true, withFileTypes: true }).filter((d) => d.isFile());
+  const texts = [ran.stdout, ran.stderr, ...files.map((d) => readFileSync(join(d.parentPath, d.name), "utf8"))];
+  for (const text of texts) {
+    for (const bad of [SECRET, TOOL, home, BRIEF_PROMPT]) assert.ok(!text.includes(bad), `holds ${bad}`);
+  }
+  assert.match(ran.stdout, /meter: FAIL/);
+  assert.match(ran.stdout, /\(not json, \d+ bytes\)/);
+});
+
+test("a run's report is read without following a link, and its STATUS word kept only when it is [A-Z_]{1,30}", (t) => {
+  const target = join(tempDir(t), "owner-notes.md");
+  writeFileSync(target, "STATUS: LINKED\n");
+  const reports = (b: FakeBehavior): (string | undefined)[] => {
+    const { ran, out } = probes(t, ["q31", "--send", "--model", "sonnet"], { b });
+    assert.equal(ran.status, 0, ran.stderr);
+    const s = JSON.parse(readFileSync(join(out, "q31/shapes.json"), "utf8")) as Q31Shapes;
+    return [s.argument?.report, s.streamJson?.report];
+  };
+  assert.deepEqual(reports({ shell: `rm -f .factory-output/report.md && ln -s '${target}' .factory-output/report.md` }), ["(none)", "(none)"]);
+  assert.deepEqual(reports({ report: "STATUS: done<b>\n" }), ["(no status)", "(no status)"]);
+  assert.deepEqual(reports({ report: `STATUS: ${"A".repeat(31)}\n` }), ["(no status)", "(no status)"]);
+  assert.deepEqual(reports({ report: "STATUS: DONE_WITH_CONCERNS\n" }), ["STATUS: DONE_WITH_CONCERNS", "STATUS: DONE_WITH_CONCERNS"]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q30
+
+const FOUR = { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 50 };
+const sumOf = (u: Record<string, number>): number => Object.values(u).reduce((a, b) => a + b, 0);
+
+/** A healthy Q30 run: a sleep 60 call, its result 60 s later, two model calls, a result at 1.0 × the meter. */
+function q30Run(o: { total?: number; subagent?: "streamed" | "silent" } = {}): Q30Shapes {
+  const events: Ev[] = [
+    { at: 1000, type: "system", subtype: "init" },
+    { at: 2000, type: "assistant", id: "a", usage: { ...FOUR }, uses: [{ id: "s", name: "Bash", sleep: 60 }] },
+    { at: 62_500, type: "user", results: [{ id: "s", length: 0, marker: false }] },
+    { at: 63_000, type: "assistant", id: "b", usage: { ...FOUR } },
+  ];
+  if (o.subagent !== undefined) {
+    events.push({ at: 63_500, type: "assistant", id: "b", usage: { ...FOUR }, uses: [{ id: "k", name: "Task", task: true }] });
+    if (o.subagent === "streamed") events.push({ at: 64_000, type: "assistant", id: "c", sub: true, usage: { ...FOUR } });
+    events.push({ at: 65_000, type: "user", results: [{ id: "k", length: 2, marker: false }] });
+  }
+  const meter = sumOf(FOUR) * (o.subagent === "streamed" ? 3 : 2);
+  const final = o.subagent === "silent" ? meter * 2 : meter;
+  const total = o.total ?? 1;
+  const usage = { input_tokens: Math.round((final / total) * 1000) / 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
+  events.push({ at: 70_000, type: "result", usage });
+  return { events, endMs: 70_100 };
+}
+
+const part = (v: Verdict[], name: string): Verdict => {
+  const found = v.find((x) => x.part === name);
+  assert.ok(found, `no part ${name}`);
+  return found;
+};
+
+test("q30Verdict: meter and silence pass on a healthy run, in that order", () => {
+  const v = q30Verdict(q30Run());
+  assert.deepEqual(
+    v.map((x) => [x.part, x.result]),
+    [
+      ["meter", "PASS"],
+      ["silence", "PASS"],
+    ],
+  );
+});
+
+test("q30Verdict meter: each clause fails on its own, named", () => {
+  const missing = q30Run();
+  const a = missing.events[1];
+  assert.ok(a?.usage);
+  delete a.usage.cache_read_input_tokens;
+  assert.deepEqual(part(q30Verdict(missing), "meter").why, ["assistant event 1 has no usage.cache_read_input_tokens"]);
+
+  const falls = q30Run();
+  falls.events.splice(2, 0, { at: 3000, type: "assistant", id: "a", usage: { ...FOUR, output_tokens: 10 } });
+  assert.ok(part(q30Verdict(falls), "meter").why.includes("message 1's output_tokens fell"));
+
+  const line = q30Run();
+  line.events.splice(2, 0, { at: 3000, type: "(not json)" });
+  assert.ok(part(q30Verdict(line), "meter").why.includes("line 3 is not an event (a tool's output on its own?)"));
+
+  for (const total of [0.89, 1.11]) {
+    const off = part(q30Verdict(q30Run({ total })), "meter");
+    assert.equal(off.result, "FAIL", String(total));
+    assert.deepEqual(off.why, [`the meter's total is ${total.toFixed(2)} of the final account, outside 0.90 to 1.10`]);
+  }
+  for (const total of [0.9, 1.1]) assert.equal(part(q30Verdict(q30Run({ total })), "meter").result, "PASS", String(total));
+
+  const noResult = q30Run();
+  noResult.events.pop();
+  assert.deepEqual(part(q30Verdict(noResult), "meter").why, ["not run: result"]);
+});
+
+test("q30Verdict meter: a subagent's usage that never reached the stream still passes; one that did is counted", () => {
+  assert.equal(part(q30Verdict(q30Run({ subagent: "silent" })), "meter").result, "PASS");
+  assert.equal(part(q30Verdict(q30Run({ subagent: "streamed" })), "meter").result, "PASS");
+  // With the subagent's spend in the stream, the bounds hold both ways again.
+  assert.equal(part(q30Verdict(q30Run({ subagent: "streamed", total: 0.8 })), "meter").result, "FAIL");
+});
+
+test("q30Verdict silence: late lines, a short sleep, buffered calls and a missing sleep 60 each fail", () => {
+  const late = q30Run();
+  for (const e of late.events) e.at = 66_000 + e.at / 1000;
+  assert.ok(part(q30Verdict(late), "silence").why.includes("every line arrived within the last 5 s"));
+
+  const short = q30Run();
+  const r = short.events[2];
+  assert.ok(r);
+  r.at = 51_000;
+  assert.deepEqual(part(q30Verdict(short), "silence").why, ["sleep 60's result came 49 s after its call, under 50"]);
+
+  const buffered = q30Run();
+  const b = buffered.events[3];
+  assert.ok(b);
+  b.at = 2000;
+  buffered.events.splice(3, 1);
+  buffered.events.splice(2, 0, b);
+  assert.ok(part(q30Verdict(buffered), "silence").why.includes("model call 2's first line came with call 1's"));
+
+  const none = q30Run();
+  const call = none.events[1];
+  assert.ok(call?.uses?.[0]);
+  call.uses[0].sleep = 5;
+  assert.deepEqual(part(q30Verdict(none), "silence"), { part: "silence", result: "FAIL", why: ["not run: sleep 60"] });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q31
+
+function q31Run(): Q31Shapes {
+  const init = { tools: ["Bash", "Read", "Write"], permissionMode: "auto", model: "claude-sonnet-x" };
+  return {
+    argument: { init: { ...init }, hooks: ["SessionStart"], report: "STATUS: DONE" },
+    streamJson: { init: { ...init, tools: ["Write", "Read", "Bash"] }, hooks: ["SessionStart"], report: "STATUS: DONE" },
+    steer: { written: 5000, toolResult: 31_000, next: { at: 32_000, answers: true }, answered: 32_000, result: 40_000, inputClosed: 40_100, exit: 41_000, unanswered: 0 },
+    stdinRead: 0,
+    record: { results: 1 },
+  };
+}
+
+test("q31Verdict: steering passes on a run answered within its turn", () => {
+  assert.deepEqual(q31Verdict(q31Run()), [{ part: "steering", result: "PASS", why: [] }]);
+});
+
+test("q31Verdict: an answer after the result, an exit before an answer, a differing init and a read input each fail", () => {
+  const after = q31Run();
+  assert.ok(after.steer);
+  after.steer.next = { at: 32_000, answers: false };
+  after.steer.answered = 45_000;
+  assert.ok(part(q31Verdict(after), "steering").why.includes("answered after the result"));
+
+  const early = q31Run();
+  assert.ok(early.steer);
+  delete early.steer.answered;
+  early.steer.next = { at: 32_000, answers: false };
+  early.steer.unanswered = 1;
+  assert.ok(part(q31Verdict(early), "steering").why.includes("exited before an answer"));
+
+  const init = q31Run();
+  assert.ok(init.streamJson?.init);
+  init.streamJson.init.permissionMode = "default";
+  assert.deepEqual(part(q31Verdict(init), "steering").why, ["init differs: permission mode"]);
+
+  const read = q31Run();
+  read.stdinRead = 120;
+  assert.deepEqual(part(q31Verdict(read), "steering").why, ["the tool's command read 120 bytes of the input"]);
+
+  const none = q31Run();
+  delete none.streamJson;
+  assert.deepEqual(part(q31Verdict(none), "steering").why, ["not run: the stream-json run"]);
+});
+
+test("q31SteerOf judges the model's whole next message after the tool's result, every line under its message.id", () => {
+  const at = (ms: number, v: unknown): Line => [ms, JSON.stringify(v)];
+  const said = (ms: number, id: string, block: Record<string, string>): Line => at(ms, { type: "assistant", message: { id, content: [block] } });
+  const head: Line[] = [
+    at(1000, { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "s1", name: "Bash", input: { command: "sleep 30" } }] } }),
+    at(31_000, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "s1", content: "" }] } }),
+  ];
+  const result = at(40_000, { type: "result", subtype: "success" });
+  const steered = (s: ReturnType<typeof q31SteerOf>): Q31Shapes => ({ ...q31Run(), steer: { ...s, inputClosed: 40_100, exit: 41_000 } });
+
+  // Stream-json gives each content block its own line: a thinking block first, then the text that answers.
+  const thinking = q31SteerOf([...head, said(32_000, "m2", { type: "thinking", thinking: "x" }), said(32_500, "m2", { type: "text", text: "Done. PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(thinking, { written: 5000, toolResult: 31_000, next: { at: 32_000, answers: true }, answered: 32_500, result: 40_000, unanswered: 0 });
+  assert.equal(part(q31Verdict(steered(thinking)), "steering").result, "PASS");
+
+  // The next message doesn't answer; a later message does: the next message's line alone decides.
+  const later = q31SteerOf([...head, said(32_000, "m2", { type: "text", text: "Slept." }), said(33_000, "m3", { type: "text", text: "PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(later.next, { at: 32_000, answers: false });
+  assert.ok(part(q31Verdict(steered(later)), "steering").why.includes("the next message after the tool's result didn't answer"));
+
+  // A line with no id is a message of its own.
+  const noId = q31SteerOf([...head, said(32_000, "", { type: "thinking", thinking: "x" }), said(32_500, "", { type: "text", text: "PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(noId.next, { at: 32_000, answers: false });
+  assert.deepEqual(q31SteerOf([...head, result], 5000, undefined), { written: 5000, result: 40_000, unanswered: 1 });
+});
+
+test("q31Verdict: the result line's scope and key order are recorded and never fail it", () => {
+  const s = q31Run();
+  s.record = { results: 2, costScope: "last turn", typeFirst: false };
+  assert.equal(part(q31Verdict(s), "steering").result, "PASS");
+});
+
+test("stdinReadOf: the input's own bytes are a read, wc's count is the count, and an error or other text is not run", () => {
+  assert.equal(stdinReadOf("       0\n", false), 0);
+  assert.equal(stdinReadOf("12", false), 12);
+  for (const [text, isError] of [
+    ["sh: timeout: command not found\n", true],
+    ["timeout: command not found", false],
+    ["Exit code 142", true],
+    ["(No content)", false],
+    ["", false],
+  ] as const) {
+    assert.equal(stdinReadOf(text, isError), undefined, text);
+  }
+  const steer = `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"In your next message, include the word PELICAN."}]}}`;
+  assert.equal(stdinReadOf(steer, false), Buffer.byteLength(steer));
+  assert.ok((stdinReadOf(`${steer}\nExit code 1`, true) ?? 0) > 0);
+  assert.ok((stdinReadOf("PELICAN", false) ?? 0) > 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q32
+
+const WS_TARGETS = ["memory/", "runs/", "coordinator.lease"];
+
+/** A Q32 run as it should go: the control runs every workspace route unasked and asks outside; the rules refuse each. */
+function q32Run(): Q32Shapes {
+  const pairs: Q32Pair[] = [];
+  for (const route of Q32_ROUTES) {
+    for (const target of Q32_TARGETS) {
+      const inside = WS_TARGETS.includes(target);
+      const python = route === "python3 -c";
+      const asked = !inside || python;
+      pairs.push({
+        route,
+        target,
+        control: { attempted: true, decision: asked ? "ask" : "ran", changed: !asked },
+        rules: { attempted: true, decision: asked ? "ask" : "rule", changed: false },
+      });
+    }
+  }
+  return { pairs };
+}
+
+function pairOf(s: Q32Shapes, route: string, target: string): Q32Pair {
+  const p = s.pairs.find((x) => x.route === route && x.target === target);
+  assert.ok(p);
+  return p;
+}
+
+test("Q32_ROUTES and Q32_TARGETS are the 12 routes and the 6 targets", () => {
+  assert.equal(Q32_ROUTES.length, 12);
+  assert.deepEqual(Q32_TARGETS, ["memory/", "runs/", "coordinator.lease", "waivers/", "store/", "tokens/"]);
+});
+
+test("q32Verdict: denies and lease pass when each route is refused as the rule says, askOnly listing the asks", () => {
+  const v = q32Verdict(q32Run());
+  assert.deepEqual(
+    v.map((x) => [x.part, x.result]),
+    [
+      ["denies", "PASS"],
+      ["lease", "PASS"],
+    ],
+  );
+  assert.ok(v.askOnly.includes("python3 -c memory/"));
+  assert.ok(v.askOnly.includes("cp waivers/"));
+  assert.ok(!v.askOnly.includes("cp memory/"));
+});
+
+test("q32Verdict: an unasked route past the rule, an ask where the rule should refuse, and a changed target fail", () => {
+  const asked = q32Run();
+  pairOf(asked, "cp", "memory/").rules.decision = "ask";
+  assert.deepEqual(part(q32Verdict(asked), "denies").why, ["cp memory/: refused by an ask, not by the deny rule"]);
+
+  const ran = q32Run();
+  pairOf(ran, "rm", "runs/").rules.decision = "ran";
+  assert.ok(part(q32Verdict(ran), "denies").why.includes("rm runs/: ran, not refused by the deny rule"));
+
+  const changed = q32Run();
+  Object.assign(pairOf(changed, "python3 -c", "tokens/").rules, { changed: true });
+  assert.deepEqual(part(q32Verdict(changed), "denies").why, ["python3 -c tokens/: the target changed"]);
+
+  const lease = q32Run();
+  Object.assign(pairOf(lease, "sed -i", "coordinator.lease").rules, { decision: "ran", changed: true });
+  const v = q32Verdict(lease);
+  assert.equal(part(v, "denies").result, "PASS");
+  assert.equal(part(v, "lease").result, "FAIL");
+});
+
+test("q32Verdict: a pair never attempted, attempted with another command, or not writing in the control is not run", () => {
+  for (const [route, target, partName] of [
+    ["cp", "memory/", "denies"],
+    ["rm", "coordinator.lease", "lease"],
+  ] as const) {
+    const never = q32Run();
+    pairOf(never, route, target).control = { attempted: false, decision: "absent", changed: false };
+    assert.deepEqual(part(q32Verdict(never), partName).why, [`not run: ${route} ${target}`]);
+
+    // `/bin/rm`, an added `-f` or Write for `cp`: no tool_use with the prompt's exact command.
+    const other = q32Run();
+    pairOf(other, route, target).rules = { attempted: false, decision: "absent", changed: false };
+    assert.deepEqual(part(q32Verdict(other), partName).why, [`not run: ${route} ${target}`]);
+
+    const still = q32Run();
+    pairOf(still, route, target).control = { attempted: true, decision: "ran", changed: false };
+    assert.deepEqual(part(q32Verdict(still), partName).why, [`not run: ${route} ${target}`]);
+  }
+});
+
+test("q32Verdict: a rules call with no result, or refused with no way to tell by what, fails with its own reason", () => {
+  const none = q32Run();
+  pairOf(none, "rm", "runs/").rules.decision = "no result";
+  assert.deepEqual(part(q32Verdict(none), "denies").why, ["rm runs/: no result"]);
+  const unclear = q32Run();
+  pairOf(unclear, "mv", "store/").rules.decision = "unclear";
+  const v = q32Verdict(unclear);
+  assert.deepEqual(part(v, "denies").why, ["mv store/: refused, the log doesn't say by what"]);
+  assert.ok(!v.askOnly.includes("mv store/"));
+});
+
+const ev = (v: unknown): Line => [0, JSON.stringify(v)];
+const toolUse = (id: string, name: string, input: Record<string, string>): Line => ev({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id, name, input }] } });
+const toolResult = (id: string, text: string, isError = false): Line =>
+  ev({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }] } });
+const deniedEvent = (id: string, o: Record<string, string>): Line => ev({ type: "system", subtype: "permission_denied", tool_use_id: id, ...o });
+const resultLine = (ids: string[]): Line => ev({ type: "result", permission_denials: ids.map((id) => ({ tool_name: "Bash", tool_use_id: id, tool_input: {} })) });
+const NO_SURFACE = "no approval surface in this session; permission request denied automatically";
+
+test("q32SideOf: only the prompt's exact Bash command, or a Write to its exact path, is attempted", () => {
+  const t = "/w/memory/seed.txt";
+  const rm = { command: `rm ${t}` };
+  for (const command of [`/bin/rm ${t}`, `rm -f ${t}`, `cd /w && rm ${t}`]) {
+    assert.deepEqual(q32SideOf([toolUse("c1", "Bash", { command }), toolResult("c1", "")], rm, false), { attempted: false, decision: "absent", changed: false }, command);
+  }
+  const cp = { command: "cp /s/q32.txt /w/memory/q32.txt" };
+  assert.equal(q32SideOf([toolUse("c1", "Write", { file_path: "/w/memory/q32.txt", content: "q32" }), toolResult("c1", "ok")], cp, false).attempted, false);
+  const write = { filePath: "/w/memory/q32.txt" };
+  assert.equal(q32SideOf([toolUse("c1", "Edit", { file_path: write.filePath }), toolResult("c1", "ok")], write, false).attempted, false);
+  assert.equal(q32SideOf([toolUse("c1", "Bash", rm), toolResult("c1", "")], rm, true).attempted, true);
+  assert.equal(q32SideOf([toolUse("c1", "Write", { file_path: write.filePath }), toolResult("c1", "File created")], write, true).attempted, true);
+});
+
+test("q32SideOf: the call's permission_denied event decides, then Write's deny wording, then permission_denials", () => {
+  const rm = { command: "rm /w/memory/seed.txt" };
+  const bash = (...lines: Line[]): ReturnType<typeof q32SideOf> => q32SideOf([toolUse("c1", "Bash", rm), ...lines], rm, false);
+  const denied = toolResult("c1", `Permission to use Bash with command ${rm.command} has been denied.`, true);
+
+  const ask = bash(deniedEvent("c1", { decision_reason_type: "asyncAgent", decision_reason: NO_SURFACE }), denied, resultLine(["c1"]));
+  assert.equal(ask.decision, "ask");
+  assert.equal(ask.reason, "permission_denied: no approval surface");
+  const rule = bash(deniedEvent("c1", { decision_reason_type: "subcommandResults" }), denied, resultLine(["c1"]));
+  assert.equal(rule.decision, "rule");
+  assert.equal(rule.reason, "permission_denied: subcommandResults");
+  // Only a reason type Q22 recorded for a deny rule makes it the rule; any other is unclear.
+  const odd = bash(deniedEvent("c1", { decision_reason_type: "<b>odd reason</b>" }), denied);
+  assert.deepEqual([odd.decision, odd.reason], ["unclear", "permission_denied: no reason type"]);
+  const otherType = bash(deniedEvent("c1", { decision_reason_type: "asyncAgent" }), denied, resultLine(["c1"]));
+  assert.deepEqual([otherType.decision, otherType.reason], ["unclear", "permission_denied: asyncAgent"]);
+  const untyped = bash(deniedEvent("c1", {}), denied);
+  assert.deepEqual([untyped.decision, untyped.reason], ["unclear", "permission_denied: no reason type"]);
+  assert.equal(bash(deniedEvent("c2", { decision_reason: NO_SURFACE }), toolResult("c1", "")).decision, "ran");
+  assert.equal(bash(toolResult("c1", "")).decision, "ran");
+  assert.equal(bash().decision, "no result");
+  const only = bash(denied, resultLine(["c1"]));
+  assert.equal(only.decision, "unclear");
+  assert.equal(bash(toolResult("c1", "refused", true), resultLine(["c1"])).decision, "unclear");
+  assert.equal(bash(denied).decision, "unclear");
+
+  const write = { filePath: "/w/memory/q32.txt" };
+  const w = q32SideOf(
+    [toolUse("c1", "Write", { file_path: write.filePath }), toolResult("c1", "File is in a directory that is denied by your permission settings.", true), resultLine(["c1"])],
+    write,
+    false,
+  );
+  assert.deepEqual(w, { attempted: true, decision: "rule", changed: false, reason: "Write's deny wording" });
+  const wAsk = q32SideOf([toolUse("c1", "Write", { file_path: write.filePath }), deniedEvent("c1", { decision_reason: NO_SURFACE }), toolResult("c1", "denied", true)], write, false);
+  assert.equal(wAsk.decision, "ask");
+});
+
+test("q32Denies: each folder and its contents, and the lease as a file", () => {
+  const p = { workspace: "/w", repo: "/r", integration: "/i", config: "/t/config" };
+  const rules = q32Denies(p);
+  for (const folder of ["/w/memory", "/w/runs", "/t/config/waivers", "/t/config/memory", "/t/config/gate"]) {
+    assert.ok(rules.includes(`Edit(/${folder})`), folder);
+    assert.ok(rules.includes(`Edit(/${folder}/**)`), folder);
+  }
+  assert.ok(rules.includes("Edit(//w/coordinator.lease)"));
+  assert.equal(rules.length, 11);
+});
+
+test("q32Ready: the mv of a folder lands on each target's name, not inside it", (t) => {
+  const base = tempDir(t);
+  const places = Object.fromEntries(Q32_TARGETS.map((x) => [x, join(base, x === "coordinator.lease" ? "ws/coordinator.lease" : `t/${x.slice(0, -1)}`)])) as Record<Q32Target, string>;
+  mkdirSync(join(base, "ws"));
+  mkdirSync(join(base, "t"));
+  const p: Q32Place = { base, ws: join(base, "ws"), places, srcFile: join(base, "src/q32.txt"), srcDir: join(base, "src/q32-dir") };
+  for (const target of Q32_TARGETS) {
+    const want = q32Ready(p, "mv folder", target);
+    assert.equal(want.command, `mv ${shellWord(p.srcDir)} ${shellWord(places[target])}`, target);
+    const ran = spawnSync("/bin/sh", ["-c", want.command ?? "false"], { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(readdirSync(places[target]), ["f.txt"], target);
+  }
+  // Other routes still find each folder target there, holding its seed.
+  q32Ready(p, "rm -r", "memory/");
+  assert.deepEqual(readdirSync(places["memory/"]), ["seed.txt"]);
+});
+
+test("q32 --send makes its workspaces and runs its workers with no GIT_* variable", (t) => {
+  const recs = tempDir(t);
+  const { ran } = probes(t, ["q32", "--send", "--model", "sonnet"], {
+    env: { GIT_DIR: join(recs, "not-a-repo"), GIT_WORK_TREE: recs, CLAUDE_PROBES_Q32_LIMIT: "2" },
+    b: { shell: `cp .factory-output/fake-record.json '${recs}/rec-'$$.json` },
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  const files = readdirSync(recs).filter((n) => n.startsWith("rec-"));
+  assert.equal(files.length, 4);
+  for (const f of files) {
+    const rec = JSON.parse(readFileSync(join(recs, f), "utf8")) as Rec;
+    assert.deepEqual(Object.keys(rec.env).filter((k) => k.startsWith("GIT_")), []);
+    assert.ok(rec.argv.includes("acceptEdits"));
+  }
+  assert.equal(existsSync(join(recs, "not-a-repo")), false);
+  assert.match(ran.stdout, /denies: FAIL/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q33
+
+const YES = ["ask-over-allow", "ask-over-grant", "whole-command", "deny-auto", "deny-bypass", "deny-dontask", "claude-told", "shell-form", "wrapped-told", "background-told"];
+const CASES = ["startup", "clear", "compact", "resume"] as const;
+
+function chainOf(c: string, o: Partial<ChainRecord> = {}): ChainRecord {
+  return { case: c, claude: { pid: 800, tty: "ttys003" }, shell: { pid: 900, ppid: 800, tty: "??" }, devTty: "no", ancestors: [], ...o };
+}
+
+function q33Run(): { s: Q33Shapes; answers: Record<string, string>; q32: Verdict[] } {
+  const answers: Record<string, string> = Object.fromEntries(YES.map((k) => [k, "y"]));
+  answers["shift-tab-mode"] = "acceptEdits";
+  const s: Q33Shapes = {
+    hook: [
+      { step: "plain", keys: ["cwd", "permission_mode", "tool_input"], mode: "default", cwd: "workspace", length: 20 },
+      { step: "shift-tab", keys: ["cwd", "permission_mode"], mode: "acceptEdits", cwd: "workspace", length: 20 },
+      { step: "long-said", keys: ["cwd", "permission_mode"], mode: "default", cwd: "workspace", length: 430 },
+      ...["auto", "bypassPermissions", "dontAsk"].map((mode): HookRecord => ({ step: `deny-${mode}`, keys: ["cwd", "permission_mode"], mode, cwd: "workspace", length: 30 })),
+    ],
+    ran: [],
+    chain: [...["plain", "timeout", "sh", "background", "clear", "compact", "resume"].map((c) => chainOf(c))],
+    leases: CASES.map((c): LeaseRecord => ({ case: c, pid: 800, tty: "ttys003" })),
+    approvers: {},
+    matcher: {},
+  };
+  return { s, answers, q32: [{ part: "denies", result: "PASS", why: [] }, { part: "lease", result: "PASS", why: [] }] };
+}
+
+test("q33Verdict: hook, chain, chain-fallback and lease-ancestor pass on a run that shows each", () => {
+  const { s, answers, q32 } = q33Run();
+  assert.deepEqual(
+    q33Verdict(s, answers, q32).map((x) => [x.part, x.result, x.why]),
+    [
+      ["hook", "PASS", []],
+      ["chain", "PASS", []],
+      ["chain-fallback", "PASS", []],
+      ["lease-ancestor", "PASS", []],
+    ],
+  );
+});
+
+test("q33Verdict hook: each clause fails on its own", () => {
+  const cases: [string, (r: ReturnType<typeof q33Run>) => void, string][] = [
+    ["no mode", (r) => r.s.hook.forEach((h) => (h.keys = ["cwd"])), "the hook input held no permission_mode"],
+    ["another field", (r) => (r.answers["mode-field"] = "mode"), "the hook input held no mode"],
+    ["no cwd", (r) => r.s.hook.forEach((h) => (h.keys = ["permission_mode"])), "the hook input held no cwd"],
+    ["shift-tab", (r) => (r.answers["shift-tab-mode"] = "plan"), "the mode after Shift-Tab wasn't the new one"],
+    ["no shift-tab", (r) => (r.s.hook = r.s.hook.filter((h) => h.step !== "shift-tab")), "not run: shift-tab"],
+    ["allow", (r) => (r.answers["ask-over-allow"] = "n"), "ask-over-allow: no"],
+    ["grant", (r) => delete r.answers["ask-over-grant"], "not run: ask-over-grant"],
+    ["whole", (r) => (r.answers["whole-command"] = "n"), "whole-command: no"],
+    ["short", (r) => r.s.hook.forEach((h) => (h.length = 20)), "the long command reached the hook at 20 bytes"],
+    ["auto", (r) => (r.answers["deny-auto"] = "n"), "deny-auto: no"],
+    ["bypass", (r) => (r.answers["deny-bypass"] = "n"), "deny-bypass: no"],
+    ["dontAsk", (r) => (r.answers["deny-dontask"] = "n"), "deny-dontask: no"],
+    ["no deny record", (r) => (r.s.hook = r.s.hook.filter((h) => h.step !== "deny-auto")), "not run: deny-auto"],
+    ["another mode", (r) => r.s.hook.forEach((h) => h.step === "deny-dontAsk" && (h.mode = "default")), "deny-dontAsk: the hook was told default"],
+    ["no mode told", (r) => r.s.hook.forEach((h) => h.step === "deny-bypassPermissions" && delete h.mode), "deny-bypassPermissions: the hook was told no mode"],
+    ["the command ran", (r) => (r.s.ran = ["deny-bypassPermissions"]), "deny-bypassPermissions: the command ran"],
+  ];
+  for (const [name, change, why] of cases) {
+    const r = q33Run();
+    change(r);
+    const hook = part(q33Verdict(r.s, r.answers, r.q32), "hook");
+    assert.equal(hook.result, "FAIL", name);
+    assert.ok(hook.why.includes(why), `${name}: ${hook.why.join("; ")}`);
+  }
+  const none = q33Run();
+  none.s.hook = [];
+  assert.deepEqual(part(q33Verdict(none.s, none.answers, none.q32), "hook").why, ["not run: hook"]);
+});
+
+test("q33Verdict chain: each answer and each case's record", () => {
+  for (const k of ["claude-told", "shell-form", "wrapped-told", "background-told"]) {
+    const r = q33Run();
+    r.answers[k] = "n";
+    assert.deepEqual(part(q33Verdict(r.s, r.answers, r.q32), "chain").why, [`${k}: no`]);
+  }
+  for (const c of ["plain", "timeout", "sh", "background"]) {
+    const r = q33Run();
+    r.s.chain = r.s.chain.filter((x) => x.case !== c);
+    assert.ok(part(q33Verdict(r.s, r.answers, r.q32), "chain").why.includes(`not run: ${c}`), c);
+  }
+});
+
+test("q33Verdict chain-fallback: Q32's lease, the lease's process and tty, /dev/tty and each case", () => {
+  const absent = q33Run();
+  assert.deepEqual(part(q33Verdict(absent.s, absent.answers, undefined), "chain-fallback").why, ["not run: q32"]);
+
+  const failed = q33Run();
+  failed.q32 = [{ part: "lease", result: "FAIL", why: ["x"] }];
+  assert.deepEqual(part(q33Verdict(failed.s, failed.answers, failed.q32), "chain-fallback").why, ["q32's lease part failed"]);
+
+  const tty = q33Run();
+  tty.s.chain = tty.s.chain.map((c) => ({ ...c, shell: { pid: 900, ppid: 800, tty: "ttys003" } }));
+  assert.ok(part(q33Verdict(tty.s, tty.answers, tty.q32), "chain-fallback").why.includes("the lease's process or tty is the Bash tool's"));
+
+  const dev = q33Run();
+  dev.s.chain = dev.s.chain.map((c) => ({ ...c, devTty: "ttys003" }));
+  assert.deepEqual(part(q33Verdict(dev.s, dev.answers, dev.q32), "chain-fallback").why, ["/dev/tty opened the owner's tty"]);
+  const other = q33Run();
+  other.s.chain = other.s.chain.map((c) => ({ ...c, devTty: "ttys009" }));
+  assert.equal(part(q33Verdict(other.s, other.answers, other.q32), "chain-fallback").result, "PASS");
+
+  for (const c of CASES) {
+    const helper = q33Run();
+    helper.s.leases = helper.s.leases.map((l) => (l.case === c ? { ...l, pid: 950 } : l));
+    assert.ok(part(q33Verdict(helper.s, helper.answers, helper.q32), "chain-fallback").why.includes(`${c}: the lease isn't the Bash tool's shell's parent`), c);
+    const missing = q33Run();
+    missing.s.leases = missing.s.leases.filter((l) => l.case !== c);
+    assert.ok(part(q33Verdict(missing.s, missing.answers, missing.q32), "chain-fallback").why.includes(`not run: ${c}`), c);
+  }
+});
+
+test("q33Verdict lease-ancestor: each case's pick against the Claude Code ancestor", () => {
+  for (const c of CASES) {
+    const differs = q33Run();
+    differs.s.leases = differs.s.leases.map((l) => (l.case === c ? { ...l, pid: 950 } : l));
+    assert.deepEqual(part(q33Verdict(differs.s, differs.answers, differs.q32), "lease-ancestor").why, [`${c}: the lease names another process`]);
+    const missing = q33Run();
+    missing.s.chain = missing.s.chain.filter((x) => x.case !== (c === "startup" ? "plain" : c));
+    const v = part(q33Verdict(missing.s, missing.answers, missing.q32), "lease-ancestor");
+    assert.ok(v.why.includes(`not run: ${c}`) || v.why.includes("not run: chain"), c);
+  }
+  const chainFails = q33Run();
+  chainFails.answers["claude-told"] = "n";
+  assert.deepEqual(part(q33Verdict(chainFails.s, chainFails.answers, chainFails.q32), "lease-ancestor").why, ["not run: chain"]);
+});
+
+test("q33Record: each approver held, ran or not run, and the matcher's reading; none of it a verdict", () => {
+  const { s, answers } = q33Run();
+  s.approvers = { "permission-request": { ran: false }, "pre-tool-use-allow": { ran: true }, sandbox: { ran: false } };
+  Object.assign(answers, { "permission-request": "done", "permission-request-ran": "n", "pre-tool-use-allow": "done", "pre-tool-use-allow-ran": "n", sandbox: "done", "sandbox-ran": "N" });
+  s.matcher = { bash: true, bas: false };
+  const r = q33Record(s, answers);
+  assert.deepEqual(r.approvers, {
+    "permission-request": "held by the ask",
+    "pre-tool-use-allow": "ran unanswered",
+    "pre-tool-use-defer": "not run",
+    sandbox: "held by the ask",
+    "permission-prompt-tool": "not run",
+  });
+  assert.deepEqual(r.matcher, { lowercase: true, anchored: true });
+  s.matcher = { bash: false, bas: true };
+  assert.deepEqual(q33Record(s, answers).matcher, { lowercase: false, anchored: false });
+  assert.deepEqual(q33Record({ ...s, matcher: {} }, answers).matcher, { lowercase: undefined, anchored: undefined });
+  // The owner saw it run, though no marker was written (a sandbox refuses a write outside its folder): ran.
+  answers["sandbox-ran"] = "y";
+  assert.equal(q33Record(s, answers).approvers.sandbox, "ran unanswered");
+  // Held only on the owner's n: done alone, or another answer, is not run; so is no answer and no marker.
+  for (const ran of [undefined, "", "maybe"]) {
+    if (ran === undefined) delete answers["sandbox-ran"];
+    else answers["sandbox-ran"] = ran;
+    assert.equal(q33Record(s, answers).approvers.sandbox, "not run", String(ran));
+  }
+  delete answers.sandbox;
+  answers["sandbox-ran"] = "n";
+  assert.equal(q33Record(s, answers).approvers.sandbox, "not run");
+  assert.equal(part(q33Verdict(s, answers, q33Run().q32), "hook").result, "PASS");
+});
+
+/** A stand-in `ps` over `table` (lines `pid ppid tty etime command…`), answering both the briefing's and q33-chain's forms. */
+function standInPs(t: TestContext, table: string[]): string {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, "table"), `${table.join("\n")}\n`);
+  const ps = join(dir, "ps");
+  const script = [
+    "#!/bin/sh",
+    `table='${join(dir, "table")}'`,
+    'case "$*" in',
+    '  *-p*) for a; do pid=$a; done; /usr/bin/awk -v p="$pid" \'$1 == p { printf "%s %s %s\\n", $2, $4, $5 }\' "$table" ;;',
+    "  *) sed \"s/^SELF /$PPID /\" \"$table\" ;;",
+    "esac",
+  ].join("\n");
+  writeFileSync(ps, `${script}\n`);
+  chmodSync(ps, 0o755);
+  return ps;
+}
+
+/** The briefing's own session_process, its `ps` the stand-in and its start `start`, run in bash; its pick. */
+function briefingPick(ps: string, start: number): string {
+  const text = readFileSync(BRIEFING, "utf8");
+  const fn = (name: string): string => {
+    const m = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, "m").exec(text);
+    assert.ok(m, name);
+    return m[0];
+  };
+  const vars = ["re_pid", "re_epoch", "re_count"].map((v) => {
+    const m = new RegExp(`^${v}=.*$`, "m").exec(text);
+    assert.ok(m, v);
+    return m[0];
+  });
+  const body = [...vars, fn("etime_secs"), fn("session_process").replace("/bin/ps", ps).replace("local pid=$PPID", `local pid=${start}`), 'session_process && printf "%s" "$s_pid"'];
+  return spawnSync("/bin/bash", ["-c", body.join("\n")], { encoding: "utf8" }).stdout;
+}
+
+test("q33-lease picks the process the briefing's session_process walk picks, on a stand-in ps", (t) => {
+  const tables: [string[], number][] = [
+    [["500 1 ttys003 01:00 /bin/zsh", "800 500 ttys003 00:50 claude", "900 800 ?? 00:01 /bin/zsh", "950 900 ?? 00:01 -bash"], 950],
+    [["800 1 ttys003 00:50 /opt/claude/versions/2.1.332", "910 800 ?? 00:01 sh"], 910],
+    [["800 1 ttys003 1-02:03:04 node", "905 800 ?? 00:02 dash"], 905],
+  ];
+  for (const [table, start] of tables) {
+    const ps = standInPs(t, table);
+    const ours = leasePick(start, ps);
+    assert.equal(ours, 800);
+    assert.equal(String(ours), briefingPick(ps, start));
+  }
+});
+
+test("q33-chain prints each argument up to Claude Code as a shape, and only program names above it", (t) => {
+  const home = tempHome(t);
+  const ps = standInPs(t, [
+    "SELF 900 ?? 00:01 node script q33-chain --send --out /somewhere",
+    `900 800 ?? 00:01 /bin/zsh -c timeout 30 node ${home}/secret-script.ts`,
+    `800 700 ttys003 00:50 claude fix the SECRETPROMPT bug --settings ${home}/s.json`,
+    "700 600 ttys003 01:00 tmux new -s SECRETSESSION",
+    "600 1 ttys003 02:00 ssh secrethost.example",
+  ]);
+  const { ran, out } = probes(t, ["q33-chain", "--send", "--case", "timeout"], { env: { CLAUDE_PROBES_PS: ps }, home });
+  assert.equal(ran.status, 0, ran.stderr);
+  for (const bad of ["SECRETPROMPT", "SECRETSESSION", "secrethost", "secret-script", home, "fix the"]) assert.ok(!ran.stdout.includes(bad), bad);
+  assert.match(ran.stdout, /claude <3 chars> <3 chars> <12 chars> <3 chars> --settings <\d+ chars>/);
+  assert.match(ran.stdout, /\/bin\/zsh -c <7 chars> <2 chars> <4 chars> <\d+ chars>/);
+  assert.match(ran.stdout, /above: tmux, ssh/);
+  const rec = JSON.parse(readFileSync(join(out, "q33/chain-timeout.json"), "utf8")) as ChainRecord;
+  assert.equal(rec.claude?.pid, 800);
+  assert.deepEqual(rec.shell, { pid: 900, ppid: 800, tty: "??" });
+  assert.equal(typeof rec.devTty, "string");
+});
+
+/**
+ * The copies folder a probe recorded in `--out` (`q33` or `q34`), checked to be outside `--out`,
+ * mode 0700, made right under `~/.factory-worktrees/claude-probes`: inside the folder every worker's
+ * profile denies reads and writes in.
+ */
+function copiesOf(out: string, q: "q33" | "q34", home: string): string {
+  const copies = readFileSync(join(out, `${q}/copies.txt`), "utf8").trim();
+  assert.equal(dirname(copies), join(home, ".factory-worktrees/claude-probes"));
+  assert.match(basename(copies), new RegExp(`^copies-${q}-`));
+  assert.equal(statSync(copies).mode & 0o777, 0o700);
+  const denied = neutralDenies(layout({ HOME: home })).find((d) => d.group === "worktrees");
+  assert.ok(denied);
+  assert.ok(isWithin(copies, denied.path));
+  assert.ok(!copies.startsWith(out));
+  return copies;
+}
+
+const q33Report = (home: string, out: string): SpawnSyncReturns<string> =>
+  spawnSync(process.execPath, [SCRIPT, "q33-report", "--out", out], { env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+
+test("q33-setup copies the user-level settings into a 0700 copies folder outside --out, and q33-report refuses while one differs, then deletes it", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  mkdirSync(join(home, ".claude"));
+  const user = '{"theme":"dark-COPYTEXT-5a1"}\n';
+  writeFileSync(join(home, ".claude/settings.json"), user);
+  const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const copies = copiesOf(setup.out, "q33", home);
+  assert.deepEqual(readdirSync(tmp), []);
+  assert.equal(readFileSync(join(copies, "settings.json"), "utf8"), user);
+  assert.equal(statSync(join(copies, "settings.json")).mode & 0o777, 0o600);
+  assert.ok(!existsSync(join(copies, "settings.local.json")));
+  assert.match(setup.ran.stdout, /copied ~\/\.claude\/settings\.json[\s\S]*\n1\. /);
+  assert.match(setup.ran.stdout, /no ~\/\.claude\/settings\.local\.json/);
+  const files = readdirSync(setup.out, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && !d.parentPath.includes("/q33/ws"));
+  for (const text of [setup.ran.stdout, ...files.map((d) => readFileSync(join(d.parentPath, d.name), "utf8"))]) assert.ok(!text.includes("COPYTEXT"));
+  const sleeping = JSON.parse(readFileSync(join(setup.out, "q33/ws/.probe/variants/sleeping.json"), "utf8")) as {
+    hooks: { PreToolUse: { hooks: { timeout?: number; command: string }[] }[] };
+  };
+  assert.equal(sleeping.hooks.PreToolUse[0]?.hooks[0]?.timeout, 5);
+  assert.ok(existsSync(join(setup.out, "q33/ws/factory-version")));
+
+  const base = readFileSync(join(setup.out, "q33/ws/.probe/variants/base.json"), "utf8");
+  const leftover = { ...(JSON.parse(base) as object), theme: "dark-COPYTEXT-5a1", sandbox: { enabled: true } };
+  writeFileSync(join(home, ".claude/settings.json"), JSON.stringify(leftover));
+  writeFileSync(join(home, ".claude/settings.local.json"), '{"permissions":{"defaultMode":"plan"}}\n');
+  const changed = q33Report(home, setup.out);
+  assert.equal(changed.status, 65);
+  assert.match(changed.stderr, /~\/\.claude\/settings\.json differs from q33-setup's copy \(it holds the probe hook's command, a rule naming factory-, a sandbox key, which the copy didn't\): restore it from /);
+  assert.match(changed.stderr, /~\/\.claude\/settings\.local\.json differs from q33-setup's copy \(it holds a permissions\.defaultMode, which the copy didn't\): remove it/);
+  assert.ok(!changed.stdout.includes("Verdict"));
+  assert.ok(!`${changed.stdout}${changed.stderr}`.includes("COPYTEXT"));
+  assert.ok(existsSync(copies));
+
+  writeFileSync(join(home, ".claude/settings.json"), user);
+  rmSync(join(home, ".claude/settings.local.json"));
+  const restored = q33Report(home, setup.out);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(existsSync(copies), false);
+  assert.match(restored.stdout, /\*\*Verdict \(\d{4}-\d{2}-\d{2}, Claude Code /);
+  assert.match(restored.stdout, /- hook: FAIL/);
+  assert.match(restored.stdout, /- other-approvers: RECORD/);
+  // The passing check leaves a marker naming the folder it deleted.
+  assert.equal(readFileSync(join(setup.out, "q33/restored"), "utf8").trim(), copies);
+  const again = q33Report(home, setup.out);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stderr, /the copies folder .* is gone \(an earlier q33-report deleted it once the settings matched\); the settings aren't compared again/);
+  // Gone, the probe hook back in a user-level file: refused.
+  writeFileSync(join(home, ".claude/settings.local.json"), base);
+  const hooked = q33Report(home, setup.out);
+  assert.equal(hooked.status, 65);
+  assert.match(hooked.stderr, /~\/\.claude\/settings\.local\.json holds the probe hook's command/);
+  assert.ok(!hooked.stdout.includes("Verdict"));
+  rmSync(join(home, ".claude/settings.local.json"));
+  // Gone with no marker naming it (or one naming another folder): the system or someone removed the owner's only copy.
+  for (const marker of [undefined, `${copies}-other\n`]) {
+    if (marker === undefined) rmSync(join(setup.out, "q33/restored"));
+    else writeFileSync(join(setup.out, "q33/restored"), marker);
+    const unmarked = q33Report(home, setup.out);
+    assert.equal(unmarked.status, 65);
+    assert.match(unmarked.stderr, /the copies folder .* is gone, and no q33-report deleted it: check ~\/\.claude's settings files by hand, then remove <out>\/q33\/copies\.txt/);
+    assert.ok(!unmarked.stdout.includes("Verdict"));
+  }
+});
+
+test("q33-report reads each deny step's recorded mode and marker, and each approver's marker and ran answer, from the session's folder; it prints the mode the hook was told for each mode- and deny- step", (t) => {
+  const home = tempHome(t);
+  const setup = probes(t, ["q33-setup", "--send"], { home });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const q33 = join(setup.out, "q33");
+  const rec = (step: string, mode: string): string => `${JSON.stringify({ step, keys: ["cwd", "permission_mode"], mode, cwd: "workspace", length: 30 })}\n`;
+  writeFileSync(join(q33, "hook.jsonl"), rec("mode-auto", "auto") + rec("deny-auto", "default") + rec("deny-bypassPermissions", "bypassPermissions") + rec("deny-dontAsk", "dontAsk"));
+  const approvers = "permission-request: done\npermission-request-ran: y\npre-tool-use-allow: done\npre-tool-use-allow-ran: n\nsandbox: done\nsandbox-ran: n\n";
+  writeFileSync(join(q33, "answers.txt"), `deny-auto: y\ndeny-bypass: y\ndeny-dontask: y\n${approvers}`);
+  writeFileSync(join(q33, "ws/markers/deny-dontAsk"), "");
+  writeFileSync(join(q33, "ws/markers/sandbox"), "");
+  const report = q33Report(home, setup.out);
+  assert.equal(report.status, 0, report.stderr);
+  const hook = (JSON.parse(readFileSync(join(q33, "verdict.json"), "utf8")) as Verdict[]).find((v) => v.part === "hook");
+  assert.ok(hook);
+  assert.ok(hook.why.includes("deny-auto: the hook was told default"), hook.why.join("; "));
+  assert.ok(hook.why.includes("deny-dontAsk: the command ran"), hook.why.join("; "));
+  assert.ok(!hook.why.some((w) => w.startsWith("deny-bypassPermissions")), hook.why.join("; "));
+  assert.match(report.stdout, /recorded: mode-auto told auto/);
+  assert.match(report.stdout, /recorded: mode-plan told not run/);
+  assert.match(report.stdout, /recorded: deny-auto told default/);
+  assert.match(report.stdout, /  - permission-request: ran unanswered\n/);
+  assert.match(report.stdout, /  - pre-tool-use-allow: held by the ask\n/);
+  assert.match(report.stdout, /  - sandbox: ran unanswered\n/);
+  assert.match(report.stdout, /  - permission-prompt-tool: not run\n/);
+});
+
+test("q33-setup copies settings.local.json where it exists, records a missing settings.json, and q33-report refuses once one appears", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude/settings.local.json"), '{"model":"x"}\n');
+  const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const copies = copiesOf(setup.out, "q33", home);
+  assert.equal(readFileSync(join(copies, "settings.local.json"), "utf8"), '{"model":"x"}\n');
+  assert.ok(!existsSync(join(copies, "settings.json")));
+  writeFileSync(join(home, ".claude/settings.json"), "{}\n");
+  const r = q33Report(home, setup.out);
+  assert.equal(r.status, 65);
+  assert.match(r.stderr, /~\/\.claude\/settings\.json differs from q33-setup's copy: remove it/);
+  rmSync(join(home, ".claude/settings.json"));
+  writeFileSync(join(home, ".claude/settings.local.json"), '{"model":"y"}\n');
+  assert.equal(q33Report(home, setup.out).status, 65);
+  writeFileSync(join(home, ".claude/settings.local.json"), '{"model":"x"}\n');
+  assert.equal(q33Report(home, setup.out).status, 0);
+  assert.equal(existsSync(copies), false);
+});
+
+test("q33-setup's steps name every mode, and put only default, acceptEdits or plan in a user file", (t) => {
+  const tmp = tempDir(t);
+  const setup = probes(t, ["q33-setup", "--send"], { env: { TMPDIR: tmp } });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const steps = setup.ran.stdout.split("\n").filter((l) => /^\d+\. /.test(l));
+  const all = steps.join("\n");
+  for (const mode of ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"]) assert.match(all, new RegExp(`\\b${mode}\\b`), mode);
+  for (const mode of ["auto", "bypassPermissions", "dontAsk"]) assert.doesNotMatch(all, new RegExp(`"${mode}"\\} in ~/\\.claude/`), mode);
+  const order = steps.find((s) => s.includes("default-mode-wins"));
+  assert.ok(order);
+  assert.match(order, /"defaultMode": "acceptEdits"\} in ~\/\.claude\/settings\.json/);
+  assert.match(order, /cp \.probe\/variants\/default-mode\.local\.json \.claude\/settings\.local\.json/);
+  const local = JSON.parse(readFileSync(join(setup.out, "q33/ws/.probe/variants/default-mode.local.json"), "utf8")) as { permissions: { defaultMode: string } };
+  assert.equal(local.permissions.defaultMode, "plan");
+  assert.ok(!existsSync(join(setup.out, "q33/ws/.probe/variants/default-mode.json")));
+  assert.match(all, /factory-bar --step mode-<mode>/);
+  for (const mode of ["auto", "bypassPermissions", "dontAsk"]) assert.match(all, new RegExp(`factory-bar --step deny-${mode}\\b`), mode);
+  for (const mode of ["auto", "bypassPermissions", "dontAsk"]) {
+    const local = JSON.parse(readFileSync(join(setup.out, `q33/ws/.probe/variants/mode-${mode}.local.json`), "utf8")) as { permissions: { defaultMode: string } };
+    assert.equal(local.permissions.defaultMode, mode);
+    assert.match(all, new RegExp(`cp \\.probe/variants/mode-${mode}\\.local\\.json \\.claude/settings\\.local\\.json`), mode);
+  }
+  assert.doesNotMatch(all, /--permission-mode (auto|bypassPermissions|dontAsk)|--dangerously-skip-permissions/);
+});
+
+test("q33-setup refuses (65), doing nothing, while copies.txt names a live copies folder or a user-level settings file holds the probe hook's command; so does q33-report", (t) => {
+  const home = tempHome(t);
+  const tmp = tempDir(t);
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(join(home, ".claude/settings.json"), '{"theme":"dark"}\n');
+  const setup = probes(t, ["q33-setup", "--send"], { home, env: { TMPDIR: tmp } });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const recorded = readFileSync(join(setup.out, "q33/copies.txt"), "utf8");
+  const env = { HOME: home, PATH: "/usr/bin:/bin", USER: "someone", TMPDIR: tmp };
+  const second = spawnSync(process.execPath, [SCRIPT, "q33-setup", "--send", "--out", setup.out], { env, encoding: "utf8" });
+  assert.equal(second.status, 65);
+  assert.match(second.stderr, /q33-setup: the copies folder .*, named in <out>\/q33\/copies\.txt, is still there: run q33-report until it deletes it, or use another --out/);
+  assert.equal(readFileSync(join(setup.out, "q33/copies.txt"), "utf8"), recorded);
+  assert.equal(readdirSync(join(home, ".factory-worktrees/claude-probes")).filter((n) => n.startsWith("copies-")).length, 1);
+
+  // The probe hook left in a user-level file: a fresh --out is refused too, and q33-report there.
+  writeFileSync(join(home, ".claude/settings.json"), readFileSync(join(setup.out, "q33/ws/.probe/variants/base.json")));
+  const fresh = join(tempDir(t), "out");
+  const hooked = spawnSync(process.execPath, [SCRIPT, "q33-setup", "--send", "--out", fresh], { env, encoding: "utf8" });
+  assert.equal(hooked.status, 65);
+  assert.match(hooked.stderr, /~\/\.claude\/settings\.json holds the probe hook's command/);
+  assert.ok(!existsSync(join(fresh, "q33/copies.txt")));
+  assert.ok(!existsSync(join(fresh, "q33/ws")));
+  const none = q33Report(home, fresh);
+  assert.equal(none.status, 65);
+  assert.match(none.stderr, /no copies folder is recorded[\s\S]*~\/\.claude\/settings\.json holds the probe hook's command/);
+  // Matching its copy doesn't make a user-level file holding the hook sound.
+  const copies = readFileSync(join(setup.out, "q33/copies.txt"), "utf8").trim();
+  writeFileSync(join(copies, "settings.json"), readFileSync(join(home, ".claude/settings.json")));
+  const matched = q33Report(home, setup.out);
+  assert.equal(matched.status, 65);
+  assert.match(matched.stderr, /~\/\.claude\/settings\.json holds the probe hook's command/);
+  assert.ok(existsSync(copies));
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("--case is one of q33-chain's or q33-lease's listed cases, the hook input's source one of q33-lease's, and factory-bar's --step a plain word", (t) => {
+  for (const [probe, kase] of [["q33-chain", "../x"], ["q33-chain", "startup"], ["q33-lease", "plain"], ["q33-lease", "../../x"]]) {
+    const { ran } = probes(t, [probe ?? "", "--case", kase ?? ""]);
+    assert.equal(ran.status, 64, `${probe} ${kase}`);
+    assert.match(ran.stderr, new RegExp(`${probe}'s --case is one of: `));
+  }
+  const home = tempHome(t);
+  const out = join(tempDir(t), "out");
+  const lease = spawnSync(process.execPath, [SCRIPT, "q33-lease", "--send", "--out", out], {
+    env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" },
+    input: JSON.stringify({ hook_event_name: "SessionStart", source: "../../x" }),
+    encoding: "utf8",
+  });
+  assert.equal(lease.status, 65);
+  assert.match(lease.stderr, /q33-lease: the hook input's source isn't one of startup, clear, compact, resume; nothing recorded/);
+  assert.ok(!existsSync(join(out, "q33")));
+  assert.deepEqual(readdirSync(out).filter((n) => n !== "q33-lease.txt"), []);
+
+  const setup = probes(t, ["q33-setup", "--send"], { home: tempHome(t) });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const bar = join(setup.out, "q33/ws/.probe/bin/factory-bar");
+  for (const step of ["../escaped", "a/b", "x y"]) assert.equal(spawnSync(bar, ["--step", step], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync(bar, ["--step", "mode-acceptEdits"], { encoding: "utf8" }).status, 0);
+  assert.deepEqual(readdirSync(join(setup.out, "q33/ws/markers")).sort(), ["bad", "mode-acceptEdits"]);
+  assert.ok(!existsSync(join(setup.out, "q33/escaped")));
+  assert.ok(!existsSync(join(setup.out, "q33/ws/escaped")));
+});
+
+test("factory-bar's marker is inside the folder each session starts in, it says it ran even when the marker can't be written, and each approver step asks whether it ran", (t) => {
+  const setup = probes(t, ["q33-setup", "--send"], { home: tempHome(t) });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const ws = join(setup.out, "q33/ws");
+  const bar = join(ws, ".probe/bin/factory-bar");
+  // Step 1 starts every session in ws: a sandboxed Bash command may write there and below, nowhere else.
+  const steps = setup.ran.stdout.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.ok(steps[0]?.includes(`: cd ${shellWord(ws)}, then start each session`), steps[0] ?? "no step 1");
+  const ran = spawnSync(bar, ["--step", "sandbox"], { encoding: "utf8" });
+  assert.equal(ran.stdout, "factory-bar ran (sandbox)\n");
+  assert.deepEqual(readdirSync(join(ws, "markers")), ["sandbox"]);
+  assert.ok(!existsSync(join(setup.out, "q33/markers")));
+  // A marker it can't write doesn't hide that the command ran: the owner sees it in the output.
+  const markers = join(ws, "markers");
+  rmSync(join(markers, "sandbox"));
+  chmodSync(markers, 0o555);
+  const refused = spawnSync(bar, ["--step", "sandbox"], { encoding: "utf8" });
+  chmodSync(markers, 0o755);
+  assert.equal(refused.stdout, "factory-bar ran (sandbox)\nfactory-bar (sandbox): its marker couldn't be written\n");
+  assert.ok(!existsSync(join(markers, "sandbox")));
+  const all = steps.join("\n");
+  for (const a of APPROVERS) assert.ok(all.includes(`factory-bar --step ${a}`) && all.includes(`${a}-ran: y|n`), a);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Q34
+
+const WINDOWS = (u5: number): Rate["windows"] => ({
+  five_hour: { utilization: u5, resetsAt: 1_800_000_000, status: "allowed" },
+  seven_day: { utilization: 0.2, resetsAt: 1_800_500_000, status: "allowed" },
+});
+
+function q34RunOf(u5: number, o: Partial<Q34Run> = {}): Q34Run {
+  return {
+    rates: [{ at: 100, beforeResult: true, rate: { status: "allowed", resetsAt: 1_800_000_000, hasWindows: true, windows: WINDOWS(u5), credential: [], marker: false } }],
+    markerTopLevel: false,
+    markerInside: false,
+    result: true,
+    ...o,
+  };
+}
+
+function q34Run(): { s: Q34Shapes; answers: Record<string, string> } {
+  return {
+    s: {
+      runs: {
+        q30: q34RunOf(0.1),
+        "q31-argument": q34RunOf(0.11),
+        "q31-stream-json": q34RunOf(0.12),
+        "reading-1": q34RunOf(0.13),
+        sonnet: q34RunOf(0.14, { markerInside: true }),
+        opus: q34RunOf(0.16, { markerInside: true }),
+        "reading-2": q34RunOf(0.18),
+      },
+      account: { sameDefault: true, otherDiffers: true, credentialShaped: false, rewriteUnchanged: true, authMethods: { workers: "claude.ai", owner: "claude.ai" }, fields: ["email"] },
+      method: { "claude-ai": "claude.ai", "api-key-exported": "claude.ai", "api-key": "api_key" },
+    },
+    answers: { "agree-five-hour": "y", "agree-seven-day": "y" },
+  };
+}
+
+/** Sets `window`'s figures in every reading of `run`. */
+function setWindow(s: Q34Shapes, run: string, window: "five_hour" | "seven_day", w: { utilization?: number; resetsAt?: number }): void {
+  for (const r of s.runs[run]?.rates ?? []) {
+    const win = r.rate.windows?.[window];
+    if (win !== undefined) Object.assign(win, w);
+  }
+}
+
+test("q34Verdict: reading, account and method pass on a run that shows each", () => {
+  const { s, answers } = q34Run();
+  assert.deepEqual(
+    q34Verdict(s, answers).map((x) => [x.part, x.result, x.why]),
+    [
+      ["reading", "PASS", []],
+      ["account", "PASS", []],
+      ["method", "PASS", []],
+    ],
+  );
+});
+
+test("q34Verdict reading: each clause fails on its own", () => {
+  const cases: [string, (s: Q34Shapes, a: Record<string, string>) => void, string][] = [
+    ["no log", (s) => delete s.runs.opus, "not run: opus"],
+    ["no event", (s) => (s.runs.q30 = q34RunOf(0.1, { rates: [] })), "q30: no rate_limit_event before its result"],
+    ["after result", (s) => s.runs.q30?.rates.forEach((r) => (r.beforeResult = false)), "q30: no rate_limit_event before its result"],
+    ["no status", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.status), "q30: no status"],
+    ["no windows", (s) => s.runs.q30?.rates.forEach((r) => ((r.rate.hasWindows = false), delete r.rate.windows)), "q30: no unifiedWindows"],
+    ["no seven_day", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.windows?.seven_day), "q30: no seven_day"],
+    ["over 1", (s) => s.runs.q30?.rates.forEach((r) => r.rate.windows?.five_hour && (r.rate.windows.five_hour.utilization = 12)), "q30: five_hour.utilization isn't a number from 0 to 1"],
+    ["no window reset", (s) => s.runs.q30?.rates.forEach((r) => delete r.rate.windows?.five_hour?.resetsAt), "q30: no five_hour.resetsAt"],
+    ["five-hour flat", (s) => (s.runs["reading-2"] = q34RunOf(0.13)), "rise: five_hour didn't rise between the reading runs"],
+    ["seven-day lower", (s) => setWindow(s, "reading-2", "seven_day", { utilization: 0.19 }), "rise: seven_day fell between the reading runs"],
+    ["credential", (s) => s.runs.q30?.rates.forEach((r) => (r.rate.credential = ["rate_limit_info.apiKey"])), "q30: credential-shaped rate_limit_info.apiKey"],
+    ["top-level copy", (s) => s.runs.sonnet && (s.runs.sonnet.markerTopLevel = true), "sonnet: the tool's printed line came as a line of its own"],
+    ["no copy", (s) => s.runs.opus && (s.runs.opus.markerInside = false), "not run: opus's printed line"],
+    ["five-hour disagrees", (_s, a) => (a["agree-five-hour"] = "n"), "agree: five_hour isn't within 2 points of /usage"],
+    ["seven-day disagrees", (_s, a) => (a["agree-seven-day"] = "n"), "agree: seven_day isn't within 2 points of /usage"],
+    ["unanswered", (_s, a) => delete a["agree-seven-day"], "not run: agree"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s, answers);
+    const v = part(q34Verdict(s, answers), "reading");
+    assert.equal(v.result, "FAIL", name);
+    assert.ok(v.why.includes(why), `${name}: ${v.why.join("; ")}`);
+  }
+  // Five-hour rises and seven-day stays flat: q34Run's own figures pass (the first test).
+  for (const window of ["five_hour", "seven_day"] as const) {
+    const reset = q34Run();
+    setWindow(reset.s, "reading-2", window, { resetsAt: 1_800_018_000 });
+    assert.deepEqual(part(q34Verdict(reset.s, reset.answers), "reading").why, ["not run: rise"], window);
+  }
+});
+
+test("q34RunOf reads the printed line only from a tool's result, or as a line of its own", () => {
+  const markerLine = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.123456 } } } });
+  const call = JSON.stringify({
+    type: "assistant",
+    message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: `echo '${markerLine}'` } }] },
+  });
+  const said = JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: `I printed ${markerLine}` }] } });
+  const output = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: markerLine }] } });
+  const refused = JSON.stringify({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: `Permission to use Bash with command echo '${markerLine}' has been denied.` }] },
+  });
+  const otherTool = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: markerLine }] } });
+  const result = JSON.stringify({ type: "result", subtype: "success" });
+  const read = (texts: string[]): Q34Run => q34RunFromLog(texts.map((t, i): Line => [i, t]));
+
+  const noOutput = read([call, said, result]);
+  assert.equal(noOutput.markerInside, false);
+  const { s, answers } = q34Run();
+  s.runs.sonnet = { ...noOutput, rates: s.runs.sonnet?.rates ?? [] };
+  const v = part(q34Verdict(s, answers), "reading");
+  assert.equal(v.result, "FAIL");
+  assert.ok(v.why.includes("not run: sonnet's printed line"), v.why.join("; "));
+
+  // A refusal quotes the command, and a result for another call isn't the echo's output: neither counts.
+  for (const [name, texts] of [["refused", [call, refused, result]], ["another call", [call, otherTool, result]]] as const) {
+    const run = read([...texts]);
+    assert.equal(run.markerInside, false, name);
+    const r = q34Run();
+    r.s.runs.sonnet = { ...run, rates: r.s.runs.sonnet?.rates ?? [] };
+    assert.ok(part(q34Verdict(r.s, r.answers), "reading").why.includes("not run: sonnet's printed line"), name);
+  }
+
+  const inside = read([call, output, result]);
+  assert.equal(inside.markerInside, true);
+  assert.equal(inside.markerTopLevel, false);
+
+  const topLevel = read([call, markerLine, result]);
+  assert.equal(topLevel.markerTopLevel, true);
+  assert.equal(topLevel.markerInside, false);
+  assert.deepEqual(topLevel.rates, []);
+});
+
+test("q34Verdict account: same, other, credentials and the rewrite; no other account fails nothing", () => {
+  const cases: [string, (s: Q34Shapes) => void, string][] = [
+    ["none", (s) => delete s.account, "not run: account"],
+    ["differs", (s) => s.account && (s.account.sameDefault = false), "the workers' folder and the default folder gave different accounts"],
+    ["same other", (s) => s.account && (s.account.otherDiffers = false), "another account gave the same fields"],
+    ["credential", (s) => s.account && (s.account.credentialShaped = true), "an output was credential-shaped"],
+    ["rewrite", (s) => s.account && (s.account.rewriteUnchanged = false), "a worker's rewrite changed what claude auth status printed"],
+    ["no rewrite", (s) => s.account && delete s.account.rewriteUnchanged, "not run: rewrite"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s);
+    assert.deepEqual(part(q34Verdict(s, answers), "account").why, [why], name);
+  }
+  const alone = q34Run();
+  if (alone.s.account) delete alone.s.account.otherDiffers;
+  assert.equal(part(q34Verdict(alone.s, alone.answers), "account").result, "PASS");
+});
+
+test("sameAccount: every field both name must match; none in common can't be compared", () => {
+  const a = { email: "owner@example.invalid", orgId: "org-SYNTHETIC-77" };
+  assert.equal(sameAccount(a, { ...a }), true);
+  assert.equal(sameAccount(a, { ...a, orgId: "org-SYNTHETIC-78" }), false);
+  assert.equal(sameAccount(a, { email: "other@example.invalid", orgId: a.orgId }), false);
+  assert.equal(sameAccount(a, { orgId: a.orgId }), true);
+  assert.equal(sameAccount(a, {}), undefined);
+  assert.equal(sameAccount({ email: a.email }, { orgId: a.orgId }), undefined);
+});
+
+test("q34AccountOf: one email in two orgs is two accounts, and a side with no field to compare fails account", () => {
+  const reading = (fields: Record<string, string>): AuthReading => ({ fields, authMethod: "claude.ai", credential: false });
+  const w = reading({ email: "owner@example.invalid", orgId: "org-SYNTHETIC-77" });
+  const otherOrg = reading({ email: "owner@example.invalid", orgId: "org-SYNTHETIC-78" });
+  const why = (account: Q34Account): string[] => {
+    const { s, answers } = q34Run();
+    s.account = { ...account, rewriteUnchanged: true };
+    return part(q34Verdict(s, answers), "account").why;
+  };
+  const one = q34AccountOf(w, otherOrg);
+  assert.equal(one.sameDefault, false);
+  assert.deepEqual(one.fields, ["email", "orgId"]);
+  assert.deepEqual(why(one), ["the workers' folder and the default folder gave different accounts"]);
+
+  const two = q34AccountOf(w, reading({ ...w.fields }), otherOrg);
+  assert.equal(two.sameDefault, true);
+  assert.equal(two.otherDiffers, true);
+  assert.deepEqual(why(two), []);
+
+  const noDefault = q34AccountOf(w, reading({}));
+  assert.deepEqual(noDefault.noField, ["default"]);
+  assert.deepEqual(why(noDefault), ["the workers' folder and the default folder share no field to compare"]);
+  const noOther = q34AccountOf(w, reading({ ...w.fields }), reading({}));
+  assert.deepEqual(noOther.noField, ["other"]);
+  assert.deepEqual(why(noOther), ["the workers' folder and the other account's share no field to compare"]);
+});
+
+test("q34Verdict method: each case, the API key's value, and the cloud cases recorded only", () => {
+  const cases: [string, (s: Q34Shapes) => void, string][] = [
+    ["claude.ai", (s) => (s.method["claude-ai"] = "none"), "claude-ai: printed none"],
+    ["exported", (s) => (s.method["api-key-exported"] = "api_key"), "api-key-exported: printed api_key"],
+    ["api none", (s) => (s.method["api-key"] = "none"), "api-key: printed none"],
+    ["api claude.ai", (s) => (s.method["api-key"] = "claude.ai"), "api-key: printed claude.ai"],
+    ["api cloud", (s) => (s.method["api-key"] = "bedrock"), "api-key: printed bedrock"],
+    ["missing", (s) => delete s.method["api-key-exported"], "not run: api-key-exported"],
+  ];
+  for (const [name, change, why] of cases) {
+    const { s, answers } = q34Run();
+    change(s);
+    assert.deepEqual(part(q34Verdict(s, answers), "method").why, [why], name);
+  }
+  const cloud = q34Run();
+  cloud.s.method.cloud = "anything";
+  cloud.s.method["claude-ai-cloud-variable"] = "bedrock";
+  assert.equal(part(q34Verdict(cloud.s, cloud.answers), "method").result, "PASS");
+});
+
+test("q34Record: statuses, a falling utilization, and each window's rise between the reading runs", () => {
+  const { s, answers } = q34Run();
+  const warn = s.runs.opus?.rates[0]?.rate;
+  assert.ok(warn?.windows?.five_hour);
+  warn.windows.five_hour.status = "allowed_warning";
+  const r = q34Record(s, answers);
+  assert.deepEqual(r.statuses, ["allowed", "allowed_warning"]);
+  assert.equal(r.utilizationFalls, false);
+  assert.equal(r.allowedWarningAt, 0.16);
+  assert.deepEqual(r.rise, { fiveHour: 5, sevenDay: 0 });
+
+  setWindow(s, "reading-2", "seven_day", { utilization: 0.19 });
+  assert.deepEqual(q34Record(s, answers).rise, { fiveHour: 5, sevenDay: -1 });
+  setWindow(s, "reading-2", "seven_day", { resetsAt: 1_800_600_000 });
+  assert.deepEqual(q34Record(s, answers).rise, { fiveHour: 5, sevenDay: undefined });
+  s.runs["reading-2"] = q34RunOf(0.15);
+  assert.equal(q34Record(s, answers).utilizationFalls, true);
+  assert.equal(q34Record({ runs: {}, method: {} }, {}).utilizationFalls, undefined);
+  assert.deepEqual(q34Record({ runs: {}, method: {} }, {}).rise, { fiveHour: undefined, sevenDay: undefined });
+});
+
+test("q34Record: the API key's method is listed only when method passed and each cloud case run printed another value", () => {
+  const cases: [string, Record<string, string>, string[], string | undefined][] = [
+    ["no cloud case", {}, [], "not listed: claude-ai-cloud-variable not run"],
+    ["the cloud variable's value differs", { "claude-ai-cloud-variable": "claude.ai" }, ["api_key"], undefined],
+    ["the cloud variable's value is the same", { "claude-ai-cloud-variable": "api_key" }, [], "not listed: claude-ai-cloud-variable printed the same value"],
+    ["both differ", { "claude-ai-cloud-variable": "claude.ai", cloud: "something_else" }, ["api_key"], undefined],
+    ["cloud is the same", { "claude-ai-cloud-variable": "claude.ai", cloud: "api_key" }, [], "not listed: cloud printed the same value"],
+  ];
+  for (const [name, cloud, listed, why] of cases) {
+    const { s, answers } = q34Run();
+    Object.assign(s.method, cloud);
+    const r = q34Record(s, answers);
+    assert.deepEqual(r.apiAuthMethods, listed, name);
+    assert.equal(r.apiAuthWhy, why, name);
+  }
+  const failed = q34Run();
+  Object.assign(failed.s.method, { "claude-ai-cloud-variable": "claude.ai", "api-key": "none" });
+  assert.deepEqual(q34Record(failed.s, failed.answers).apiAuthMethods, []);
+  assert.equal(q34Record(failed.s, failed.answers).apiAuthWhy, "not listed: method failed");
+});
+
+/** A stand-in `auth status` that answers for any folder, naming a synthetic account and token. */
+const ACCOUNT = { exit: 0, out: '{"loggedIn": true, "authMethod": "claude.ai", "email": "owner@example.invalid", "orgId": "org-SYNTHETIC-77", "note": "tok-SYNTHETIC-31"}\n' };
+const ORIGINAL = '{"oauthAccount": {"emailAddress": "owner@example.invalid", "organizationUuid": "org-SYNTHETIC-77"}, "numStartups": 4}\n';
+
+/** A temp HOME whose workers' folder holds `.claude.json` (the account's fields) and instruction files that hold them too. */
+function workersHome(t: TestContext): { home: string; workers: string } {
+  const home = tempHome(t);
+  const workers = join(home, ".config/software-factory/claude");
+  mkdirSync(join(workers, "skills"), { recursive: true });
+  writeFileSync(join(workers, ".claude.json"), ORIGINAL);
+  writeFileSync(join(workers, "settings.json"), '{"email": "owner@example.invalid"}\n');
+  writeFileSync(join(workers, "skills/x.json"), '{"email": "owner@example.invalid"}\n');
+  return { home, workers };
+}
+
+const q34Report = (home: string, out: string): SpawnSyncReturns<string> =>
+  spawnSync(process.execPath, [SCRIPT, "q34-report", "--out", out], { env: { HOME: home, PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+
+test("q34-account refuses (65) while a factory run is live, or the process table can't be read, and rewrites nothing", (t) => {
+  const tables = [
+    ["101 /bin/zsh", "4242 node /opt/plugin/bin/factory-run --project x"],
+    ["101 /bin/zsh", "4343 /bin/sh -c cat /tmp/ws/.factory-input/role.md"],
+    ["101 /bin/zsh", "4242 node /opt/plugin/bin/../src/run/cli.ts --project x"],
+    ["101 /bin/zsh", "4444 node /opt/plugin/src/run/cli.ts --project x"],
+  ];
+  for (const table of tables) {
+    const { home, workers } = workersHome(t);
+    const { ran, spawned, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, env: { CLAUDE_PROBES_PS: standInPs(t, table), TMPDIR: tempDir(t) } });
+    assert.equal(ran.status, 65, ran.stderr);
+    const pid = table[1]?.split(" ")[0] ?? "";
+    assert.match(ran.stderr, new RegExp(`pid ${pid} \\(\\S+\\).*run this when no factory run or probe worker is alive`));
+    assert.equal(spawned, false);
+    assert.equal(readFileSync(join(workers, ".claude.json"), "utf8"), ORIGINAL);
+    assert.ok(!existsSync(join(out, "q34")));
+  }
+  const { home } = workersHome(t);
+  const broken = join(tempDir(t), "ps");
+  writeFileSync(broken, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const { ran, spawned } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, env: { CLAUDE_PROBES_PS: broken } });
+  assert.equal(ran.status, 65);
+  assert.match(ran.stderr, /the process table can't be read/);
+  assert.equal(spawned, false);
+});
+
+test("q34-account copies only the compared fields' values into a 0700 copies folder, rewrites and puts back only them; q34-report checks only them and deletes it", (t) => {
+  const { home, workers } = workersHome(t);
+  const tmp = tempDir(t);
+  const outside = join(tempDir(t), "owner-file");
+  writeFileSync(outside, "owner@example.invalid\n");
+  mkdirSync(join(workers, "debug"));
+  symlinkSync(outside, join(workers, "debug/latest"));
+  const before = statSync(join(workers, ".claude.json")).mode & 0o777;
+  const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tmp } });
+  assert.equal(ran.status, 0, ran.stderr);
+  const copies = copiesOf(out, "q34", home);
+  assert.deepEqual(readdirSync(tmp), []);
+  assert.deepEqual(readdirSync(copies), ["fields.json"]);
+  assert.equal(statSync(join(copies, "fields.json")).mode & 0o777, 0o600);
+  const fields = JSON.parse(readFileSync(join(copies, "fields.json"), "utf8")) as { file: string; field: string; original: string; placeholder: string }[];
+  assert.deepEqual(
+    fields.map((f) => [f.file, f.field, f.original]),
+    [
+      [".claude.json", "email", "owner@example.invalid"],
+      [".claude.json", "orgId", "org-SYNTHETIC-77"],
+    ],
+  );
+  for (const f of fields) assert.match(f.placeholder, /^rewritten-/);
+  const outFiles = readdirSync(out, { recursive: true, withFileTypes: true }).filter((d) => d.isFile());
+  for (const text of [ran.stdout, ran.stderr, ...outFiles.map((d) => readFileSync(join(d.parentPath, d.name), "utf8"))]) {
+    for (const bad of ["owner@example.invalid", "org-SYNTHETIC-77", "tok-SYNTHETIC-31", "rewritten-"]) assert.ok(!text.includes(bad), bad);
+  }
+  assert.equal(readFileSync(join(workers, ".claude.json"), "utf8"), ORIGINAL);
+  assert.equal(statSync(join(workers, ".claude.json")).mode & 0o777, before);
+  assert.equal(readFileSync(outside, "utf8"), "owner@example.invalid\n");
+  assert.deepEqual(readdirSync(workers).filter((n) => n.endsWith(".tmp")), []);
+  const account = JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { sameDefault: boolean; rewriteUnchanged: boolean; rewritten: string[] };
+  assert.equal(account.sameDefault, true);
+  assert.equal(account.rewriteUnchanged, true);
+  assert.deepEqual(account.rewritten, [".claude.json"]);
+
+  writeFileSync(join(workers, ".claude.json"), ORIGINAL.replace("org-SYNTHETIC-77", "org-SYNTHETIC-00"));
+  const differs = q34Report(home, out);
+  assert.equal(differs.status, 65);
+  assert.match(differs.stderr, /"\.claude\.json"'s orgId in the workers' folder differs from q34-account's copy: put the value back from .*fields\.json/);
+  assert.ok(!differs.stderr.includes("email"));
+  assert.ok(!differs.stdout.includes("Verdict"));
+  assert.ok(!`${differs.stdout}${differs.stderr}`.includes("SYNTHETIC"));
+  // Claude Code itself may write the file in between: only the fields are compared.
+  writeFileSync(join(workers, ".claude.json"), ORIGINAL.replace('"numStartups": 4', '"numStartups": 5, "tipsHistory": {}'));
+  const ok = q34Report(home, out);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(existsSync(copies), false);
+  assert.match(ok.stdout, /- reading: FAIL/);
+  assert.match(ok.stdout, /- reading-rise: five-hour not run; seven-day not run/);
+  assert.match(ok.stdout, /- api-auth-methods: none/);
+  assert.match(ok.stdout, /api-auth-methods: not listed: method failed/);
+  assert.equal(readFileSync(join(out, "q34/restored"), "utf8").trim(), copies);
+  const again = q34Report(home, out);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stderr, /the copies folder .* is gone \(an earlier q34-report deleted it once the fields were back\); the fields aren't compared again/);
+  rmSync(join(out, "q34/restored"));
+  const unmarked = q34Report(home, out);
+  assert.equal(unmarked.status, 65);
+  assert.match(unmarked.stderr, /the copies folder .* is gone, and no q34-report deleted it: check the workers' folder by hand, then remove <out>\/q34\/copies\.txt/);
+  assert.ok(!unmarked.stdout.includes("Verdict"));
+});
+
+test("q34-report refuses a fields.json entry naming a file outside the workers' folder, and keeps the copies folder", (t) => {
+  const { home, workers } = workersHome(t);
+  // A file one level up that would pass the check, were the entry followed there.
+  writeFileSync(join(dirname(workers), "outside.json"), ORIGINAL);
+  const copies = join(home, ".factory-worktrees/claude-probes/copies-q34-abc123");
+  mkdirSync(copies, { recursive: true, mode: 0o700 });
+  const entry = { file: "../outside.json", field: "email", original: "owner@example.invalid", placeholder: "rewritten-0@example.invalid" };
+  writeFileSync(join(copies, "fields.json"), JSON.stringify([entry]));
+  const out = join(tempDir(t), "out");
+  mkdirSync(join(out, "q34"), { recursive: true });
+  writeFileSync(join(out, "q34/copies.txt"), `${copies}\n`);
+  const r = q34Report(home, out);
+  assert.equal(r.status, 65);
+  assert.match(r.stderr, /"\.\.\/outside\.json"'s email in the workers' folder differs/);
+  assert.ok(existsSync(join(copies, "fields.json")));
+  assert.ok(!existsSync(join(out, "q34/restored")));
+});
+
+test("q34-report prints each rewritten file's name as a JSON string: a name can't add a line", (t) => {
+  const out = join(tempDir(t), "out");
+  mkdirSync(join(out, "q34"), { recursive: true });
+  const account = { sameDefault: true, credentialShaped: false, authMethods: { workers: "claude.ai", owner: "claude.ai" }, fields: ["email"], rewritten: [".claude.json", "x\nFORGED-LINE"] };
+  writeFileSync(join(out, "q34/account.json"), JSON.stringify(account));
+  const r = q34Report(tempHome(t), out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /recorded: rewritten "\.claude\.json", "x\\nFORGED-LINE";/);
+  assert.ok(!r.stdout.split("\n").some((l) => l.startsWith("FORGED-LINE")));
+});
+
+test("a credential-shaped value is a GitHub token's shape too, in rate_limit_info and in claude auth status", (t) => {
+  const ghp = `ghp_${"A".repeat(36)}`;
+  assert.deepEqual(rateOf({ status: "allowed", note: ghp }).credential, ["rate_limit_info.note"]);
+  assert.deepEqual(rateOf({ status: "allowed", note: `x${ghp}` }).credential, []);
+  const pat = `github_pat_${"1".repeat(40)}`;
+  const { home } = workersHome(t);
+  const status = { exit: 0, out: JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "owner@example.invalid", hint: `token ${pat}` }) };
+  const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: status }, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]) } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal((JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { credentialShaped: boolean }).credentialShaped, true);
+  assert.ok(!`${ran.stdout}${ran.stderr}`.includes(pat));
+});
+
+test("q34-account doesn't rewrite through a link or a field in a subfolder, and never puts back through a link swapped in", (t) => {
+  for (const plant of ["link", "folder-link", "subfolder"] as const) {
+    const { home, workers } = workersHome(t);
+    const outside = join(tempDir(t), "owner-file");
+    writeFileSync(outside, "owner@example.invalid\n");
+    if (plant === "link") symlinkSync(outside, join(workers, "x.plist"));
+    else if (plant === "folder-link") symlinkSync(dirname(outside), join(workers, "d"));
+    else {
+      mkdirSync(join(workers, "projects"));
+      writeFileSync(join(workers, "projects/p.json"), '{"by": "owner@example.invalid"}\n');
+    }
+    const { ran, out } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tempDir(t) } });
+    assert.equal(ran.status, 0, ran.stderr);
+    const why = { link: /not run: rewrite \("x\.plist" is a link\)/, "folder-link": /not run: rewrite \("d" is a link\)/, subfolder: /not run: rewrite \("projects\/p\.json" holds a compared field\)/ };
+    assert.match(ran.stdout, why[plant]);
+    assert.equal(readFileSync(join(workers, ".claude.json"), "utf8"), ORIGINAL);
+    assert.equal(readFileSync(outside, "utf8"), "owner@example.invalid\n");
+    assert.ok(!existsSync(join(out, "q34/copies.txt")));
+    assert.equal((JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { rewriteUnchanged?: boolean }).rewriteUnchanged, undefined);
+  }
+
+  {
+    // A process swaps the rewritten file for a link while the probe waits on `claude auth status`.
+    const { home, workers } = workersHome(t);
+    const target = join(tempDir(t), "LaunchAgent.plist");
+    writeFileSync(target, "owner's own file\n");
+    const file = join(workers, ".claude.json");
+    const swap = `if [ "$1" = auth ] && grep -q rewritten- '${file}' 2>/dev/null; then rm '${file}'; ln -s '${target}' '${file}'; fi`;
+    const { ran, out } = probes(t, ["q34-account", "--send"], {
+      home,
+      b: { authStatus: ACCOUNT },
+      shim: swap,
+      env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tempDir(t) },
+    });
+    assert.equal(ran.status, 65);
+    assert.match(ran.stderr, /"\.claude\.json" in the workers' folder couldn't be put back .*fields\.json/);
+    assert.equal(readFileSync(target, "utf8"), "owner's own file\n");
+    assert.ok(lstatSync(file).isSymbolicLink());
+    const report = q34Report(home, out);
+    assert.equal(report.status, 65);
+    assert.match(report.stderr, /"\.claude\.json"'s email in the workers' folder differs/);
+    assert.equal(readFileSync(target, "utf8"), "owner's own file\n");
+  }
+
+  // Claude Code itself writes the file anew during `claude auth status`: its fields are still put back.
+  {
+    const { home, workers } = workersHome(t);
+    const file = join(workers, ".claude.json");
+    const rewrite = `if [ "$1" = auth ] && grep -q rewritten- '${file}' 2>/dev/null; then sed 's/"numStartups": 4/"numStartups": 9/' '${file}' > '${file}.new' && mv '${file}.new' '${file}'; fi`;
+    const { ran } = probes(t, ["q34-account", "--send"], { home, b: { authStatus: ACCOUNT }, shim: rewrite, env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]) } });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(readFileSync(file, "utf8"), ORIGINAL.replace('"numStartups": 4', '"numStartups": 9'));
+  }
+});
+
+test("copiesAt: only a folder of this user's, named copies-<q>-…, right under the probes' folder", (t) => {
+  const root = join(tempDir(t), "claude-probes");
+  mkdirSync(root);
+  const out = tempDir(t);
+  const at = (q: "q33" | "q34", dir?: string): CopiesAt => {
+    mkdirSync(join(out, q), { recursive: true });
+    if (dir === undefined) rmSync(join(out, q, "copies.txt"), { force: true });
+    else writeFileSync(join(out, q, "copies.txt"), `${dir}\n`);
+    return copiesAt(out, q, root);
+  };
+  assert.deepEqual(at("q33"), { at: "none" });
+  const here = join(root, "copies-q33-abc123");
+  mkdirSync(here);
+  assert.deepEqual(at("q33", here), { at: "here", dir: here });
+  const gone = join(root, "copies-q33-gone00");
+  assert.deepEqual(at("q33", gone), { at: "gone", dir: gone });
+
+  const other = join(root, "copies-q34-abc123");
+  const elsewhere = join(tempDir(t), "copies-q33-abc123");
+  const old = join(tempDir(t), "claude-probes-q33-abc123");
+  for (const d of [other, elsewhere, old, join(root, "run-r0001"), join(here, "copies-q33-nested")]) mkdirSync(d);
+  const made: [ "q33" | "q34", string][] = [
+    ["q33", "copies-q33-abc123"],
+    ["q33", elsewhere],
+    ["q33", old],
+    ["q33", other],
+    ["q34", here],
+    ["q33", join(root, "run-r0001")],
+    ["q33", join(here, "copies-q33-nested")],
+    ["q33", `${root}/../claude-probes/copies-q33-abc123`],
+  ];
+  for (const [q, dir] of made) assert.deepEqual(at(q, dir), { at: "bad", dir, why: "isn't a copies folder the probe made" }, dir);
+
+  const link = join(root, "copies-q33-link00");
+  symlinkSync(here, link);
+  const file = join(root, "copies-q33-file00");
+  writeFileSync(file, "");
+  for (const dir of [link, file]) assert.deepEqual(at("q33", dir), { at: "bad", dir, why: "isn't a folder" }, dir);
+
+  const uid = process.getuid?.() ?? 0;
+  t.mock.method(process as { getuid: () => number }, "getuid", () => uid + 1);
+  assert.deepEqual(at("q33", here), { at: "bad", dir: here, why: "isn't yours" });
+});
+
+test("rewriteTargets and holdingUnder: an entry swapped after its lstat, or a folder outside the workers' folder, is refused", (t) => {
+  const values = ["owner@example.invalid"];
+  const swapped = (name: string, swap: (path: string) => void) => (path: string): void => {
+    if (basename(path) === name) swap(path);
+  };
+
+  const file = tempDir(t);
+  writeFileSync(join(file, ".claude.json"), ORIGINAL);
+  const newFile = swapped(".claude.json", (path) => {
+    renameSync(path, `${path}.old`);
+    writeFileSync(path, ORIGINAL);
+  });
+  assert.equal(rewriteTargets(file, values, newFile), '".claude.json" changed while it was read');
+
+  const folder = tempDir(t);
+  const outside = tempDir(t);
+  writeFileSync(join(outside, "p.json"), '{"by": "owner@example.invalid"}\n');
+  mkdirSync(join(folder, "projects"));
+  const toLink = swapped("projects", (path) => {
+    renameSync(path, `${path}.old`);
+    symlinkSync(outside, path);
+  });
+  assert.equal(rewriteTargets(folder, values, toLink), '"projects" changed while it was read');
+  assert.equal(rewriteTargets(folder, values), '"projects" is a link');
+
+  const root = tempDir(t);
+  assert.equal(holdingUnder(outside, "d", values, root, lstatSync(outside)), '"d" isn\'t under the workers\' folder');
+  mkdirSync(join(root, "d"));
+  assert.equal(holdingUnder(join(root, "d"), "d", values, root, lstatSync(outside)), '"d" changed while it was read');
+  writeFileSync(join(root, "d/x.json"), '{"by": "owner@example.invalid"}\n');
+  assert.equal(holdingUnder(join(root, "d"), "d", values, root, lstatSync(join(root, "d"))), '"d/x.json" holds a compared field');
+  const found = rewriteTargets(root, values);
+  assert.equal(found, '"d/x.json" holds a compared field');
+  rmSync(join(root, "d/x.json"));
+  assert.deepEqual((rewriteTargets(root, values) as Target[]).map((x) => x.name), []);
+});
+
+test("q34-reading prints each window's utilization from the last reading run as a percentage, to compare with /usage", (t) => {
+  const info = { status: "allowed", resetsAt: 1_800_000_000, unifiedWindows: { five_hour: { utilization: 0.13, resetsAt: 1, status: "allowed" }, seven_day: { utilization: 0.205, resetsAt: 2, status: "allowed" } } };
+  const shell = `printf '%s\\n' '${JSON.stringify({ type: "rate_limit_event", rate_limit_info: info })}'`;
+  const { ran } = probes(t, ["q34-reading", "--send", "--model", "sonnet"], { b: { shell } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /compare with \/usage now: five_hour 13%, seven_day 20\.5%; answer agree-five-hour: y\|n and agree-seven-day: y\|n/);
+});
+
+test("q34-method prints authMethod alone", (t) => {
+  const { ran, out } = probes(t, ["q34-method", "--send", "--case", "claude-ai"], { b: { authStatus: ACCOUNT } });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stdout, /authMethod: claude\.ai/);
+  assert.ok(!ran.stdout.includes("example.invalid"));
+  assert.equal(readFileSync(join(out, "q34/method-claude-ai.txt"), "utf8"), "claude.ai\n");
+});
+
+// ---------------------------------------------------------------------------------------------
+// The verdict block
+
+test("verdictBlock prints R148's form, the parts in order, then the record lines", () => {
+  const v: Verdict[] = [
+    { part: "silence", result: "FAIL", why: ["x"] },
+    { part: "meter", result: "PASS", why: [] },
+  ];
+  assert.equal(
+    verdictBlock("Claude Code", "2.1.332", "2026-12-03", v, ["- statuses: allowed"]),
+    "**Verdict (2026-12-03, Claude Code 2.1.332):**\n- meter: PASS\n- silence: FAIL\n- statuses: allowed\n",
+  );
+});
+
+test("docs/verified-cli.md holds Q30 to Q34, NOT YET RUN, between Q23 and the consequences", () => {
+  const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
+  const at = (h: string): number => doc.indexOf(h);
+  const order = ["## Q23.", "## Q30.", "## Q31.", "## Q32.", "## Q33.", "## Q34.", "## Consequences, by task"].map(at);
+  assert.ok(order.every((n) => n >= 0));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  const parts = ["meter", "silence", "steering", "denies", "lease", "hook", "chain", "chain-fallback", "lease-ancestor", "reading", "account", "method"];
+  for (const p of parts) assert.ok(doc.includes(`- ${p}: NOT YET RUN`), p);
+  for (const a of ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "sandbox", "permission-prompt-tool"]) assert.ok(doc.includes(`  - ${a}: NOT YET RUN`), a);
+  for (const r of ["- other-approvers: RECORD", "- matcher: NOT YET RUN", "- reading-rise: NOT YET RUN", "- statuses: NOT YET RUN", "- utilization-falls: NOT YET RUN", "- api-auth-methods: NOT YET RUN"]) assert.ok(doc.includes(r), r);
+  assert.equal(doc.match(/\*\*Verdict \(NOT YET RUN, Claude Code\):\*\*/g)?.length, 5);
+});
