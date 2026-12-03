@@ -203,6 +203,7 @@ usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--wo
 usage: factory-run --stop <run-id> [--workspace <dir>]
 usage: factory-run --leftovers [--workspace <dir>]
 usage: factory-run --tasks <slug> [--workspace <dir>]
+usage: factory-run --drop <run-id> [--workspace <dir>]
 usage: factory-init <project> --repo <path> [--workspace <dir>] [--scope <folder>] [--git-init [--accept-flagged]] [--dry-run]
        factory-init --check-login
        factory-init --git-preview <folder>
