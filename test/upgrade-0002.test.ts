@@ -141,6 +141,10 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   assert.equal(dry.stderr, "");
   assert.equal(dry.code, 0);
   assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  assert.ok(
+    dry.stdout.split("\n").some((line) => line.startsWith("note: ") && line.includes("your user settings (~/.claude/settings.json) aren't read")),
+    "a note says the user settings aren't read",
+  );
   assert.deepEqual(listing(w.ws), before, "the dry run wrote nothing");
 
   const ino = statSync(file).ino;
@@ -257,10 +261,15 @@ test("blockedByWork: a work branch with commits main lacks and no stopped: line 
   runOk("git", ["init", "-q", empty], { env: a.env });
   await refused(a, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT}\n`, { ...a.env, GIT_DIR: join(empty, ".git") });
 
-  // Names WORK_SLUG refuses are in flight; so is a work with no proposals/ folder.
+  // Names WORK_SLUG refuses are in flight, even with a STATUS.md that says stopped; so is a work with no proposals/ folder.
   for (const name of ["work/Feature-X", "work/a/b", "work/nofolder"]) {
     const w = workspace030(t);
     unlanded(w, name);
+    if (name !== "work/nofolder") {
+      status(w, name.slice("work/".length), "# stopped\n\nstopped: by the owner, 2026-12-01\n");
+      w.git("add", "-A");
+      w.git("commit", "-q", "-m", "status");
+    }
     await refused(w, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT}\n`);
   }
 
