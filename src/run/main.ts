@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
-import type { CloseArgs, LeftoversArgs, RunArgs, StopArgs } from "./args.ts";
+import type { CloseArgs, LeftoversArgs, RunArgs, StopArgs, TasksArgs } from "./args.ts";
 import { closeRun } from "./close.ts";
 import { leftovers, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
@@ -20,6 +20,7 @@ import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./set
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
 import { readRunTemp } from "./runtemp.ts";
+import { listTasks } from "./tasks.ts";
 import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -391,11 +392,13 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
  * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
  * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--leftovers`, it
- * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. It never throws: an
+ * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. With `--tasks`, it
+ * lists a work's runs and tasks (`listTasks`): 0, 64 a usage error, 65 refused (nothing printed
+ * on stdout), 70 a git failure. It never throws: an
  * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let parsed: RunArgs | CloseArgs | StopArgs | LeftoversArgs;
+  let parsed: RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs;
   try {
     parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
@@ -406,6 +409,10 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
   if (!("role" in parsed)) {
     try {
       if ("close" in parsed) return closeRun(parsed, io);
+      if ("tasks" in parsed) {
+        io.stdout.write(listTasks(parsed, io.env));
+        return 0;
+      }
       return "stop" in parsed ? stopRun(parsed, io) : leftovers(parsed, io);
     } catch (e) {
       const err = toFactoryError(e);
