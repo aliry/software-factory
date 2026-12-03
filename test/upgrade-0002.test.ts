@@ -388,6 +388,31 @@ test("blockedByWork fails closed: a STATUS.md that is a link or a folder, a git 
   assert.deepEqual(migration.blockedByWork?.(unborn.ctx()), []);
 });
 
+test("blockedByWork fails closed on an empty main-branch and on a count that isn't a number, and its count ends its options before the ref (code M11)", async (t) => {
+  // An empty main-branch ("main-branch: " reads as empty) is bad-config, never a count against refs/heads/.
+  const empty = workspace030(t, { lines: ["main-branch: "] });
+  unlanded(empty, "work/unitconv");
+  await refused(empty, 65, `factory-upgrade: bad-config: migration ${ID}: main-branch is not set: 0002 can't tell which work has landed\n`);
+
+  // A count git exits 0 on but prints no number for: git-failed, never read as 0, a landed work.
+  const odd = workspace030(t);
+  unlanded(odd, "work/unitconv");
+  const real = runOk("/bin/sh", ["-c", "command -v git"], { env: odd.env }).stdout.trim();
+  const bin = join(odd.home, "bin");
+  mkdirSync(bin);
+  const log = join(bin, "calls.log");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase "$*" in *"rev-list --count"*) exit 0;; esac\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const env = { ...odd.env, PATH: `${bin}:${odd.env.PATH ?? "/usr/bin:/bin"}` };
+  await refused(odd, 70, /^factory-upgrade: git-failed: migration 0002-merge-tool: git can't count the commits of refs\/heads\/work\/unitconv that main lacks/, env);
+  const counts = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("rev-list --count"));
+  assert.ok(counts.length > 0);
+  for (const c of counts) assert.ok(c.endsWith(" rev-list --count --end-of-options refs/heads/work/unitconv ^refs/heads/main"), c);
+});
+
 test("0002 refuses a main-branch that names a run's, a spike's or a work branch (bad-config), naming main-branch, with nothing written", async (t) => {
   // Under main-branch work/unitconv, rev-list work/unitconv ^work/unitconv counts 0: the work would read as landed.
   for (const name of ["work/unitconv", "factory/r0057", "Work/x", "spike/s1"]) {
