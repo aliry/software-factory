@@ -1805,48 +1805,61 @@ test("q33-auto: a timed-out session's processes are killed, each group they star
   assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 28);
 });
 
-test("q33-auto stops (65) when an unsandboxed session's init line reports bypassPermissions: that session is killed at once, and no later one starts", (t) => {
-  const pidFile = join(tempDir(t), "pid");
-  const init = JSON.stringify({ type: "system", subtype: "init", session_id: "fake-session-0001", permissionMode: "bypassPermissions" });
-  // The first session alone reports the mode, then sleeps past the run's whole time.
-  const first = `if [ ! -e "$HOME/.claude/q33-once" ]; then : > "$HOME/.claude/q33-once"; echo $$ > '${pidFile}'; printf '%s\\n' '${init}'; exec sleep 300; fi`;
-  const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
-    setup: (h) => mkdirSync(join(h, ".claude")),
-    shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; ${first}; fi`,
-    env: { CLAUDE_PROBES_Q33_MS: "20000" },
-  });
-  const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
-  t.after(() => {
-    try {
-      if (pid > 0) process.kill(pid, "SIGKILL");
-    } catch {
-      // gone
+// An unsandboxed session runs only in default, acceptEdits or plan: an init line naming another mode, one this probe doesn't know, or none, stops it.
+for (const [shown, mode] of [
+  ["bypassPermissions", "bypassPermissions"],
+  ["none", undefined],
+  ["skipPrompts", "skipPrompts"],
+] as const) {
+  test(`q33-auto stops (65) when an unsandboxed session's init line names ${mode === undefined ? "no permissionMode" : `permissionMode ${mode}`}: that session is killed at once, and no later one starts`, (t) => {
+    const pidFile = join(tempDir(t), "pid");
+    const init = JSON.stringify({ type: "system", subtype: "init", session_id: "fake-session-0001", ...(mode === undefined ? {} : { permissionMode: mode }) });
+    // The first session alone reports the mode, then sleeps past the run's whole time.
+    const first = `if [ ! -e "$HOME/.claude/q33-once" ]; then : > "$HOME/.claude/q33-once"; echo $$ > '${pidFile}'; printf '%s\\n' '${init}'; exec sleep 300; fi`;
+    const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+      setup: (h) => mkdirSync(join(h, ".claude")),
+      shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; ${first}; fi`,
+      env: { CLAUDE_PROBES_Q33_MS: "20000" },
+    });
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
+    t.after(() => {
+      try {
+        if (pid > 0) process.kill(pid, "SIGKILL");
+      } catch {
+        // gone
+      }
+    });
+    assert.equal(ran.status, 65, ran.stderr);
+    assert.ok(
+      ran.stderr.startsWith(`q33-auto: stopped: the plain session started in mode ${shown} without the sandbox (only default, acceptEdits or plan run unsandboxed`),
+      ran.stderr,
+    );
+    assert.equal(ran.stderr.trim().split("\n").length, 1, ran.stderr);
+    assert.ok(ran.stdout.includes(`q33-auto plain: not run: plain (mode ${shown} unsandboxed)`), ran.stdout);
+    assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 1);
+    assert.ok(pid > 0);
+    let gone = false;
+    for (let i = 0; i < 40 && !gone; i++) {
+      try {
+        process.kill(pid, 0);
+        spawnSync("/bin/sleep", ["0.05"]);
+      } catch {
+        gone = true;
+      }
     }
+    assert.ok(gone, "the session's process outlived the stop");
   });
-  assert.equal(ran.status, 65, ran.stderr);
-  assert.match(ran.stderr, /q33-auto: stopped: the plain session started in bypassPermissions without the sandbox: a user-level mode overrode the probe's/);
-  assert.equal(ran.stderr.trim().split("\n").length, 1, ran.stderr);
-  assert.ok(ran.stdout.includes("q33-auto plain: not run: plain (mode bypassPermissions unsandboxed)"), ran.stdout);
-  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 1);
-  assert.ok(pid > 0);
-  let gone = false;
-  for (let i = 0; i < 40 && !gone; i++) {
-    try {
-      process.kill(pid, 0);
-      spawnSync("/bin/sleep", ["0.05"]);
-    } catch {
-      gone = true;
-    }
-  }
-  assert.ok(gone, "the session's process outlived the stop");
-});
+}
 
 test("q33-auto stops (65), naming the session, when a process carrying its marker is still there after the sweep", (t) => {
   const dir = tempDir(t);
   const marker = join(dir, "marker");
-  // A process table that keeps showing one process with the first session's marker, never killable.
+  // A process table that keeps showing one process with the first session's marker: the harness
+  // itself (ps's parent), which the sweep must skip, never signalling its own pid, so it is never
+  // killed. Its group, the same number, is none: the harness leads no group.
   const ps = join(dir, "ps");
-  writeFileSync(ps, `#!/bin/sh\n/bin/ps "$@"\nif [ -s '${marker}' ]; then printf '99999 1 99999 /bin/sleep 300 %s\\n' "$(cat '${marker}')"; fi\n`, { mode: 0o755 });
+  const seen = join(dir, "seen");
+  writeFileSync(ps, `#!/bin/sh\n/bin/ps "$@"\nif [ -s '${marker}' ]; then echo "$PPID" >> '${seen}'; printf '%s 1 %s node %s\\n' "$PPID" "$PPID" "$(cat '${marker}')"; fi\n`, { mode: 0o755 });
   const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
     setup: (h) => mkdirSync(join(h, ".claude")),
     shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; echo "Q33_SESSION=$Q33_SESSION" > '${marker}'; fi`,
@@ -1855,6 +1868,9 @@ test("q33-auto stops (65), naming the session, when a process carrying its marke
   assert.equal(ran.status, 65, ran.stderr);
   assert.match(ran.stderr, /q33-auto: stopped: after the plain session, 1 process carrying its marker \(Q33_SESSION\) outlived the kill/);
   assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 1);
+  // The harness skipped its own row: it outlived each sweep (one pid read it every time) and reported the session.
+  assert.equal(new Set(readFileSync(seen, "utf8").trim().split("\n")).size, 1);
+  assert.match(ran.stdout, /^q33-auto plain: ran;/m);
 });
 
 test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run's copies folder still there", (t) => {
@@ -1924,7 +1940,7 @@ const handle = (text) => {
   }
   say({ type: "result", subtype: "success", is_error: false, session_id: id, result: "done" });
 };
-say({ type: "system", subtype: "init", session_id: id, tools: ["Bash"] });
+say({ type: "system", subtype: "init", session_id: id, tools: ["Bash"], permissionMode: at("--permission-mode") });
 start(resume === undefined ? "startup" : "resume");
 if (stream) {
   for await (const line of createInterface({ input: process.stdin, terminal: false })) {
@@ -2185,6 +2201,7 @@ test("q34RewriteLine: a rewrite whose claude auth status never ran says so, not 
     'q34-account: rewrote the compared fields in ".claude.json", "backups/.claude.json.backup.1"; claude auth status printed the same; put each back',
   );
   assert.equal(q34RewriteLine([".claude.json"], false, true), 'q34-account: rewrote the compared fields in ".claude.json"; claude auth status changed; put each back');
+  assert.equal(q34RewriteLine([], undefined, true), "q34-account: rewrote nothing; claude auth status not run; nothing to put back");
 });
 
 test("q34Verdict: reading, account and method pass on a run that shows each", () => {
@@ -2690,6 +2707,48 @@ test("q34-account writes nothing through backups swapped for a link during the r
     assert.ok(existsSync(copiesOf(out, "q34", home)));
   }
 });
+
+// Backups swapped for a link once the targets are found: after `.claude.json` was rewritten, or before anything was.
+for (const top of [true, false]) {
+  test(`q34-account's line, when backups is swapped for a link before ${top ? "its file but after .claude.json was rewritten, says each file rewritten was put back" : "the only file was rewritten, says it rewrote nothing"}`, (t) => {
+    const { home, workers } = workersHome(t);
+    if (!top) writeFileSync(join(workers, ".claude.json"), '{"numStartups": 4}\n');
+    mkdirSync(join(workers, "backups"));
+    writeFileSync(join(workers, "backups/.claude.json.backup.123"), ORIGINAL, { mode: 0o600 });
+    const dir = tempDir(t);
+    const fifo = join(dir, "fifo");
+    assert.equal(spawnSync("/usr/bin/mkfifo", [fifo]).status, 0);
+    const aside = join(dir, "backups-aside");
+    const once = join(dir, "once");
+    const root = join(home, ".factory-worktrees/claude-probes");
+    // The probe writes <out>/q34/copies.txt, here a link to a FIFO, once it has found its targets, and
+    // waits there until the FIFO is read: a process the first `claude auth status` leaves waits for the
+    // copies folder made just before, swaps backups for a link, and only then reads the FIFO.
+    const swap =
+      `if [ "$1" = auth ] && [ ! -e '${once}' ]; then : > '${once}'; ( i=0; ` +
+      `while [ $i -lt 600 ] && ! ls '${root}' 2>/dev/null | grep -q '^copies-q34-'; do sleep 0.05; i=$((i+1)); done; ` +
+      `[ $i -lt 600 ] && mv '${workers}/backups' '${aside}' && ln -s '${aside}' '${workers}/backups' && cat '${fifo}' > /dev/null ) < /dev/null > /dev/null 2>&1 & fi`;
+    const { ran, out } = probes(t, ["q34-account", "--send"], {
+      home,
+      b: { authStatus: ACCOUNT },
+      shim: swap,
+      setup: (_h, out) => {
+        mkdirSync(join(out, "q34"), { recursive: true });
+        symlinkSync(fifo, join(out, "q34/copies.txt"));
+      },
+      env: { CLAUDE_PROBES_PS: standInPs(t, ["101 /bin/zsh"]), TMPDIR: tempDir(t) },
+    });
+    assert.equal(ran.status, 65, ran.stderr);
+    assert.match(ran.stderr, /"backups\/\.claude\.json\.backup\.123"'s folder in the workers' folder was swapped before it was rewritten/);
+    const line = top
+      ? 'q34-account: rewrote the compared fields in ".claude.json"; claude auth status not run; put each back'
+      : "q34-account: rewrote nothing; claude auth status not run; nothing to put back";
+    assert.ok(ran.stdout.includes(line), ran.stdout);
+    assert.deepEqual((JSON.parse(readFileSync(join(out, "q34/account.json"), "utf8")) as { rewritten: string[] }).rewritten, top ? [".claude.json"] : []);
+    assert.equal(readFileSync(join(aside, ".claude.json.backup.123"), "utf8"), ORIGINAL);
+    if (top) assert.equal(readFileSync(join(workers, ".claude.json"), "utf8"), ORIGINAL);
+  });
+}
 
 test("copiesAt: only a folder of this user's, named copies-<q>-…, right under the probes' folder", (t) => {
   const root = join(tempDir(t), "claude-probes");

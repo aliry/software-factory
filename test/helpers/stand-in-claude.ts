@@ -34,7 +34,9 @@ const claude: CliOutput<FakeBehavior> = {
   },
   start(argv) {
     const model = argv[argv.indexOf("--model") + 1] ?? "";
-    line({ type: "system", subtype: "init", session_id: SESSION, model, cwd: process.cwd() });
+    // Claude Code's init line names its permission mode: here the one `--permission-mode` gave, if any.
+    const mode = argv.indexOf("--permission-mode");
+    line({ type: "system", subtype: "init", session_id: SESSION, model, cwd: process.cwd(), ...(mode < 0 ? {} : { permissionMode: argv[mode + 1] }) });
   },
   end(_argv, b) {
     if (b.result === null) return;
