@@ -363,6 +363,16 @@ test("blockedByWork fails closed: a STATUS.md that is a link or a folder, a git 
   assert.equal(migration.blockedByWork?.(unborn.ctx()), false);
 });
 
+test("0002 refuses a main-branch that names a run's, a spike's or a work branch (bad-config), naming main-branch, with nothing written", async (t) => {
+  // Under main-branch work/unitconv, rev-list work/unitconv ^work/unitconv counts 0: the work would read as landed.
+  for (const name of ["work/unitconv", "factory/r0057", "Work/x", "spike/s1"]) {
+    const w = workspace030(t, { lines: [`main-branch: ${name}`] });
+    unlanded(w, "work/unitconv");
+    const why = `factory-upgrade: bad-config: migration ${ID}: main-branch names a factory branch, not the main branch: ${name}\n`;
+    await refused(w, 65, why);
+  }
+});
+
 test("blockedByWork lets the upgrade through for a landed work and a stopped one", async (t) => {
   const w = workspace030(t);
   unlanded(w, "work/landed");

@@ -1,7 +1,9 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isReservedMainBranch, reservedMainBranchMessage } from "../../config/resolve.ts";
 import { coordinatorRules, coveringMergeRules, pinnedIntegrationGit, swapRules } from "../../init/permissions.ts";
 import type { CoordinatorPaths } from "../../init/permissions.ts";
+import { escapeControls } from "../../lib/escape.ts";
 import { gitFailed, pinnedGit } from "../../lib/pinned-git.ts";
 import { WORK_SLUG } from "../../run/args.ts";
 import { writeAtomic } from "../../run/status.ts";
@@ -67,18 +69,29 @@ interface Unlanded {
 }
 
 /**
+ * The workspace's `main-branch`, read raw (the upgrade never validates the settings): `bad-config`
+ * (65) when it is empty, or names a factory branch (`isReservedMainBranch`), under which a work
+ * branch would read as landed.
+ */
+function mainBranchOf(u: UpgradeContext): string {
+  const main = u.c.values.get("main-branch")?.value ?? "";
+  if (main === "") throw refuse("bad-config", "main-branch is not set: 0002 can't tell which work has landed");
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
+  return main;
+}
+
+/**
  * Each `work/*` branch of the product repo with commits the main branch lacks (call 24). The repo
  * is `productRepo`'s, so git never runs in one 0001 refuses (R144); its git is `pinnedGit`'s, with
  * the caller's GIT_* variables dropped. A branch counts as stopped only when its name is
  * `work/<slug>` with a slug `WORK_SLUG` takes and its `proposals/<slug>/STATUS.md`, a regular file
- * (`readStatus`), has a `stopped:` line (`isStopped`). Fails closed: a `main-branch` that is empty is
- * `bad-config` (65), a git command that fails is `git-failed` (70), a `STATUS.md` it can't read is
- * `work-in-flight` (65).
+ * (`readStatus`), has a `stopped:` line (`isStopped`). Fails closed: a `main-branch` that is empty
+ * or names a factory branch is `bad-config` (65, `mainBranchOf`), a git command that fails is
+ * `git-failed` (70), a `STATUS.md` it can't read is `work-in-flight` (65).
  */
 function unlandedWork(u: UpgradeContext): Unlanded[] {
   const { repo } = productRepo(u);
-  const main = u.c.values.get("main-branch")?.value ?? "";
-  if (main === "") throw refuse("bad-config", "main-branch is not set: 0002 can't tell which work has landed");
+  const main = mainBranchOf(u);
   const git = pinnedGit(repo, u.env);
   const listed = git.read(repo, ["for-each-ref", "--format=%(refname)", WORK]);
   if (listed.status !== 0) throw gitFailed("git can't list the work branches", listed);
@@ -143,7 +156,7 @@ const migration: Migration = {
       }
       notes.push(...coveringNotes(LOCAL, coveringMergeRules(value, p)));
     }
-    const main = u.c.values.get("main-branch")?.value ?? "";
+    const main = escapeControls(mainBranchOf(u));
     for (const w of unlandedWork(u).filter((x) => x.stopped)) {
       notes.push(
         `${w.ref.slice("refs/heads/".length)} is marked stopped but still has ${w.ahead} commit(s) ${main} lacks: ` +

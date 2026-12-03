@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { isRepoRelative, loadConfig, sharedFiles } from "../config/resolve.ts";
+import { isRepoRelative, isReservedMainBranch, loadConfig, reservedMainBranchMessage, sharedFiles } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import { layout } from "../lib/paths.ts";
 import { pinnedGit } from "../lib/pinned-git.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
@@ -51,7 +52,7 @@ const MAIN_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 function planDirOf(c: Effective): string {
   const dir = setting(c, "promote.plan-dir");
   if (!isRepoRelative(dir) || /[\u0000-\u001f\u007f]/.test(dir)) {
-    throw badConfig(`promote.plan-dir is not a folder relative to the repo: ${dir}`);
+    throw badConfig(`promote.plan-dir is not a folder relative to the repo: ${escapeControls(dir)}`);
   }
   return dir
     .split("/")
@@ -63,7 +64,8 @@ function planDirOf(c: Effective): string {
  * The workspace's checks, in this order and before any git: one `factory-init` made, as
  * `loadConfig` resolved it (`checkRegistered`, `workspace-unregistered`), at this plugin's migrations
  * (`checkUpgradeState`: `upgrade-pending`, `workspace-newer`), the settings (`bad-config`: no
- * `repo`, a `main-branch` that isn't a branch name, a `promote.plan-dir` that isn't repo-relative),
+ * `repo`, a `main-branch` that isn't a branch name or names a factory branch (`isReservedMainBranch`),
+ * a `promote.plan-dir` that isn't repo-relative),
  * then the recorded repo (`useRecordedRepo`: `repo-unrecorded`, `repo-mismatch`). Each refusal is 65.
  */
 export function workContext(workspace: string, env: NodeJS.ProcessEnv): WorkContext {
@@ -74,8 +76,9 @@ export function workContext(workspace: string, env: NodeJS.ProcessEnv): WorkCont
   checkUpgradeState(loaded.workspace, l.pluginRoot);
   const mainBranch = setting(loaded, "main-branch");
   if (!MAIN_BRANCH.test(mainBranch) || mainBranch.includes("..") || /[/.]$/.test(mainBranch) || mainBranch.endsWith(".lock")) {
-    throw badConfig(`main-branch is not a branch name: ${mainBranch}`);
+    throw badConfig(`main-branch is not a branch name: ${escapeControls(mainBranch)}`);
   }
+  if (isReservedMainBranch(mainBranch)) throw badConfig(reservedMainBranchMessage(mainBranch));
   const planDir = planDirOf(loaded);
   // From here on, the recorded repo's path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);

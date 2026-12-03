@@ -373,3 +373,35 @@ test("factory-land's unrecorded-merge refusal is factory-merge's, word for word"
     assert.equal(landed.stderr.replace(prefix("land"), ""), merged.stderr.replace(prefix("merge"), ""), name);
   }
 });
+
+test("a main-branch that names a run's, a spike's or a work branch is refused (bad-config) before any git runs", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  const md = join(f.workspace, "factory.md");
+  const text = readFileSync(md, "utf8");
+  for (const name of ["factory/r0001", "Work/x", "spike/s1"]) {
+    writeFileSync(md, text.replace("```factory\n", `\`\`\`factory\nmain-branch: ${name}\n`));
+    const why = new RegExp(`^factory-land: bad-config: main-branch names a factory branch, not the main branch: ${name}\\n$`);
+    assertRefused(f, "bad-config", 65, why, f.env, name);
+  }
+});
+
+test("a work with a task whose latest run reads in-work, and no unrecorded merge, is refused (in-work), naming it (security M1)", (t) => {
+  const f = mergesFactory(t);
+  // r0057 (T5) is built, never merged; r0058 (T6) is built on r0057's head and merged by the tool,
+  // as a main-branch of factory/r0057 let it be, then main-branch is put back. Nothing on the
+  // first-parent line is unrecorded, but r0057's own commit is in the work by ancestry alone.
+  const base = f.inI("rev-parse", "HEAD");
+  const h57 = f.runBranch("r0057", base, { "src/five.ts": "five\n" });
+  f.write(rec("r0057", "5", base, { head: h57 }), [h57]);
+  const h58 = f.runBranch("r0058", h57, { "src/six.ts": "six\n" });
+  f.inI("merge", "-q", "--no-ff", "-m", `merge r0058\n\nFactory-Merge: ${"ab".repeat(16)}`, "--end-of-options", h58);
+  const merged = f.inI("rev-parse", "HEAD");
+  f.write(rec("r0058", "6", h57, { head: h58, merged }), [h58]);
+  const why = `r0057 \\(T5\\)'s head ${short(h57)} is in work/samplework with no merge of its own: it stops the work as an unrecorded-merge does; ask the owner`;
+  assertRefused(f, "in-work", 65, new RegExp(`${why}\\n$`));
+
+  // A later run of T5 with no head (a reviewer's) leaves the task in-work: still refused.
+  f.write(rec("r0059", "5", h57, { role: "task-reviewer", kind: "reviewer", commits: false, head: undefined }));
+  assertRefused(f, "in-work", 65, new RegExp(why));
+});

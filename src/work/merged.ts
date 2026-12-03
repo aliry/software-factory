@@ -1,3 +1,4 @@
+import { isReservedMainBranch, reservedMainBranchMessage } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
@@ -63,6 +64,8 @@ export interface WorkState {
   unrecorded: UnrecordedMerge[];
   /** How many of the work's runs have a recorded head git no longer has. */
   headsMissing: number;
+  /** `ownCommitsByRun`'s map, which `unrecordedMessage` takes. */
+  own: Map<string, string>;
 }
 
 const badRecord = (message: string): FactoryError => new FactoryError("bad-run-record", message, 65);
@@ -201,7 +204,9 @@ export function checkWorkMerges(
  * (`ownCommitsByRun`, so a record with `commits`, a head and no file is `bad-run-record`, R125),
  * the check of the work branch's merges over `refs/heads/work/<slug> ^refs/heads/<mainBranch>`,
  * and for each run of the work its `RunMerge`. `records` is every record of the workspace (each
- * run's own commits count, whatever its work); the runs map holds the work's alone.
+ * run's own commits count, whatever its work); the runs map holds the work's alone. `range`, when
+ * given, is the range by sha instead (`factory-land`'s, the one its guard scanned). A `mainBranch`
+ * that names a factory branch (`isReservedMainBranch`) is `bad-config` (65).
  */
 export function workState(
   g: PinnedGit,
@@ -210,13 +215,15 @@ export function workState(
   slug: string,
   mainBranch: string,
   records: readonly RunRecord[],
+  range?: { tip: string; below: string },
 ): WorkState {
   if (!WORK_SLUG.test(slug)) throw new FactoryError("usage", "not a piece of work's slug", 64);
-  if (!BRANCH_NAME.test(mainBranch)) throw new FactoryError("bad-config", "main-branch is not a branch name", 65);
+  if (range === undefined && !BRANCH_NAME.test(mainBranch)) throw new FactoryError("bad-config", "main-branch is not a branch name", 65);
+  if (isReservedMainBranch(mainBranch)) throw new FactoryError("bad-config", reservedMainBranchMessage(mainBranch), 65);
   checkedAll(records);
   const own = ownCommitsByRun(g, repo, runsDir, records);
-  const tip = `refs/heads/work/${slug}`;
-  const below = `refs/heads/${mainBranch}`;
+  const tip = range?.tip ?? `refs/heads/work/${slug}`;
+  const below = range?.below ?? `refs/heads/${mainBranch}`;
   const mine = records.filter((r) => r.work === slug);
 
   // Every recorded head and merge first, so no later call is given a sha git lacks (call 20).
@@ -281,7 +288,7 @@ export function workState(
     }
     runs.set(r.id, inWork.has(r.head) ? "in-work" : "unmerged");
   }
-  return { runs, unrecorded, headsMissing };
+  return { runs, unrecorded, headsMissing, own };
 }
 
 /** The latest run of work `work`'s task `task`, by id, of any role; `undefined` for none. */

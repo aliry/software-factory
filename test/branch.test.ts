@@ -339,6 +339,23 @@ test("a repo other than the recorded one, a bad project or a main-branch the rep
   }
 });
 
+test("a main-branch that names a run's, a spike's or a work branch is refused (bad-config) before any git runs", (t) => {
+  for (const name of ["factory/r0057", "Work/x", "spike/s1"]) {
+    const f = branchFactory(t);
+    // The branch exists, so only the name's first component refuses it.
+    f.git("branch", name, "main");
+    const md = join(f.workspace, "factory.md");
+    writeFileSync(md, readFileSync(md, "utf8").replace("```factory\n", `\`\`\`factory\nmain-branch: ${name}\n`));
+    const trap = gitTrap(t);
+    const before = state(f);
+    const r = branchBin(f, ["samplework"], { ...f.env, PATH: `${trap.path}:${f.env.PATH ?? ""}` });
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.equal(r.stderr, `factory-branch: bad-config: main-branch names a factory branch, not the main branch: ${name}\n`);
+    assert.equal(existsSync(trap.marker), false, `git ran: ${name}`);
+    assert.equal(state(f), before, name);
+  }
+});
+
 test("a hooks folder the repo's files hold, and a core.fsmonitor, never run; the repo's own hooks do", (t) => {
   const f = branchFactory(t);
   const planted = join(tempDir(t), "planted-ran");

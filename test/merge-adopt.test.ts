@@ -499,6 +499,27 @@ describe("--main <slug>: the main branch brought in", () => {
     assert.notEqual(r.head, w.base);
   });
 
+  test("factory-merge <run> and workState refuse a main-branch that names a run's, a spike's or a work branch (security M1)", (t) => {
+    const w = setup(t);
+    // r0058 (T6) built on r0057's (T5) unmerged head: under main-branch factory/r0057 its sibling's commits would be below main.
+    const r57 = w.built("r0057", "5", w.base, "a.txt");
+    assert.ok(r57.head !== undefined);
+    w.built("r0058", "6", r57.head, "b.txt");
+    const md = join(w.workspace, "factory.md");
+    const text = readFileSync(md, "utf8");
+    const g = pinnedGit(w.repo, w.genv);
+    for (const name of ["factory/r0057", "Work/x", "spike/s1"]) {
+      writeFileSync(md, text.replace("```factory\n", `\`\`\`factory\nmain-branch: ${name}\n`));
+      const before = snapshot(w);
+      const why = `main-branch names a factory branch, not the main branch: ${name}`;
+      assert.throws(() => w.merge("r0058"), refused("bad-config", why), name);
+      assert.equal(snapshot(w), before, name);
+      assert.throws(() => workState(g, w.repo, w.runsDir, "unitconv", name, readRecords(w.runsDir)), refused("bad-config", why), name);
+    }
+    assert.equal(w.tip(), w.base);
+    assert.equal(w.record("r0058").merged, undefined);
+  });
+
   test("a main checkout that isn't on the main branch is not-on-main, nothing written", (t) => {
     const w = setup(t);
     onMain(w, "m.txt");
