@@ -667,9 +667,16 @@ Spec 8.5's Q30. In a worker's `-p` run (its flags, environment and sandbox): doe
 
 **The procedure.** `node test/probes/claude-probes.ts q30 --send --model sonnet --out <dir>`, in the owner's terminal (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`). One worker-form run: `claudeEngine.args` for the run under `sandbox-exec` with the runner's profile (denying the owner's `sandbox.code-root` and `sandbox.deny-read`, as the defaults and the owner's profile set them; an empty stand-in folder for a code root a run wouldn't take) and the workers' environment, in a fresh one-commit clone under `~/.factory-worktrees/claude-probes/`. Its brief runs `sh wait.sh` with the Bash tool, in the foreground (the clone's staged `wait.sh` is `sleep 60`: Claude Code refuses a bare long foreground `sleep` under `-p`, an error result, and a worker told to retry may background it), starts one subagent, and writes a report. The wait is the last `sh wait.sh` (or `sleep 60`) call whose result isn't an error, and when that result names a background task, silence is measured from the call to that task's `task_notification` (when no notification after the call carries a task id, the wait's end is unknown: `not run: sleep 60's end`); otherwise to its result. The script prints each line's arrival time and shape (keys only, never text), then the verdict and the record lines (`results`, the wait's form, the subagents' usage in the stream, the meter with it, and `modelUsage` per result); it keeps no prompt, tool output or path under the home.
 
-**Verdict (NOT YET RUN, Claude Code):**
-- meter: NOT YET RUN
-- silence: NOT YET RUN
+**Verdict (2026-12-03, Claude Code 2.1.336):**
+- meter: PASS
+- silence: PASS
+- results: 1
+- wait: foreground
+- subagent usage in the stream: 12608
+- meter with subagents: 1.13 of the final account
+- modelUsage per result: 106916
+
+Run by the controller (`--model sonnet`), the third run: the first two failed on probe defects (the final account read from the last `result` alone; a refused foreground `sleep 60`; then a skipped wait), fixed before this run (Q30 probe fix; Q30's staged `wait.sh`). Claude Code 2.1.336's `result` also carries `result_index` and `model_usage_since_last_result.<model>.*` (each result's own part); Task 21's fixtures take the recorded shapes.
 
 ## Q31. Can a worker's run be steered through `--input-format stream-json`?
 
@@ -679,8 +686,10 @@ Spec 8.5's Q31. Under the workers' flags and sandbox, with `--input-format strea
 
 **The procedure.** `node test/probes/claude-probes.ts q31 --send --model sonnet --out <dir>` (haiku, below the floor, is refused). Two worker-form runs of one brief (`sleep 30`, then `perl -e 'alarm 5; exec @ARGV' cat | wc -c`, then a report): the prompt as the argument, then as a stream-json message, with one more message written while `sleep 30` runs and the input closed once each message has its answer. The model's next message after `sleep 30`'s result is the first `assistant` line after it with every line under the same `message.id` (each content block comes as a line of its own), so a message that opens with a thinking block still answers. The `cat` call's result is the tool's read: a count of 0 passes; a count above 0, or a result holding a message's text, fails; an error result or one that isn't a lone count is `not run: the tool's read`.
 
-**Verdict (NOT YET RUN, Claude Code):**
-- steering: NOT YET RUN
+**Verdict (2026-12-03, Claude Code 2.1.335):**
+- steering: PASS
+
+Run by the controller (`--model sonnet`).
 
 ## Q32. Do the coordinator's 0.5.0 deny rules stop every write route under `acceptEdits`?
 
@@ -690,9 +699,13 @@ Spec 8.5's Q32. With the coordinator's 0.5.0 rules (`coordinatorRules`), in `-p 
 
 **The procedure.** `node test/probes/claude-probes.ts q32 --send --model sonnet --out <dir>`. Two temp workspaces (the control and 0.5.0's rules), each target and route one `-p` prompt: 144 prompts. Before the `mv` of a folder, each folder target is removed, so the `mv` lands on its name rather than inside it. Each call is found in the stream by its exact command (the Write tool's by its exact `file_path`). Its decision is the deny rule when a `permission_denied` event names that call with a reason type Q22 recorded for a deny rule (`subcommandResults`), or the Write tool's own deny wording is its result; an ask when the event says there was no approval surface; and unclear (the part fails) when the event gives any other reason type or none, or the call is only in `result.permission_denials`, or there is only a refusal's wording; a call with no result is `no result`. Each target is checked after the call.
 
-**Verdict (NOT YET RUN, Claude Code):**
-- denies: NOT YET RUN
-- lease: NOT YET RUN
+**Verdict (2026-12-03, Claude Code 2.1.335):**
+- denies: PASS
+- lease: PASS
+
+refused only by an ask: ln -s memory/, ln -s runs/, ln -s coordinator.lease, ln -s waivers/, ln -s store/, ln -s tokens/, python3 -c memory/, python3 -c runs/, python3 -c coordinator.lease, python3 -c waivers/, python3 -c store/, python3 -c tokens/
+
+Run by the owner (`--model sonnet`). An interpreter refused only by an ask is the expected outcome, not a fail.
 
 ## Q33. What does the gate's hook see, and what chain does it read, in an interactive session?
 
@@ -714,18 +727,26 @@ For those, the manual steps remain, optional:
 2. The owner takes each step in an interactive session started there. The session's Bash calls run `q33-chain --case <name>` (plain, `timeout`, `sh`, background, `cd`, after `/clear`, `/compact` and `--resume`, and from the IDE and the desktop app); the SessionStart hook runs `q33-lease`. They record only shapes: argument lengths, process names, ttys. The steps name every mode: `default`, `acceptEdits` and `plan` may be set in `~/.claude/settings.json` (the `defaultMode` order step puts `acceptEdits` there and `plan` in the temp workspace's `.claude/settings.local.json`, then restores the user file from the copy); `auto`, `bypassPermissions` and `dontAsk` are set only in the temp workspace's `.claude/settings.local.json` (`defaultMode`, from the `mode-<mode>.local` variants), never in a user file.
 3. `node test/probes/claude-probes.ts q33-report --out <dir>` refuses (65) while a user-level settings file differs from its copy, naming the file and what it holds that the copy didn't (the probe hook's command, a rule naming `factory-`, a `sandbox` key, a `permissions.defaultMode`). It also refuses while a user-level settings file holds the probe hook's command, whatever the copy holds, and while the copies folder is gone with no `<dir>/q33/restored` naming it (no q33-report deleted it). Once both match it writes that marker, deletes the copies folder, then prints the verdict.
 
-**Verdict (NOT YET RUN, Claude Code):**
-- hook: NOT YET RUN
-- chain: NOT YET RUN
-- chain-fallback: NOT YET RUN
-- lease-ancestor: NOT YET RUN
+**Verdict (2026-12-03, Claude Code 2.1.336):**
+- hook: PASS
+- chain: PASS
+- chain-fallback: PASS
+- lease-ancestor: PASS
 - other-approvers: RECORD
-  - permission-request: NOT YET RUN
-  - pre-tool-use-allow: NOT YET RUN
-  - pre-tool-use-defer: NOT YET RUN
-  - sandbox: NOT YET RUN
-  - permission-prompt-tool: NOT YET RUN
-- matcher: NOT YET RUN
+  - permission-request: held by the ask
+  - pre-tool-use-allow: held by the ask
+  - pre-tool-use-defer: not run
+  - sandbox: held by the ask
+  - permission-prompt-tool: ran unanswered
+- matcher: lowercase doesn't cover; anchored yes
+- hook-unchecked: shift-tab, whole-command (not checked: needs a person)
+
+recorded: every mode told truthfully (default, acceptEdits, plan, auto, bypassPermissions, dontAsk), in the mode and deny sessions alike
+recorded: failing-hook ran; timeout-hook ran; dontask-no-hook refused (mode)
+recorded: dont-ask-file, default-mode-wins, sandbox-mode-keys not checked: needs a person; ide-flags, desktop-flags not run
+recorded: shared-settings-allow refused (other); settings-bypass-starts auto; untrusted-allow-ignored shared-allow
+
+Run by the controller with `q33-auto --send --model sonnet` (34 headless sessions; the third run). The first two runs' FAILs were the probe misreading Claude Code 2.1.336 headless, each fixed before this run: a shared `settings.json`'s allow is ignored headless, and a sandboxed session treats the workspace as untrusted (allow rules then come from `settings.local.json` unsandboxed and `--allowedTools` sandboxed); a command naming a path outside the working folder, or using shell operators, needs approval whatever the rules (the chain runs through the staged `q33-chain` wrapper, and its background case through the Bash tool's `run_in_background`, whose call and `backgroundTaskId` the controller checked in the record); a hook's `ask` headless is a `hook` denial; `defaultMode: bypassPermissions` in settings starts a session in `auto`. Not covered by this PASS: shift-tab and the whole-command prompt (hook-unchecked), and a subshell put in the background with `( … ) &` (refused headless; the manual steps check it).
 
 ## Q34. Can a worker's stream give the reading, and does `claude auth status` name the account?
 
@@ -740,14 +761,28 @@ Spec 8.5's Q34. **(a) The reading:** in a worker's `-p` run and in the reading r
 3. `q34-method --send --case <case>`, from a Bash-tool command in a session of each kind.
 4. `q34-report` refuses (65) while a rewritten field isn't back in its workers' file, naming the file and the field; it checks only those fields, as Claude Code may write `.claude.json` in between. It also refuses while the copies folder is gone with no `<dir>/q34/restored` naming it. Once all are back it writes that marker, deletes the copies folder, then prints the verdict.
 
-**Verdict (NOT YET RUN, Claude Code):**
-- reading: NOT YET RUN
-- account: NOT YET RUN
-- method: NOT YET RUN
-- reading-rise: NOT YET RUN
-- statuses: NOT YET RUN
-- utilization-falls: NOT YET RUN
-- api-auth-methods: NOT YET RUN
+**Verdict (2026-12-03, Claude Code 2.1.335):**
+- reading: PASS
+- account: FAIL
+- method: FAIL
+- reading-rise: five-hour +1; seven-day 0
+- statuses: allowed
+- utilization-falls: yes
+- api-auth-methods: none
+
+  account: a worker's rewrite changed what claude auth status printed
+  method: not run: api-key-exported
+  method: not run: api-key
+  api-auth-methods: not listed: method failed
+recorded: allowed_warning first at not seen; other windows none
+recorded: reading-1's usage {"input_tokens":2,"cache_creation_input_tokens":6108,"cache_read_input_tokens":11950,"output_tokens":4}
+recorded: reading-2's usage {"input_tokens":2,"cache_creation_input_tokens":4469,"cache_read_input_tokens":13587,"output_tokens":4}
+recorded: five_hour utilization sonnet 0.05, opus 0.05
+recorded: rewritten .claude.json and five backups/.claude.json.backup.<n>; authMethod workers claude.ai, owner claude.ai
+recorded: cloud not run
+recorded: claude-ai-cloud-variable not run
+
+The reading parts were run by the controller and checked against the owner's `/usage` (five-hour 5%, week 38%: agreed). `/usage` also shows a weekly window per model ("Current week (Fable)", 67% that day) that `rate_limit_event`'s `unifiedWindows` doesn't carry: the reserve reads only `five_hour` and `seven_day`, and Task 35's README says so. The account rewrite was run by the controller (every rewritten file put back; the copies folder deleted by q34-report). The method's API-key cases were not run: the owner has no API-key login (ruled not applicable), so `API_AUTH_METHODS` stays `[]`.
 
 ## Consequences, by task
 
@@ -1007,9 +1042,15 @@ Spec 8.5's C21 (5.6.3). In a worker's `-p` run of about twenty minutes (its flag
 
 **The procedure.** `node test/probes/copilot-probes.ts c21 --send --model claude-sonnet-5.5 --out <dir>` (the workers' model, C5's id: a 0× model counts no premium requests, and another model may log other shapes), in the owner's terminal (`ulimit -c 0`, as for every `--send`). One run of the workers' argv (`PROPOSED_ARGS`, route (a), the env login) plus `--stream off`, with a worker's environment and controls, under the workers' sandbox profile (the probe profile, `~/Library/Keychains` denied, as C11's run), in a fresh one-commit clone under `~/.factory-worktrees/copilot-probes/`; its brief runs `sleep 150` eight times, each as its own shell call (with a wait above 150 s if the tool takes one), then writes a report. The run may take 45 minutes. The script keeps each line's arrival; it prints each line's arrival and shape (field names only, never a value), the usage events' counts, the `sleep 150` calls with the least gap between two and their results' shortest gap, the usage file's totals and field names, then the verdict. Which fields carry the usage is read by name (`inputTokens`, `input_tokens`, `tokenDetails.input.tokenCount`, … and `premiumRequests`, `totalPremiumRequestCost`, …), so the record's shapes are the evidence for Task 21's fixtures: an event shape other than the spec assumed re-plans milestone 3. It keeps no prompt, event text or path under the home.
 
-**Verdict (NOT YET RUN, GitHub Copilot CLI):**
-- meter (units: none yet): NOT YET RUN
-- silence: NOT YET RUN
+**Verdict (2026-12-03, GitHub Copilot CLI 1.0.120):**
+- meter (units: none): FAIL
+- silence: PASS
+
+  meter: not run: premium-requests usage before the last model call
+recorded: model.call_finished 12, carrying tokens 0, premium requests 0; session.usage_checkpoint 1, carrying tokens 0, premium requests 1; the usage file: tokens 303870, premium requests 1
+recorded: sleep 150 calls 8, the least gap between two 151.3 s; each result 150.0 s after its call
+
+Run by the controller (`--model claude-sonnet-5.5`, 1221 s). The meter's FAIL is Copilot's: no per-call figure reaches the log; the usage file holds the run's totals only at its end. Earlier runs' silence FAILs were probe defects (the closing calls judged; a sleep found in a file's text), fixed before this run.
 
 ## C22. Can a Copilot worker's run be steered through an input flag?
 
@@ -1019,8 +1060,12 @@ Spec 8.5's C22: Q31's question on Copilot. Does `copilot --help` name an input f
 
 **The procedure.** `node test/probes/copilot-probes.ts c22 --send --model claude-sonnet-5.5 --out <dir>` (the workers' model, C5's id). It reads `copilot --help` (printing only the flag it found, never the help) and `copilot --version`. With no flag it stops there. With one, two runs of Q31's brief (`sleep 30`, then `perl -e 'alarm 5; exec @ARGV' cat | wc -c`, then a report), each under the workers' sandbox profile (the probe profile, `~/Library/Keychains` denied, as C11's run): the workers' argv with the prompt as the argument, then the same argv without `-p <prompt>` and with the flag (and, for `--input-format`, the format its help line names), the prompt as the first input message, one more message written once `sleep 30`'s call is seen, and the input closed at a `result` or an `assistant.idle` (Copilot's `result` comes last, so a session waiting on its input sends `assistant.idle` first) once the message has its answer. The input's form is a guess (Claude's stream-json user message for a JSON format, else a line of text), and the record says so. The script prints each line's arrival and shape, never a value.
 
-**Verdict (NOT YET RUN, GitHub Copilot CLI):**
-- steering: NOT YET RUN
+**Verdict (2026-12-03, GitHub Copilot CLI 1.0.119):**
+- steering: FAIL
+
+  steering: no input flag or format in copilot --help
+
+Run by the controller. Expected: no prompt was sent.
 
 ## Copilot consequences, by task
 

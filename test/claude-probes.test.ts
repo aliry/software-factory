@@ -2475,7 +2475,7 @@ test("q33-auto's would-run line, MANUAL and the docs say a sandboxed session's a
   }
   assert.ok(q33.includes("Ignoring 1 permissions.allow entry from .claude/settings.local.json: this workspace has not been trusted"), q33);
   assert.ok(q33.includes("This command uses shell operators that require approval for safety"), q33);
-  assert.match(q33, /\*\*Verdict[^\n]*\n[^\n]*NOT YET RUN/);
+  assert.match(q33, /\*\*Verdict \(2026-12-03, Claude Code 2\.1\.336\):\*\*\n- hook: PASS\n/);
 });
 
 test("q33-setup rebuilds a workspace left by a killed run: no local settings stay to start a session in another mode", (t) => {
@@ -3309,15 +3309,24 @@ test("verdictBlock prints R148's form, the parts in order, then the record lines
   );
 });
 
-test("docs/verified-cli.md holds Q30 to Q34, NOT YET RUN, between Q23 and the consequences", () => {
+test("docs/verified-cli.md holds Q30 to Q34, with their recorded verdicts, between Q23 and the consequences", () => {
   const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
   const at = (h: string): number => doc.indexOf(h);
   const order = ["## Q23.", "## Q30.", "## Q31.", "## Q32.", "## Q33.", "## Q34.", "## Consequences, by task"].map(at);
   assert.ok(order.every((n) => n >= 0));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
-  const parts = ["meter", "silence", "steering", "denies", "lease", "hook", "chain", "chain-fallback", "lease-ancestor", "reading", "account", "method"];
-  for (const p of parts) assert.ok(doc.includes(`- ${p}: NOT YET RUN`), p);
-  for (const a of ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "sandbox", "permission-prompt-tool"]) assert.ok(doc.includes(`  - ${a}: NOT YET RUN`), a);
-  for (const r of ["- other-approvers: RECORD", "- matcher: NOT YET RUN", "- reading-rise: NOT YET RUN", "- statuses: NOT YET RUN", "- utilization-falls: NOT YET RUN", "- api-auth-methods: NOT YET RUN"]) assert.ok(doc.includes(r), r);
-  assert.equal(doc.match(/\*\*Verdict \(NOT YET RUN, Claude Code\):\*\*/g)?.length, 5);
+  const section = (h: string, next: string): string => doc.slice(at(h), at(next));
+  const recorded: [string, string, string[]][] = [
+    ["## Q30.", "## Q31.", ["- meter: PASS", "- silence: PASS"]],
+    ["## Q31.", "## Q32.", ["- steering: PASS"]],
+    ["## Q32.", "## Q33.", ["- denies: PASS", "- lease: PASS"]],
+    ["## Q33.", "## Q34.", ["- hook: PASS", "- chain: PASS", "- chain-fallback: PASS", "- lease-ancestor: PASS", "- other-approvers: RECORD", "  - permission-prompt-tool: ran unanswered", "- matcher: lowercase doesn't cover; anchored yes", "- hook-unchecked: shift-tab, whole-command"]],
+    ["## Q34.", "## Consequences, by task", ["- reading: PASS", "- account: FAIL", "- method: FAIL", "- utilization-falls: yes", "- api-auth-methods: none"]],
+  ];
+  for (const [h, next, lines] of recorded) {
+    const text = section(h, next);
+    assert.match(text, /\*\*Verdict \(2026-12-03, Claude Code 2\.1\.33[56]\):\*\*/, h);
+    for (const l of lines) assert.ok(text.includes(l), `${h} ${l}`);
+    assert.ok(!text.includes("NOT YET RUN"), h);
+  }
 });
