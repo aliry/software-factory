@@ -1,8 +1,9 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runOk } from "../src/lib/proc.ts";
 import { mergeMain, mergeRun } from "../src/merge/cli.ts";
 import type { MergeIo } from "../src/merge/cli.ts";
@@ -21,6 +22,7 @@ import { gitEnv, tempDir } from "./helpers/tmp.ts";
  * written as the runner writes them, and merges made by `mergeRun` with a fixed nonce.
  */
 
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NONCE = "0123456789abcdef0123456789abcdef";
 const PRUNED = "0123456789abcdef0123456789abcdef01234567";
 const short = (sha: string): string => sha.slice(0, 7);
@@ -332,6 +334,8 @@ describe("--tasks' listing", () => {
     w.merge("r0057");
     const head = w.built("r0058", "6", w.tip(), "docs/plans/unitconv.md", {}, `${PLAN}### Task 10: smuggled\n`).head ?? "";
     w.ig("merge", "-q", "--ff-only", head);
+    // A run of the smuggled task: listed as a run, but the approved copy has no task 10.
+    w.write(rec("r0059", main, { task: "10", fetched: false }));
     const out = await listed(w);
     const lines = out.split("\n");
     assert.equal(lines[0], `unrecorded-merge ${short(head)} r0058`);
@@ -340,8 +344,51 @@ describe("--tasks' listing", () => {
       `plan-drift: work/unitconv:docs/plans/unitconv.md differs from proposals/unitconv/plan-v2.md (promoted 1f2e3d4); last changed in ${short(head)}`,
     );
     assert.match(lines[2] ?? "", /^run r0057 /);
+    assert.match(out, /^run r0059 builder T10 M2 done base [0-9a-f]{7} head - -$/m);
     assert.deepEqual(lines.slice(-4), ["task 5 merged", "task 6 in-work", "merged: 5", ""]);
-    assert.doesNotMatch(out, /task 10/);
+    assert.doesNotMatch(out, /^task 10 /m);
+  });
+});
+
+describe("--tasks writes nothing", () => {
+  /** Every file under the workspace with its bytes, the repo's refs and the integration worktree's state. */
+  const snapshot = (w: W): string => {
+    const files = readdirSync(w.workspace, { recursive: true, encoding: "utf8" })
+      .sort()
+      .map((p) => {
+        const full = join(w.workspace, p);
+        return statSync(full).isFile() ? `${p} ${readFileSync(full).toString("base64")}` : `${p}/`;
+      });
+    return [...files, w.git("for-each-ref"), w.ig("rev-parse", "HEAD"), w.ig("status", "--porcelain", "--ignored")].join("\n");
+  };
+
+  test("runs/, the repo's refs and the integration worktree are the same after a listing", async (t) => {
+    const w = setup(t);
+    const main = w.tip();
+    w.built("r0057", "5", main, "five.ts");
+    w.merge("r0057");
+    const head = w.built("r0058", "6", w.tip(), "docs/plans/unitconv.md", {}, `${PLAN}### Task 10: smuggled\n`).head ?? "";
+    w.ig("merge", "-q", "--ff-only", head);
+    w.write(rec("r0059", main, { task: "8", state: "running", pid: process.pid, startedAt: new Date().toISOString(), fetched: false }));
+    const before = snapshot(w);
+    const out = await listed(w);
+    assert.match(out, /^unrecorded-merge /);
+    assert.match(out, /^plan-drift: /m);
+    assert.equal(snapshot(w), before);
+  });
+
+  test("the README's factory-run line says what --tasks does, and no more", () => {
+    const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+    const line = readme.split("\n").find((l) => l.startsWith("- `factory-run` "));
+    assert.ok(line !== undefined, "the README has no factory-run line");
+    for (const phrase of [
+      "`--tasks <slug>` lists a piece of work's runs and tasks as the run records and git account for them, and writes nothing:",
+      "a line per run of the work, in id order, with its task, milestone, state, base, head and whether its head is merged (only a merge `factory-merge` made and recorded counts), `in-work`, `unmerged` or `missing`;",
+      "then, for a work with a promoted plan, a line per task of the approved plan that has a run, `merged`, `in-work`, `live`, `dropped` or `ended`, and the merged tasks.",
+      "A merge on the work branch the tool didn't make (`unrecorded-merge`) and a work branch whose copy of the plan isn't the approved one (`plan-drift`) are printed before the run lines, and it still exits 0.",
+    ]) {
+      assert.ok(line.includes(phrase), phrase);
+    }
   });
 });
 
