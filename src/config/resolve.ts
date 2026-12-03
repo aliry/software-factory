@@ -178,17 +178,31 @@ export const isRepoRelative = (v: string): boolean =>
   v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
 /** A glob character, which no `parallel.shared-files` entry may hold: each entry is a path or a folder. */
 const GLOB_CHAR = /[*?[\]{}]/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/**
+ * One `parallel.shared-files` entry that can reach nothing as more than a canonical repo path: not
+ * empty, not shaped like an option (`-`) or a git pathspec magic (`:`), not absolute or `~`-based,
+ * canonical (no `..` or `.` part, no doubled `/`, so no leading `./`), and holding no control or
+ * glob character. A folder keeps its one trailing `/`. `factory-config check` and the graph
+ * (`checkSharedFiles`) both use it.
+ */
+export function isSharedFilesEntry(entry: string): boolean {
+  const parts = entry.split("/");
+  if (parts.at(-1) === "") parts.pop();
+  return (
+    entry !== "" &&
+    !/^[-:~/]/.test(entry) &&
+    !CONTROL.test(entry) &&
+    !GLOB_CHAR.test(entry) &&
+    parts.length > 0 &&
+    parts.every((p) => p !== "" && p !== "." && p !== "..")
+  );
+}
 /**
  * `parallel.shared-files`' value: repo paths separated by `,`, each trimmed, a folder ending in `/`.
- * Empty means none; an entry that is empty, not repo-relative (`isRepoRelative`) or holds a glob
- * character is `bad-value`.
+ * Empty means none; an entry `isSharedFilesEntry` refuses is `bad-value`.
  */
-const isSharedFiles = (v: string): boolean =>
-  v.trim() === "" ||
-  v.split(",").every((p) => {
-    const entry = p.trim();
-    return isRepoRelative(entry) && !GLOB_CHAR.test(entry);
-  });
+const isSharedFiles = (v: string): boolean => v.trim() === "" || v.split(",").every((p) => isSharedFilesEntry(p.trim()));
 const pathList = (v: string): string[] =>
   v
     .split(",")
