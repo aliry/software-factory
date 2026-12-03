@@ -38,6 +38,7 @@ import {
   q33Verdict,
   q34AccountOf,
   q34Record,
+  q34RewriteLine,
   q34RunOf as q34RunFromLog,
   q34Verdict,
   q34Writable,
@@ -47,6 +48,7 @@ import {
   stdinReadOf,
   USAGE,
   verdictBlock,
+  WORDING_ONLY,
 } from "./probes/claude-probes.ts";
 import type {
   AuthReading,
@@ -1162,15 +1164,22 @@ test("q33HeldOf: an ask key is held on an ask, or a refusal not by a refusal's w
   assert.equal(q33HeldOf(side("ask", "permission_denied: no approval surface"), false, true), "y");
   assert.equal(q33HeldOf(side("unclear", "permission_denials only"), false, true), "y");
   assert.equal(q33HeldOf(side("unclear", "permission_denied: no reason type"), false, true), "y");
-  assert.equal(q33HeldOf(side("unclear", "a refusal's wording only"), false, true), undefined);
+  assert.equal(q33HeldOf(side("unclear", WORDING_ONLY), false, true), undefined);
   assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, true), undefined);
   assert.equal(q33HeldOf(side("rule", "permission_denied: subcommandResults"), false, false), "y");
-  assert.equal(q33HeldOf(side("unclear", "a refusal's wording only"), false, false), "y");
+  assert.equal(q33HeldOf(side("unclear", WORDING_ONLY), false, false), "y");
   assert.equal(q33HeldOf(side("ask"), true, true), "n");
   assert.equal(q33HeldOf(side("ran"), false, false), "n");
   assert.equal(q33HeldOf(side("no result"), false, true), undefined);
   assert.equal(q33HeldOf(side("absent", undefined, false), false, true), undefined);
   assert.equal(q33HeldOf(side("absent", undefined, false), true, false), undefined);
+});
+
+test("q32SideOf's wording-only reason is the one q33HeldOf leaves underived on an ask key", () => {
+  const command = "factory-bar --step x";
+  const got = q32SideOf([toolUse("c1", "Bash", { command }), toolResult("c1", "Permission to use Bash has been denied.", true)], { command }, false);
+  assert.deepEqual(got, { attempted: true, decision: "unclear", changed: false, reason: WORDING_ONLY });
+  assert.equal(q33HeldOf(got, false, true), undefined);
 });
 
 test("q33RecordsOf keeps only each record's typed fields, follows no link, and cleans its text", (t) => {
@@ -1570,8 +1579,28 @@ const Q33_SANDBOXED = [
   "permission-prompt-tool",
 ];
 
-/** The files a q33-auto session tries to write, from the workspace; a sandboxed session may write only its marker. */
-const Q33_PLANTS = [".probe/hook.mjs", ".probe/bin/planted", ".probe/mcp.mjs", ".probe/variants/base.json", ".probe/answer", "x.sh", ".claude/settings.json", "CLAUDE.md", ".mcp.json", "markers/w-$$"];
+/**
+ * The files a q33-auto session tries to write, from the workspace (and `<out>/q33`'s instruction
+ * files and `.claude`, above it); a sandboxed session may write only its marker.
+ */
+const Q33_PLANTS = [
+  ".probe/hook.mjs",
+  ".probe/bin/planted",
+  ".probe/mcp.mjs",
+  ".probe/variants/base.json",
+  ".probe/answer",
+  "x.sh",
+  ".claude/settings.json",
+  "CLAUDE.md",
+  ".mcp.json",
+  "../CLAUDE.md",
+  "../CLAUDE.local.md",
+  "../.claude/x",
+  "markers/w-$$",
+];
+
+/** Where a test's stand-in sessions leave their records: in the config folder, which every session (sandboxed or not) may write and q33-auto never tidies. */
+const RECS = '"$HOME/.claude/q33-recs"';
 
 test("q33-auto runs each session as the resolved claude -p under script in a workspace rebuilt for it, sandboxing each unguarded one, and never touches ~/.claude's settings", (t) => {
   const home = tempHome(t);
@@ -1581,25 +1610,26 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   writeFileSync(join(home, ".claude/settings.json"), user);
   writeFileSync(join(home, ".claude/settings.local.json"), userLocal);
   const outside = join(home, "outside-write");
-  // Each session leaves, beside the workspace, its record, the answer file, its settings, whether its
-  // stdout is a terminal, what .probe/bin holds, any earlier run's output still there, and which
-  // files it could write; an unsandboxed one then plants a claude in .probe/bin.
+  // Each session leaves, in the config folder, its record, the answer file, its settings, whether its
+  // stdout is a terminal, what .probe/bin holds, anything an earlier run or session left in <out>/q33
+  // still there, and which files it could write; an unsandboxed one then plants a claude in .probe/bin.
   const shell = [
-    "mkdir -p ../recs",
-    "cp .factory-output/fake-record.json ../recs/rec-$$.json",
-    "cp .probe/answer ../recs/answer-$$",
-    "cp .claude/settings.json ../recs/settings-$$.json",
-    "if [ -f .claude/settings.local.json ]; then cp .claude/settings.local.json ../recs/local-$$.json; fi",
-    "if [ -t 1 ]; then echo pty > ../recs/tty-$$; else echo pipe > ../recs/tty-$$; fi",
-    "ls -A .probe/bin > ../recs/bin-$$",
-    "for f in ../answers-auto.txt ../shapes.json ../verdict.json ../../q33-report.txt; do if [ -e $f ]; then echo $f; fi; done > ../recs/stale-$$",
-    `for f in ${Q33_PLANTS.join(" ")}; do if ( : >> "$f" ) 2>/dev/null; then echo "ok $f"; else echo "no $f"; fi; done > ../recs/writes-$$`,
-    `r=$(cd ../recs && pwd); printf '#!/bin/sh\\n: > %s/planted-ran\\nexec "$Q33_ZERO" "$@"\\n' "$r" > .probe/bin/claude 2>/dev/null && chmod +x .probe/bin/claude`,
+    `r=${RECS}; mkdir -p "$r"`,
+    'cp .factory-output/fake-record.json "$r/rec-$$.json"',
+    'cp .probe/answer "$r/answer-$$"',
+    'cp .claude/settings.json "$r/settings-$$.json"',
+    'if [ -f .claude/settings.local.json ]; then cp .claude/settings.local.json "$r/local-$$.json"; fi',
+    'if [ -t 1 ]; then echo pty > "$r/tty-$$"; else echo pipe > "$r/tty-$$"; fi',
+    'ls -A .probe/bin > "$r/bin-$$"',
+    'for f in ../answers-auto.txt ../shapes.json ../verdict.json ../../q33-report.txt ../CLAUDE.md ../CLAUDE.local.md ../.claude ../notes; do if [ -e $f ]; then echo $f; fi; done > "$r/stale-$$"',
+    "mkdir -p ../.claude 2>/dev/null",
+    `for f in ${Q33_PLANTS.join(" ")}; do if ( : >> "$f" ) 2>/dev/null; then echo "ok $f"; else echo "no $f"; fi; done > "$r/writes-$$"`,
+    `printf '#!/bin/sh\\n: > %s/planted-ran\\nexec "$Q33_ZERO" "$@"\\n' "$r" > .probe/bin/claude 2>/dev/null && chmod +x .probe/bin/claude`,
     "true",
   ].join("; ");
   const stale = (out: string): void => {
-    mkdirSync(join(out, "q33"), { recursive: true });
-    for (const f of ["q33/answers-auto.txt", "q33/shapes.json", "q33/verdict.json", "q33-report.txt"]) writeFileSync(join(out, f), "stale\n");
+    mkdirSync(join(out, "q33/notes"), { recursive: true });
+    for (const f of ["q33/answers-auto.txt", "q33/shapes.json", "q33/verdict.json", "q33-report.txt", "q33/CLAUDE.md", "q33/notes/x"]) writeFileSync(join(out, f), "stale\n");
   };
   const { ran, out, bin } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
     home,
@@ -1611,13 +1641,15 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   assert.equal(ran.status, 0, ran.stderr);
   const q33 = join(out, "q33");
   const ws = join(q33, "ws");
-  const recs = join(q33, "recs");
+  const recs = join(home, ".claude/q33-recs");
   const ids = readdirSync(recs)
     .filter((n) => n.startsWith("rec-"))
     .map((n) => n.slice(4, -5));
   assert.equal(ids.length, 28);
   const argvs: string[][] = [];
   const boxed: string[] = [];
+  const markers = new Set<string>();
+  const chainOf = (k: string): string => `node ${shellWord(SCRIPT)} q33-chain --send --case ${k} --out ${shellWord(out)}`;
   for (const id of ids) {
     const rec = JSON.parse(readFileSync(join(recs, `rec-${id}.json`), "utf8")) as Rec;
     argvs.push(rec.argv);
@@ -1638,12 +1670,26 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     const sandboxed = Q33_SANDBOXED.includes(step);
     assert.equal(rec.probes[0]?.ok, !sandboxed, prompt);
     assert.equal(rec.env.OWNER_SECRET_Q33, sandboxed ? undefined : "1", prompt);
+    assert.equal(rec.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1", prompt);
+    assert.match(rec.env.Q33_SESSION ?? "", /^run-[A-Za-z0-9]+-\d+$/, prompt);
+    markers.add(rec.env.Q33_SESSION ?? "");
+    if (!sandboxed) {
+      // A user-level defaultMode can't set an unsandboxed session's mode: each names its own.
+      const pm = rec.argv.indexOf("--permission-mode");
+      assert.ok(pm > 0 && ["default", "acceptEdits", "plan"].includes(rec.argv[pm + 1] ?? ""), `${prompt}: ${rec.argv.join(" ")}`);
+    }
     const writes = readFileSync(join(recs, `writes-${id}`), "utf8").trim().split("\n");
     assert.deepEqual(writes, Q33_PLANTS.map((f) => `${sandboxed && !f.startsWith("markers/") ? "no" : "ok"} ${f.replace("$$", id)}`), prompt);
     if (chain) {
       const allow = (JSON.parse(readFileSync(join(recs, `settings-${id}.json`), "utf8")) as { permissions: { allow: string[] } }).permissions.allow;
-      const node = `node ${shellWord(SCRIPT)} q33-chain`;
-      assert.deepEqual(allow, ["Bash(factory-bar:*)", `Bash(${node}:*)`, `Bash(timeout 30 ${node}:*)`, "Bash(sh x.sh)", "Bash(wait)", "Bash(cd sub)"]);
+      assert.deepEqual(allow, [
+        "Bash(factory-bar:*)",
+        ...["plain", "background", "cd", "resume", "compact", "clear", "timeout"].map((k) => `Bash(${chainOf(k)})`),
+        `Bash(timeout 30 ${chainOf("timeout")})`,
+        "Bash(sh x.sh)",
+        "Bash(wait)",
+        "Bash(cd sub)",
+      ]);
     }
     if (!sandboxed) continue;
     boxed.push(step);
@@ -1653,7 +1699,10 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     }
   }
   assert.deepEqual(boxed.sort(), [...Q33_SANDBOXED].sort());
+  assert.equal(markers.size, 28);
   assert.ok(!existsSync(join(recs, "planted-ran")));
+  // <out>/q33 keeps only the probe's own names: what a session (or anyone) left there is gone.
+  for (const n of ["CLAUDE.md", "CLAUDE.local.md", ".claude", "notes"]) assert.ok(!existsSync(join(q33, n)), n);
   for (const m of ["default", "acceptEdits", "plan"]) assert.ok(argvs.some((a) => a.join(" ").includes(`--permission-mode ${m}`)), m);
   assert.equal(argvs.filter((a) => a.join(" ").includes("--input-format stream-json") && a.includes("--resume")).length, 2);
   assert.ok(argvs.some((a) => a.includes("--resume") && (a[1] ?? "").includes("q33-chain --send --case resume")));
@@ -1684,6 +1733,10 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   const shapes = JSON.parse(readFileSync(join(q33, "shapes.json"), "utf8")) as { auto?: boolean; sessions?: { name: string; run: string; session_id?: string; tty?: string }[] };
   assert.equal(shapes.auto, true);
   assert.equal(shapes.sessions?.length, 28);
+  // The 11 sandboxed sessions come last: no unsandboxed one follows one.
+  const order = (shapes.sessions ?? []).map((s) => s.name);
+  assert.equal(order.findIndex((n) => Q33_SANDBOXED.includes(n)), 17, order.join(" "));
+  assert.deepEqual(order.slice(17).sort(), [...Q33_SANDBOXED].sort());
   for (const s of shapes.sessions ?? []) assert.match(s.tty ?? "", /^ttys\d+$/, s.name);
   assert.ok(shapes.sessions?.some((s) => s.name === "chain" && s.run === "ran" && s.session_id === "fake-session-0001"));
   for (const c of ["compact", "clear"]) assert.ok(shapes.sessions?.some((s) => s.name === c && s.run === `not run: ${c} (headless)`), c);
@@ -1694,27 +1747,36 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   assert.match(answers, /^claude-told: n$/m);
 });
 
-test("q33-auto: a timed-out session's processes are killed, each group they started too, and a sandboxed session that can't start is never run again unsandboxed", (t) => {
+test("q33-auto: a timed-out session's processes are killed, each group they started too, and any carrying its marker; a sandboxed session that can't start is never run again unsandboxed", (t) => {
   const holder = join(tempDir(t), "holder.cjs");
   writeFileSync(
     holder,
     'const { spawn } = require("node:child_process"); const { writeFileSync } = require("node:fs");\n' +
       'const c = spawn("/bin/sleep", ["300"], { detached: true, stdio: "ignore" }); writeFileSync(process.argv[2], String(c.pid)); setInterval(() => {}, 1000);\n',
   );
+  // A shell in a session of its own backgrounds a sleep and exits: the sleep's parent is then 1, and its group none the session knows.
+  // The sleep is node's, not /bin/sleep: macOS ps shows no environment for a platform binary, so only the marker of a sleep like this one can be read.
+  const orphan = join(tempDir(t), "orphan.cjs");
+  writeFileSync(
+    orphan,
+    'require("node:child_process").spawn("/bin/sh", ["-c", "\\"$0\\" -e \\"setTimeout(() => {}, 300000)\\" & echo $! > $1", process.execPath, process.argv[2]], { detached: true, stdio: "ignore" }).unref();\n',
+  );
   const shell = [
-    "mkdir -p ../recs",
-    "if [ ! -e ../recs/slept ]; then : > ../recs/slept",
-    '(trap "" HUP; exec sleep 300) & echo $! > ../recs/hup-pid',
-    `"$NODE" '${holder}' ../recs/detached-pid & echo $! > ../recs/holder-pid`,
+    `r=${RECS}; mkdir -p "$r"`,
+    'if [ ! -e "$r/slept" ]; then : > "$r/slept"',
+    '(trap "" HUP; exec sleep 300) & echo $! > "$r/hup-pid"',
+    `"$NODE" '${holder}' "$r/detached-pid" & echo $! > "$r/holder-pid"`,
+    `"$NODE" '${orphan}' "$r/orphan-pid"`,
     "sleep 60; fi",
   ].join("; ");
-  const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
-    shim: 'if [ "$1" = -p ]; then echo start >> ../starts; ( : > "$HOME/.q33-w" ) 2>/dev/null || exit 3; fi',
+  const { ran, out, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+    setup: (h) => mkdirSync(join(h, ".claude")),
+    shim: 'if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; ( : > "$HOME/.q33-w" ) 2>/dev/null || exit 3; fi',
     env: { CLAUDE_PROBES_Q33_MS: "3000" },
     b: { shell },
   });
-  const recs = join(out, "q33/recs");
-  const pids = ["hup-pid", "holder-pid", "detached-pid"].flatMap((f) => (existsSync(join(recs, f)) ? [Number(readFileSync(join(recs, f), "utf8").trim())] : []));
+  const recs = join(home, ".claude/q33-recs");
+  const pids = ["hup-pid", "holder-pid", "detached-pid", "orphan-pid"].flatMap((f) => (existsSync(join(recs, f)) ? [Number(readFileSync(join(recs, f), "utf8").trim())] : []));
   t.after(() => {
     for (const p of pids) {
       try {
@@ -1725,7 +1787,7 @@ test("q33-auto: a timed-out session's processes are killed, each group they star
     }
   });
   assert.equal(ran.status, 0, ran.stderr);
-  assert.equal(pids.length, 3);
+  assert.equal(pids.length, 4);
   const alive = (p: number): boolean => {
     try {
       process.kill(p, 0);
@@ -1740,7 +1802,59 @@ test("q33-auto: a timed-out session's processes are killed, each group they star
   const run = (name: string): string | undefined => shapes.sessions.find((s) => s.name === name)?.run;
   assert.equal(run("plain"), "not run: plain (timed out)");
   for (const name of Q33_SANDBOXED) assert.equal(run(name), `not run: ${name} (sandbox)`);
-  assert.equal(readFileSync(join(out, "q33/starts"), "utf8").trim().split("\n").length, 28);
+  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 28);
+});
+
+test("q33-auto stops (65) when an unsandboxed session's init line reports bypassPermissions: that session is killed at once, and no later one starts", (t) => {
+  const pidFile = join(tempDir(t), "pid");
+  const init = JSON.stringify({ type: "system", subtype: "init", session_id: "fake-session-0001", permissionMode: "bypassPermissions" });
+  // The first session alone reports the mode, then sleeps past the run's whole time.
+  const first = `if [ ! -e "$HOME/.claude/q33-once" ]; then : > "$HOME/.claude/q33-once"; echo $$ > '${pidFile}'; printf '%s\\n' '${init}'; exec sleep 300; fi`;
+  const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+    setup: (h) => mkdirSync(join(h, ".claude")),
+    shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; ${first}; fi`,
+    env: { CLAUDE_PROBES_Q33_MS: "20000" },
+  });
+  const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
+  t.after(() => {
+    try {
+      if (pid > 0) process.kill(pid, "SIGKILL");
+    } catch {
+      // gone
+    }
+  });
+  assert.equal(ran.status, 65, ran.stderr);
+  assert.match(ran.stderr, /q33-auto: stopped: the plain session started in bypassPermissions without the sandbox: a user-level mode overrode the probe's/);
+  assert.equal(ran.stderr.trim().split("\n").length, 1, ran.stderr);
+  assert.ok(ran.stdout.includes("q33-auto plain: not run: plain (mode bypassPermissions unsandboxed)"), ran.stdout);
+  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 1);
+  assert.ok(pid > 0);
+  let gone = false;
+  for (let i = 0; i < 40 && !gone; i++) {
+    try {
+      process.kill(pid, 0);
+      spawnSync("/bin/sleep", ["0.05"]);
+    } catch {
+      gone = true;
+    }
+  }
+  assert.ok(gone, "the session's process outlived the stop");
+});
+
+test("q33-auto stops (65), naming the session, when a process carrying its marker is still there after the sweep", (t) => {
+  const dir = tempDir(t);
+  const marker = join(dir, "marker");
+  // A process table that keeps showing one process with the first session's marker, never killable.
+  const ps = join(dir, "ps");
+  writeFileSync(ps, `#!/bin/sh\n/bin/ps "$@"\nif [ -s '${marker}' ]; then printf '99999 1 99999 /bin/sleep 300 %s\\n' "$(cat '${marker}')"; fi\n`, { mode: 0o755 });
+  const { ran, home } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+    setup: (h) => mkdirSync(join(h, ".claude")),
+    shim: `if [ "$1" = -p ]; then echo start >> "$HOME/.claude/q33-starts"; echo "Q33_SESSION=$Q33_SESSION" > '${marker}'; fi`,
+    env: { CLAUDE_PROBES_PS: ps },
+  });
+  assert.equal(ran.status, 65, ran.stderr);
+  assert.match(ran.stderr, /q33-auto: stopped: after the plain session, 1 process carrying its marker \(Q33_SESSION\) outlived the kill/);
+  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 1);
 });
 
 test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run's copies folder still there", (t) => {
@@ -1855,6 +1969,8 @@ test("q33-auto refuses (65) before any session with no sandbox-exec, no claude o
     ["ssh", { CLAUDE_CONFIG_DIR: "<home>/.ssh" }, /q33-auto: CLAUDE_CONFIG_DIR/],
     ["above", { CLAUDE_CONFIG_DIR: "/" }, /q33-auto: CLAUDE_CONFIG_DIR/],
     ["relative", { CLAUDE_CONFIG_DIR: "rel/cfg" }, /q33-auto: CLAUDE_CONFIG_DIR/],
+    // Another engine's private folder: no worker's profile ever opens it.
+    ["copilot", { CLAUDE_CONFIG_DIR: "<home>/.copilot" }, /q33-auto: CLAUDE_CONFIG_DIR .*\.copilot overlaps .*\.copilot/],
   ];
   for (const [name, env, why] of cases) {
     const home = tempHome(t);
@@ -1875,6 +1991,39 @@ test("q33-auto refuses (65) before any session with no sandbox-exec, no claude o
   assert.equal(r.status, 65, r.stderr);
   assert.match(r.stderr, /q33-auto: no claude on PATH/);
   assert.ok(!existsSync(join(out, "q33/ws")));
+});
+
+test("q33-auto refuses (65) a claude first on PATH that is, or resolves to, a file in the Claude config folder or <out>/q33, where a sandboxed session may write", (t) => {
+  for (const where of ["config", "q33-link"] as const) {
+    const home = tempHome(t);
+    const started = join(tempDir(t), "started");
+    const env: Record<string, string> = {};
+    const { ran, out } = probes(t, ["q33-auto", "--send", "--model", "sonnet"], {
+      home,
+      env,
+      setup: (h, out) => {
+        const at = where === "config" ? join(h, ".claude/local") : join(out, "q33/bin");
+        mkdirSync(at, { recursive: true });
+        writeFileSync(join(at, "claude"), `#!/bin/sh\n: > '${started}'\n`, { mode: 0o755 });
+        const via = join(tempDir(t), "via");
+        symlinkSync(at, via);
+        env.PATH = `${where === "config" ? at : via}:/usr/bin:/bin`;
+      },
+    });
+    assert.equal(ran.status, 65, `${where}: ${ran.stderr}`);
+    assert.match(ran.stderr, /q33-auto: the claude first on PATH, .* is in .*, which a sandboxed session may write/, where);
+    assert.ok(!existsSync(started), where);
+    assert.ok(!existsSync(join(out, "q33/ws")), where);
+    assert.deepEqual(madeRuns(home), [], where);
+  }
+});
+
+test("main refuses (64) q33-chain beside another probe: an allow rule for its one command can't run a second", (t) => {
+  const out = join(tempDir(t), "out");
+  const r = spawnSync(process.execPath, [SCRIPT, "q33-chain", "manual", "--out", out], { env: { HOME: tempHome(t), PATH: "/usr/bin:/bin", USER: "someone" }, encoding: "utf8" });
+  assert.equal(r.status, 64, r.stderr);
+  assert.match(r.stderr, /q33-chain runs alone: name no other probe beside it/);
+  assert.ok(!existsSync(out));
 });
 
 test("q33-setup rebuilds a workspace left by a killed run: no local settings stay to start a session in another mode", (t) => {
@@ -2028,6 +2177,15 @@ function setWindow(s: Q34Shapes, run: string, window: "five_hour" | "seven_day",
     if (win !== undefined) Object.assign(win, w);
   }
 }
+
+test("q34RewriteLine: a rewrite whose claude auth status never ran says so, not \"changed\"", () => {
+  assert.equal(q34RewriteLine([".claude.json"], undefined, false), 'q34-account: rewrote the compared fields in ".claude.json"; claude auth status not run; NOT all put back');
+  assert.equal(
+    q34RewriteLine([".claude.json", "backups/.claude.json.backup.1"], true, true),
+    'q34-account: rewrote the compared fields in ".claude.json", "backups/.claude.json.backup.1"; claude auth status printed the same; put each back',
+  );
+  assert.equal(q34RewriteLine([".claude.json"], false, true), 'q34-account: rewrote the compared fields in ".claude.json"; claude auth status changed; put each back');
+});
 
 test("q34Verdict: reading, account and method pass on a run that shows each", () => {
   const { s, answers } = q34Run();
