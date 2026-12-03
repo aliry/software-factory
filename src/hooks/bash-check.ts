@@ -6,13 +6,40 @@
  * with the Bash tool's `run_in_background` instead (the coordinator skill's rule).
  *
  * This is a guard against a mistake, not a security boundary, so it fails open: input it can't
- * read is allowed, with a note on stderr, and the shell's grammar is only approximated.
+ * read is allowed, with a note on stderr, and the shell's grammar is only approximated. It refuses
+ * the common detaching forms, not every one: a command the shell builds as it runs, as from a
+ * variable (`N=nohup; $N make`), is beyond what a lexer can see.
  */
 
 import { readFileSync } from "node:fs";
 
-/** Words that only wrap the command after them: the command they run is a later word. */
-const WRAPPERS = new Set(["env", "command", "exec", "nice", "time", "sudo", "builtin", "nocorrect", "noglob"]);
+/**
+ * Words that only wrap the command after them, the command they run a later word: each with its
+ * options that take their value as the next word, and how many plain words (`timeout`'s duration)
+ * come before the command.
+ */
+const WRAPPERS: ReadonlyMap<string, { valued: ReadonlySet<string>; before: number }> = new Map(
+  (
+    [
+      ["env", ["-u", "-C", "-P", "--unset", "--chdir"]],
+      ["command", []],
+      ["exec", ["-a"]],
+      ["nice", ["-n", "--adjustment"]],
+      ["time", ["-f", "-o", "--format", "--output"]],
+      ["sudo", ["-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-U", "--user", "--group", "--host", "--prompt"]],
+      ["builtin", []],
+      ["nocorrect", []],
+      ["noglob", []],
+      ["timeout", ["-s", "-k", "--signal", "--kill-after"], 1],
+      ["xargs", ["-I", "-E", "-L", "-n", "-P", "-s", "-J", "-R", "-S", "-d", "-a", "--arg-file", "--delimiter"]],
+      ["stdbuf", ["-i", "-o", "-e", "--input", "--output", "--error"]],
+      ["caffeinate", ["-t", "-w"]],
+    ] as const
+  ).map(([name, valued, before]) => [name, { valued: new Set<string>(valued), before: before ?? 0 }]),
+);
+
+/** Shells whose `-c` runs its string as commands. */
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 /** Words after which a new command starts. */
 const COMMAND_START = new Set(["then", "do", "else", "elif", "if", "while", "until", "!", "{", "("]);
@@ -145,6 +172,19 @@ function tokens(command: string): Token[] {
 
 const basename = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
 
+/** The string a shell's `-c` runs, among its `args`: the first plain word after its options, one of them `-c`. */
+function shellString(args: string[]): string | undefined {
+  let c = false;
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j] ?? "";
+    if (a === "--" || a === "-") return c ? args[j + 1] : undefined;
+    if (!/^[-+]/.test(a)) return c ? a : undefined;
+    if (/^[-+][oO]$/.test(a) || a === "--rcfile" || a === "--init-file") j++;
+    else if (/^-[A-Za-z]*c[A-Za-z]*$/.test(a)) c = true;
+  }
+  return undefined;
+}
+
 /** What in one simple command, `words`, detaches, if anything does. */
 function detachingCommand(words: string[]): string | undefined {
   let k = 0;
@@ -155,18 +195,36 @@ function detachingCommand(words: string[]): string | undefined {
       continue;
     }
     const name = basename(w);
-    if (!WRAPPERS.has(name)) break;
+    const wrapper = WRAPPERS.get(name);
+    if (wrapper === undefined) break;
     k++;
-    // A wrapper's own options, and env's assignments, come before the command it runs.
+    // A wrapper's own options (with their values), and env's assignments, come before the command it runs.
     while (k < words.length && (/^-/.test(words[k] ?? "") || ASSIGNMENT.test(words[k] ?? ""))) {
       const opt = words[k] ?? "";
       k++;
-      if ((name === "nice" && opt === "-n") || (name === "sudo" && /^-[ugCDhpRrT]$/.test(opt))) k++;
+      if (opt === "--") break;
+      // env -S splits its string into the command and its arguments.
+      if (name === "env" && (opt === "-S" || opt === "--split-string")) {
+        const found = detaching(words[k] ?? "");
+        if (found !== undefined) return found;
+        k++;
+      } else if (name === "env" && (/^-S./.test(opt) || opt.startsWith("--split-string="))) {
+        const found = detaching(opt.startsWith("-S") ? opt.slice(2) : opt.slice("--split-string=".length));
+        if (found !== undefined) return found;
+      } else if (wrapper.valued.has(opt)) {
+        k++;
+      }
     }
+    k += wrapper.before;
   }
   const name = basename(words[k] ?? "");
   const args = words.slice(k + 1);
   if (DETACHERS.has(name)) return `\`${name}\``;
+  if (name === "eval") return detaching(args.join(" "));
+  if (SHELLS.has(name)) {
+    const inner = shellString(args);
+    return inner === undefined ? undefined : detaching(inner);
+  }
   if (name === "screen" && args.some((a) => /^-[A-Za-z]*[dD]/.test(a))) return "`screen -d`";
   if (name === "tmux") {
     let j = 0;
@@ -177,6 +235,8 @@ function detachingCommand(words: string[]): string | undefined {
     if (sub === "detach" || sub === "detach-client") return "`tmux detach`";
     if ((sub === "new-session" || sub === "new") && rest.some((a) => /^-[A-Za-z]*d/.test(a))) return "`tmux new -d`";
     if ((sub === "run-shell" || sub === "run") && rest.some((a) => /^-[A-Za-z]*b/.test(a))) return "`tmux run-shell -b`";
+    if ((sub === "new-window" || sub === "neww") && rest.some((a) => /^-[A-Za-z]*d/.test(a))) return "`tmux new-window -d`";
+    if ((sub === "split-window" || sub === "splitw") && rest.some((a) => /^-[A-Za-z]*d/.test(a))) return "`tmux split-window -d`";
   }
   return undefined;
 }
@@ -185,7 +245,9 @@ function detachingCommand(words: string[]): string | undefined {
  * What in `command` detaches, as a short phrase, or `undefined` when nothing does: a control
  * operator `&` outside quotes (not part of `&&`, `>&`, `<&`, `&>` or `|&`), or a command word
  * `nohup`, `setsid` or `disown`, `screen` with a detaching flag, or `tmux` with a detaching
- * subcommand or flag.
+ * subcommand or flag; each also behind a wrapper (`env`, `exec`, `timeout`, `xargs`, `stdbuf`,
+ * `caffeinate` and the rest of `WRAPPERS`, past their options), in `env -S`'s string, in a shell's
+ * `-c` string, and in `eval`'s words.
  */
 export function detaching(command: string): string | undefined {
   let words: string[] = [];

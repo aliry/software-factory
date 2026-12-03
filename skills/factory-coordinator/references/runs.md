@@ -85,7 +85,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 ## Running in the background
 
 - Every command that may outlive the turn (a run, a suite, a build, a deploy, any long tool) is started with the Bash tool's `run_in_background`, or watched with Monitor, so its end produces a notice. Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen. When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.
-- In a workspace, the plugin's `factory-bash-check` hook, run before each Bash command, refuses one that detaches, and says to use `run_in_background` instead. It is a guard against a slip, not the rule: the rule above is.
+- In a workspace, the plugin's `factory-bash-check` hook, run before each Bash command, refuses the common detaching forms, and says to use `run_in_background` instead. It is a guard against a slip, not the rule: the rule above is, for the forms it misses too.
 - Start each run with `run_in_background`, one run per call. Never wait in the foreground, poll, or sleep.
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.

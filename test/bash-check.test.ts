@@ -44,6 +44,52 @@ test("each detaching form is refused, naming what detaches", () => {
   }
 });
 
+test("the forms behind a wrapper, in tmux's other windows and inside sh -c or eval are refused, each naming what detaches (security m3)", () => {
+  for (const [command, found] of [
+    // Wrappers that run the command after them, past their own options and values.
+    ["timeout 5 nohup make", "`nohup`"],
+    ["timeout -s KILL -k 2 5m setsid make", "`setsid`"],
+    ["timeout --signal=TERM 5 nohup make", "`nohup`"],
+    ["echo x | xargs nohup make", "`nohup`"],
+    ["find . -print0 | xargs -0 -n 1 -I {} nohup make {}", "`nohup`"],
+    ["stdbuf -oL nohup make", "`nohup`"],
+    ["stdbuf -o L -e 0 setsid make", "`setsid`"],
+    ["caffeinate -i nohup make", "`nohup`"],
+    ["caffeinate -t 600 -w 123 setsid make", "`setsid`"],
+    ["env -u FOO nohup make", "`nohup`"],
+    ["env -i -C /tmp -u A B=1 nohup make", "`nohup`"],
+    ["env -- nohup make", "`nohup`"],
+    ["env -S 'nohup make'", "`nohup`"],
+    ["env --split-string='setsid make'", "`setsid`"],
+    ["exec -a n nohup make", "`nohup`"],
+    ["exec -cl setsid make", "`setsid`"],
+    ["timeout 5 xargs stdbuf -oL nohup make", "`nohup`"],
+    // tmux's other ways to start a command away from the shell.
+    ["tmux new-window -d make", "`tmux new-window -d`"],
+    ["tmux neww -d -n build make", "`tmux new-window -d`"],
+    ["tmux split-window -d make", "`tmux split-window -d`"],
+    ["tmux splitw -h -d 'make'", "`tmux split-window -d`"],
+    ["tmux -L x new-window -dn build make", "`tmux new-window -d`"],
+    // A shell's -c string, and eval's words, are commands too.
+    ['bash -c "make &"', "a trailing `&`"],
+    ["sh -c 'nohup make'", "`nohup`"],
+    ["zsh -c 'cd x && setsid make'", "`setsid`"],
+    ["bash -lc 'make & disown'", "a trailing `&`"],
+    ["bash -o pipefail -c 'nohup make'", "`nohup`"],
+    ["/bin/sh -e -c 'nohup make' name arg", "`nohup`"],
+    ["eval 'make &'", "a trailing `&`"],
+    ["eval nohup make", "`nohup`"],
+    ["xargs sh -c 'nohup make'", "`nohup`"],
+    ["sh -c \"bash -c 'eval nohup make'\"", "`nohup`"],
+  ] as const) {
+    assert.equal(detaching(command), found, command);
+  }
+});
+
+test("a command a variable names is outside what the check can see: it is allowed", () => {
+  assert.equal(detaching("N=nohup; $N make"), undefined);
+});
+
 test("each lookalike is allowed", () => {
   for (const command of [
     "a && b",
@@ -73,6 +119,21 @@ test("each lookalike is allowed", () => {
     "url='a?b=1&c=2'; echo \"$url\"",
     "echo $((1 & 3))",
     "[[ a && b ]]",
+    "timeout 5 make",
+    "timeout -s KILL 5 echo nohup",
+    "xargs -n 1 echo nohup",
+    "stdbuf -oL grep setsid log",
+    "caffeinate -t 600 make",
+    "env -u FOO make",
+    "exec -a n make",
+    "tmux new-window -n build",
+    "tmux split-window -h",
+    "bash -c 'make 2>&1 && echo ok'",
+    "sh -c 'echo nohup'",
+    "bash script.sh nohup",
+    "bash -c",
+    "eval echo nohup",
+    "eval 'a && b'",
     "",
   ]) {
     assert.equal(detaching(command), undefined, `refused: ${command}`);

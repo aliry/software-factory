@@ -662,9 +662,15 @@ test("every command that may outlive the turn runs in the background with a noti
       "Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen.",
       "When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.",
       "`factory-bash-check`",
+      "refuses the common detaching forms",
     ]) {
       assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
     }
+  }
+  // The hook's reach, said no stronger than the code (security m3).
+  const changelog = readRepo("CHANGELOG.md").split("\n").find((l) => l.startsWith("- **The `factory-bash-check` hook.**")) ?? "";
+  for (const anchor of ["refuses the common detaching forms", "not a security boundary", "a command built from a variable gets past"]) {
+    assert.ok(changelog.includes(anchor), `the changelog's hook line doesn't say ${anchor}`);
   }
 });
 
@@ -3239,7 +3245,7 @@ test("the README covers parallel workers: the keys, the waves, the plan's lines,
   for (const anchor of [
     "with the Bash tool's `run_in_background`, so its end brings a notice",
     "never detaches one with a trailing `&`, `nohup`, `setsid`, `disown` or a terminal multiplexer",
-    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches",
+    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches, in the common detaching forms: a guard against a mistake, not a security boundary",
   ]) {
     assert.ok(start.includes(anchor), `the README's Quick start doesn't say ${anchor}`);
   }
