@@ -111,6 +111,22 @@ function unlandedWork(u: UpgradeContext): Unlanded[] {
   return out;
 }
 
+/**
+ * What 0002 says of `w`, a work in flight against `main` (escaped): what lands it, or stops it. A
+ * branch whose name `WORK_SLUG` refuses has no `STATUS.md` to stop it.
+ */
+function inFlightLine(w: Unlanded, main: string): string {
+  const name = escapeControls(w.ref.slice("refs/heads/".length));
+  const slug = w.ref.slice(WORK.length);
+  const land = "land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made)";
+  if (!WORK_SLUG.test(slug)) {
+    const why = "and its name holds no work's slug, so no `STATUS.md` can mark it stopped";
+    return `\`${name}\` has commits \`${main}\` lacks, ${why}: ${land}, then upgrade`;
+  }
+  const why = `no \`stopped:\` line in \`proposals/${slug}/STATUS.md\``;
+  return `\`${name}\` has commits \`${main}\` lacks and ${why}: ${land}, or mark it stopped, then upgrade`;
+}
+
 /** What `file` allows that lets a raw merge through, said as an owner note per rule. */
 function coveringNotes(file: string, rules: readonly string[]): string[] {
   return rules.map(
@@ -134,7 +150,10 @@ const migration: Migration = {
   templates: [],
 
   blockedByWork(u) {
-    return unlandedWork(u).some((w) => !w.stopped);
+    const inFlight = unlandedWork(u).filter((w) => !w.stopped);
+    if (inFlight.length === 0) return [];
+    const main = escapeControls(mainBranchOf(u));
+    return inFlight.map((w) => inFlightLine(w, main));
   },
 
   check(u) {

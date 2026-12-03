@@ -186,7 +186,10 @@ test("on a 0.1.0 workspace, 0002 is refused work-in-flight for a work branch wit
   repoGit("switch", "-q", "main");
   const settings = join(w.ws, ".claude/settings.json");
   const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), settings: readFileSync(settings, "utf8") };
-  const why = "migration 0002-merge-tool: can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped";
+  const why =
+    "migration 0002-merge-tool: can't run while a piece of work is in flight: `work/unitconv` has commits `main` lacks and no " +
+    "`stopped:` line in `proposals/unitconv/STATUS.md`: land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), " +
+    "or mark it stopped, then upgrade";
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.code, 65);
   assert.equal(
