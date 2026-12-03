@@ -512,7 +512,7 @@ test("factory-plan graph takes a plan and nothing else", (t) => {
     writeFileSync(join(dir, "plan.md"), UNITCONV);
     const r = runBin("factory-plan", args, { cwd: dir, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir } });
     assert.equal(r.status, 64, `${args.join(" ")}: ${r.stderr}`);
-    assert.match(r.stderr, /usage: factory-plan check <plan> \| task <plan> <n> --out <file> \| graph <plan>\n/);
+    assert.match(r.stderr, /usage: factory-plan check <plan> \| task <plan> <n> --out <file> \| task --work <slug> <n> --out <file> \| graph <plan> \| graph --work <slug>\n/);
   }
 });
 

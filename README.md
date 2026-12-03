@@ -210,7 +210,7 @@ usage: factory-init <project> --repo <path> [--workspace <dir>] [--scope <folder
 usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]
-usage: factory-plan check <plan> | task <plan> <n> --out <file> | graph <plan>
+usage: factory-plan check <plan> | task <plan> <n> --out <file> | task --work <slug> <n> --out <file> | graph <plan> | graph --work <slug>
 usage: factory-tally <tally-file>
 usage: factory-branch <slug> [--workspace <dir>]
 usage: factory-land <slug> [--workspace <dir>]
