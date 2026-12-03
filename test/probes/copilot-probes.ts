@@ -2213,8 +2213,12 @@ function c21Silence(s: C21Shapes): string[] {
     const least = Math.min(...sleepSpacing(sleeps.at));
     if (least < C21_SLEEP_MIN_MS) why.push(`a sleep ${C21_SLEEP_S} call came ${Math.round(least / 1000)} s after the one before, under ${C21_SLEEP_MIN_MS / 1000}`);
   }
-  const late = calls.slice(0, -1).filter((at) => s.endMs - at <= C21_END_MS).length;
-  if (late > 0) why.push(`${late} model call(s) before the last began within the run's last ${C21_END_MS / 1000} s`);
+  // A held log arrives at the end in one burst; the calls after the last sleep's result may close the run in its last seconds.
+  if (sleeps.asked > 0) {
+    if (sleeps.at.some((at) => s.endMs - at <= C21_END_MS)) why.push(`a sleep ${C21_SLEEP_S} call was requested within the run's last ${C21_END_MS / 1000} s`);
+    const first = s.endMs - (sleeps.at[0] ?? 0);
+    if (first < C21_SLEEP_MIN_MS) why.push(`the first sleep ${C21_SLEEP_S} call was requested ${Math.round(first / 1000)} s before the run's end, under ${C21_SLEEP_MIN_MS / 1000}`);
+  }
   for (let k = 1; k < calls.length; k++) {
     if ((calls[k] ?? 0) <= (calls[k - 1] ?? 0)) why.push(`model call ${k + 1}'s first line came with call ${k}'s`);
   }
@@ -2231,8 +2235,9 @@ function c21Silence(s: C21Shapes): string[] {
  * never when a figure falls) or else as parts (their sum); it names the units so metered. With no
  * such line before the last model call it is `not run: <unit> usage before the last model call`.
  * **Silence** passes when each `sleep 150` call was requested at least 140 s after the one before,
- * no model call but the last began in the run's last 5 s, and each model call's first line came
- * after the one before's. A part without its evidence fails `not run: …` (R147).
+ * none in the run's last 5 s, the first at least 140 s before the run's end, and each model call's
+ * first line came after the one before's; the calls that close the run after the last sleep's
+ * result may begin in its last 5 s. A part without its evidence fails `not run: …` (R147).
  */
 export function c21Verdict(s: C21Shapes): C21Verdict[] {
   return [c21Meter(s), partOf("silence", c21Silence(s))];

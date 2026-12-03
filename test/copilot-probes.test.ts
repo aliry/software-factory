@@ -1689,7 +1689,7 @@ test("c21Verdict: the meter fails, not run, without usage in the events or the f
   assert.deepEqual(c21Part(noCalls, "silence")?.why, ["not run: model calls"]);
 });
 
-test("c21Verdict: silence fails a sleep 150 call under 140 s after the one before, a call begun in the run's last 5 s, and one call's line with the last's", () => {
+test("c21Verdict: silence fails a sleep 150 call under 140 s after the one before, one requested in the run's last 5 s, and one call's line with the last's", () => {
   // The shell tool returns at its own wait (30 s), the model waits on, and the next sleep comes 155 s on: a live log.
   const waited = c21Run();
   waited.events = waited.events.map((e) => (e.completes === "t1" ? { ...e, at: 40_000 } : e.calls?.[0]?.id === "t2" ? { ...e, at: 165_000 } : e));
@@ -1697,6 +1697,9 @@ test("c21Verdict: silence fails a sleep 150 call under 140 s after the one befor
   const short = c21Run();
   short.events = short.events.map((e) => (e.calls?.[0]?.id === "t2" ? { ...e, at: 139_000 } : e));
   assert.deepEqual(c21Part(short, "silence")?.why, ["a sleep 150 call came 129 s after the one before, under 140"]);
+  const lateSleep = c21Run();
+  lateSleep.events = lateSleep.events.map((e) => (e.calls?.[0]?.id === "t2" ? { ...e, at: 330_000 } : e));
+  assert.deepEqual(c21Part(lateSleep, "silence")?.why, ["a sleep 150 call was requested within the run's last 5 s"]);
   const joined = c21Run();
   joined.events = joined.events.map((e) => (e.at === 323_000 ? { ...e, at: 162_000 } : e));
   assert.deepEqual(c21Part(joined, "silence")?.why, ["model call 3's first line came with call 2's"]);
@@ -1716,7 +1719,30 @@ test("c21Verdict: a log held to the end of a twenty-minute run, its first line a
   assert.equal(meter?.result, "FAIL", JSON.stringify(meter));
   assert.deepEqual(meter?.units, []);
   assert.equal(silence?.result, "FAIL", JSON.stringify(silence));
-  assert.deepEqual(silence?.why, ["a sleep 150 call came 0 s after the one before, under 140", "2 model call(s) before the last began within the run's last 5 s"]);
+  assert.deepEqual(silence?.why, [
+    "a sleep 150 call came 0 s after the one before, under 140",
+    "a sleep 150 call was requested within the run's last 5 s",
+    "the first sleep 150 call was requested 0 s before the run's end, under 140",
+  ]);
+});
+
+test("c21Verdict: silence passes a live run's closing calls in its last 3 s, after the last sleep's result, and fails a run whose every line came in its last 5 s", () => {
+  // The owner's C21 run (Copilot CLI 1.0.119): after the last sleep 150 returned, the report write and the final message began within 3 s of the end.
+  const closing = c21Run();
+  closing.events = [
+    ...closing.events.filter((e) => e.type !== "result"),
+    { at: 331_000, type: "model.call_start" },
+    { at: 333_000, type: "model.call_start" },
+    { at: 333_500, type: "result" },
+  ].sort((a, b) => a.at - b.at);
+  assert.deepEqual(c21Part(closing, "silence")?.why, []);
+  const burst = c21Run();
+  burst.events = burst.events.map((e, i) => ({ ...e, at: 330_000 + i * 200 }));
+  assert.deepEqual(c21Part(burst, "silence")?.why, [
+    "a sleep 150 call came 1 s after the one before, under 140",
+    "a sleep 150 call was requested within the run's last 5 s",
+    "the first sleep 150 call was requested 3 s before the run's end, under 140",
+  ]);
 });
 
 const NO_INPUT_HELP = "Usage: copilot [options]\n  -p, --prompt <text>  run one prompt\n  --output-format <format>  text or json";
