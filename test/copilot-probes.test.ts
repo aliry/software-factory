@@ -1419,7 +1419,8 @@ function recordsIn(dir: string): { argv: string[]; inputs: Record<string, string
  * C21's run, its clock compressed: two model calls 0.2 s apart, each line on its own, the tokens
  * on `model.call_finished` as parts (640 and 860) and the premium requests on
  * `session.usage_checkpoint` as running totals (1, 1), a `sleep 150` call after each call; the
- * usage file 1500 tokens, 1 premium request. One event holds model text and the home, which no
+ * usage file 1500 tokens (C7's four `tokenDetails` kinds, 1200 + 150 + 50 + 100), 1 premium
+ * request. One event holds model text and the home, which no
  * printed line may hold. A real run's clock would pass; this one's lines all come within its last
  * 5 s, and its sleeps return at once, as a log held to the end would.
  */
@@ -1435,8 +1436,33 @@ const C21_SHELL = [
   `e '{"type":"model.call_finished","data":{"inputTokens":800,"outputTokens":60}}'`,
   `e '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"t2","name":"bash","arguments":{"command":"sleep 150"}}]}}'`,
   `e '{"type":"session.usage_checkpoint","data":{"premiumRequests":1}}'`,
-  `printf '%s\\n' '{"totalPremiumRequestCost":1,"tokenDetails":{"input":{"tokenCount":1400},"output":{"tokenCount":100}}}' > "$COPILOT_HOME/../copilot-usage.json"`,
+  `printf '%s\\n' '{"totalPremiumRequestCost":1,"tokenDetails":{"input":{"tokenCount":1200},"cache_read":{"tokenCount":150},"cache_write":{"tokenCount":50},"output":{"tokenCount":100}}}' > "$COPILOT_HOME/../copilot-usage.json"`,
   `printf '%s\\n' '{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}'`,
+].join("; ");
+
+/**
+ * C21's run with its usage live: two model calls, their usage lines, then 6 s before the exit, so
+ * none of them is in the run's last 5 s. The keys are spelt as Copilot may spell them: the first
+ * call's tokens nested under `usage`, snake_case, with a cache read (500 + 100 + 40 = 640); the
+ * second's camelCase, its input repeated under `usage` and counted once (700 + 100 + 60 = 860);
+ * the premium requests `premium_requests` running totals (1, 1). The usage file has no
+ * `tokenDetails`, so its tokens are its two `modelMetrics` models' (1230 + 270 = 1500).
+ */
+const C21_LIVE_SHELL = [
+  `e() { printf '%s\\n' "$1"; sleep 0.2; }`,
+  `e '{"type":"session.start","data":{"sessionId":"s"}}'`,
+  `e '{"type":"model.call_start","data":{}}'`,
+  `e '{"type":"model.call_finished","data":{"usage":{"input_tokens":500,"cache_read_tokens":100,"output_tokens":40}}}'`,
+  `e '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"t1","name":"bash","arguments":{"command":"sleep 150"}}]}}'`,
+  `e '{"type":"session.usage_checkpoint","data":{"premium_requests":1}}'`,
+  `e '{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true}}'`,
+  `e '{"type":"model.call_start","data":{}}'`,
+  `e '{"type":"model.call_finished","data":{"inputTokens":700,"cacheReadTokens":100,"outputTokens":60,"usage":{"inputTokens":700}}}'`,
+  `e '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"t2","name":"bash","arguments":{"command":"sleep 150"}}]}}'`,
+  `e '{"type":"session.usage_checkpoint","data":{"premium_requests":1}}'`,
+  `printf '%s\\n' '{"totalPremiumRequestCost":1,"modelMetrics":{"claude-sonnet-0.test":{"usage":{"inputTokens":1000,"cacheReadTokens":150,"outputTokens":80}},"other-0.test":{"usage":{"input_tokens":200,"cache_write_tokens":20,"output_tokens":50}}}}' > "$COPILOT_HOME/../copilot-usage.json"`,
+  `sleep 6`,
+  `printf '%s\\n' '{"type":"result","exitCode":0}'`,
 ].join("; ");
 
 test("c21 without --send says it would send 1 prompt, and starts nothing", (t) => {
@@ -1462,6 +1488,7 @@ test("c21 runs one long task with the workers' argv and --stream off, and judges
   assert.match(ran.stdout, /^model\.call_finished: 2, carrying tokens 2, premium requests 0$/m);
   assert.match(ran.stdout, /^session\.usage_checkpoint: 2, carrying tokens 0, premium requests 2$/m);
   assert.match(ran.stdout, /^sleep 150 calls: 2, the least gap between two \d+\.\d s; their results 1, the shortest \d+\.\d s after its call$/m);
+  assert.match(ran.stdout, /^the usage file: tokens 1500, premium requests 1$/m);
   // The compressed clock is a held log's: both parts fail on time, never on the figures.
   assert.match(ran.stdout, /^\*\*Verdict \(\d{4}-\d\d-\d\d, GitHub Copilot CLI [^)]*\):\*\*\n- meter \(units: none\): FAIL\n- silence: FAIL$/m);
   assert.match(ran.stdout, /^ {2}meter: not run: tokens usage before the last model call$/m);
@@ -1469,6 +1496,21 @@ test("c21 runs one long task with the workers' argv and --stream off, and judges
   assert.match(ran.stdout, /^ {2}silence: a sleep 150 call came \d+ s after the one before, under 140$/m);
   const printed = ran.stdout + ran.stderr + readFileSync(join(out, "C21.txt"), "utf8");
   for (const s of [SENTINEL, home, COPILOT_ROLE_PROMPT, SYNTHETIC_TOKEN]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+  assert.deepEqual(runsLeft(home), []);
+});
+
+test("c21's meter passes on the figures it reads from Copilot's lines and usage file, each token kind once, and prints its readings", (t) => {
+  const { ran, home } = probes(t, ["c21", "--send", ...MODEL], { token: 0o600, shell: keepRecords(tempDir(t), C21_LIVE_SHELL) });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^model\.call_finished: 2, carrying tokens 2, premium requests 0$/m);
+  assert.match(ran.stdout, /^session\.usage_checkpoint: 2, carrying tokens 0, premium requests 2$/m);
+  assert.match(ran.stdout, /^the usage file: tokens 1500, premium requests 1$/m);
+  // 640 + 860 against the file's 1500 is 1.00 as parts; the premium requests' last running total, 1 of 1.
+  assert.match(
+    ran.stdout,
+    /^\*\*Verdict \(\d{4}-\d\d-\d\d, GitHub Copilot CLI [^)]*\):\*\*\n- meter \(units: tokens, premium-requests\): PASS\n- silence: FAIL\nreading: tokens: model\.call_finished, as parts, 1\.00 of the usage file\nreading: premium-requests: session\.usage_checkpoint, as running totals, 1\.00 of the usage file\n {2}silence: a sleep 150 call came \d+ s after the one before, under 140$/m,
+  );
+  assert.doesNotMatch(ran.stdout, /^ {2}meter: /m);
   assert.deepEqual(runsLeft(home), []);
 });
 
