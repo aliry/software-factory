@@ -301,23 +301,38 @@ test("the check reads the range the landing scanned, by sha, not the branch by n
 
 test("factory-land's unrecorded-merge refusal is factory-merge's, word for word", (t) => {
   // The two tools each hold a copy of the refusal's wording (src/merge/cli.ts, src/land/cli.ts):
-  // this pins them together until one shared helper replaces both.
+  // this pins them together until one shared helper replaces both: each of the three forms, alone
+  // and with `(and N more)`, and each of a task's four spellings (`T2`, `F2`, `suite`, `-`).
+  const ownerMerge = (f: MergesFactory, topic: string): void => {
+    f.inI("switch", "-q", "-c", topic, "main");
+    f.commit({ [`src/${topic}.ts`]: `${topic}\n` });
+    f.inI("switch", "-q", "work/samplework");
+    f.inI("merge", "-q", "--no-ff", "--no-edit", topic);
+  };
+  const headMerged = (f: MergesFactory, extra: Partial<RunRecord>): void => {
+    const base = f.inI("rev-parse", "HEAD");
+    const head = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
+    f.write(rec("r0002", "2", base, { head, ...extra }), [head]);
+    f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0002");
+  };
   const cases: [string, RegExp, (f: MergesFactory) => void][] = [
     ["a merge of a run's head", /merged r0002's head \(T2\) with no record; factory-merge r0002 adopts it/, (f) => {
-      const base = f.inI("rev-parse", "HEAD");
-      const head = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
-      f.write(rec("r0002", "2", base, { head }), [head]);
-      f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0002");
+      headMerged(f, {});
+    }],
+    [
+      "a merge of a fix's run's head, and one more",
+      /merged r0002's head \(F2\) with no record; factory-merge r0002 adopts it if it passes, else ask the owner \(and 1 more\)\n$/,
+      (f) => {
+        ownerMerge(f, "owner-topic");
+        headMerged(f, { task: "F2" });
+      },
+    ],
+    ["a merge of the head of a run with no task", /merged r0002's head \(-\) with no record/, (f) => {
+      headMerged(f, { task: undefined });
     }],
     ["a merge no record names, and one more", /is a merge no run's record names; ask the owner \(and 1 more\)\n$/, (f) => {
-      f.inI("switch", "-q", "-c", "owner-topic", "main");
-      f.commit({ "src/topic.ts": "topic\n" });
-      f.inI("switch", "-q", "work/samplework");
-      f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-topic");
-      f.inI("switch", "-q", "-c", "owner-other", "main");
-      f.commit({ "src/other.ts": "other\n" });
-      f.inI("switch", "-q", "work/samplework");
-      f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-other");
+      ownerMerge(f, "owner-topic");
+      ownerMerge(f, "owner-other");
     }],
     ["a run's own commit fast-forwarded on", /is an own commit of r0002 \(T2\) with no record/, (f) => {
       const base = f.inI("rev-parse", "HEAD");
@@ -325,6 +340,19 @@ test("factory-land's unrecorded-merge refusal is factory-merge's, word for word"
       f.write(rec("r0002", "2", base, { head }), [head]);
       f.inI("merge", "-q", "--ff-only", "factory/r0002");
     }],
+    [
+      "a suite run's two own commits fast-forwarded on",
+      /is an own commit of r0002 \(suite\) with no record; ask the owner \(and 1 more\)\n$/,
+      (f) => {
+        const base = f.inI("rev-parse", "HEAD");
+        const first = f.runBranch("r0002", base, { "src/two.ts": "two\n" });
+        f.inI("switch", "-q", "factory/r0002");
+        const head = f.commit({ "src/two.ts": "two, again\n" });
+        f.inI("switch", "-q", "work/samplework");
+        f.write(rec("r0002", "suite", base, { head }), [head, first]);
+        f.inI("merge", "-q", "--ff-only", "factory/r0002");
+      },
+    ],
   ];
   for (const [name, says, make] of cases) {
     const f = mergesFactory(t);
