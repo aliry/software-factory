@@ -483,6 +483,33 @@ describe("--main <slug>: the main branch brought in", () => {
     assert.match(messageOf(w, w.tip()), new RegExp(`^${bringIn(S)}\\n\\nFactory-Merge: [0-9a-f]{32}\\n$`));
     assert.equal(w.child(["--main", "../x"]).status, 64);
   });
+
+  test("a main-branch that names a run's, a spike's or a work branch is bad-config, nothing written", (t) => {
+    const w = setup(t);
+    const r = w.built("r0057", "5", w.base, "a.txt");
+    const md = join(w.workspace, "factory.md");
+    const text = readFileSync(md, "utf8");
+    for (const name of ["factory/r0057", "Factory/r0057", "spike/x", "work/unitconv"]) {
+      writeFileSync(md, text.replace("```factory\n", `\`\`\`factory\nmain-branch: ${name}\n`));
+      const before = snapshot(w);
+      assert.throws(() => w.main(), refused("bad-config", `main-branch names a factory branch, not the main branch: ${name}`), name);
+      assert.equal(snapshot(w), before, name);
+    }
+    assert.equal(w.tip(), w.base);
+    assert.notEqual(r.head, w.base);
+  });
+
+  test("a main checkout that isn't on the main branch is not-on-main, nothing written", (t) => {
+    const w = setup(t);
+    onMain(w, "m.txt");
+    w.git("checkout", "-q", "-b", "elsewhere");
+    const before = snapshot(w);
+    assert.throws(() => w.main(), refused("not-on-main", `the main checkout at ${w.repo} isn't on main: the owner switches it back`));
+    assert.equal(snapshot(w), before);
+    w.git("checkout", "-q", "--detach");
+    assert.throws(() => w.main(), refused("not-on-main"));
+    assert.equal(snapshot(w), before);
+  });
 });
 
 describe("--main gets 13b's controls", () => {

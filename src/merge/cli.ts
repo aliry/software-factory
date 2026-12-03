@@ -552,8 +552,9 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
 
 /**
  * `factory-merge --main <slug>` (spec 6.4): brings the main branch's tip, `S`, into `work/<slug>`.
- * The workspace's checks and `checkIntegration` before any git; then under the lock, step 2 (its
- * tip `T`) and step 5; `up to date` when `S` is already on `T`; then `merge-tree --write-tree T S`
+ * The workspace's checks, a `main-branch` that names a `factory/`, `spike/` or `work/` branch
+ * (`bad-config`), and `checkIntegration` before any git; then under the lock, the main checkout on
+ * the main branch (`not-on-main`, as `factory-land`'s), step 2 (its tip `T`) and step 5; `up to date` when `S` is already on `T`; then `merge-tree --write-tree T S`
  * (a conflict is `merge-conflict`, nothing written) and steps 10 and 11 with the bring-in's subject
  * and `S` as the head. No guard scan (the main branch is the owner's) and no record: the check of
  * the work branch's merges knows a bring-in by its shape. Returns the line to print.
@@ -563,12 +564,23 @@ export function mergeMain(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo):
   if (slug === undefined || !WORK_SLUG.test(slug)) throw usage("--main needs a piece of work's slug");
   const { ctx, project } = opened(args.workspace, env);
   const { g, repo, runsDir, mainBranch } = ctx;
+  // The coordinator can edit main-branch: one naming a run's, a spike's or a work branch brings in no main.
+  if (/^(factory|spike|work)\//.test(mainBranch.toLowerCase())) {
+    throw refuse("bad-config", `main-branch names a factory branch, not the main branch: ${mainBranch}`);
+  }
   const { i, integration } = integrationOf(ctx, project, env);
 
   return withLock(
     runsDir,
     () => {
       const branch = `work/${slug}`;
+      // The owner's checkout on the main branch ties main-branch to the branch the owner works on, as factory-land's.
+      const on = g.read(repo, ["symbolic-ref", "--quiet", "HEAD"]);
+      if (on.status !== 0 && on.status !== 1) throw gitFailed("git can't read the main checkout's HEAD", on);
+      if (on.status === 1 || on.stdout.trim() !== `refs/heads/${mainBranch}`) {
+        throw refuse("not-on-main", `the main checkout at ${repo} isn't on ${mainBranch}: the owner switches it back`);
+      }
+
       // 2. The integration worktree.
       const T = onWork(i, branch, integration);
 
@@ -582,9 +594,9 @@ export function mergeMain(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo):
       const tip = g.read(repo, ["rev-parse", "--verify", "--end-of-options", `refs/heads/${mainBranch}^{commit}`]);
       const S = tip.stdout.trim();
       if (tip.status !== 0 || !OID.test(S)) throw gitFailed(`git can't read ${mainBranch}'s tip`, tip);
-      const on = i.read(["merge-base", "--is-ancestor", "--end-of-options", S, T]);
-      if (on.status === 0) return "up to date";
-      if (on.status !== 1) throw gitFailed(`git can't tell whether ${branch} has ${mainBranch} ${short(S)}`, on);
+      const has = i.read(["merge-base", "--is-ancestor", "--end-of-options", S, T]);
+      if (has.status === 0) return "up to date";
+      if (has.status !== 1) throw gitFailed(`git can't tell whether ${branch} has ${mainBranch} ${short(S)}`, has);
 
       // The merge, dry.
       const what = `${mainBranch} ${short(S)}`;
