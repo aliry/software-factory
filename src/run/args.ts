@@ -10,6 +10,8 @@ export const USAGE = [
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
   "usage: factory-run --leftovers [--workspace <dir>]",
+  "usage: factory-run --tasks <slug> [--workspace <dir>]",
+  "usage: factory-run --drop <run-id> [--workspace <dir>]",
 ].join("\n");
 
 export interface RunArgs {
@@ -59,6 +61,22 @@ export interface StopArgs {
 /** `factory-run --leftovers`: lists what runs left behind, and removes nothing. */
 export interface LeftoversArgs {
   leftovers: true;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --tasks <slug>`: the records' and git's account of a work's runs and tasks; writes nothing. */
+export interface TasksArgs {
+  /** The work's slug (`WORK_SLUG`). */
+  tasks: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --drop <run-id>`: records that a task is given up, on its latest run only. */
+export interface DropArgs {
+  /** The task's latest run. */
+  drop: string;
   /** Absolute; the current folder when not given. */
   workspace: string;
 }
@@ -254,18 +272,67 @@ export function parseLeftoversArgs(argv: string[], cwd: string): LeftoversArgs {
   return { leftovers: true, workspace: resolve(cwd, parsed.values.workspace ?? ".") };
 }
 
+/**
+ * Parses `factory-run --tasks <slug> [--workspace <dir>]`, with the workspace made absolute against
+ * `cwd`. A slug `WORK_SLUG` refuses is `usage` (64), before it reaches a path or git.
+ */
+export function parseTasksArgs(argv: string[], cwd: string): TasksArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { tasks: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  const slug = parsed.values.tasks;
+  if (slug === undefined || !WORK_SLUG.test(slug)) throw usage(`--tasks must name a piece of work's slug: ${slug}`);
+  return { tasks: slug, workspace: resolve(cwd, parsed.values.workspace ?? ".") };
+}
+
+/**
+ * Parses `factory-run --drop <run-id> [--workspace <dir>]`, with the workspace made absolute against
+ * `cwd`. Throws `usage` (exit 64).
+ */
+export function parseDropArgs(argv: string[], cwd: string): DropArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { drop: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  const id = parsed.values.drop;
+  if (id === undefined || !RUN_ID_FORM.test(id)) throw usage(`--drop must name a run, as r0001: ${id}`);
+  return { drop: id, workspace: resolve(cwd, parsed.values.workspace ?? ".") };
+}
+
 /** True when `argv` holds the option `--<name>`, alone or as `--<name>=…`. */
 const hasOption = (argv: string[], name: string): boolean =>
   argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
 
 /**
  * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), the leftovers
- * (`--leftovers`) or a run. Each of the first three stands alone, with only `--workspace`.
- * Throws `usage` (exit 64).
+ * (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`) or a run. Each of the first five
+ * stands alone, with only `--workspace`. Throws `usage` (exit 64).
  */
-export function parseFactoryRunArgs(argv: string[], cwd: string): RunArgs | CloseArgs | StopArgs | LeftoversArgs {
+export function parseFactoryRunArgs(
+  argv: string[],
+  cwd: string,
+): RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs | DropArgs {
   if (hasOption(argv, "close")) return parseCloseArgs(argv, cwd);
   if (hasOption(argv, "stop")) return parseStopArgs(argv, cwd);
   if (hasOption(argv, "leftovers")) return parseLeftoversArgs(argv, cwd);
+  if (hasOption(argv, "tasks")) return parseTasksArgs(argv, cwd);
+  if (hasOption(argv, "drop")) return parseDropArgs(argv, cwd);
   return parseRunArgs(argv, cwd);
 }

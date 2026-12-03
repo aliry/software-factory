@@ -18,6 +18,7 @@ import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, pa
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
 import { USAGE as BRANCH_USAGE, parseBranchArgs } from "../src/branch/cli.ts";
 import { USAGE as LAND_USAGE, parseLandArgs } from "../src/land/cli.ts";
+import { MERGE_USAGE, parseMergeArgs } from "../src/merge/cli.ts";
 import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
 import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
@@ -102,6 +103,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
   "factory-land": (argv) => parseLandArgs(argv, "/samples/workspace"),
+  "factory-merge": (argv) => parseMergeArgs(argv, "/samples/workspace"),
   "factory-push": (argv) => parsePushArgs(argv, "/samples/workspace"),
   "factory-deploy": (argv) => parseDeployArgs(argv, "/samples/workspace"),
   "factory-upgrade": parseUpgradeArgs,
@@ -320,10 +322,39 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
+  }
+});
+
+test("the README's factory-merge line says what the tool does, and no more", () => {
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+  const line = readme.split("\n").find((l) => l.startsWith("- `factory-merge` "));
+  assert.ok(line !== undefined, "the README has no factory-merge line");
+  const codes = ["unknown-run", "bad-run-record", "run-live", "not-mergeable", "no-head", "no-integration", "not-on-work", "integration-dirty"];
+  codes.push("in-work", "unrecorded-merge", "sibling-ancestor", "merge-conflict", "plan-drift", "guard-hit", "git-failed", "lock-busy");
+  for (const code of codes) assert.ok(line.includes(`\`${code}\``), `the README's factory-merge line doesn't name ${code}`);
+  for (const anchor of [
+    "takes only the run id, reads the slug from the run's record",
+    "the merge, and every check of the run and of the work branch it merges onto, run under the runs' lock",
+    "own commits of a run that isn't on this run's line",
+    "a merge that fails is undone with `git merge --abort`, and when that fails too it says so",
+    "it adopts a merge of the run's head already on the work branch when it is the only one, exactly git's merge of the head, no run's own commit, and passes the commit-set, plan and guard checks as of its first parent",
+    "prints `<run-id> T<n> adopted <sha7>`",
+    "a merge of the head that fails a check is refused `in-work` with that check's reason",
+    "`factory-merge --main <slug>` brings the main branch's tip into `work/<slug>`",
+    "no guard scan and no record",
+    "`up to date`",
+    "`<main-branch> <sha7> brought into work/<slug> in <sha7> onto <sha7>`",
+    "a `main-branch` that names a `factory/`, `spike/` or `work/` branch (`bad-config`)",
+    "your main checkout not on the main branch (`not-on-main`)",
+  ]) {
+    assert.ok(line.includes(anchor), `the README's factory-merge line doesn't say ${anchor}`);
+  }
+  for (const stale of ["all under the runs' lock", "another task's or another run's own commits", "`--main` is not yet a mode it runs", "a head already on the work branch, or a merge on it"]) {
+    assert.equal(line.includes(stale), false, `the README's factory-merge line still says ${stale}`);
   }
 });
 
@@ -1674,6 +1705,7 @@ const OWNER_ASKS: readonly (
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> show", why: WRITES_OR_RUNS },
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> grep", why: WRITES_OR_RUNS },
   { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> branch -d", why: WRITES_OR_RUNS },
+  { starts: "git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge", why: "a raw merge asks: factory-merge makes every merge (call 23)" },
   { starts: "git -C <repo> diff", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> branch -d", why: WRITES_OR_RUNS },
   { starts: "git -C <repo> worktree add", why: WRITES_OR_RUNS },
@@ -2747,7 +2779,7 @@ test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migrat
   assert.ok(heading, "the changelog has no `## 0.3.0 (<YYYY-MM-DD>)` heading");
   assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has `## Unreleased`");
   assert.equal(sectionOf(changelog, heading[0]).trimStart().startsWith("- **Upgrade**"), false, "the 0.3.0 section starts with an Upgrade line, with no migration");
-  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts"], "a migration was added since 0.2.0: the release needs its Upgrade line");
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0.4.0's 0002 was added since 0.2.0: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
   assert.ok(status.includes("the re-trial and the onboarding trial are to run on this release candidate, 0.3.0."), "the README's Status doesn't put the trials on this release candidate");

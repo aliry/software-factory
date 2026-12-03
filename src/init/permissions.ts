@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { canonicalLoose } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 
@@ -15,6 +16,7 @@ const TOOLS = [
   "factory-plan",
   "factory-tally",
   "factory-branch",
+  "factory-merge",
   "factory-land",
   "factory-push",
   "factory-deploy",
@@ -22,8 +24,11 @@ const TOOLS = [
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
 const GIT_WORKSPACE = ["add", "commit", "status", "rev-parse"];
-/** git in the integration worktree, the factory's own, each with the product repo's hooks pinned. */
-const GIT_INTEGRATION = ["merge", "add", "commit", "rev-parse", "merge-base"];
+/**
+ * git in the integration worktree, the factory's own, each with the product repo's hooks pinned. No
+ * `merge`: `factory-merge` makes every merge there, and a raw one asks (spec 6.4, call 23).
+ */
+const GIT_INTEGRATION = ["add", "commit", "rev-parse", "merge-base"];
 /** git in the owner's main checkout: reads only. */
 const GIT_REPO = ["status --porcelain", "merge-base", "ls-files"];
 /** Commands that only read (ruling S2). */
@@ -96,9 +101,9 @@ function pinnedGit(repo: string, hooks: string): string {
  * the integration worktree's own git folder and work tree named outright, so git reads no `.git` in
  * the folder, which the coordinator can write, whether it is a file, a folder, planted files of a
  * bare repo, or gone (ruling S18). Each path and the pin are written by `shellWord`, an option and
- * its value as one word.
+ * its value as one word. Migration 0002 builds 0.3.0's integration `merge` rule from it, to remove it.
  */
-function pinnedIntegrationGit(p: CoordinatorPaths): string {
+export function pinnedIntegrationGit(p: CoordinatorPaths): string {
   const gitDir = shellWord(`--git-dir=${integrationGitDir(commonOf(p))}`);
   const workTree = shellWord(`--work-tree=${p.integration}`);
   const pin = shellWord(`core.hooksPath=${hooksOf(p)}`);
@@ -156,6 +161,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * decision's `tally.md` under its `reviews/decisions/`, never a `.git` or `.claude` folder, a link or
  * a pipe. `factory-branch` takes one slug and runs one git command it builds itself, `switch -c
  * work/<slug>` from the main branch in the integration worktree, with the repo's hooks pinned.
+ * `factory-merge` makes every merge of a run onto a work branch in the integration worktree after
+ * its own checks and the guard's scan, and the main branch's bring-in (`--main`) after its own
+ * checks, unscanned since the main branch is the owner's (spec 6.4).
  * `factory-land` takes one slug too, and, once no run is live, the main checkout is on the main
  * branch with nothing uncommitted and the guard finds nothing in what would land, runs one git
  * command it builds itself, `merge --ff-only --no-autostash` of the commit of `work/<slug>` the
@@ -183,7 +191,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * option narrows nothing. That leaves no rule for `git log`, `diff`, `show` and `grep` (`--output`,
  * `-O`), branch deletes (`-f`), `worktree add`, `switch -c` and `branch --list` (their `--no-`
  * forms; `factory-branch` makes a work branch instead), the landing's `merge --ff-only` (`--no-ff`,
- * `--autostash`, any ref; `factory-land` lands instead), a git command in the session's folder or
+ * `--autostash`, any ref; `factory-land` lands instead), a `merge` in the integration worktree
+ * (`merge --no-ff --ff` fast-forwards, git taking the last option, so no prefix narrows it;
+ * `factory-merge` merges instead, call 23), a git command in the session's folder or
  * without its pinned hooks path, and `cp` and `mkdir` (any destination; `acceptEdits` covers them in
  * the workspace and the integration worktree): each asks, as does a `git push` (`factory-push`
  * pushes instead) and anything else no rule covers.
@@ -289,6 +299,22 @@ function appendMissing(have: readonly string[], add: readonly string[]): string[
   return [...have, ...add.filter((x, k) => !have.includes(x) && add.indexOf(x) === k)];
 }
 
+/** `existing` settings (a JSON text, or the value parsed from one), and its `permissions` (`{}` when absent). */
+function settingsValue(existing: unknown): { value: Record<string, unknown>; permissions: Record<string, unknown> } {
+  let value = existing;
+  if (typeof existing === "string") {
+    try {
+      value = JSON.parse(existing);
+    } catch {
+      throw unreadable("isn't JSON");
+    }
+  }
+  if (!isRecord(value)) throw unreadable("isn't a JSON object");
+  const permissions = value.permissions === undefined ? {} : value.permissions;
+  if (!isRecord(permissions)) throw unreadable("has a permissions that isn't an object");
+  return { value, permissions };
+}
+
 /**
  * `existing` settings (a JSON text, or the value parsed from one) with `rules` merged in (R63): every
  * entry already there stays, the owner's own approvals and choices among them, and each rule missing
@@ -306,17 +332,7 @@ export function mergeSettings(
   directories: readonly string[] = [],
   deny: readonly string[] = [],
 ): { settings: Record<string, unknown>; changed: boolean } {
-  let value = existing;
-  if (typeof existing === "string") {
-    try {
-      value = JSON.parse(existing);
-    } catch {
-      throw unreadable("isn't JSON");
-    }
-  }
-  if (!isRecord(value)) throw unreadable("isn't a JSON object");
-  const permissions = value.permissions === undefined ? {} : value.permissions;
-  if (!isRecord(permissions)) throw unreadable("has a permissions that isn't an object");
+  const { value, permissions } = settingsValue(existing);
   const allow = stringList(permissions.allow, "allow");
   const dirs = stringList(permissions.additionalDirectories, "additionalDirectories");
   const denied = stringList(permissions.deny, "deny");
@@ -336,4 +352,123 @@ export function mergeSettings(
   const added =
     mergedAllow.length > allow.length || mergedDirs.length > dirs.length || mergedDeny.length > denied.length;
   return { settings: { ...value, permissions: merged }, changed: added || needsMode };
+}
+
+/**
+ * `existing` settings (a JSON text, or the value parsed from one) with each of `remove` taken out of
+ * `permissions.allow`: a rule goes when it is one of them whole, word for word, with each absolute
+ * path in it read as the file system spells it (`canonicalRule`), so a path typed in another case or
+ * through a link is the same path; never by prefix. Each of `add` it lacks is put in once: after
+ * the nearest rule before it in `order` (`coordinatorRules`' list) that `allow` holds, else at the
+ * end, so a workspace's rules come out in a new workspace's order. Nothing else changes: every other
+ * entry, the owner's among them, stays, in its order, and `defaultMode` is left as it is. The removal
+ * step beside `mergeSettings`, which only adds. `changed` is whether `allow` changed. Refuses
+ * `settings-unreadable` (65) as `mergeSettings` does for text that isn't JSON, a value or
+ * `permissions` that isn't an object, or an `allow` that isn't a list of strings.
+ */
+export function swapRules(
+  existing: unknown,
+  remove: readonly string[],
+  add: readonly string[],
+  order: readonly string[],
+): { settings: Record<string, unknown>; changed: boolean } {
+  const { value, permissions } = settingsValue(existing);
+  const allow = stringList(permissions.allow, "allow");
+  const removed = remove.map(canonicalRule);
+  const out = allow.filter((rule) => !removed.includes(canonicalRule(rule)));
+  for (const rule of add) {
+    if (out.includes(rule)) continue;
+    const before = order.slice(0, Math.max(order.indexOf(rule), 0)).reverse().find((r) => out.includes(r));
+    out.splice(before === undefined ? out.length : out.lastIndexOf(before) + 1, 0, rule);
+  }
+  const changed = out.length !== allow.length || out.some((rule, k) => rule !== allow[k]);
+  if (!changed) return { settings: value, changed };
+  return { settings: { ...value, permissions: { ...permissions, allow: out } }, changed };
+}
+
+/**
+ * The allow rules in one settings file's value (`.claude/settings.json` or `settings.local.json`)
+ * that let a raw merge through with no prompt (spec 6.4, "The permission rule"): each that
+ * `ruleCovers` finds covering the integration worktree's `merge --no-ff x`, as `pinnedIntegrationGit`
+ * types it (`Bash(git:*)`, or that git command with a shorter prefix), or the bare
+ * `git merge --no-ff x` (`Bash(git merge:*)`, which lets a raw merge through in another shape), and
+ * a bare `Bash`, which allows every command and which `ruleCovers` doesn't read. A rule and the
+ * command are also compared with each absolute path in them read as the file system spells it
+ * (`canonicalRule`), so a rule that names the integration worktree in another case or through a link
+ * is named too. In the file's order, each once. A value that holds no list of allow rules has none;
+ * entries that aren't strings are skipped.
+ */
+export function coveringMergeRules(settings: unknown, p: CoordinatorPaths): string[] {
+  if (!isRecord(settings) || !isRecord(settings.permissions)) return [];
+  const allow = settings.permissions.allow;
+  if (!Array.isArray(allow)) return [];
+  const commands = [`${pinnedIntegrationGit(p)} merge --no-ff x`, "git merge --no-ff x"];
+  const canonical = commands.map(canonicalCommand);
+  const out: string[] = [];
+  for (const rule of allow) {
+    if (typeof rule !== "string" || out.includes(rule)) continue;
+    const spelled = canonicalRule(rule);
+    const covers = (c: string, k: number): boolean => ruleCovers(rule, c) || ruleCovers(spelled, canonical[k] ?? c);
+    if (rule === "Bash" || commands.some(covers)) out.push(rule);
+  }
+  return out;
+}
+
+/** One shell word as `shellWord` writes it: characters no shell treats specially, `'…'` parts, and `\'`. */
+const SHELL_WORD = /(?:[A-Za-z0-9_./:=@%+-]+|'[^']*'|\\')+/y;
+
+/**
+ * `text` as the shell words it holds, unquoted, when it is words `shellWord` writes, each after the
+ * last and one or more spaces; else undefined.
+ */
+function shellWords(text: string): string[] | undefined {
+  const words: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    if (words.length > 0) {
+      const gap = / +/y;
+      gap.lastIndex = at;
+      if (gap.exec(text) === null) return undefined;
+      at = gap.lastIndex;
+    }
+    SHELL_WORD.lastIndex = at;
+    const word = SHELL_WORD.exec(text)?.[0];
+    if (word === undefined) return undefined;
+    words.push(word.replace(/'([^']*)'|\\'/g, (_, quoted: string | undefined) => quoted ?? "'"));
+    at += word.length;
+  }
+  return words;
+}
+
+/**
+ * `word` with the absolute path it is, or holds after its first `=` (`--git-dir=<path>`,
+ * `core.hooksPath=<path>`), as the file system spells it (`canonicalLoose`); else as it is.
+ */
+function canonicalWord(word: string): string {
+  const m = /^([^/=]*=)?(\/.*)$/s.exec(word);
+  if (m === null) return word;
+  try {
+    return `${m[1] ?? ""}${canonicalLoose(m[2] ?? "")}`;
+  } catch {
+    return word;
+  }
+}
+
+/**
+ * `command` with each absolute path in it as the file system spells it, each word written by
+ * `shellWord`; `command` itself when it isn't such words.
+ */
+function canonicalCommand(command: string): string {
+  const words = shellWords(command);
+  return words === undefined ? command : words.map((w) => shellWord(canonicalWord(w))).join(" ");
+}
+
+/**
+ * `rule` (`Bash(<command>)` or `Bash(<command>:*)`) with its command's absolute paths as the file
+ * system spells them (`canonicalLoose`: on-disk case, links resolved), so two rules that name the
+ * same folders compare equal however they were typed; any other rule as it is.
+ */
+function canonicalRule(rule: string): string {
+  const m = /^Bash\((.*?)(:\*)?\)$/s.exec(rule);
+  return m === null ? rule : `Bash(${canonicalCommand(m[1] ?? "")}${m[2] ?? ""})`;
 }
