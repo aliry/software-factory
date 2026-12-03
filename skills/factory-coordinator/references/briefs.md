@@ -95,6 +95,11 @@ In small work, the approved change note is the task's text: append `proposals/<s
 
 `--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff. Its role file makes every file the diff changes outside the task's Files list a finding, and any change to `<promote.plan-dir>/<slug>.md`, so a brief never excuses one ahead of the review.
 
+The role also makes any environment workaround a finding (a `.gitignore` entry, a lockfile change, or production code changed to make a test pass in one environment), even when every test passes because of it. And a reviewer that can't read its brief, the builder's report or the diff reports that and stops: it never reviews blind. What the coordinator does with each:
+
+- **A review that stopped unread is never a pass.** Fix what it couldn't read (the brief, the `--input`, the `--base`) and run the review again.
+- **An environment workaround is undone,** never accepted because the tests pass: a fix round removes it, and the environment failure behind it goes to the owner as one.
+
 ## The milestone checks
 
 The architecture reviewer and the security reviewer:

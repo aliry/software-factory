@@ -201,6 +201,14 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
      - **No conflict:** a `CLAUDE.md` that isn't the approved revision is made so by a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again.
      - **A conflict, in `CLAUDE.md` or elsewhere, writes nothing** (`merge-conflict`). It goes to a builder at `--base work/onboarding`: merge the main branch's head (its full sha) into its branch and resolve the conflicts, its brief giving the approved revision of `CLAUDE.md` to copy byte for byte as its resolution of that file. Then a task review, and its branch merges by `factory-merge <run-id>`.
+     - **Then, by either route, both documents are checked against the approved drafts,** since neither `factory-merge` nor `factory-land` compares them. From the workspace, with `<n>` the approved version:
+
+       ```sh
+       git diff --no-index --quiet proposals/onboarding/conventions-v<n>.md <integration>/CLAUDE.md
+       git diff --no-index --quiet proposals/onboarding/current-system-v<n>.md <integration>/<promote.design-dir>/current-system.md
+       ```
+
+       Exit 0 for both: go on. Exit 1: the file is made the approved draft, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again; a builder's resolution never lands unchecked. Anything else: read the error, and decide nothing.
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh

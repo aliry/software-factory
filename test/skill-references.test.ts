@@ -97,6 +97,13 @@ test("onboarding.md: the main branch comes in by factory-merge --main onboarding
     "commit `docs: conventions` after the merge",
   ]);
   assert.equal(text.includes("A conflict in any other file goes to the owner."), false);
+  const moved = section(text, "3. **It moved.**", "4. **Fast-forward the main branch,**");
+  says(moved, "step 3", [
+    "**Then, by either route, both documents are checked against the approved drafts,**",
+    "git diff --no-index --quiet proposals/onboarding/conventions-v<n>.md <integration>/CLAUDE.md",
+    "git diff --no-index --quiet proposals/onboarding/current-system-v<n>.md <integration>/<promote.design-dir>/current-system.md",
+    "a builder's resolution never lands unchecked",
+  ]);
 });
 
 test("onboarding.md: a re-survey's slug takes a letter, never a hyphen, since a slug is never reused", () => {
@@ -145,7 +152,15 @@ test("briefs.md: the S31 line, the rebuild's cherry-pick, flaky tests on a share
     "`Flaky`",
   ]);
   const reviewer = section(reference("briefs.md"), "## The task reviewer", "## The milestone checks");
-  says(reviewer, "the task reviewer's brief", ["the task base", "every file the diff changes outside the task's Files list"]);
+  says(reviewer, "the task reviewer's brief", [
+    "the task base",
+    "every file the diff changes outside the task's Files list",
+    "any environment workaround a finding",
+    "even when every test passes because of it",
+    "reports that and stops: it never reviews blind.",
+    "is never a pass",
+    "never accepted because the tests pass",
+  ]);
 });
 
 test("learning.md: the owner's parallel settings, a shared-files entry, and commits: true needing kind: builder", () => {
