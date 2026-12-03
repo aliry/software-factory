@@ -25,6 +25,7 @@ import {
   q33Verdict,
   q34AccountOf,
   q34Record,
+  q34RunOf as q34RunFromLog,
   q34Verdict,
   rateOf,
   rewriteTargets,
@@ -992,6 +993,12 @@ test("q33-setup's steps name every mode, and put only default, acceptEdits or pl
   assert.equal(local.permissions.defaultMode, "plan");
   assert.ok(!existsSync(join(setup.out, "q33/ws/.probe/variants/default-mode.json")));
   assert.match(all, /factory-bar --step mode-<mode>/);
+  for (const mode of ["auto", "bypassPermissions", "dontAsk"]) {
+    const local = JSON.parse(readFileSync(join(setup.out, `q33/ws/.probe/variants/mode-${mode}.local.json`), "utf8")) as { permissions: { defaultMode: string } };
+    assert.equal(local.permissions.defaultMode, mode);
+    assert.match(all, new RegExp(`cp \\.probe/variants/mode-${mode}\\.local\\.json \\.claude/settings\\.local\\.json`), mode);
+  }
+  assert.doesNotMatch(all, /--permission-mode (auto|bypassPermissions|dontAsk)|--dangerously-skip-permissions/);
 });
 
 test("q33-setup refuses (65), doing nothing, while copies.txt names a live copies folder or a user-level settings file holds the probe hook's command; so does q33-report", (t) => {
@@ -1146,6 +1153,35 @@ test("q34Verdict reading: each clause fails on its own", () => {
     setWindow(reset.s, "reading-2", window, { resetsAt: 1_800_018_000 });
     assert.deepEqual(part(q34Verdict(reset.s, reset.answers), "reading").why, ["not run: rise"], window);
   }
+});
+
+test("q34RunOf reads the printed line only from a tool's result, or as a line of its own", () => {
+  const markerLine = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.123456 } } } });
+  const call = JSON.stringify({
+    type: "assistant",
+    message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: `echo '${markerLine}'` } }] },
+  });
+  const said = JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: `I printed ${markerLine}` }] } });
+  const output = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: markerLine }] } });
+  const result = JSON.stringify({ type: "result", subtype: "success" });
+  const read = (texts: string[]): Q34Run => q34RunFromLog(texts.map((t, i): Line => [i, t]));
+
+  const noOutput = read([call, said, result]);
+  assert.equal(noOutput.markerInside, false);
+  const { s, answers } = q34Run();
+  s.runs.sonnet = { ...noOutput, rates: s.runs.sonnet?.rates ?? [] };
+  const v = part(q34Verdict(s, answers), "reading");
+  assert.equal(v.result, "FAIL");
+  assert.ok(v.why.includes("not run: sonnet's printed line"), v.why.join("; "));
+
+  const inside = read([call, output, result]);
+  assert.equal(inside.markerInside, true);
+  assert.equal(inside.markerTopLevel, false);
+
+  const topLevel = read([call, markerLine, result]);
+  assert.equal(topLevel.markerTopLevel, true);
+  assert.equal(topLevel.markerInside, false);
+  assert.deepEqual(topLevel.rates, []);
 });
 
 test("q34Verdict account: same, other, credentials and the rewrite; no other account fails nothing", () => {

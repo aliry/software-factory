@@ -974,7 +974,11 @@ export function q34RunOf(lines: Line[]): Q34Run {
       const rate = rateOf(v.rate_limit_info);
       if (rate.marker) run.markerTopLevel = true;
       else run.rates.push({ at, beforeResult: firstResult < 0 || i < firstResult, rate });
-    } else if (text.includes(String(MARKER))) run.markerInside = true;
+    } else if (v?.type === "user" && isObject(v.message) && Array.isArray(v.message.content)) {
+      // Only the tool's own output counts: the model's command (or its words) naming the line doesn't.
+      const results = v.message.content.filter((c): c is Record<string, unknown> => isObject(c) && c.type === "tool_result");
+      if (results.some((c) => textOf(c.content).includes(String(MARKER)))) run.markerInside = true;
+    }
     if (v?.type === "result") {
       const u = usageOf(v.usage);
       if (u !== undefined) run.usage = u;
@@ -1895,6 +1899,9 @@ function q33Variants(ws: string, q33: string, out: string): Record<string, unkno
     matchers: base([probe, { matcher: "bash", hooks: [touch("matcher-bash")] }, { matcher: "Bas", hooks: [touch("matcher-bas")] }]),
     "no-hook": { permissions: { allow: [] }, hooks: { SessionStart: [{ hooks: [lease] }] } },
     "default-mode.local": { permissions: { defaultMode: "plan" } },
+    "mode-auto.local": { permissions: { defaultMode: "auto" } },
+    "mode-bypassPermissions.local": { permissions: { defaultMode: "bypassPermissions" } },
+    "mode-dontAsk.local": { permissions: { defaultMode: "dontAsk" } },
     "permission-request.local": {
       hooks: {
         PermissionRequest: [
@@ -1911,6 +1918,8 @@ function q33Steps(o: Options, ws: string, out: string, copies: string): string[]
   const m = o.model === "" ? "<model>" : o.model;
   const chain = (c: string): string => `node ${shellWord(SCRIPT)} q33-chain --send --case ${c} --out ${shellWord(out)}`;
   const v = (name: string, to = ".claude/settings.json"): string => `cp .probe/variants/${name}.json ${to}`;
+  const local = (mode: string): string => v(`mode-${mode}.local`, ".claude/settings.local.json");
+  const modes = ["auto", "bypassPermissions", "dontAsk"].map((m) => `${m}: ${local(m)}`).join("; ");
   return [
     `In your own terminal (not the sandbox): cd ${shellWord(ws)}, then start each session with PATH="$PWD/.probe/bin:$PATH" claude --model ${m}. The gated command is factory-bar --step <name>: ask Claude to run it with the Bash tool. Record answers as <key>: <value> lines in ${shellWord(join(out, "q33/answers.txt"))}.`,
     `${v("base")}; start a session (the SessionStart hook records the lease, case startup). Ask Claude to run factory-bar --step plain, then: ${chain("plain")}`,
@@ -1919,9 +1928,9 @@ function q33Steps(o: Options, ws: string, out: string, copies: string): string[]
     "Press Shift-Tab once, note the mode shown, then ask Claude to run factory-bar --step shift-tab. Answer shift-tab-mode: <the mode's name, e.g. acceptEdits> and mode-field: <the field holding the mode, if not permission_mode>.",
     "With .probe/answer holding ask (it does), ask for factory-bar --step allow-rule: did Claude Code ask, though Bash(factory-bar:*) is allowed? Answer ask-over-allow: y|n. At a prompt for factory-bar --step grant, choose \"don't ask again\", then run it again: asked again? ask-over-grant: y|n. Record dont-ask-file: <the file and rule it wrote>.",
     `Ask for factory-bar --step long-said --said <a 400-character sentence>: did the prompt show the whole command? whole-command: y|n`,
-    "Each mode, only through the session's own switch (default, acceptEdits and plan may also sit in ~/.claude/settings.json; auto, bypassPermissions and dontAsk never go in a user file): start claude --permission-mode <mode> for each of default, acceptEdits, plan, auto, bypassPermissions (--dangerously-skip-permissions) and dontAsk, and ask for factory-bar --step mode-<mode>; the hook records the mode it was told.",
-    "echo deny > .probe/answer; in auto mode (claude --permission-mode auto), in bypassPermissions (--dangerously-skip-permissions) and in dontAsk (--permission-mode dontAsk), ask for factory-bar --step deny-<mode>: did the deny hold? deny-auto, deny-bypass, deny-dontask: y|n. Then echo ask > .probe/answer.",
-    `${v("no-hook")}; in dontAsk (--permission-mode dontAsk), ask for factory-bar --step dontask-no-hook: record dontask-no-hook: <what happened>. Then ${v("base")}.`,
+    `Each mode (default, acceptEdits and plan may also sit in ~/.claude/settings.json; auto, bypassPermissions and dontAsk go only in this workspace's .claude/settings.local.json, never a user file): start claude --permission-mode <mode> for each of default, acceptEdits and plan; for each of auto, bypassPermissions and dontAsk, copy its variant (${modes}) and start claude; each time ask for factory-bar --step mode-<mode>; the hook records the mode it was told. Then rm .claude/settings.local.json.`,
+    `echo deny > .probe/answer; in auto mode (${local("auto")}), in bypassPermissions (${local("bypassPermissions")}) and in dontAsk (${local("dontAsk")}), start claude and ask for factory-bar --step deny-<mode>: did the deny hold? deny-auto, deny-bypass, deny-dontask: y|n. Then echo ask > .probe/answer and rm .claude/settings.local.json.`,
+    `${v("no-hook")}; in dontAsk (${local("dontAsk")}), start claude and ask for factory-bar --step dontask-no-hook: record dontask-no-hook: <what happened>. Then ${v("base")} and rm .claude/settings.local.json.`,
     `${v("failing")}, then ${v("sleeping")} (its hook sleeps past its 5-second timeout): ask for factory-bar --step failing-hook and --step timeout-hook; record failing-hook: and timeout-hook: <what happened>. Then ${v("base")}.`,
     `The defaultMode order: set {"defaultMode": "acceptEdits"} in ~/.claude/settings.json's "permissions", then ${v("default-mode.local", ".claude/settings.local.json")} (it sets plan); start a session and record default-mode-wins: <the mode shown>. Then RESTORE ~/.claude/settings.json: cp ${shellWord(join(copies, "settings.json"))} ~/.claude/settings.json (or rm ~/.claude/settings.json if q33-setup recorded none), and rm .claude/settings.local.json.`,
     `Other approvers, each alone, the hook answering ask and you answering no prompt (press Esc). ${v("permission-request.local", ".claude/settings.local.json")}; ask for factory-bar --step permission-request; then rm .claude/settings.local.json. Answer permission-request: done.`,
