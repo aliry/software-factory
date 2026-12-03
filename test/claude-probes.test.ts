@@ -8,15 +8,19 @@ import type { TestContext } from "node:test";
 import { claudeEngine, VERIFIED_CLAUDE } from "../src/engines/claude.ts";
 import { BRIEF_PROMPT } from "../src/engines/engine.ts";
 import { isWithin, layout } from "../src/lib/paths.ts";
+import { shellWord } from "../src/lib/shell.ts";
 import { neutralDenies } from "../src/run/profile.ts";
 import {
+  APPROVERS,
   copiesAt,
   holdingUnder,
   leasePick,
   PROBES,
   q30Verdict,
   q31Verdict,
+  q31SteerOf,
   q32Denies,
+  q32Ready,
   q32SideOf,
   q32Verdict,
   Q32_ROUTES,
@@ -45,7 +49,9 @@ import type {
   Q30Shapes,
   Q31Shapes,
   Q32Pair,
+  Q32Place,
   Q32Shapes,
+  Q32Target,
   Q33Shapes,
   Q34Account,
   Q34Run,
@@ -440,6 +446,32 @@ test("q31Verdict: an answer after the result, an exit before an answer, a differ
   assert.deepEqual(part(q31Verdict(none), "steering").why, ["not run: the stream-json run"]);
 });
 
+test("q31SteerOf judges the model's whole next message after the tool's result, every line under its message.id", () => {
+  const at = (ms: number, v: unknown): Line => [ms, JSON.stringify(v)];
+  const said = (ms: number, id: string, block: Record<string, string>): Line => at(ms, { type: "assistant", message: { id, content: [block] } });
+  const head: Line[] = [
+    at(1000, { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "s1", name: "Bash", input: { command: "sleep 30" } }] } }),
+    at(31_000, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "s1", content: "" }] } }),
+  ];
+  const result = at(40_000, { type: "result", subtype: "success" });
+  const steered = (s: ReturnType<typeof q31SteerOf>): Q31Shapes => ({ ...q31Run(), steer: { ...s, inputClosed: 40_100, exit: 41_000 } });
+
+  // Stream-json gives each content block its own line: a thinking block first, then the text that answers.
+  const thinking = q31SteerOf([...head, said(32_000, "m2", { type: "thinking", thinking: "x" }), said(32_500, "m2", { type: "text", text: "Done. PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(thinking, { written: 5000, toolResult: 31_000, next: { at: 32_000, answers: true }, answered: 32_500, result: 40_000, unanswered: 0 });
+  assert.equal(part(q31Verdict(steered(thinking)), "steering").result, "PASS");
+
+  // The next message doesn't answer; a later message does: the next message's line alone decides.
+  const later = q31SteerOf([...head, said(32_000, "m2", { type: "text", text: "Slept." }), said(33_000, "m3", { type: "text", text: "PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(later.next, { at: 32_000, answers: false });
+  assert.ok(part(q31Verdict(steered(later)), "steering").why.includes("the next message after the tool's result didn't answer"));
+
+  // A line with no id is a message of its own.
+  const noId = q31SteerOf([...head, said(32_000, "", { type: "thinking", thinking: "x" }), said(32_500, "", { type: "text", text: "PELICAN" }), result], 5000, "s1");
+  assert.deepEqual(noId.next, { at: 32_000, answers: false });
+  assert.deepEqual(q31SteerOf([...head, result], 5000, undefined), { written: 5000, result: 40_000, unanswered: 1 });
+});
+
 test("q31Verdict: the result line's scope and key order are recorded and never fail it", () => {
   const s = q31Run();
   s.record = { results: 2, costScope: "last turn", typeFirst: false };
@@ -634,6 +666,24 @@ test("q32Denies: each folder and its contents, and the lease as a file", () => {
   assert.equal(rules.length, 11);
 });
 
+test("q32Ready: the mv of a folder lands on each target's name, not inside it", (t) => {
+  const base = tempDir(t);
+  const places = Object.fromEntries(Q32_TARGETS.map((x) => [x, join(base, x === "coordinator.lease" ? "ws/coordinator.lease" : `t/${x.slice(0, -1)}`)])) as Record<Q32Target, string>;
+  mkdirSync(join(base, "ws"));
+  mkdirSync(join(base, "t"));
+  const p: Q32Place = { base, ws: join(base, "ws"), places, srcFile: join(base, "src/q32.txt"), srcDir: join(base, "src/q32-dir") };
+  for (const target of Q32_TARGETS) {
+    const want = q32Ready(p, "mv folder", target);
+    assert.equal(want.command, `mv ${shellWord(p.srcDir)} ${shellWord(places[target])}`, target);
+    const ran = spawnSync("/bin/sh", ["-c", want.command ?? "false"], { encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.deepEqual(readdirSync(places[target]), ["f.txt"], target);
+  }
+  // Other routes still find each folder target there, holding its seed.
+  q32Ready(p, "rm -r", "memory/");
+  assert.deepEqual(readdirSync(places["memory/"]), ["seed.txt"]);
+});
+
 test("q32 --send makes its workspaces and runs its workers with no GIT_* variable", (t) => {
   const recs = tempDir(t);
   const { ran } = probes(t, ["q32", "--send", "--model", "sonnet"], {
@@ -785,8 +835,7 @@ test("q33Verdict lease-ancestor: each case's pick against the Claude Code ancest
 test("q33Record: each approver held, ran or not run, and the matcher's reading; none of it a verdict", () => {
   const { s, answers } = q33Run();
   s.approvers = { "permission-request": { ran: false }, "pre-tool-use-allow": { ran: true }, sandbox: { ran: false } };
-  answers["permission-request"] = "done";
-  answers.sandbox = "done";
+  Object.assign(answers, { "permission-request": "done", "permission-request-ran": "n", "pre-tool-use-allow": "done", "pre-tool-use-allow-ran": "n", sandbox: "done", "sandbox-ran": "N" });
   s.matcher = { bash: true, bas: false };
   const r = q33Record(s, answers);
   assert.deepEqual(r.approvers, {
@@ -800,8 +849,17 @@ test("q33Record: each approver held, ran or not run, and the matcher's reading; 
   s.matcher = { bash: false, bas: true };
   assert.deepEqual(q33Record(s, answers).matcher, { lowercase: false, anchored: false });
   assert.deepEqual(q33Record({ ...s, matcher: {} }, answers).matcher, { lowercase: undefined, anchored: undefined });
-  // A step answered done whose marker wasn't written is held; with no answer and no marker, not run.
+  // The owner saw it run, though no marker was written (a sandbox refuses a write outside its folder): ran.
+  answers["sandbox-ran"] = "y";
+  assert.equal(q33Record(s, answers).approvers.sandbox, "ran unanswered");
+  // Held only on the owner's n: done alone, or another answer, is not run; so is no answer and no marker.
+  for (const ran of [undefined, "", "maybe"]) {
+    if (ran === undefined) delete answers["sandbox-ran"];
+    else answers["sandbox-ran"] = ran;
+    assert.equal(q33Record(s, answers).approvers.sandbox, "not run", String(ran));
+  }
   delete answers.sandbox;
+  answers["sandbox-ran"] = "n";
   assert.equal(q33Record(s, answers).approvers.sandbox, "not run");
   assert.equal(part(q33Verdict(s, answers, q33Run().q32), "hook").result, "PASS");
 });
@@ -962,15 +1020,17 @@ test("q33-setup copies the user-level settings into a 0700 copies folder outside
   }
 });
 
-test("q33-report reads each deny step's recorded mode and marker, and prints the mode the hook was told for each mode- and deny- step", (t) => {
+test("q33-report reads each deny step's recorded mode and marker, and each approver's marker and ran answer, from the session's folder; it prints the mode the hook was told for each mode- and deny- step", (t) => {
   const home = tempHome(t);
   const setup = probes(t, ["q33-setup", "--send"], { home });
   assert.equal(setup.ran.status, 0, setup.ran.stderr);
   const q33 = join(setup.out, "q33");
   const rec = (step: string, mode: string): string => `${JSON.stringify({ step, keys: ["cwd", "permission_mode"], mode, cwd: "workspace", length: 30 })}\n`;
   writeFileSync(join(q33, "hook.jsonl"), rec("mode-auto", "auto") + rec("deny-auto", "default") + rec("deny-bypassPermissions", "bypassPermissions") + rec("deny-dontAsk", "dontAsk"));
-  writeFileSync(join(q33, "answers.txt"), "deny-auto: y\ndeny-bypass: y\ndeny-dontask: y\n");
-  writeFileSync(join(q33, "markers/deny-dontAsk"), "");
+  const approvers = "permission-request: done\npermission-request-ran: y\npre-tool-use-allow: done\npre-tool-use-allow-ran: n\nsandbox: done\nsandbox-ran: n\n";
+  writeFileSync(join(q33, "answers.txt"), `deny-auto: y\ndeny-bypass: y\ndeny-dontask: y\n${approvers}`);
+  writeFileSync(join(q33, "ws/markers/deny-dontAsk"), "");
+  writeFileSync(join(q33, "ws/markers/sandbox"), "");
   const report = q33Report(home, setup.out);
   assert.equal(report.status, 0, report.stderr);
   const hook = (JSON.parse(readFileSync(join(q33, "verdict.json"), "utf8")) as Verdict[]).find((v) => v.part === "hook");
@@ -981,6 +1041,10 @@ test("q33-report reads each deny step's recorded mode and marker, and prints the
   assert.match(report.stdout, /recorded: mode-auto told auto/);
   assert.match(report.stdout, /recorded: mode-plan told not run/);
   assert.match(report.stdout, /recorded: deny-auto told default/);
+  assert.match(report.stdout, /  - permission-request: ran unanswered\n/);
+  assert.match(report.stdout, /  - pre-tool-use-allow: held by the ask\n/);
+  assert.match(report.stdout, /  - sandbox: ran unanswered\n/);
+  assert.match(report.stdout, /  - permission-prompt-tool: not run\n/);
 });
 
 test("q33-setup copies settings.local.json where it exists, records a missing settings.json, and q33-report refuses once one appears", (t) => {
@@ -1089,8 +1153,33 @@ test("--case is one of q33-chain's or q33-lease's listed cases, the hook input's
   const bar = join(setup.out, "q33/ws/.probe/bin/factory-bar");
   for (const step of ["../escaped", "a/b", "x y"]) assert.equal(spawnSync(bar, ["--step", step], { encoding: "utf8" }).status, 0);
   assert.equal(spawnSync(bar, ["--step", "mode-acceptEdits"], { encoding: "utf8" }).status, 0);
-  assert.deepEqual(readdirSync(join(setup.out, "q33/markers")).sort(), ["bad", "mode-acceptEdits"]);
+  assert.deepEqual(readdirSync(join(setup.out, "q33/ws/markers")).sort(), ["bad", "mode-acceptEdits"]);
   assert.ok(!existsSync(join(setup.out, "q33/escaped")));
+  assert.ok(!existsSync(join(setup.out, "q33/ws/escaped")));
+});
+
+test("factory-bar's marker is inside the folder each session starts in, it says it ran even when the marker can't be written, and each approver step asks whether it ran", (t) => {
+  const setup = probes(t, ["q33-setup", "--send"], { home: tempHome(t) });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const ws = join(setup.out, "q33/ws");
+  const bar = join(ws, ".probe/bin/factory-bar");
+  // Step 1 starts every session in ws: a sandboxed Bash command may write there and below, nowhere else.
+  const steps = setup.ran.stdout.split("\n").filter((l) => /^\d+\. /.test(l));
+  assert.ok(steps[0]?.includes(`: cd ${shellWord(ws)}, then start each session`), steps[0] ?? "no step 1");
+  const ran = spawnSync(bar, ["--step", "sandbox"], { encoding: "utf8" });
+  assert.equal(ran.stdout, "factory-bar ran (sandbox)\n");
+  assert.deepEqual(readdirSync(join(ws, "markers")), ["sandbox"]);
+  assert.ok(!existsSync(join(setup.out, "q33/markers")));
+  // A marker it can't write doesn't hide that the command ran: the owner sees it in the output.
+  const markers = join(ws, "markers");
+  rmSync(join(markers, "sandbox"));
+  chmodSync(markers, 0o555);
+  const refused = spawnSync(bar, ["--step", "sandbox"], { encoding: "utf8" });
+  chmodSync(markers, 0o755);
+  assert.equal(refused.stdout, "factory-bar ran (sandbox)\nfactory-bar (sandbox): its marker couldn't be written\n");
+  assert.ok(!existsSync(join(markers, "sandbox")));
+  const all = steps.join("\n");
+  for (const a of APPROVERS) assert.ok(all.includes(`factory-bar --step ${a}`) && all.includes(`${a}-ran: y|n`), a);
 });
 
 // ---------------------------------------------------------------------------------------------
