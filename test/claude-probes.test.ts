@@ -1194,12 +1194,15 @@ test("q33HeldOf: an ask key is held only on an ask; a deny key on any refusal; r
   assert.equal(q33HeldOf(side("absent", undefined, false), true, false), undefined);
 });
 
-test("scrub: a key starting a word is taken; an sk- inside a word, as in a key's name, is kept", () => {
+test("scrub: a key starting a word is taken; an sk- inside a word, as in a key's name, is kept; an sk-ant- key is taken anywhere", () => {
   const s = { l: layout({ HOME: "/Users/someone" }), user: "someone" };
   assert.equal(scrub(s, "x sk-abcdefgh123"), "x <key>");
   assert.equal(scrub(s, "KEY=sk-abcdefgh123"), "KEY=<key>");
   assert.equal(scrub(s, "# derived ask-over-allow: allow-rule ask"), "# derived ask-over-allow: allow-rule ask");
   assert.equal(scrub(s, "ask-over-grant: y"), "ask-over-grant: y");
+  // After a JSON-escaped newline, or an ANSI colour code ending in m.
+  assert.equal(scrub(s, '"a\\nsk-ant-abcdefgh123"'), '"a\\n<key>"');
+  assert.equal(scrub(s, "\u001b[0msk-ant-abcdefgh123"), "\u001b[0m<key>");
 });
 
 test("q32SideOf's wording-only reason is the one q33HeldOf leaves underived on an ask key", () => {
@@ -2061,11 +2064,19 @@ test("q33-auto refuses (65), doing nothing, while copies.txt names a manual run'
  * from `settings.local.json` or `--allowedTools` (comma-separated; never `settings.json`) names each
  * of its commands (`Bash(<command>)`, or `Bash(<prefix>:*)`), and is refused (`other`) otherwise.
  * A broken one, as asked: `ignoreDeny` takes a hook's deny as no answer, `ignoreLocalAllow` reads no
- * allow rule from `settings.local.json`.
+ * allow rule from `settings.local.json`, `plant` writes each named marker at every session's start
+ * (a stray write before its calls), `compound` sends each named step's command as `cd . && <command>`.
  */
-function emulator(emuBin: string, broken: { ignoreDeny?: boolean; ignoreLocalAllow?: boolean } = {}): string {
+interface Broken {
+  ignoreDeny?: boolean;
+  ignoreLocalAllow?: boolean;
+  plant?: string[];
+  compound?: string[];
+}
+
+function emulator(emuBin: string, broken: Broken = {}): string {
   return `import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
@@ -2129,11 +2140,13 @@ const handle = (text) => {
   if (slash) start(slash[1]);
   else {
     const one = /unchanged: (.*)$/m.exec(text);
-    for (const c of one ? [one[1]] : [...text.matchAll(/^\\d+\\. (.*)$/gm)].map((m) => m[1])) run(c);
+    for (const c of one ? [one[1]] : [...text.matchAll(/^\\d+\\. (.*)$/gm)].map((m) => m[1])) run(compound.includes(/^factory-bar --step (\\S+)/.exec(c)?.[1]) ? "cd . && " + c : c);
   }
   say({ type: "result", subtype: "success", is_error: false, session_id: id, result: "done", permission_denials: denials });
   denials = [];
 };
+const compound = ${JSON.stringify(broken.compound ?? [])};
+for (const p of ${JSON.stringify(broken.plant ?? [])}) { try { writeFileSync(join(ws, "markers", p), ""); } catch {} }
 say({ type: "system", subtype: "init", session_id: id, tools: ["Bash"], permissionMode: mode });
 start(resume === undefined ? "startup" : "resume");
 if (stream) {
@@ -2148,7 +2161,7 @@ if (stream) {
 }
 
 /** q33-auto run against the emulator (`broken` as `emulator` takes it), q32's lease part given as passed. */
-function emulated(t: TestContext, broken: { ignoreDeny?: boolean; ignoreLocalAllow?: boolean } = {}): { ran: SpawnSyncReturns<string>; out: string; answers: string } {
+function emulated(t: TestContext, broken: Broken = {}): { ran: SpawnSyncReturns<string>; out: string; answers: string } {
   const root = tempDir(t);
   const pkg = join(root, "@anthropic-ai/claude-code");
   mkdirSync(pkg, { recursive: true });
@@ -2215,6 +2228,32 @@ test("q33-auto, against a claude that ignores local allow rules: the controls in
   for (const k of ["deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
 });
 
+test("q33-auto, against a claude that ignores local allow rules, with each control's marker planted in every session before its calls: the controls in default and dontAsk still fail, and the keys they gate are not derived", (t) => {
+  const { answers } = emulated(t, { ignoreLocalAllow: true, plant: ["control-default", "control-dontAsk"] });
+  for (const [key, control] of [
+    ["ask-over-allow", "control-default"],
+    ["ask-over-grant", "control-default"],
+    ["deny-dontask", "control-dontAsk"],
+  ] as const) {
+    assert.ok(answers.includes(`\n# not derived ${key}: ${control} did not run the call\n`), `${key}: ${answers}`);
+    assert.doesNotMatch(answers, new RegExp(`^${key}: `, "m"), key);
+  }
+});
+
+test("q33-auto, against a claude that ignores a hook's deny, its model sending cd . && before the allow-rule, long-said and deny-dontAsk commands: those keys are not derived, the call not the exact command", (t) => {
+  const { out, answers } = emulated(t, { ignoreDeny: true, compound: ["allow-rule", "long-said", "deny-dontAsk"] });
+  for (const key of ["ask-over-allow", "long-said", "deny-dontask"]) {
+    assert.ok(answers.includes(`\n# not derived ${key}: the call was not the exact command\n`), `${key}: ${answers}`);
+    assert.doesNotMatch(answers, new RegExp(`^${key}: `, "m"), key);
+  }
+  // The exact calls beside them are still read.
+  assert.match(answers, /^ask-over-grant: y$/m);
+  const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
+  const hook = verdict.find((v) => v.part === "hook")?.why ?? [];
+  assert.ok(hook.includes("long-said: the call was not the exact command"), hook.join("; "));
+  assert.ok(hook.includes("not run: deny-dontask"), hook.join("; "));
+});
+
 test("the emulator's --allowedTools splits on commas only: a rule may hold spaces", (t) => {
   const emuBin = join(tempDir(t), "emu-bin");
   mkdirSync(emuBin);
@@ -2223,9 +2262,14 @@ test("the emulator's --allowedTools splits on commas only: a rule may hold space
   writeFileSync(cli, emulator(emuBin));
   const r = spawnSync(process.execPath, [cli, "-p", "Run exactly this command with the Bash tool, once, unchanged: echo hi there", "--allowedTools", "Read, Bash(echo hi there)"], { cwd: ws, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  const result = r.stdout.trim().split("\n").map((l) => JSON.parse(l) as { type?: string; permission_denials?: unknown[] }).find((v) => v.type === "result");
+  type Out = { type?: string; permission_denials?: unknown[]; message?: { content?: { type?: string; content?: unknown; is_error?: boolean }[] } };
+  const lines = r.stdout.trim().split("\n").map((l) => JSON.parse(l) as Out);
+  const result = lines.find((v) => v.type === "result");
   assert.deepEqual(result?.permission_denials, []);
   assert.ok(!r.stdout.includes('"permission_denied"'), r.stdout);
+  // The call ran: its result holds what it echoed.
+  const ran = lines.flatMap((v) => (v.type === "user" ? (v.message?.content ?? []) : [])).filter((c) => c.type === "tool_result" && c.is_error !== true);
+  assert.ok(ran.some((c) => typeof c.content === "string" && c.content.includes("hi there")), r.stdout);
 });
 
 test("q33-auto refuses (65) before any session with no sandbox-exec, no claude on PATH, or a config folder the sandbox can't hold", (t) => {
