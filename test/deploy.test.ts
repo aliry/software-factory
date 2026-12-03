@@ -141,6 +141,17 @@ test("--workspace names the workspace from another folder, and main-branch names
   assert.equal(readFileSync(join(f.out, "order"), "utf8"), "first\nsecond\n");
 });
 
+test("a main-branch that names a run's, a spike's or a work branch is bad-config, and runs nothing (security M1)", (t) => {
+  for (const name of ["factory/r0057", "Spike/s1", "work/unitconv"]) {
+    const f = deployFactory(t, twoLines, { lines: [`main-branch: ${name}`] });
+    f.git("branch", name, "main");
+    f.git("switch", "-q", name);
+    const r = deployBin(f);
+    refusedUnrun(f, r, "bad-config", name);
+    assert.equal(r.stderr, `factory-deploy: bad-config: main-branch names a factory branch, not the main branch: ${name}\n`, name);
+  }
+});
+
 test("parseDeployArgs takes --workspace, and nothing else", () => {
   assert.deepEqual(parseDeployArgs([], "/samples/cwd"), { workspace: "/samples/cwd" });
   assert.deepEqual(parseDeployArgs(["--workspace", "w"], "/samples/cwd"), { workspace: "/samples/cwd/w" });

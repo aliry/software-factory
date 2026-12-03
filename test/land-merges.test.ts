@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -11,7 +12,7 @@ import { writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { writeOwnCommits } from "../src/work/records.ts";
 import { runBin } from "./helpers/cli.ts";
-import { PROJECT, factory } from "./helpers/factory.ts";
+import { PROJECT, factory, until } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 import { gitEnv, listing, tempDir } from "./helpers/tmp.ts";
 
@@ -215,6 +216,17 @@ test("a run's own commit fast-forwarded onto the work branch is refused (unrecor
   assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(head)} on work/samplework is an own commit of r0001 \\(T1\\)`));
 });
 
+test("another work's unlanded run's own commit fast-forwarded onto the work branch is refused (unrecorded-merge), whatever its work (security m6)", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0002", base, { "src/other.ts": "other\n" });
+  f.write(rec("r0002", "2", base, { work: "otherwork", head }), [head]);
+  f.inI("merge", "-q", "--ff-only", "factory/r0002");
+  assert.equal(f.git("rev-parse", "work/samplework"), head);
+  assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(head)} on work/samplework is an own commit of r0002 \\(T2\\)`));
+});
+
 test("the check comes after the guard scan: a guard hit is refused first", (t) => {
   const f = mergesFactory(t);
   mkdirSync(join(f.workspace, "scenarios"));
@@ -239,32 +251,56 @@ test("the check runs under the runs' lock: a held lock is lock-busy, not unrecor
   assert.deepEqual(snapshot(f), before);
 });
 
+test("the records are read under the runs' lock: a run that ends while the landing waits for it is seen (code M11)", async (t) => {
+  const f = mergesFactory(t);
+  const base = f.inI("rev-parse", "HEAD");
+  const head = f.runBranch("r0001", base, { "src/one.ts": "one\n" });
+  f.inI("merge", "-q", "--ff-only", "factory/r0001");
+  const old = f.git("rev-parse", "main");
+  mkdirSync(f.runsDir, { recursive: true });
+  writeFileSync(join(f.runsDir, ".lock"), `${process.pid}\n`);
+  const child = spawn(join(root, "bin/factory-land"), ["samplework"], { cwd: f.workspace, env: f.env, stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+  const done = new Promise<number | null>((resolveDone) => child.once("close", (code) => resolveDone(code)));
+  t.after(() => child.kill("SIGKILL"));
+  // withLock writes runs/.lock.<pid>.tmp before it waits: the landing is in the wait.
+  await until(() => readdirSync(f.runsDir).some((n) => /^\.lock\.\d+\.tmp$/.test(n)));
+  // The run ends meanwhile: its record and own commits are written, then the lock is let go.
+  f.write(rec("r0001", "1", base, { head }), [head]);
+  rmSync(join(f.runsDir, ".lock"));
+  assert.equal(await done, 65, stderr);
+  assert.match(stderr, new RegExp(`^factory-land: unrecorded-merge: ${short(head)} on work/samplework is an own commit of r0001 \\(T1\\)`));
+  assert.equal(f.git("rev-parse", "main"), old);
+});
+
 test("a run record it can't read is refused (bad-run-record), never skipped", (t) => {
-  const cases: [string, (f: MergesFactory) => void][] = [
+  // Each case's own message (code M11): the head's case has an own-commits file, so only the head check refuses it.
+  const cases: [string, (f: MergesFactory) => void, RegExp][] = [
     ["a record that isn't JSON", (f) => {
       mkdirSync(join(f.runsDir, "r0009"), { recursive: true });
       writeFileSync(join(f.runsDir, "r0009/run.json"), "{ not json\n");
-    }],
+    }, /^factory-land: bad-run-record: runs\/r0009\/run\.json is not JSON\n$/],
     ["a head that isn't a sha", (f) => {
       const base = f.inI("rev-parse", "HEAD");
-      f.write({ ...rec("r0009", "9", base), head: "--output=/tmp/x" });
-    }],
+      f.write({ ...rec("r0009", "9", base), head: "--output=/tmp/x" }, []);
+    }, /^factory-land: bad-run-record: runs\/r0009\/run\.json: head is not a sha\n$/],
     ["an own-commits line that isn't a sha", (f) => {
       const base = f.inI("rev-parse", "HEAD");
       f.write(rec("r0009", "9", base));
       writeFileSync(join(f.runsDir, "r0009/own-commits"), "HEAD~1\n");
-    }],
+    }, /^factory-land: bad-run-record: \/.*\/runs\/r0009\/own-commits holds a line that isn't a sha\n$/],
     ["a head with no own-commits file", (f) => {
       const base = f.inI("rev-parse", "HEAD");
       const head = f.runBranch("r0009", base, { "src/nine.ts": "nine\n" });
       f.write(rec("r0009", "9", base, { head }));
-    }],
+    }, /^factory-land: bad-run-record: runs\/r0009\/run\.json has a head and no own-commits file\n$/],
   ];
-  for (const [name, make] of cases) {
+  for (const [name, make, message] of cases) {
     const f = mergesFactory(t);
     mergedRun(f, "r0001", "1", "src/one.ts");
     make(f);
-    assertRefused(f, "bad-run-record", 65, /run/, undefined, name);
+    assertRefused(f, "bad-run-record", 65, message, undefined, name);
   }
 });
 
@@ -279,7 +315,8 @@ test("a git failure in the check is git-failed (70), with nothing moved", (t) =>
     `#!/bin/sh\nfor a; do if [ "$a" = --first-parent ]; then echo 'fatal: synthetic' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`,
     { mode: 0o755 },
   );
-  assertRefused(f, "git-failed", 70, /./, { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
+  const why = /^factory-land: git-failed: git rev-list of the work branch's first-parent line failed \(exit 128\)\n$/;
+  assertRefused(f, "git-failed", 70, why, { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
 });
 
 test("the check reads the range the landing scanned, by sha, not the branch by name", (t) => {
@@ -372,4 +409,36 @@ test("factory-land's unrecorded-merge refusal is factory-merge's, word for word"
     assert.match(landed.stderr, says, name);
     assert.equal(landed.stderr.replace(prefix("land"), ""), merged.stderr.replace(prefix("merge"), ""), name);
   }
+});
+
+test("a main-branch that names a run's, a spike's or a work branch is refused (bad-config) before any git runs", (t) => {
+  const f = mergesFactory(t);
+  mergedRun(f, "r0001", "1", "src/one.ts");
+  const md = join(f.workspace, "factory.md");
+  const text = readFileSync(md, "utf8");
+  for (const name of ["factory/r0001", "Work/x", "spike/s1"]) {
+    writeFileSync(md, text.replace("```factory\n", `\`\`\`factory\nmain-branch: ${name}\n`));
+    const why = new RegExp(`^factory-land: bad-config: main-branch names a factory branch, not the main branch: ${name}\\n$`);
+    assertRefused(f, "bad-config", 65, why, f.env, name);
+  }
+});
+
+test("a work with a task whose latest run reads in-work, and no unrecorded merge, is refused (in-work), naming it (security M1)", (t) => {
+  const f = mergesFactory(t);
+  // r0057 (T5) is built, never merged; r0058 (T6) is built on r0057's head and merged by the tool,
+  // as a main-branch of factory/r0057 let it be, then main-branch is put back. Nothing on the
+  // first-parent line is unrecorded, but r0057's own commit is in the work by ancestry alone.
+  const base = f.inI("rev-parse", "HEAD");
+  const h57 = f.runBranch("r0057", base, { "src/five.ts": "five\n" });
+  f.write(rec("r0057", "5", base, { head: h57 }), [h57]);
+  const h58 = f.runBranch("r0058", h57, { "src/six.ts": "six\n" });
+  f.inI("merge", "-q", "--no-ff", "-m", `merge r0058\n\nFactory-Merge: ${"ab".repeat(16)}`, "--end-of-options", h58);
+  const merged = f.inI("rev-parse", "HEAD");
+  f.write(rec("r0058", "6", h57, { head: h58, merged }), [h58]);
+  const why = `r0057 \\(T5\\)'s head ${short(h57)} is in work/samplework with no merge of its own: it stops the work as an unrecorded-merge does; ask the owner`;
+  assertRefused(f, "in-work", 65, new RegExp(`${why}\\n$`));
+
+  // A later run of T5 with no head (a reviewer's) leaves the task in-work: still refused.
+  f.write(rec("r0059", "5", h57, { role: "task-reviewer", kind: "reviewer", commits: false, head: undefined }));
+  assertRefused(f, "in-work", 65, new RegExp(why));
 });

@@ -6,7 +6,7 @@ Every worker is one `factory-run`, started from the workspace. The runner makes 
 
 Draft the brief in `briefs/` first. The runner copies it into the run's folder. Leave `--run` out, and the runner picks the next id; pass it only after a `clone-exists` refusal (below). Inputs are staged in the clone's `.factory-input/` by their file names.
 
-Every run names its piece of work with `--work <slug>`, so `factory-metrics --work <slug>` counts it: onboarding's runs pass `--work onboarding`, and a re-survey's its own slug. A milestone's runs pass `--milestone <milestone>` as well.
+Every run names its piece of work with `--work <slug>`, so `factory-metrics --work <slug>` counts it: onboarding's runs pass `--work onboarding`, and a re-survey's its own slug. A milestone's runs pass `--milestone <milestone>` as well, and a milestone's task runs `--task` too ("A run's task", below).
 
 ```sh
 # Onboarding, at the onboarding base: the survey, then its review and the test baseline at once, then the revision
@@ -25,13 +25,17 @@ factory-run architect --brief <brief> --base <base> --work <slug> --input propos
 factory-run scenario-writer --brief <brief> --base <base> --milestone <milestone> --work <slug> --input scenarios/M1.md
 
 # A task: the builder (or the stand-in builder), its review, a fix round on the builder's branch
-factory-run builder --brief <brief> --base <base> --milestone <milestone> --work <slug>
-factory-run stand-in-builder --brief <brief> --base <base> --milestone <milestone> --work <slug>
-factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
-factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base <base> --milestone <milestone> --work <slug> --task <n>
+factory-run stand-in-builder --brief <brief> --base <base> --milestone <milestone> --work <slug> --task <n>
+factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --input runs/<run-id>/report.md
 
 # Fix rounds 4 and 5: one effort step up, never another model
-factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --effort xhigh --input runs/<run-id>/report.md
+factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --effort xhigh --input runs/<run-id>/report.md
+
+# A milestone's fix task (M2 F1 is F1), and, under parallel.mode: auto, the suite run after a merge (parallel.md)
+factory-run builder --brief <brief> --base <head> --milestone <milestone> --work <slug> --task F<n>
+factory-run builder --brief briefs/<milestone>-suite.md --base <head> --milestone <milestone> --work <slug> --task suite
 
 # Milestone checks, at the milestone's head: earlier findings of the reviewer's own kind as input
 factory-run architecture-reviewer --brief <brief> --base <head> --milestone <milestone> --work <slug> --input reviews/<milestone>/earlier-ARCH.md
@@ -80,15 +84,18 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 
 ## Running in the background
 
-- Start each run with the Bash tool's `run_in_background`, one run per call. Never wait in the foreground, poll, or sleep.
+- Every command that may outlive the turn (a run, a suite, a build, a deploy, any long tool) is started with the Bash tool's `run_in_background`, or watched with Monitor, so its end produces a notice. Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen. When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.
+- In a workspace, the plugin's `factory-bash-check` hook, run before each Bash command, refuses the common detaching forms, and says to use `run_in_background` instead. It is a guard against a slip, not the rule: the rule above is, for the forms it misses too.
+- Start each run with `run_in_background`, one run per call. Never wait in the foreground, poll, or sleep.
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
 - Meanwhile, do other work, or end your turn. Completion notices are the signal: a live run is never polled, by a check-in or otherwise.
-- **The check-in** exists only at `auto-resume: on` (`factory-config get auto-resume`), and only while work is in flight ([the coordinator skill](../SKILL.md), step 3):
-  - Starting a run makes it when CronList shows none for this workspace.
-  - Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
-  - At `off` there is none: if CronList shows this workspace's check-in, delete it with CronDelete.
-- A notice can be lost: a session can end, or the run can outlast the session. The briefing covers that, and at `on` the check-in too. A run that is still `running` with its process gone shows up as "process gone".
+- **The check-in** exists only while work is in flight (`factory-config get auto-resume`; [the coordinator skill](../SKILL.md), step 4):
+  - Starting a run makes it when CronList shows none of that kind for this workspace. A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.
+  - At `on` it acts: it handles what the briefing lists, restarts limit-stopped runs whose reset has passed, and continues the work. Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
+  - At `off` it only notifies, while any run is live: it runs the briefing, ledgers what ended, and tells the owner in one line what finished and what it would do next, and starts, restarts or continues nothing. Once no run is live, delete it with CronDelete.
+  - Each counts its idle fires in `check-in-idle`, and deletes itself at 3.
+- A notice can be lost: a session can end, or the run can outlast the session. The briefing covers that, and the check-in too. A run that is still `running` with its process gone shows up as "process gone".
 
 ## Runs the briefing lists
 
@@ -118,7 +125,7 @@ factory-run --close <run-id> --abandoned
 - It closes a `failed`, `stopped` or `stopped-limit` run, and a `running` one whose runner is gone, which it records as `failed`, with reason `runner-gone`.
 - A Copilot run that ended before its processes were shown gone keeps its temp folder, login and all, and so does one whose own emptying of it, or removal of its folders, hit a problem (`--leftovers` marks either `unscrubbed`; what was moved aside to be removed waits in the run's `<id>.runner` folder). Closing it, once no process carries its marker, empties that folder first, clearing any flag or ACL the worker set; one emptying stops after 20,000 entries or 15 seconds, and says `scrub-unfinished`. It prints `scrubbed <path>` for the Copilot home and cache it removed, and `scrubbed <n> other entries of <folder>` for the rest, never their names. When anything is left after that, it refuses `scrub-incomplete`, naming where, and each entry whose ACL no stock tool clears by its path in the temp folder, escaped: a name to read, never part of a command. The command it prints names only a folder the runner made, in single quotes: `needs: /usr/bin/sudo /bin/rm -rf '<…>/<id>.runner/scrub-…'`, which removes, as root, the whole folder the entry was moved aside into, or, for a temp folder that can't be moved, `needs: /bin/chmod -N '<…>/<id>.tmp' as the owner`; for a path that isn't plain printable text it prints no command, and says so. That command is advice for the owner to read first, and only as "A `needs:` command" says (below). It records nothing, so the run can be closed again once the owner has dealt with it.
 - **A `needs:` command** is the runner's only when it comes from a `scrub-incomplete` refusal of `factory-run --close`, from the run's own `scrub-failed` note, or from a `bad-clone` line in `failure.log` of a run whose `run.json` has `failure` `bad-clone`, and it names exactly the run's own folder: `run.json`'s `clone`, `~/.factory-worktrees/<project>/<id>`, or that path with `.tmp` added, or, for the `sudo` form, a `scrub-<n>-<n>-<n>` or `remove-<n>-<n>-<n>` folder directly in its `<id>.runner` folder. The run's own scrub note is a line on the run's stderr: `factory-run: <id>: scrub-failed …`. The command is exactly `/bin/chmod -N '<path>' as the owner` or `/usr/bin/sudo /bin/rm -rf '<path>'`, with that one single-quoted path and nothing else, and the `sudo` form comes only from the scrub (the `--close` refusal or the run's own scrub note), never from a `bad-clone` line. Any other `needs:` text, in `failure.log` or anywhere else, isn't the runner's: a worker's process can write lines that look like one. Never pass it on as advice; tell the owner it is there. The runner's command you show the owner, as advice to read before they run it in a terminal of their own; never run it yourself. Before a `/bin/chmod -N '<path>'`, they check with `ls -ld '<path>'` that the path is a real folder (its line starts with `d`), not a link (`l`): a worker's process that outlived the run can put a link at that name after the message was printed.
-- A `done` run whose temp folder still holds something (`--leftovers` marks it `done unscrubbed`) is emptied the same way by `factory-run --close <run-id> --abandoned`, and its record stays as it is.
+- A `done` run whose temp folder still holds something (`--leftovers` marks it `done unscrubbed`) is emptied the same way by `factory-run --close <run-id> --abandoned`, which only empties that run temp, its record staying as it is.
 - The emptying is a net, not a proof: a process that leaves the run's process group and hides its environment (an Apple binary shows none to `ps -E`) is not seen, and can write there after it.
 - It prints `run <id>: <state> (<reason>), handled: <how>` and exits 0. Closing a run again the same way prints the same, and first empties its temp folder again when something is there.
 - It exits 64 on a usage error, 75 when `runs/.lock` is held too long (`lock-busy`, below), and 65 when it refuses:
@@ -131,6 +138,31 @@ factory-run --close <run-id> --abandoned
 | `scrub-incomplete` | Its temp folder, or its `<id>.runner` folder, still holds something after the emptying (the message says where and why; `scrub-unfinished` when it stopped at its bound); nothing was recorded. | Tell the owner: it holds the run's login. Show them a `needs:` command it prints only as "A `needs:` command" says (above), as advice to read before they run it; never run it yourself. Once they have dealt with it, close the run again. |
 | `unknown-run` | No such run in `runs/`, or no such replacing run. | Fix the id. Start the replacing run first, then close the old one. |
 | `bad-run-record` | Its `run.json` can't be read, or names another run. | Tell the owner. |
+
+## Dropping a task
+
+A plan task given up, by your decision or the owner's, is recorded on its latest run, never by `--close`:
+
+```sh
+factory-run --drop <run-id>
+```
+
+It prints `run <id>: <state>, handled: dropped (T<n>)`, and refuses (65):
+- `not-a-task`: the run is no plan task's (a fix task, a suite run, a run with no task). Never drop one: rule on it, or ask ([parallel.md](parallel.md), "Runs with no head").
+- `not-latest`: drop the task's latest run, which the message names.
+- `run-live`, `already-handled`, `unknown-run` and `bad-run-record`: as for `--close`, above.
+
+A dropped task is a plan defect for its dependents: they go to the architect.
+
+## A run's task
+
+A milestone's runs of a committing role (the builder, the stand-in builder, a project's own builder) name their task with `--task <n>`, `--task F<n>` or `--task suite`: a plan task, a fix task (`M2 F1` is `F1`), or a suite run that only runs the suite. `--task` is required with `--milestone` on a committing run (a run without it exits 64), and needs `--work` and `--milestone`. A run of another role may name it too, as a task review does. A run whose `--base` is another task's run, or holds one's head, is refused `sibling-base` (65): a wrong `--base`, so read `--tasks` and start it again on its own task's base.
+
+```sh
+factory-run --tasks <slug>
+```
+
+It lists the work's runs by task, from the records and git, and writes nothing. A task line says what its latest line has come to, `merged <sha7>` among them; a run line says each run's state and head, `head - -` for one with none, and `running runner-gone` for a `running` run whose runner is gone, which closing or dropping it records as `failed` ("Closing a run", above). What stops the work is a task line `task <n> in-work` or an `unrecorded-merge` line, never a run line `in-work` under a task line `merged`, which is an earlier round ([parallel.md](parallel.md), "Stopping the work").
 
 ## Reading a run
 
@@ -180,6 +212,7 @@ The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
 Adapted from superpowers' subagent-driven-development (`references/handling-reports.md`):
 
 - **DONE:** check `otherModels` first (Reading a run, above: the `otherModels` rule), then go on to the next step: a task review after a builder, triage after a reviewer.
+  - **A builder with no head:** a builder that ended `done` with `fetched: false` and no `head` brought back no commit of its own, in both modes. A plan task's (`--task <n>`) gets the review at the head, a task review at the work branch's head; a suite run's `head - -` is its normal end, judged by its report; a fix task's or a no-task run's is your ruling, ledgered, or the owner's ([parallel.md](parallel.md), "Runs with no head").
 - **DONE_WITH_CONCERNS:** read the concerns first.
   - Concerns about correctness or scope: settle them before the review, with a new run whose brief says what to change.
   - Observations ("this file is getting large"): note them in the ledger and go on.
@@ -213,7 +246,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 - **`effort-unsupported`,** as a Copilot run's reason: Copilot refused the effort for the model's id. Never answer it by moving the role to another model on your own, and never by lowering its effort: take off a `--model` or `--effort` you added (when a raise to that model is the goal, add instead an `--effort` its id takes, one no lower than the role's), and otherwise tell the owner, with the role's settings line.
 - **`spawn-failed`, `no-result`, `killed`, `exit-<n>`, `is-error`, `session-error`, or a named code from Claude Code:** read `stderr.log` and `failure.log`. A one-off: start it again once ("Starting a run again", below). The same failure twice: tell the owner.
 - **A `failure` after the worker ended:** the work may be lost to the repo.
-  - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`: the branch wasn't brought back. Start it again with the same brief, base and inputs.
+  - `collect-failed`, `bad-bundle`, `not-descendant`, `reserved-path` (the worker committed `.factory-input` or `.factory-output`), `branch-exists`, `lock-busy` (a bring-back that waited its step timeout for the lock): the branch wasn't brought back. Start it again with the same brief, base and inputs.
   - `worker-alive`: processes of the run live on. End them by the run marker ("process gone", below), then start it again with the same brief, base and inputs.
 - **`kept`** lists folders left in `~/.factory-worktrees/<project>/`. Leave them. Removing one may delete a worker's only copy of its work, or the folder of a run that is still running: ask the owner first.
 
@@ -232,7 +265,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 ### At `auto-resume: off`
 
-Nothing spends the owner's usage pool without them: no check-in and no one-shot.
+Nothing spends the owner's usage pool without them. No one-shot, and the check-in only notifies: it tells the owner what ended, and restarts nothing.
 
 - **Report the stop to the owner at once:** the run, its role, its reset time in local time (or "unknown"), and that nothing restarts until they say so.
 - **Start no new run on that engine** until their go, since that engine's runs share the limit, and let the runs still going end.
@@ -255,7 +288,7 @@ A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists i
 - **After NEEDS_CONTEXT,** the brief also carries the answers.
 - **After a timeout,** the brief also carries what the run waited on ("After a timeout", below), whichever of the two above applies: added to the continue run's brief for a role that commits, and to the stopped run's own brief, otherwise unchanged, for one that doesn't, as a reviewer.
 
-The run's `--work`, and its `--milestone` if it had one, go on the new run too, so the metrics count it.
+The run's `--work`, `--milestone` and `--task` go on the new run too, those it had, so the metrics and the task's line count it.
 
 ## stopped, and "process gone"
 
@@ -300,7 +333,7 @@ A Copilot run may also have waited on a usage limit: how Copilot behaves at one 
 factory-run --stop <run-id>
 ```
 
-- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run.
+- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run. The one exception: a run stopped while its bring-back waits for the lock ends `stopped` with nothing brought back (`fetched: false`, its clone kept), so it is started again at its old base, or, for a stop you sent, handled as the ledger says; one whose worker had already ended at a usage limit stays `stopped-limit` (exit 3), its reset time kept.
 - **Send it once, then wait** for the completion notice. A second stop hurries the run: its worker's processes are killed at once, with no grace to finish what they were writing.
 - **`run-not-live`** (65): the run isn't `running`, or its runner is gone, or can't be shown to be the run's. Look at the briefing: a runner gone is "process gone" (above), and a pid that can't be shown to be the runner's goes to the owner.
 - **Ledger it** as `<run-id> stopped: <why>`, in your words. Once the run has ended, give it one of the two fixed entries, `<run-id> abandoned` when nothing takes over its work or `<run-id> replaced by <run-id>` when a run does, and close it ("Runs the briefing lists" and "Closing a run", above).
@@ -329,8 +362,8 @@ So that this doesn't happen, don't edit `factory.md`, `roles/` or `.claude/` whi
 
 Nothing was made.
 
-- **`parallel-cap`:** `parallel.builders` counts the runs of roles of `kind: builder` (the builder, the stand-in builder, a project's own builder), and `parallel.checks` every other role. Wait for a run's completion notice, then start it again.
-- **`lock-busy`:** `runs/.lock` was held for longer than the runner waits. Start it again once. If it is refused again, tell the owner what the code says: if no `factory-run` is starting and no `--close` is scrubbing a run temp, remove `runs/.lock` (and any `runs/.lock.*.takeover` folder). Never remove it yourself.
+- **`parallel-cap`:** `parallel.builders` counts the runs of roles of `kind: builder` (the builder, the stand-in builder, a project's own builder), and `parallel.checks` every other role. At `parallel.mode: off`, the runner holds runs of a committing role to one at a time, whatever `parallel.builders` says; at `auto`, each cap is clamped to the owner's, their profile's, so a project's higher one never counts. Wait for a run's completion notice, then start it again.
+- **`lock-busy`:** `runs/.lock` was held for longer than the runner waits. Start it again once; amid many runs, wait for the next completion notice first. If it is refused again, tell the owner what the code says: if no `factory-run` is starting and no `--close` is scrubbing a run temp, remove `runs/.lock` (and any `runs/.lock.*.takeover` folder). Never remove it yourself.
 
 A higher cap is a change to the factory, made with the owner as [learning.md](learning.md) says, never a way past a busy moment.
 
@@ -353,6 +386,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `input-outside` | An input, or a link in it, leads outside both the workspace and the repo. | Bring it in as a proposal, one current file in `proposals/<slug>/` passed by itself (never the folder), or promote it to the repo first. |
 | `input-collision` | Two inputs, or an input and `brief.md` or `role.md`, share a file name. | Pass a folder, or gather the material into one file. |
 | `reserved-path` | The base tracks `.factory-input` or `.factory-output`. | Start from a commit that doesn't, and give a builder a task to remove them. |
+| `sibling-base` | The `--base` is another task's run, or holds one's head. | A wrong `--base`: read `factory-run --tasks <slug>`, and start the run again on its own task's base ("A run's task", above). |
 | `clearance-changed` | A workspace role file overrides one of the plugin's roles with another clearance. | Keep the role's clearance. A role with another clearance is a custom role with a name of its own ([learning.md](learning.md)). |
 | `extends-self`, `extends-missing`, `extends-chain`, `extends-hidden` | A workspace role file's `extends` names itself, a missing role, a role that extends another (one level only), or, for an open role, a hidden one. | Fix that role file's `extends`. |
 | `clone-exists` | The run's clone or temp folder is already in `~/.factory-worktrees/<project>/`: an earlier run's, kept, left behind, or still running. | Never remove it without the owner. As the message says, pass `--run` with a free id: one with neither a `runs/` folder nor a clone there. Or ask the owner. |
@@ -360,7 +394,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
 | `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise for a task that needs it is a small change: yours, as a decision, at `major-decisions` and `autonomous`; the owner's yes at `all-decisions` ([learning.md](learning.md), Raising a model or an effort). Never a raise to get round a usage limit. |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
-| `bad-config` | The settings have problems. | `factory-config check` lists them. |
+| `bad-config` | The settings have problems. | `factory-config check` lists them. From any tool but `factory-config check`, it may be a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`, names the factory keeps for its own branches: the owner's to change. |
 | `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |
 | `workers-config-too-large` | The workers' Claude folder holds more instruction files and folders than the integrity check walks (20,000). | Tell the owner: a plugin or skill folder there has grown past what a check can cover. |
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
@@ -390,7 +424,16 @@ Each tool prints `<tool>: <code>: <message>`, and exits 65 unless the code is fo
 | `factory-branch` | `no-integration` | The integration worktree isn't there, or isn't the folder it should be. Before the project's first piece of work reaches its first promotion, it is simply not made yet: make no work branch until the promotion makes it with `git worktree add` ([design-phase.md](design-phase.md)). After an onboarding it exists already, and `git worktree add` is never run again: a missing or wrong folder then is the owner's to settle, so tell them. |
 | `factory-branch` | `integration-dirty` | The integration worktree has changes. Commit or remove them as the step that left them says, then run it again. Never discard what you didn't make. |
 | `factory-branch` | `branch-exists` | `work/<slug>` already exists. Tell the owner. Never delete a branch yourself. |
-| `factory-upgrade` | `work-in-flight` | A migration can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped. (A run that may be live is `run-live`, SKILL.md's step 2.) |
+| `factory-branch` | `slug-used` | A slug an earlier work used: name the work again, as design-phase.md says; never delete its records. |
+| `factory-merge` | `unknown-run`, `bad-run-record`, `run-live`, `not-mergeable` | No such run, a record that can't be read, a run that may still live, or a spike or a run of no work, which is never merged. Fix the id, or wait for its notice; a bad record goes to the owner. |
+| `factory-merge` | `no-head` | No branch came back: a plan task's builder gets the review at the head ([parallel.md](parallel.md), "Runs with no head"). |
+| `factory-merge` | `sibling-ancestor`, `merge-conflict`, `guard-hit`, `plan-drift` | A missing edge or a rebuild, a rebuild, a guard hit, and a finding: [milestones.md](milestones.md), step 5. |
+| `factory-merge` | `in-work`, `unrecorded-merge` | A merge on the work branch the tool didn't make: one adoption try, then the owner ([parallel.md](parallel.md), "Stopping the work"). |
+| `factory-merge` | `not-on-work`, `integration-dirty`, `git-failed` (70) | The integration worktree isn't on the work branch, has changes, or git failed. Stop the work and tell the owner. |
+| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |
+| `factory-merge` | `no-integration`, `upgrade-pending` | No integration worktree, or an upgrade to run: as for `factory-branch` and `factory-run`. |
+| `factory-merge` | `lock-busy` (75) | The runs' lock was held too long: wait for the next completion notice, then run it again. |
+| `factory-upgrade` | `work-in-flight` | A migration can't run while a piece of work is in flight. The message names each: `` `work/<slug>` has commits `<main>` lacks and no `stopped:` line in `proposals/<slug>/STATUS.md`: land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), or mark it stopped, then upgrade ``. Tell the owner: installing 0.3.0 again is theirs, and so is stopping a piece of work ([changing-course.md](changing-course.md), "Stopping a piece of work"). (A run that may be live is `run-live`, SKILL.md's step 2.) |
 | `factory-upgrade` | `workspace-not-repo`, `bad-ledger`, `bad-factory-version`, `settings-unreadable` | The workspace isn't a git repo of its own, its ledger has no `- next:` line, its `factory-version` can't be read, or its `.claude/settings.json` isn't the JSON it should be. Tell the owner; each is mended by hand, and the message says where. |
 | `factory-upgrade` | `project-unrecorded` | The workspace records its repo but not its project. Tell the owner, who checks that `factory.md`'s name is right and runs `git -C <workspace> config factory.project <name>`, which the message prints, in their own terminal, then upgrades again. Never run it yourself: `factory.md` is a file you edit. |
 | `factory-upgrade` | `project-mismatch` | `factory.md` names another project than the one the workspace recorded. Restore `factory.md`'s name; if the record itself is wrong, the owner corrects `factory.project` with `git config`. Never edit the record yourself. |

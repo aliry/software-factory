@@ -8,11 +8,12 @@ import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { bringBranchBack, createClone, noWorkerStarted, runnerDir, takeClone } from "../src/run/clone.ts";
+import { withLock } from "../src/run/lock.ts";
 import type { TakenClone } from "../src/run/clone.ts";
 import { alive, factory, hasRef, record, runDir, runIn, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installFakeClaude } from "./helpers/fake-claude.ts";
-import type { FakeRecord } from "./helpers/fake-claude.ts";
+import type { FakeBehavior, FakeRecord } from "./helpers/fake-claude.ts";
 import { gitEnv, tempDir, tempHome, tempRepo, TEST_RUN } from "./helpers/tmp.ts";
 
 /*
@@ -87,6 +88,30 @@ function takenWithCommit(t: TestContext): { taken: TakenClone; o: Parameters<typ
   return { taken, o, repo, env };
 }
 
+/**
+ * A git first on PATH for `env` that writes the subcommand and GIT_NO_LAZY_FETCH of each call in
+ * `repo` (`git -C <repo> …`) to `ctl/calls`, and, with `hang`, stays in that subcommand there
+ * (writing its pid to `ctl/pid`) instead of running it.
+ */
+function wrappedGit(t: TestContext, env: NodeJS.ProcessEnv, repo: string, hang?: string): { env: NodeJS.ProcessEnv; ctl: string } {
+  const bin = tempDir(t);
+  const ctl = tempDir(t);
+  const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8", env }).stdout.trim();
+  const script = [
+    "#!/bin/sh",
+    `[ "$1 $2" = "-C ${repo}" ] || exec "${real}" "$@"`,
+    'for a in "$@"; do',
+    '  case "$a" in fetch|rev-parse|merge-base) echo "$a ${GIT_NO_LAZY_FETCH:-unset}" >> "' + ctl + '/calls"; break ;; esac',
+    "done",
+    ...(hang === undefined ? [] : ['for a in "$@"; do', `  if [ "$a" = "${hang}" ]; then echo $$ > "${ctl}/pid"; exec sleep 30; fi`, "done"]),
+    `exec "${real}" "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(join(bin, "git"), script);
+  chmodSync(join(bin, "git"), 0o755);
+  return { env: { ...env, PATH: `${bin}:${env.PATH ?? process.env.PATH ?? ""}` }, ctl };
+}
+
 const refIn = (repo: string, env: NodeJS.ProcessEnv): boolean =>
   spawnSync("git", ["-C", repo, "show-ref", "--verify", "--quiet", `refs/heads/${BRANCH}`], { env }).status === 0;
 
@@ -123,6 +148,45 @@ describe("bringBranchBack takes the runs' lock in turns", { skip: process.platfo
     assert.equal(runOk("git", ["-C", repo, "rev-parse", `refs/heads/${BRANCH}`], { env }).stdout.trim(), got.head);
   });
 
+  test("a fetch that hangs under the lock ends at stepTimeoutMs, killed, the lock let go and no ref left (code M10)", async (t) => {
+    const { taken, o, repo, env } = takenWithCommit(t);
+    const git = wrappedGit(t, o.repoEnv, repo, "fetch");
+    const started = Date.now();
+    let thrown: unknown;
+    try {
+      await bringBranchBack(taken, { ...o, repoEnv: git.env, stepTimeoutMs: 1500, lockWaitMs: 1500 });
+    } catch (e) {
+      thrown = e;
+    }
+    const took = Date.now() - started;
+    assert.ok(thrown instanceof FactoryError, String(thrown));
+    assert.equal(thrown.code, "command-failed");
+    assert.match(thrown.message, /fetch .*took over 1\.5 s/);
+    assert.ok(took < 5000, `took ${took} ms`);
+    const pid = Number(readFileSync(join(git.ctl, "pid"), "utf8"));
+    assert.equal(alive(pid), false, "the hung fetch is killed");
+    assert.equal(refIn(repo, env), false);
+    // The lock is free: a second take gets it at once.
+    assert.equal(
+      (() => {
+        let ran = false;
+        withLock(o.runsDir, () => (ran = true), 100);
+        return ran;
+      })(),
+      true,
+    );
+  });
+
+  test("the fetch, rev-parse and merge-base under the lock run with GIT_NO_LAZY_FETCH=1 (code M10)", async (t) => {
+    const { taken, o, repo, env } = takenWithCommit(t);
+    const git = wrappedGit(t, o.repoEnv, repo);
+    const got = await bringBranchBack(taken, { ...o, repoEnv: git.env, stepTimeoutMs: 30_000 });
+    assert.ok(got !== null && "head" in got);
+    assert.ok(refIn(repo, env));
+    const calls = readFileSync(join(git.ctl, "calls"), "utf8").trim().split("\n");
+    for (const sub of ["fetch", "rev-parse", "merge-base"]) assert.ok(calls.includes(`${sub} 1`), `${sub}: ${calls.join(" | ")}`);
+  });
+
   test("a stop about one second in, the lock still held → { stopped: true } within two seconds, nothing fetched", async (t) => {
     const { taken, o, repo, env } = takenWithCommit(t);
     await holdLock(t, o.runsDir);
@@ -140,7 +204,7 @@ describe("bringBranchBack takes the runs' lock in turns", { skip: process.platfo
  * A factory whose fake waits for `go` after its commit and report, so a test can act while the
  * run is under way (as `gated` in run-lifecycle.test.ts).
  */
-function gated(t: TestContext): { f: Factory; go: string } {
+function gated(t: TestContext, b: Omit<FakeBehavior, "commit" | "waitFor"> = {}): { f: Factory; go: string } {
   const gate = tempDir(t);
   const go = join(gate, "go");
   t.after(() => {
@@ -148,7 +212,7 @@ function gated(t: TestContext): { f: Factory; go: string } {
     writeFileSync(go, "");
   });
   const f = factory(t);
-  f.env.PATH = `${installFakeClaude(t, { commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
+  f.env.PATH = `${installFakeClaude(t, { ...b, commit: COMMIT, waitFor: go })}:${process.env.PATH ?? ""}`;
   return { f, go };
 }
 
@@ -274,6 +338,26 @@ describe("factory-run's bring-back waits for the runs' lock in turns", { skip: p
     assert.deepEqual(rec.integrity, ["main-checkout-changed:.git/hooks/pre-commit"]);
     assert.ok(rec.kept && rec.kept.length > 0, "the clone is kept");
     assert.equal(hasRef(f, `refs/heads/${BRANCH}`), false);
+  });
+
+  test("a worker ended at a usage limit, then SIGTERM at the held lock → stopped-limit (3), its reset kept, nothing fetched (code M5)", async (t) => {
+    const { f, go } = gated(t, { exit: 1, result: { is_error: true, result: "You've hit your session limit · resets 3pm" } });
+    const runner = startBin(t, f);
+    const fake = await fakeStarted(f, "r0001");
+    await holdLock(t, join(f.workspace, "runs"));
+    writeFileSync(go, "");
+    await until(() => !alive(fake.pid), 30_000);
+    await atBringBack(f, "r0001");
+    process.kill(runner.pid, "SIGTERM");
+    const r = await runner.done;
+    assert.equal(r.code, 3, r.stderr);
+    const rec = record(f, "r0001");
+    assert.deepEqual([rec.state, rec.reason, rec.exitCode, rec.fetched], ["stopped-limit", "usage-limit", 3, false]);
+    assert.match(rec.resetsAt ?? "", /^\d{4}-\d{2}-\d{2}T15:00:00[+-]\d{2}:\d{2}$/);
+    assert.match(r.stderr, /SIGTERM came while the bring-back waited for the runs' lock: nothing was brought back/);
+    assert.ok(rec.kept && rec.kept.length > 0, "the clone is kept");
+    assert.equal(hasRef(f, `refs/heads/${BRANCH}`), false);
+    assert.doesNotMatch(r.stderr, LATE);
   });
 
   test("SIGTERM during the worker, the lock held → the runner waits, then brings the branch back", async (t) => {

@@ -176,10 +176,10 @@ test("--drop refuses, writing nothing: unknown-run, bad-run-record, not-a-task, 
   stray.kill("SIGKILL");
   await new Promise((resolve) => stray.once("exit", resolve));
 
-  // A run closed --replaced-by: its replacement is the task's latest run, and it says why.
+  // A run closed --replaced-by says so, and nothing the code doesn't check (code M8).
   put(f, rec("r0057", { state: "failed", handled: "replaced-by r0058" }));
   put(f, rec("r0058", { state: "failed" }));
-  await refused(f, "r0057", "already-handled", /run r0057 is already closed as replaced-by r0058/);
+  await refused(f, "r0057", "already-handled", /^factory-run: already-handled: run r0057 is already closed as replaced-by r0058\n$/);
   // An earlier fix round: the later round is the latest.
   writeStatus(runDir(f, "r0057"), rec("r0057", { state: "done" }));
   await refused(f, "r0057", "not-latest", /^factory-run: not-latest: r0057 is not T5's latest run; drop r0058\n$/);

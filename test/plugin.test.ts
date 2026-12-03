@@ -213,7 +213,7 @@ function runShim(name: string, path: string): { status: number | null; stdout: s
 test("a shim without a new enough node says so, exit 69", (t) => {
   // macOS has no node in /usr/bin or /bin, so the fake is the only one on these PATHs.
   for (const dir of ["/usr/bin", "/bin"]) assert.equal(existsSync(join(dir, "node")), false, `${dir}/node exists`);
-  const shims = readdirSync(join(root, "bin")).filter((name) => name !== "factory-briefing");
+  const shims = readdirSync(join(root, "bin")).filter((name) => name !== "factory-briefing" && name !== "factory-bash-check");
   assert.ok(shims.includes("factory-config") && shims.length >= 7, shims.join(" "));
   const old = fakeNode(t, "echo 20.0.0");
   for (const name of shims) {

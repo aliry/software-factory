@@ -116,6 +116,19 @@ test("--workspace names the workspace from another folder, and main-branch names
   assert.equal(f.inRemote("rev-parse", "trunk"), f.git("rev-parse", "trunk"));
 });
 
+test("a main-branch that names a run's, a spike's or a work branch is bad-config, and nothing is pushed (security M1)", (t) => {
+  for (const name of ["factory/r0057", "Spike/s1", "work/unitconv"]) {
+    const f = pushFactory(t, ["push.remote: origin", `main-branch: ${name}`]);
+    f.git("branch", name, "main");
+    f.git("switch", "-q", name);
+    const before = f.inRemote("for-each-ref", "--format=%(refname) %(objectname)");
+    const r = pushBin(f);
+    assert.equal(r.status, 65, `${name}: ${r.stderr}`);
+    assert.equal(r.stderr, `factory-push: bad-config: main-branch names a factory branch, not the main branch: ${name}\n`, name);
+    assert.equal(f.inRemote("for-each-ref", "--format=%(refname) %(objectname)"), before, `${name}: the remote changed`);
+  }
+});
+
 test("parsePushArgs takes --workspace, and nothing else", () => {
   assert.deepEqual(parsePushArgs([], "/samples/cwd"), { workspace: "/samples/cwd" });
   assert.deepEqual(parsePushArgs(["--workspace", "w"], "/samples/cwd"), { workspace: "/samples/cwd/w" });

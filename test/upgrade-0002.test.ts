@@ -29,8 +29,18 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ID = "0002-merge-tool";
 const SETTINGS = ".claude/settings.json";
 const LOCAL = ".claude/settings.local.json";
-const IN_FLIGHT =
-  `migration ${ID}: can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped`;
+/** What 0002 says of `work/<slug>`, in flight against `main`: what lands it, or stops it. */
+const inFlight = (slug: string, main = "main"): string =>
+  `\`work/${slug}\` has commits \`${main}\` lacks and no \`stopped:\` line in \`proposals/${slug}/STATUS.md\`: ` +
+  "land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), or mark it stopped, then upgrade";
+/** What 0002 says of a work branch whose name is no work's slug: no `STATUS.md` can stop it. */
+const unstoppable = (name: string): string =>
+  `\`${name}\` has commits \`main\` lacks, and its name holds no work's slug, so no \`STATUS.md\` can mark it stopped: ` +
+  "land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), then upgrade";
+/** The upgrade's refusal of 0002 for the works `lines` say. */
+const IN_FLIGHT_OF = (...lines: string[]): string =>
+  `migration ${ID}: can't run while a piece of work is in flight: ${lines.join("; ")}`;
+const IN_FLIGHT = IN_FLIGHT_OF(inFlight("unitconv"));
 const NOTES = migration.notes.map((n) => `note: ${n}`);
 
 /** 0.3.0's `coordinatorRules`: no `factory-merge`, and the integration worktree's raw `merge` before its `add`. */
@@ -295,14 +305,18 @@ test("blockedByWork: a work branch with commits main lacks and no stopped: line 
   a.git("add", "-A");
   a.git("commit", "-q", "-m", "status");
   await refused(a, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT}\n`);
-  assert.equal(migration.blockedByWork?.(a.ctx()), true);
+  assert.deepEqual(migration.blockedByWork?.(a.ctx()), [inFlight("unitconv")]);
   // The same, with GIT_DIR in the caller's environment naming an empty repo: the tool's git ignores it.
   const empty = join(a.home, "empty");
   runOk("git", ["init", "-q", empty], { env: a.env });
   await refused(a, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT}\n`, { ...a.env, GIT_DIR: join(empty, ".git") });
 
   // Names WORK_SLUG refuses are in flight, even with a STATUS.md that says stopped; so is a work with no proposals/ folder.
-  for (const name of ["work/Feature-X", "work/a/b", "work/nofolder"]) {
+  for (const [name, line] of [
+    ["work/Feature-X", unstoppable("work/Feature-X")],
+    ["work/a/b", unstoppable("work/a/b")],
+    ["work/nofolder", inFlight("nofolder")],
+  ] as const) {
     const w = workspace030(t);
     unlanded(w, name);
     if (name !== "work/nofolder") {
@@ -310,8 +324,19 @@ test("blockedByWork: a work branch with commits main lacks and no stopped: line 
       w.git("add", "-A");
       w.git("commit", "-q", "-m", "status");
     }
-    await refused(w, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT}\n`);
+    await refused(w, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT_OF(line)}\n`);
   }
+
+  // Each work in flight is named, in the order git lists them, under the main branch's own name; a stopped one isn't.
+  const many = workspace030(t, { lines: ["main-branch: trunk"] });
+  many.repoGit("branch", "trunk", "main");
+  for (const name of ["work/beta", "work/alpha", "work/gamma"]) unlanded(many, name);
+  status(many, "gamma", "# gamma\n\nstopped: by the owner, 2026-12-01\n");
+  many.git("add", "-A");
+  many.git("commit", "-q", "-m", "status");
+  const lines = [inFlight("alpha", "trunk"), inFlight("beta", "trunk")];
+  assert.deepEqual(migration.blockedByWork?.(many.ctx()), lines);
+  await refused(many, 65, `factory-upgrade: work-in-flight: ${IN_FLIGHT_OF(...lines)}\n`);
 
   // A STATUS.md whose only "stopped" is in prose.
   const prose = workspace030(t);
@@ -360,7 +385,42 @@ test("blockedByWork fails closed: a STATUS.md that is a link or a folder, a git 
   await refused(nomain, 70, /^factory-upgrade: git-failed: migration 0002-merge-tool: git can't count the commits of refs\/heads\/work\/unitconv that nosuch lacks/);
   // With no work branch nothing is counted: a main branch still unborn doesn't block the upgrade.
   const unborn = workspace030(t, { lines: ["main-branch: nosuch"] });
-  assert.equal(migration.blockedByWork?.(unborn.ctx()), false);
+  assert.deepEqual(migration.blockedByWork?.(unborn.ctx()), []);
+});
+
+test("blockedByWork fails closed on an empty main-branch and on a count that isn't a number, and its count ends its options before the ref (code M11)", async (t) => {
+  // An empty main-branch ("main-branch: " reads as empty) is bad-config, never a count against refs/heads/.
+  const empty = workspace030(t, { lines: ["main-branch: "] });
+  unlanded(empty, "work/unitconv");
+  await refused(empty, 65, `factory-upgrade: bad-config: migration ${ID}: main-branch is not set: 0002 can't tell which work has landed\n`);
+
+  // A count git exits 0 on but prints no number for: git-failed, never read as 0, a landed work.
+  const odd = workspace030(t);
+  unlanded(odd, "work/unitconv");
+  const real = runOk("/bin/sh", ["-c", "command -v git"], { env: odd.env }).stdout.trim();
+  const bin = join(odd.home, "bin");
+  mkdirSync(bin);
+  const log = join(bin, "calls.log");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase "$*" in *"rev-list --count"*) exit 0;; esac\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const env = { ...odd.env, PATH: `${bin}:${odd.env.PATH ?? "/usr/bin:/bin"}` };
+  await refused(odd, 70, /^factory-upgrade: git-failed: migration 0002-merge-tool: git can't count the commits of refs\/heads\/work\/unitconv that main lacks/, env);
+  const counts = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("rev-list --count"));
+  assert.ok(counts.length > 0);
+  for (const c of counts) assert.ok(c.endsWith(" rev-list --count --end-of-options refs/heads/work/unitconv ^refs/heads/main"), c);
+});
+
+test("0002 refuses a main-branch that names a run's, a spike's or a work branch (bad-config), naming main-branch, with nothing written", async (t) => {
+  // Under main-branch work/unitconv, rev-list work/unitconv ^work/unitconv counts 0: the work would read as landed.
+  for (const name of ["work/unitconv", "factory/r0057", "Work/x", "spike/s1"]) {
+    const w = workspace030(t, { lines: [`main-branch: ${name}`] });
+    unlanded(w, "work/unitconv");
+    const why = `factory-upgrade: bad-config: migration ${ID}: main-branch names a factory branch, not the main branch: ${name}\n`;
+    await refused(w, 65, why);
+  }
 });
 
 test("blockedByWork lets the upgrade through for a landed work and a stopped one", async (t) => {
@@ -371,7 +431,7 @@ test("blockedByWork lets the upgrade through for a landed work and a stopped one
   status(w, "halted", "# halted\n\nstopped: by the owner, 2026-12-01\n");
   w.git("add", "-A");
   w.git("commit", "-q", "-m", "stopped");
-  assert.equal(migration.blockedByWork?.(w.ctx()), false);
+  assert.deepEqual(migration.blockedByWork?.(w.ctx()), []);
   const r = await w.upgrade([]);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stdout, `migration ${ID}: applied\n`);

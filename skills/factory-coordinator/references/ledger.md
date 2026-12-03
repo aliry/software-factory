@@ -18,7 +18,21 @@ One entry per step, newest last. The start-up hook reads it: the `## ` headings,
 - **`- result:`** the status and the numbers that matter: tests, findings by severity, the satisfaction score, or the merge's commit. It names the ids of the decisions the step made, as `2 fixes, 1 parked (D0012, D0013)`, which ties the entry to their lines in `ledger/rulings.md`.
 - **`- next:`** the very next step, specific enough to resume from with no memory. Every entry has one, and it is always last.
 
-A run that is started gets an entry too (`M1 T3: builder started`, with its run id).
+A run that is started gets an entry too (`M1 T3: builder started`, with its run id). The entry that starts a task's line (its first build, a fresh build, or a rebuild) adds `line base <sha>` to its result: the task base, in full.
+
+**A wave** has two entries of its own, with context the milestone alone: one when it starts, giving its base, its tasks and the caps, and one when it closes, giving each task's merge and suite run and the work branch's head:
+
+```text
+## 2026-12-02 10:05 — M2: wave 1 started
+- run: none
+- result: base 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432 on work/unitconv; tasks 5, 6, 8 (graph --work, merged 1-4); parallel.builders 2 (profile), parallel.checks 3 (defaults)
+- next: builders of T5 and T6; T8 when a slot frees
+
+## 2026-12-02 12:40 — M2: wave 1 closed
+- run: none
+- result: merged T5 (3a4b5c6; suite r0062 passed), T6 (1a2b3c4; suite r0063 passed), T8 (r0064 @ 8e9f0a1; suite r0067 passed, quiet); head 6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a
+- next: wave 2: task 7
+```
 
 Some entries hold more, before `- next:`:
 - **`- deferred minor:`** `<file:line> <what, in one line of your words>`, one per Minor finding of a task review, which never enters the fix loop. The final review gets them ([final-and-merge.md](final-and-merge.md)).

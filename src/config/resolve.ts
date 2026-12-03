@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import type { Engine } from "../engines/engine.ts";
@@ -177,22 +178,52 @@ export const isRepoRelative = (v: string): boolean =>
   v !== "" && !isAbsolute(v) && !v.startsWith("~") && !v.split("/").includes("..");
 /** A glob character, which no `parallel.shared-files` entry may hold: each entry is a path or a folder. */
 const GLOB_CHAR = /[*?[\]{}]/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+/**
+ * One `parallel.shared-files` entry that can reach nothing as more than a canonical repo path: not
+ * empty, not shaped like an option (`-`) or a git pathspec magic (`:`), not absolute or `~`-based,
+ * canonical (no `..` or `.` part, no doubled `/`, so no leading `./`), and holding no control or
+ * glob character. A folder keeps its one trailing `/`. `factory-config check` and the graph
+ * (`checkSharedFiles`) both use it.
+ */
+export function isSharedFilesEntry(entry: string): boolean {
+  const parts = entry.split("/");
+  if (parts.at(-1) === "") parts.pop();
+  return (
+    entry !== "" &&
+    !/^[-:~/]/.test(entry) &&
+    !CONTROL.test(entry) &&
+    !GLOB_CHAR.test(entry) &&
+    parts.length > 0 &&
+    parts.every((p) => p !== "" && p !== "." && p !== "..")
+  );
+}
 /**
  * `parallel.shared-files`' value: repo paths separated by `,`, each trimmed, a folder ending in `/`.
- * Empty means none; an entry that is empty, not repo-relative (`isRepoRelative`) or holds a glob
- * character is `bad-value`.
+ * Empty means none; an entry `isSharedFilesEntry` refuses is `bad-value`.
  */
-const isSharedFiles = (v: string): boolean =>
-  v.trim() === "" ||
-  v.split(",").every((p) => {
-    const entry = p.trim();
-    return isRepoRelative(entry) && !GLOB_CHAR.test(entry);
-  });
+const isSharedFiles = (v: string): boolean => v.trim() === "" || v.split(",").every((p) => isSharedFilesEntry(p.trim()));
 const pathList = (v: string): string[] =>
   v
     .split(",")
     .map((p) => p.trim())
     .filter((p) => p !== "");
+
+/**
+ * Whether a `main-branch` value names a branch the factory keeps for its own (`factory/<run>`,
+ * `spike/<id>`, `work/<slug>`): its first path component, case-folded, is `factory`, `spike` or
+ * `work`. Such a branch is never the main branch, and naming it as one would put a run's or a
+ * work's commits below the main branch, where no check of them looks (S31).
+ */
+export function isReservedMainBranch(v: string): boolean {
+  const first = (v.split("/")[0] ?? "").toLowerCase();
+  return first === "factory" || first === "spike" || first === "work";
+}
+
+/** The refusal of a reserved `main-branch` (`isReservedMainBranch`), worded once for every tool; its control characters escaped. */
+export function reservedMainBranchMessage(v: string): string {
+  return `main-branch names a factory branch, not the main branch: ${escapeControls(v)}`;
+}
 
 /**
  * True for a URL that carries a credential in its user info: a `user:password@` in any URL with a
@@ -251,7 +282,12 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["scope", (v) => v === "" || isRepoRelative(v)],
   [
     "main-branch",
-    (v) => /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v) && !v.includes("..") && !v.endsWith("/") && !v.endsWith(".lock"),
+    (v) =>
+      /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v) &&
+      !v.includes("..") &&
+      !v.endsWith("/") &&
+      !v.endsWith(".lock") &&
+      !isReservedMainBranch(v),
   ],
   ["autonomy", (v) => member(PRESETS, v) || LEVEL_ALIASES.has(v)],
   ["auto-resume", (v) => v === "off" || v === "on"],

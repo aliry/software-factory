@@ -20,7 +20,7 @@ import type { RunRecord } from "../run/status.ts";
 import { approvedPlan, driftMessage } from "../work/approved.ts";
 import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
-import { workState } from "../work/merged.ts";
+import { short, tn, unrecordedMessage, workState } from "../work/merged.ts";
 import type { WorkState } from "../work/merged.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
 
@@ -132,9 +132,6 @@ export function inIntegration(
   };
 }
 
-/** A run's task as the tool prints it: `T5`, `F2`, `suite`, or `-` for none. */
-const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
-const short = (sha: string): string => sha.slice(0, 7);
 
 /** `path` realpathed, in its on-disk case, or undefined when it can't be. */
 function real(path: string): string | undefined {
@@ -165,24 +162,6 @@ function theRecord(ctx: WorkContext, project: string, id: string): { r: Mergeabl
   return { r: { ...r, work: r.work, head: r.head }, records };
 }
 
-/** Step 5's refusal for the first unrecorded commit on `branch`, and how many more there are. */
-function unrecordedMessage(
-  first: { sha: string; run: string | undefined },
-  more: number,
-  records: readonly RunRecord[],
-  own: Map<string, string>,
-  branch: string,
-): string {
-  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
-  const at = `${short(first.sha)} on ${branch}`;
-  const what =
-    by === undefined
-      ? `${at} is a merge no run's record names; ask the owner`
-      : own.get(first.sha) === by.id
-        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
-        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
-  return more > 0 ? `${what} (and ${more} more)` : what;
-}
 
 /**
  * Step 6.1, records only: the run's line, from its `base` to the run whose `head` it is, and so on,
@@ -467,11 +446,11 @@ function mergeChecked(
  * (`no-integration`); then, under one `withLock`, every step in the spec's order, each git call in
  * the Global Constraints' forms: the integration worktree's through `inIntegration`, the product
  * repo's through `pinnedGit`. Step 4 adopts a merge of the head already on the branch that passes
- * (`adoptable`, then steps 6, 8 and 9 at its first parent), and step 5 doesn't block it. Returns
- * the line to print.
+ * (`adoptable`, then steps 6, 8 and 9 at its first parent), and step 5 doesn't block it; one whose
+ * first parent already holds the head is `in-work`. Returns the line to print.
  */
 export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): string {
-  if (args.run === undefined) throw usage("no run id: --main is mergeMain's");
+  if (args.run === undefined) throw usage("factory-merge needs a run id or --main <slug>");
   const id = args.run;
   const { ctx, project } = opened(args.workspace, env);
   // Before any git: a record that can't be read, or isn't mergeable, reaches none.
@@ -508,6 +487,12 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
         const inWork = `${id}'s head ${short(head)} is on ${branch} with no merge of its own; ask the owner`;
         const adopt = adoptable(i, records, own, T, head, mainBranch);
         if (adopt === undefined) throw refuse("in-work", inWork);
+        // A first parent that already holds the head (a commit-tree can make one): nothing of the head to adopt.
+        const holds = i.read(["merge-base", "--is-ancestor", "--end-of-options", head, adopt.at]);
+        if (holds.status === 0) {
+          throw refuse("in-work", `${inWork} (${short(adopt.merge)} isn't adopted: its first parent ${short(adopt.at)} already holds the head)`);
+        }
+        if (holds.status !== 1) throw gitFailed(`git can't tell whether ${short(adopt.at)} holds ${id}'s head`, holds);
         // An `in-work` run is adopted or refused `in-work` (spec 6.4), whatever step refuses its merge; a git failure stays one.
         try {
           commitSet(m, adopt.at);

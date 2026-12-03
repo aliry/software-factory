@@ -1,7 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
+import { isReservedMainBranch, loadConfig, PROJECT_NAME, reservedMainBranchMessage } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -173,7 +173,7 @@ function keptClones(dir: string): string[] {
  * <name> merged|unmerged` for each `factory/*` and `spike/*` branch, against `main-branch`;
  * `leftovers: none` when there are neither. Returns 0.
  * Refuses (65) `workspace-unregistered` for a workspace `factory-init` didn't make, `bad-config` for a
- * project or `main-branch` that isn't set, or a `main-branch` the repo lacks, `bad-repo` for a repo
+ * project or `main-branch` that isn't set, a `main-branch` naming a factory branch, or one the repo lacks, `bad-repo` for a repo
  * that isn't one, and `repo-unrecorded` or `repo-mismatch` for one that isn't the repo the workspace
  * recorded, before git runs in it.
  */
@@ -184,6 +184,7 @@ export function leftovers(args: LeftoversArgs, io: RunIo): number {
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const main = setting(loaded, "main-branch");
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
   const env = ownerGitEnv(io.env);
   // The recorded repo's path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);

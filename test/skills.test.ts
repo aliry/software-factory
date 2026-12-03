@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -337,7 +337,7 @@ test("the README's factory-merge line says what the tool does, and no more", () 
   codes.push("in-work", "unrecorded-merge", "sibling-ancestor", "merge-conflict", "plan-drift", "guard-hit", "git-failed", "lock-busy");
   for (const code of codes) assert.ok(line.includes(`\`${code}\``), `the README's factory-merge line doesn't name ${code}`);
   for (const anchor of [
-    "takes only the run id, reads the slug from the run's record",
+    "takes a run id, or `--main <slug>` (below), reads the slug from the run's record",
     "the merge, and every check of the run and of the work branch it merges onto, run under the runs' lock",
     "own commits of a run that isn't on this run's line",
     "a merge that fails is undone with `git merge --abort`, and when that fails too it says so",
@@ -521,6 +521,12 @@ const CHECK_IN_PROMPT =
   "If no run is live or limit-stopped, or this is the third check-in in a row " +
   "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
+/** The check-in's prompt at `auto-resume: off`: it notifies, and starts, restarts or continues nothing. */
+const NOTIFY_CHECK_IN_PROMPT =
+  "Factory check-in for <workspace>, notify only: run factory-briefing; ledger each run that ended; tell the owner in one line what finished " +
+  "and what you would do next; start, restart or continue nothing. If no run is live, or this is the third check-in in a row at which " +
+  "no run ended, delete this check-in with CronDelete and say so in one line.";
+
 /** The decision log's line form (spec 13.5, R76): an id, a class and who decided. */
 const DECISION_FORMAT = "- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>";
 
@@ -552,12 +558,30 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
   assert.equal(body.includes("## Rulings"), false, "SKILL.md still has a Rulings section");
 });
 
-test("the check-in is made only at auto-resume: on, and a limit stop waits for the owner at off", () => {
+test("the check-in acts at auto-resume: on, only notifies at off, and a limit stop waits for the owner at off", () => {
   const files: [string, string, string[]][] = [
     [
       "SKILL.md",
       coordinatorFile("SKILL.md"),
-      [CHECK_IN_PROMPT, "factory-config get auto-resume", "CronList", "CronDelete", "check-in-idle", "never polled"],
+      [
+        CHECK_IN_PROMPT,
+        NOTIFY_CHECK_IN_PROMPT,
+        "factory-config get auto-resume",
+        "CronList",
+        "CronDelete",
+        "check-in-idle",
+        "never polled",
+        "while any run is live, make the check-in too, but a notify-only one",
+        "it starts, restarts and continues nothing",
+        "no one-shot at a reset",
+        // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
+        "first, when CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete, whether a run is live or not: at `off` it must never fire.",
+        "At `off`, an acting check-in CronList shows is deleted whenever you see it, a run live or not.",
+        "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
+        "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
+        "A listed check-in of the other kind is deleted with CronDelete first.",
+        "turned `off`, delete the acting check-in with CronDelete",
+      ],
     ],
     [
       "runs.md",
@@ -569,14 +593,165 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
         "### At `auto-resume: off`",
         "nothing restarts until",
         "when the owner asks where things stand",
+        "At `off` it only notifies",
+        "No one-shot, and the check-in only notifies",
+        "Starting a run makes it when CronList shows none of that kind for this workspace",
+        "A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.",
       ],
     ],
-    ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
+    [
+      "learning.md",
+      coordinatorFile("references/learning.md"),
+      [
+        "A change of `auto-resume`",
+        "a run that hangs",
+        "at `off`, nothing spends the owner's usage pool while they are away, though a notify-only check-in still tells them what finished while a run is live",
+      ],
+    ],
     ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
+    [
+      "trial/onboarding/runbook.md",
+      readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8"),
+      [
+        "While a run is live it shows one check-in, the notify-only one (its prompt starts `Factory check-in for <workspace>, notify only`); right after the stop and at the end it shows none.",
+        "At no point is there an acting check-in or a one-shot job.",
+      ],
+    ],
     ["README.md", readFileSync(join(root, "README.md"), "utf8"), ["auto-resume"]],
   ];
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+  }
+});
+
+test("the old check-in wording is gone: no line says there is no check-in at off", () => {
+  const docs: [string, string][] = [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ...["README.md", "defaults/factory.md", "templates/profile.md"].map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]),
+    // The owner follows the trial runbooks live, so they must not call a notify-only check-in a failure.
+    ...["trial", "trial/onboarding"].flatMap((d) =>
+      readdirSync(join(root, d))
+        .filter((f) => f.endsWith(".md"))
+        .map((f): [string, string] => [`${d}/${f}`, readFileSync(join(root, d, f), "utf8")]),
+    ),
+  ];
+  for (const [name, text] of docs) {
+    for (const gone of [
+      "make no check-in",
+      "exists only at `auto-resume: on`",
+      "At `off` there is none",
+      "At `off`, there is none",
+      "no check-in and no one-shot",
+      "no scheduled check-ins",
+      "nothing is scheduled",
+      "**No check-in.**",
+      "At no point is there a check-in",
+    ]) {
+      assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("every command that may outlive the turn runs in the background with a notice, never detached; the hook refuses a detach", () => {
+  for (const [name, text] of [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ["runs.md", coordinatorFile("references/runs.md")],
+  ] as const) {
+    for (const anchor of [
+      "Every command that may outlive the turn (a run, a suite, a build, a deploy, any long tool) is started with the Bash tool's `run_in_background`, or watched with Monitor, so its end produces a notice.",
+      "Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen.",
+      "When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.",
+      "`factory-bash-check`",
+      "refuses the common detaching forms",
+    ]) {
+      assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+    }
+  }
+  // The hook's reach, said no stronger than the code (security m3).
+  const changelog = readRepo("CHANGELOG.md").split("\n").find((l) => l.startsWith("- **The `factory-bash-check` hook.**")) ?? "";
+  for (const anchor of ["refuses the common detaching forms", "not a security boundary", "a command built from a variable gets past"]) {
+    assert.ok(changelog.includes(anchor), `the changelog's hook line doesn't say ${anchor}`);
+  }
+});
+
+test("parallel.md's dependencies and environment: each clone installs its own, never linked; why; NEEDS_CONTEXT; the controller's check", () => {
+  const text = coordinatorFile("references/parallel.md");
+  for (const anchor of [
+    "## Dependencies and the environment",
+    // 1. Each clone its own install, never a link.
+    "Every parallel clone or worktree installs its own dependencies, with the project's own install command (lifecycle scripts off where the toolchain allows)",
+    "A dependency folder (`node_modules`, a virtualenv, `vendor`) is never linked or shared between clones, and never points outside its clone.",
+    // 2. Why.
+    "an ignore rule ending in a slash (`node_modules/`) matches folders, not links",
+    "so every dirty-tree check fails",
+    "a lookup that leaves the clone fails (`EPERM`) while a real install passes",
+    // 3. A builder stops.
+    "When the environment fails, a builder stops and reports `NEEDS_CONTEXT` with the failure",
+    "It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.",
+    // 4. The controller, outside the factory: the coordinator runs no product code, and no worker unsets every GIT_*.
+    "4. A controller outside the factory, when one checks the work, verifies each task in its own clone, with its own install and with every `GIT_*` variable unset",
+    "You never do: you run no product code ([SKILL.md](../SKILL.md), Isolation). Your check of a task is its workers' reports and the suite run, each in its own clone with its own install.",
+    "Never put that `GIT_*` clause into a worker's brief: a worker keeps the runner's own git variables ([runs.md](runs.md)).",
+    // Points 1 and 3 reach the builders: parallel.md is the coordinator's, so the brief carries them.
+    "Every parallel builder's brief says points 1 and 3, in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.",
+  ]) {
+    assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  }
+  const point4 = text.split("\n").find((line) => line.includes("verifies each task in its own clone"));
+  assert.ok(point4 && !point4.includes("(you,"), `parallel.md's point 4 makes the coordinator the one who verifies: ${point4}`);
+  // The trap's old wording is absent from every coordinator file.
+  for (const file of ["SKILL.md", ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f) => `references/${f}`)]) {
+    const body = coordinatorFile(file);
+    for (const trap of [/\b(?:ln -s|symlink|link)\b[^.\n]*node_modules/i, /share(?:d)? (?:one|a single) `?node_modules/i, /reuse[^.\n]*node_modules/i]) {
+      for (const line of body.split("\n")) {
+        if (trap.test(line) && !/never linked/.test(line) && !/matches folders, not links/.test(line)) {
+          assert.fail(`${file} holds the trap's wording: ${line}`);
+        }
+      }
+    }
+  }
+});
+
+test("parallel.md: full suites of parallel tasks one at a time; builders run only the tests covering their change", () => {
+  const text = coordinatorFile("references/parallel.md");
+  for (const anchor of [
+    "Full test suites of parallel tasks run one at a time on one machine (or within a small cap), while builders run only the test files covering their change.",
+    "a load average of 60",
+    "builders then edited shared tests' timing, out of scope",
+    "A test failing outside a task's files is not that task's to change.",
+  ]) {
+    assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  }
+});
+
+test("a parallel builder's brief limits it to the tests covering its change, as the builder role's exception allows", () => {
+  const parallel = coordinatorFile("references/parallel.md");
+  const anchor = "Every parallel builder's brief limits it to the test files covering its change, as the builder role allows in a parallel wave";
+  assert.ok(parallel.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  const role = readFileSync(join(root, "roles/builder.md"), "utf8");
+  for (const exception of [
+    "in a parallel wave, your brief may limit you to the test files covering your change; the full suite is then run separately, one at a time",
+    "unless your brief limits you to the tests covering your change, as step 3 of Your job says",
+  ]) {
+    assert.ok(role.includes(exception), `roles/builder.md doesn't say ${exception}`);
+  }
+  const rebuild = coordinatorFile("references/milestones.md")
+    .split("\n")
+    .find((line) => line.includes("**Its brief** is the task's own brief as before"));
+  assert.ok(
+    rebuild?.includes("then run the full suite, or, in a parallel wave, only the test files covering its change when the brief limits it so, as the builder role allows"),
+    `milestones.md's rebuild brief doesn't say what the builder role says: ${rebuild}`,
+  );
+});
+
+test("factory-merge --main's not-on-main and the reserved main-branch names are named, with what to do", () => {
+  const runs = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |",
+    "a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`",
+  ]) {
+    assert.ok(runs.includes(anchor), `runs.md doesn't say ${anchor}`);
   }
 });
 
@@ -752,10 +927,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
   [
     "milestones.md",
     [
-      "factory-guard work/<slug>..factory/<run-id>",
+      "factory-merge <run-id>",
       "git cherry-pick -n",
       "stays at `max`",
-      "--no-ff",
       "fix-rounds.cap",
       "parallel.builders",
       "factory-metrics --milestone <milestone>",
@@ -1271,7 +1445,7 @@ const MODE_WORDING: [role: string, phrase: string][] = [
 
 test("briefs.md says how a brief is made: factory-plan, the modes' wording, and what never goes in", () => {
   const text = coordinatorFile("references/briefs.md");
-  const anchors = ["factory-plan check <integration>/", "factory-plan task <integration>/"];
+  const anchors = ["factory-plan check proposals/<slug>/plan-v<n>.md", "factory-plan task --work <slug> <n> --out briefs/"];
   anchors.push("FIX_BASE", "BASE", "HEAD", "Global Constraints", "proposals/");
   anchors.push("## Onboarding", "first error line", "current-system.md");
   anchors.push("## The toolchain check", "refused by the sandbox", "needs a service outside the sandbox");
@@ -1290,7 +1464,10 @@ test("the coordinator reads a plan with factory-plan: each version before its re
   const check = "factory-plan check proposals/<slug>/plan-v<n>.md";
   assert.ok(design.includes(check), "design-phase.md doesn't check each plan version");
   const milestones = coordinatorFile("references/milestones.md");
-  for (const anchor of ["factory-plan check <integration>/", "factory-plan task <integration>/"]) {
+  for (const anchor of [
+    "factory-plan check proposals/<slug>/plan-v<n>.md",
+    "factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md",
+  ]) {
     assert.ok(milestones.includes(anchor), `milestones.md doesn't say ${anchor}`);
   }
   for (const rel of ["references/briefs.md", "references/milestones.md"]) {
@@ -1776,16 +1953,16 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
     "`git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …`",
     "`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> …`",
     // The pin is one word: a spaced path quotes all of it, as `shellWord` writes the rule.
-    "`-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks'`",
-    "`'--git-dir=/Users/me/My Code/app/.git/worktrees/integration'`",
+    "`-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks'`",
+    "`'--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration'`",
     "`<integration-gitdir>` the integration worktree's own git folder, `<repo>/.git/worktrees/integration`",
   ]) {
     assert.ok(skill.includes(says), `SKILL.md doesn't say ${says}`);
   }
   assert.ok(
-    coordinatorRules({ workspace: "/w", repo: "/Users/me/My Code/app", integration: "/i" }).includes(
-      "Bash(git -C /i '--git-dir=/Users/me/My Code/app/.git/worktrees/integration' --work-tree=/i " +
-        "-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks' add:*)",
+    coordinatorRules({ workspace: "/w", repo: "/Volumes/Work/My Code/app", integration: "/i" }).includes(
+      "Bash(git -C /i '--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration' --work-tree=/i " +
+        "-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks' add:*)",
     ),
     "SKILL.md's quoted pin isn't the rule's",
   );
@@ -2773,22 +2950,22 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(c17.includes(`Re-run it after a Copilot CLI upgrade, before a Copilot role runs on the new version; a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
 
-test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migration since 0.2.0), and the README's Status names it", () => {
+test("0.4.0 is released: the changelog dates it, starting with its Upgrade line for 0002-merge-tool, and the README's Status names it, with the trial the owner's", () => {
   const changelog = readRepo("CHANGELOG.md");
-  const heading = /^## 0\.3\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
-  assert.ok(heading, "the changelog has no `## 0.3.0 (<YYYY-MM-DD>)` heading");
-  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has `## Unreleased`");
-  assert.equal(sectionOf(changelog, heading[0]).trimStart().startsWith("- **Upgrade**"), false, "the 0.3.0 section starts with an Upgrade line, with no migration");
-  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0.4.0's 0002 was added since 0.2.0: its release needs its Upgrade line");
+  const heading = /^## 0\.4\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
+  assert.ok(heading, "the changelog has no `## 0.4.0 (<YYYY-MM-DD>)` heading");
+  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
+  const section = sectionOf(changelog, heading[0]).trimStart();
+  assert.ok(section.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
+  assert.ok((section.split("\n")[0] ?? "").includes("`0002-merge-tool`"), "the 0.4.0 Upgrade line doesn't name 0002-merge-tool");
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0001 and 0002 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
-  assert.ok(status.startsWith("Version 0.3.0."), "the README's Status doesn't start `Version 0.3.0.`");
-  assert.ok(status.includes("the re-trial and the onboarding trial are to run on this release candidate, 0.3.0."), "the README's Status doesn't put the trials on this release candidate");
-  assert.equal(status.includes("are to run on 0.2.0"), false, "the README's Status still puts the trials on 0.2.0");
-  assert.ok(
-    status.includes("Workers on GitHub's Copilot CLI, described below, are in 0.3.0 (see the [changelog](CHANGELOG.md)); 0.3.0 is a release candidate until the owner's trial: no real Copilot run has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see Status)."),
-    "the README doesn't say the Copilot work is in the 0.3.0 release candidate",
-  );
-  assert.equal(readRepo("README.md").includes("are under `## Unreleased`"), false, "the README still calls the Copilot work unreleased");
+  assert.ok(status.startsWith("Version 0.4.0."), "the README's Status doesn't start `Version 0.4.0.`");
+  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.4.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
+  assert.equal(status.includes("0.3.0 is a release candidate"), false, "the README's Status still names 0.3.0 as a release candidate");
+  assert.ok(status.includes("0.4.0: the same plan run under `parallel.mode: auto` and under `off` as the control, with a short Copilot leg, workers on GitHub's Copilot CLI."), "the README's Status doesn't say what the owner's trial runs");
+  assert.ok(status.includes("The end-to-end trial's kit, with its Copilot leg, is in [trial/](trial/runbook.md); the parallel run and its control are set up as the parallel workers' design, section 10.4, describes ([docs/design/2026-11-30-parallel-workers.md](docs/design/2026-11-30-parallel-workers.md))."), "the README's Status doesn't point to the trial kit and to section 10.4 for the parallel run");
+  assert.ok(status.includes("Workers on GitHub's Copilot CLI, described below, came in 0.3.0, and parallel tasks in 0.4.0 (see the [changelog](CHANGELOG.md)); both wait for the owner's trial: no real Copilot run, and no parallel run, has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see above)."), "the README's Status doesn't say that no real Copilot run and no parallel run has gone through the factory");
 });
 
 test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
@@ -2831,7 +3008,7 @@ test("C17's one PASS is recorded with its conditions, and no doc claims more of 
 
   const status = sectionOf(readRepo("README.md"), "## Status");
   assert.ok(
-    status.includes("0.3.0 is a release candidate: its Copilot leg, workers on GitHub's Copilot CLI, is still the owner's trial, to run on this release candidate. The Keychain denial's probe, [C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117 with the owner's own `copilot login`: one run, on that Mac and that Copilot version, and it shows nothing about Claude workers"),
+    status.includes("The Keychain denial's probe, [C17](docs/verified-cli.md#c17-the-keychain-denials-positive-control), passed once, on the owner's Mac on 2026-12-01, on Copilot CLI 1.0.117 with the owner's own `copilot login`: one run, on that Mac and that Copilot version, and it shows nothing about Claude workers"),
     "the README's Status doesn't give C17's one PASS with its conditions",
   );
   assert.equal(status.includes("has not been run on a real account"), false, "the README's Status still says C17 is unrun");
@@ -2856,4 +3033,275 @@ test("C17's one PASS is recorded with its conditions, and no doc claims more of 
       assert.equal(readRepo(rel).includes(claim), false, `${rel} says ${claim}`);
     }
   }
+});
+
+/** The inline code spans of a line: a run of backticks to the next run of the same length (CommonMark). */
+function codeSpans(line: string): string[] {
+  const spans: string[] = [];
+  const runAt = (i: number): number => {
+    let j = i;
+    while (line[j] === "`") j++;
+    return j - i;
+  };
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    const n = runAt(i);
+    let k = i + n;
+    let close = -1;
+    while (k < line.length) {
+      if (line[k] !== "`") {
+        k++;
+        continue;
+      }
+      const m = runAt(k);
+      if (m === n) {
+        close = k;
+        break;
+      }
+      k += m;
+    }
+    if (close < 0) {
+      i += n;
+      continue;
+    }
+    let body = line.slice(i + n, close);
+    if (body.length > 2 && body.startsWith(" ") && body.endsWith(" ")) body = body.slice(1, -1);
+    spans.push(body);
+    i = close + n;
+  }
+  return spans;
+}
+
+/** A simple command that runs git (`git` or a path ending in `/git`) with `merge` as one of its later words (R145). */
+function isRawMerge(words: readonly string[]): boolean {
+  const [first, ...rest] = words;
+  return first !== undefined && (first === "git" || first.endsWith("/git")) && rest.includes("merge");
+}
+
+/**
+ * R145's exempt lines: each forbids a raw merge rather than giving one, pinned by its file in the
+ * coordinator skill and its full trimmed text, and each must be found.
+ */
+const RAW_MERGE_EXEMPT: readonly { file: string; line: string }[] = [
+  {
+    file: "SKILL.md",
+    line: "**Commands run as written.** Setup gave this folder allow rules for most of the commands this skill and its references show, and the `acceptEdits` mode, with your integration worktree as an additional folder: edits and file commands in this folder and in that worktree go through, and so does each command that matches a rule. In those commands, type `<workspace>`, `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character, as the rules hold them: `<workspace>` is this folder, `<repo>` is the `repo` line of `factory.md`, and `<integration>` is `~/.factory-worktrees/<project>/integration` with the home folder written out. Every git command names its repo with `-C`, never by the folder it runs in, and every git command in this folder or in the integration worktree pins that repo's own hooks folder: `git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …` here, and `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> …` there, where `<hooks>` is the product repo's hooks folder, `<repo>/.git/hooks`, and `<integration-gitdir>` the integration worktree's own git folder, `<repo>/.git/worktrees/integration`, each as the workspace's `.claude/settings.json` writes it. So the repos' own hooks run, and never a hooks folder their files hold, and git never reads a `.git` in the integration folder, which you can write. Each option with its value, and the hooks pin, is one shell word: when its path holds a space or another shell character, quote the whole word, as in `-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks'` and `'--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration'`. A path written another way (relative, with `~`, or with a trailing `/`), or a git command without its `-C` or its pin, matches no rule, and the command asks the owner. So does every command no rule covers: a raw `git push` above all; `git log`, `diff`, `show` and `grep`, `git worktree add` and branch deletes, whose arguments can write files or run programs; and a raw `git switch -c`, `git merge --ff-only` or `git merge`, which git's `--no-<option>` forms would widen, and which the coordinator never runs. Those ask even in an unattended check-in. A work branch is made with `factory-branch <slug>` instead, every merge onto a work branch with `factory-merge <run-id>`, the landing onto the main branch with `factory-land <slug>`, and the push of the main branch to the remote `push.remote` names with `factory-push`: each builds its one git command itself and takes nothing else, so its rule covers it. `factory-deploy` takes nothing either: it runs only the local deploy block the owner approved, as the main branch holds it ([final-and-merge.md](references/final-and-merge.md)).",
+  },
+  {
+    file: "references/parallel.md",
+    line: "- **Every merge is `factory-merge`'s,** in both modes: never a raw `git merge`, which the coordinator never runs.",
+  },
+  { file: "references/final-and-merge.md", line: "Never another kind of merge here, and never a `git merge` of your own onto the main branch." },
+];
+
+/**
+ * R145's check of a coordinator skill folder: every fenced line of its SKILL.md and references (any
+ * language, a trailing `\\` joining the next line) and every inline code span of the other lines, each
+ * through `shellCommands`. Returns each raw merge found as `<file>:<line>: <text>`, the exempt lines
+ * aside, and each exempt line not found as `<file>: <text>`.
+ */
+function rawMerges(skillDir: string): { hits: string[]; missing: string[] } {
+  const files = ["SKILL.md", ...readdirSync(join(skillDir, "references")).filter((f) => f.endsWith(".md")).sort().map((f) => `references/${f}`)];
+  const hits: string[] = [];
+  const found = new Set<string>();
+  for (const file of files) {
+    const text = readFileSync(join(skillDir, file), "utf8");
+    const fenced = fencedLines(text);
+    const inFence = new Set(fenced.map((l) => l.n));
+    for (let k = 0; k < fenced.length; k++) {
+      const first = fenced[k];
+      if (first === undefined) continue;
+      let line = first.line;
+      while (line.endsWith("\\") && k + 1 < fenced.length) line = `${line.slice(0, -1)} ${fenced[++k]?.line ?? ""}`;
+      if (shellCommands(line).some(({ words }) => isRawMerge(words))) hits.push(`${file}:${first.n}: ${line.trim()}`);
+    }
+    text.split("\n").forEach((line, i) => {
+      if (inFence.has(i + 1) || /^\s*(`{3,}|~{3,})/.test(line)) return;
+      const exempt = RAW_MERGE_EXEMPT.find((e) => e.file === file && e.line === line.trim());
+      if (exempt !== undefined) {
+        found.add(`${exempt.file}: ${exempt.line}`);
+        return;
+      }
+      for (const span of codeSpans(line)) {
+        if (shellCommands(span).some(({ words }) => isRawMerge(words))) hits.push(`${file}:${i + 1}: ${span}`);
+      }
+    });
+  }
+  const missing = RAW_MERGE_EXEMPT.map((e) => `${e.file}: ${e.line}`).filter((e) => !found.has(e));
+  return { hits, missing };
+}
+
+test("no reference, nor SKILL.md, holds a raw git … merge command: only R145's three prohibitions name one (R145)", () => {
+  const { hits, missing } = rawMerges(join(root, "skills/factory-coordinator"));
+  assert.deepEqual(hits, [], "a raw git … merge in the coordinator skill");
+  assert.deepEqual(missing, [], "an exempt line of R145 is gone or changed");
+});
+
+test("the raw-merge check finds a merge behind global options, in a fenced line or elided, and passes merge-base and --no-merges (R145)", (t) => {
+  const copy = join(tempDir(t), "factory-coordinator");
+  cpSync(join(root, "skills/factory-coordinator"), copy, { recursive: true });
+  const runs = join(copy, "references/runs.md");
+  const original = readFileSync(runs, "utf8");
+  const withLine = (added: string): { hits: string[]; missing: string[] } => {
+    writeFileSync(runs, `${original}\n${added}\n`);
+    return rawMerges(copy);
+  };
+  for (const added of [
+    "Then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/r0001`.",
+    "```sh\ngit -C <repo> merge x\n```",
+    "Undo it with `git … merge --abort`.",
+  ]) {
+    const { hits, missing } = withLine(added);
+    assert.equal(hits.length, 1, `not one hit for ${added}: ${hits.join("; ")}`);
+    assert.ok(hits[0]?.startsWith("references/runs.md:"), `the hit isn't runs.md's: ${hits[0] ?? ""}`);
+    assert.deepEqual(missing, []);
+  }
+  for (const added of ["Check it with `git -C <repo> merge-base --is-ancestor a b`.", "List them with `git log --no-merges`."]) {
+    assert.deepEqual(withLine(added).hits, [], `a hit for ${added}`);
+  }
+  writeFileSync(runs, original);
+
+  const skill = join(copy, "SKILL.md");
+  const text = readFileSync(skill, "utf8");
+  const changed = "which the coordinator never ran. Those ask";
+  assert.ok(text.includes("which the coordinator never runs. Those ask"), "SKILL.md's paragraph lacks the word this test changes");
+  writeFileSync(skill, text.replace("which the coordinator never runs. Those ask", changed));
+  const { hits, missing } = rawMerges(copy);
+  assert.ok(hits.some((h) => h.startsWith("SKILL.md:") && h.endsWith(": git merge")), `the changed paragraph isn't a hit: ${hits.join("; ")}`);
+  assert.deepEqual(missing, [`SKILL.md: ${RAW_MERGE_EXEMPT[0]?.line ?? ""}`], "the changed exemption isn't reported missing");
+});
+
+test("the README covers parallel workers: the keys, the waves, the plan's lines, the rulings, the resources and the residuals (spec 11, 8.5, 12)", () => {
+  const readme = readRepo("README.md");
+  const config = sectionOf(readme, "## Configuration");
+  for (const anchor of [
+    "- **`parallel.mode`**, `off` by default, or `auto`",
+    "counts only in your profile (`parallel-outside-profile` elsewhere, and every run is refused)",
+    "With `off`, the runner holds the builders' cap to one",
+    "With `auto`, both caps, `parallel.builders` and `parallel.checks`, are clamped to your own",
+    "(`parallel-clamped`)",
+    "- **`parallel.shared-files`**, in a project's `factory.md` only",
+    "(`project-only-key`)",
+  ]) {
+    assert.ok(config.includes(anchor), `the README's Configuration doesn't say ${anchor}`);
+  }
+
+  const how = sectionOf(readme, "## How it works");
+  const waves = how.split("\n").find((l) => l.startsWith("**Parallel tasks, in waves.**")) ?? "";
+  for (const anchor of [
+    "With `parallel.mode: auto` in your profile",
+    "up to `parallel.builders` builders",
+    "`factory-plan graph --work <slug>`",
+    "never from the work branch's copy",
+    "the coordinator may narrow a wave, never widen it",
+    "merged by `factory-merge`",
+    "a suite run at the new head passes before the next merge",
+    "with no other builder live",
+    "a plan written before 0.4.0 runs one task at a time whatever the mode",
+    "Milestones, triage fix tasks and the final review's fix wave run one at a time",
+    "With `off`, the default, tasks run one at a time, as before.",
+  ]) {
+    assert.ok(waves.includes(anchor), `the README's waves paragraph doesn't say ${anchor}`);
+  }
+  for (const where of [waves, readme.split("\n").find((l) => l.startsWith("- `factory-plan` ")) ?? ""]) {
+    for (const line of ["`**Depends on:**`", "`**Alone:**`"]) assert.ok(where.includes(line), `the README doesn't name the plan's ${line} line where plans are`);
+  }
+
+  const security = sectionOf(readme, "## Security model and known limits");
+  const parallel = sectionOf(security, "### Parallel workers");
+  for (let n = 30; n <= 39; n++) {
+    assert.equal(parallel.split("\n").filter((l) => l.startsWith(`- **S${n}.** `)).length, 1, `the README's Parallel workers has no one line for S${n}`);
+  }
+  for (const anchor of [
+    "every worker can read the product repo, its `.git` and every `factory/*` and `spike/*` branch included",
+    "every Claude worker writes the one folder `~/.config/software-factory/claude`",
+    "- **Per workspace.** The caps and the count of live runs are one workspace's",
+    "two factories on one Mac double the runs and share its CPU",
+    "- **CPU.** ",
+    "the suite run that closes a wave runs with no other builder of the workspace live",
+    "- **Disk.** Each live builder holds a clone, its installed dependencies and its caches",
+    "a disk that fills fails a run",
+  ]) {
+    assert.ok(parallel.includes(anchor), `the README's Parallel workers doesn't say ${anchor}`);
+  }
+  const residuals: [string, string[]][] = [
+    ["1. **Another's content taken as new commits.**", ["a cherry-pick", "`merge --squash`", "no ancestry test sees"]],
+    ["2. **A worker can stall the work, never land unreviewed code.**", ["a clean result", "the architect's amended plan and your yes", "a rebuild", "with a second it can guess"]],
+    ["3. **The repo's refs are readable by every worker.**", ["`FETCH_HEAD`", "deferred to 0.4.x"]],
+    ["4. **The repo's objects, read through a clone's alternates.**", ["`git cat-file --batch-all-objects`", "no sandbox rule can deny"]],
+    ["5. **Smaller ones.**", ["`git worktree add -b`", "`slug-used`", "2^-128", "an unreadable run record", "refuses every new branch and every landing"]],
+  ];
+  for (const [start, anchors] of residuals) {
+    const line = parallel.split("\n").find((l) => l.startsWith(start));
+    assert.ok(line !== undefined, `the README's residuals lack ${start}`);
+    for (const anchor of anchors) assert.ok(line.includes(anchor), `the residual ${start} doesn't say ${anchor}`);
+    assert.match(line, /Accepted (by|in|with) [^.]+\./, `the residual ${start} doesn't say who accepts it`);
+  }
+
+  const start = sectionOf(readme, "## Quick start");
+  for (const anchor of [
+    "with the Bash tool's `run_in_background`, so its end brings a notice",
+    "never detaches one with a trailing `&`, `nohup`, `setsid`, `disown` or a terminal multiplexer",
+    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches, in the common detaching forms: a guard against a mistake, not a security boundary",
+  ]) {
+    assert.ok(start.includes(anchor), `the README's Quick start doesn't say ${anchor}`);
+  }
+
+  const run = readme.split("\n").find((l) => l.startsWith("- `factory-run` ")) ?? "";
+  for (const anchor of ["`--drop <run-id>` gives a task up", "(`not-latest`, naming the latest)", "(`not-a-task`)"]) {
+    assert.ok(run.includes(anchor), `the README's factory-run line doesn't say ${anchor}`);
+  }
+  const merge = readme.split("\n").find((l) => l.startsWith("- `factory-merge` ")) ?? "";
+  assert.ok(merge.includes("a merge on the work branch that no record names (`unrecorded-merge`) unless it adopts the run's merge"), "the README's factory-merge line doesn't say unrecorded-merge stops it unless it adopts the run's merge");
+});
+
+test("the changelog's 0.4.0 section starts with its Upgrade line and names each change for existing owners (spec 11)", () => {
+  const changelog = readRepo("CHANGELOG.md");
+  const heading = /^## 0\.4\.0 \(\d{4}-\d{2}-\d{2}\)$/m.exec(changelog);
+  assert.ok(heading && heading.index < changelog.indexOf("\n## 0.3.0 ("), "the changelog has no `## 0.4.0 (<YYYY-MM-DD>)` above 0.3.0");
+  const unreleased = sectionOf(changelog, heading[0]).trimStart();
+  assert.ok(unreleased.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
+  const upgrade = unreleased.split("\n")[0] ?? "";
+  for (const anchor of [
+    "`0002-merge-tool`",
+    "`work-in-flight`",
+    "land or stop each piece of work under 0.3.0 before updating",
+    "A work marked stopped that still has commits its main branch lacks lands only after each of its merges is adopted",
+    "`upgrade-pending`",
+  ]) {
+    assert.ok(upgrade.includes(anchor), `the Upgrade line doesn't say ${anchor}`);
+  }
+  for (const anchor of [
+    "every merge onto a work branch is made by `factory-merge`",
+    "the coordinator's own `git merge` rule is gone, so a raw merge asks",
+    "a `parallel.builders` above 1 no longer runs builders at once without `auto`",
+    "under `auto` a cap above the profile's is clamped to it",
+    "a role file with `commits: true` and a kind other than `builder` is refused (`bad-role`)",
+    "a committing run with `--milestone` needs `--task`",
+    "one based on another task's run is refused (`sibling-base`)",
+    "(`plan-drift`)",
+    "a task counts as merged only by its recorded merge, never by ancestry",
+    "`factory-land` refuses a work branch with a merge the tool didn't make (`unrecorded-merge`)",
+    "ends with a random `Factory-Merge:` trailer",
+    "records no head",
+    "(`not-latest`)",
+    "a stop while a run's bring-back waits for the runs' lock ends the run `stopped` with nothing brought back",
+    "(`slug-used`)",
+    "a work is never named `software`",
+    "every builder's brief forbids reading another task's branch",
+    "the task reviewer flags changes outside a task's Files list",
+    "an old plan runs one task at a time whatever the mode",
+    "`factory-bash-check`",
+  ]) {
+    assert.ok(unreleased.includes(anchor), `the 0.4.0 section doesn't say ${anchor}`);
+  }
+});
+
+test("design.md's section 15 points to the parallel workers' design as item 12", () => {
+  const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
+  assert.match(changes, /^12\. \*\*Parallel workers \(2026-11-30\)\.\*\* \[2026-11-30-parallel-workers\.md\]\(2026-11-30-parallel-workers\.md\)/m);
 });

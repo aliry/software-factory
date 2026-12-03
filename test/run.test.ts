@@ -571,6 +571,24 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNothingCreated(f);
   });
 
+  test("--leftovers refuses a main-branch that names a run's, a spike's or a work branch (bad-config), before any git runs (security M1)", async (t) => {
+    for (const name of ["factory/r0057", "Spike/s1", "work/unitconv"]) {
+      const f = factory(t, {}, { lines: [`main-branch: ${name}`] });
+      f.git("branch", name, "main");
+      const out = sink();
+      const err = sink();
+      // A git on the PATH first that marks it ran.
+      const trap = tempDir(t);
+      const marker = join(trap, "git-ran");
+      writeFileSync(join(trap, "git"), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+      const io = { env: { ...f.env, PATH: `${trap}:${f.env.PATH ?? ""}` }, cwd: f.workspace, stdout: out.stream, stderr: err.stream };
+      assert.equal(await factoryRun(["--leftovers"], io), 65, name);
+      assert.equal(err.text(), `factory-run: bad-config: main-branch names a factory branch, not the main branch: ${name}\n`, name);
+      assert.equal(out.text(), "", name);
+      assert.equal(existsSync(marker), false, `${name}: git ran`);
+    }
+  });
+
   test("sandbox.writable counts only from the owner's profile: from factory.md or a stage line, bad-config (ruling S14)", async (t) => {
     for (const [lines, source] of [
       [["sandbox.writable: ~/cache"], "project"],

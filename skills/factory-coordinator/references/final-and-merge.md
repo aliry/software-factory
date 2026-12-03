@@ -40,7 +40,7 @@ When the triage leaves nothing to fix, there is no wave: the final review's own 
    factory-run builder --brief briefs/<slug>-final-fixes.md --base work/<slug> --work <slug>
    ```
 
-2. **The guard and the merge,** as for any task ([milestones.md](milestones.md)): `factory-guard work/<slug>..factory/<run-id>`, then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>`, and no branch delete (milestones.md, step 6: the owner deletes the merged branches when they are back). A hit is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
+2. **The merge,** as for any task ([milestones.md](milestones.md)): `factory-merge <run-id>`, which runs the guard over what it merges and records the merge, and no branch delete (milestones.md, step 6: the owner deletes the merged branches when they are back). A `guard-hit` is handled as at a task's merge ([guard-hits.md](guard-hits.md)): a fix run on top can't clear it, so the branch is rebuilt from `work/<slug>` (step 7 there), and a `guard-value` or `scenario-id` hit is a leak to look into and tell the owner about.
 3. **Exactly one scoped re-review** by the final reviewer, on the work branch's new head. Its brief says "this is a re-review" and gives the findings under verification (its issues in the wave, and the deferred findings it marked must fix before merge), copied from its own report with their ids, FIX_BASE (the head it reviewed) and HEAD. File its report as above. Its test run, at the head that will be merged, is the merge's evidence.
 
    ```sh
@@ -92,8 +92,14 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    ```
 
    Exit 0: the work branch already holds it, so go to step 4. Exit 1: it moved, so step 3. Anything else: read the error, and decide nothing.
-3. **Bring it in,** on the work branch: `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
-   - **On a conflict,** `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --abort`, and give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then the guard and the merge ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
+3. **Bring it in,** on the work branch, with `factory-merge --main <slug>`, never a merge of your own:
+
+   ```sh
+   factory-merge --main <slug>
+   ```
+
+   It prints `up to date` when the work branch already holds the main branch, or the merge it made. It refuses `not-on-main` when the main checkout isn't on the main branch: tell the owner, who switches it back, then run it again. A `bad-config` means `main-branch` names a `factory/`, `spike/` or `work/` branch: the owner's to fix.
+   - **On a conflict,** `merge-conflict`: nothing is written, so there is nothing to undo. Give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then its branch merges by `factory-merge <run-id>` ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
    - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
 
      ```sh
@@ -111,6 +117,8 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    - `not-fast-forward`: the main branch moved again. Back to step 1.
    - `not-on-main` or `checkout-dirty`: tell the owner and wait, as in step 1.
    - `no-branch` or `nothing-to-land`: `work/<slug>` isn't a branch of the repo, or is already at the main branch's head. Check the slug and the ledger; if the work was landed, ledger it and go on.
+   - `unrecorded-merge` or `bad-run-record`: the work branch holds a merge `factory-merge` didn't make and record, or a run's record can't be read. Nothing lands. An `unrecorded-merge` stops the work as [parallel.md](parallel.md)'s "Stopping the work" says: when the merge's second parent is a run's head, run `factory-merge <run-id>` once, which adopts the merge if it passes, then `factory-land <slug>` again; otherwise, and for a `bad-run-record`, it is the owner's, at every autonomy level. Tell them, naming the merge or the record, and ledger it.
+   - `in-work`: a run's head is on the work branch with no merge of its own; another merge brought it in. Nothing lands: it stops the work as an `unrecorded-merge` does, and with no merge of the head to adopt, it is the owner's. Tell them, naming the run and its task, and ledger it.
    - `run-live`: a run may still be going. Wait for it, or stop it ([runs.md](runs.md)), then step 1.
    - `guard-hit`: it names how many hits and their kinds. `factory-guard <main-branch>..work/<slug>` lists them, to handle as [guard-hits.md](guard-hits.md) says.
    - Anything else, a git failure included: read the error, and decide nothing.

@@ -1,4 +1,6 @@
+import { isSharedFilesEntry } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { escapeControls, escaped } from "../lib/escape.ts";
 import { readPlan, taskText } from "./read.ts";
 import type { Plan } from "./read.ts";
 import { checkDependencies, readTaskLines } from "./task-lines.ts";
@@ -53,27 +55,16 @@ export interface MilestoneGraph {
   waves: number[][];
 }
 
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-const GLOB_CHAR = /[*?[\]{}]/;
-
 /**
  * Refuses (`bad-config`, 65) a `parallel.shared-files` entry that could reach anything as more than
- * a repo path: empty, shaped like an option (`-`) or a git pathspec magic (`:`), absolute or
- * `~`-based, not canonical (a `..` or `.` part, a doubled `/`), holding a control character or a
- * glob character. A folder keeps its one trailing `/`.
+ * a repo path, by `factory-config check`'s own rule (`isSharedFilesEntry`): checked again here, as
+ * the settings are read raw.
  */
 function checkSharedFiles(entries: string[]): void {
   for (const entry of entries) {
-    const parts = entry.split("/");
-    if (parts.at(-1) === "") parts.pop();
-    const bad =
-      entry === "" ||
-      /^[-:~/]/.test(entry) ||
-      CONTROL.test(entry) ||
-      GLOB_CHAR.test(entry) ||
-      parts.length === 0 ||
-      parts.some((p) => p === "" || p === "." || p === "..");
-    if (bad) throw new FactoryError("bad-config", `parallel.shared-files: ${JSON.stringify(entry)} is not a canonical repo path`, 65);
+    if (!isSharedFilesEntry(entry)) {
+      throw new FactoryError("bad-config", `parallel.shared-files: ${escaped(entry)} is not a canonical repo path`, 65);
+    }
   }
 }
 
@@ -209,7 +200,8 @@ export function graphMilestone(input: GraphInput, earlierMerged: (n: number) => 
 /**
  * A milestone's graph as the tools print it: `milestone <n>: tasks …`, the `dropped` and `held`
  * lines, `edge <i> <j> <reasons>` (with `unstated` last where it is), `barrier <n> <reasons>`, and
- * `wave <w>: …`, each list in task order.
+ * `wave <w>: …`, each list in task order. Edge labels and barrier reasons are plan text, so each
+ * line's control characters are escaped (`escapeControls`).
  */
 export function formatGraph(g: MilestoneGraph): string {
   const out = [`${g.milestone === "" ? "" : `milestone ${g.milestone}: `}tasks${g.tasks.map((n) => ` ${n}`).join("")}`];
@@ -217,7 +209,7 @@ export function formatGraph(g: MilestoneGraph): string {
   for (const e of g.edges) out.push(`edge ${e.from} ${e.to} ${[...e.reasons, ...(e.unstated ? ["unstated"] : [])].join(", ")}`);
   for (const [n, reasons] of g.barriers) out.push(`barrier ${n} ${reasons.join(", ")}`);
   for (const [w, tasks] of g.waves.entries()) out.push(`wave ${w + 1}: ${tasks.join(" ")}`);
-  return out.map((line) => `${line}\n`).join("");
+  return out.map((line) => `${escapeControls(line)}\n`).join("");
 }
 
 /** A milestone's input, its tasks' lines read from the plan's text as `taskText` gives each. */

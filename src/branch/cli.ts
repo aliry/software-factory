@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
+import { isReservedMainBranch, loadConfig, PROJECT_NAME, reservedMainBranchMessage } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -168,8 +168,9 @@ export function checkIntegration(integration: string, expected: string, repo: st
  * integration worktree is `<worktreesRoot>/<project>/integration`.
  *
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded`
- * and `repo-mismatch` as those do; `slug-used` and `bad-run-record` (`slugUsed`), before any git runs; `bad-config` for a project that isn't a project's name or a
- * `main-branch` that isn't a branch of the repo; `no-integration` (`checkIntegration`);
+ * and `repo-mismatch` as those do; `slug-used` and `bad-run-record` (`slugUsed`), before any git runs; `bad-config` for a project that isn't a project's name, a
+ * `main-branch` that names a factory branch (`isReservedMainBranch`, before any git runs) or one
+ * that isn't a branch of the repo; `no-integration` (`checkIntegration`);
  * `integration-dirty` when the integration worktree has changes, untracked files included whatever
  * `status.showUntrackedFiles` says; and `branch-exists` when `work/<slug>` does. A git failure is
  * `git-failed` (70).
@@ -188,6 +189,8 @@ export function createWorkBranch(args: BranchArgs, env: NodeJS.ProcessEnv = proc
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const mainBranch = setting(loaded, "main-branch");
+  // The coordinator can edit main-branch: a work branch started at a run's head would hold its commits unmerged.
+  if (isReservedMainBranch(mainBranch)) throw refuse("bad-config", reservedMainBranchMessage(mainBranch));
   // From here on, the recorded repo's path, never factory.md's string (rulings S11, S12).
   const { repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
   const g = pinnedGit(repo, env);

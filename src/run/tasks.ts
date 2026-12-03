@@ -1,6 +1,8 @@
 import { readPlan } from "../plan/read.ts";
 import { approvedPlan, driftMessage } from "../work/approved.ts";
+import type { ApprovedPlan } from "../work/approved.ts";
 import { workContext } from "../work/context.ts";
+import type { WorkContext } from "../work/context.ts";
 import { taskStates, workState } from "../work/merged.ts";
 import type { RunMerge } from "../work/merged.ts";
 import { readRecords } from "../work/records.ts";
@@ -18,7 +20,17 @@ import type { RunRecord } from "./status.ts";
 const short = (sha: string): string => sha.slice(0, 7);
 
 /** A run is live while its record says `running` and its runner isn't shown gone (`runnerLiveness`). */
-const isLive = (r: RunRecord): boolean => r.state === "running" && runnerLiveness(r.pid, r.startedAt) !== "gone";
+export const isLive = (r: RunRecord): boolean => r.state === "running" && runnerLiveness(r.pid, r.startedAt) !== "gone";
+
+/**
+ * `driftMessage` for `work/<slug>`, read by the branch's full ref so no tag of the name is read, and
+ * the message naming it `work/<slug>` as the spec does; undefined when the copies are the same.
+ */
+export function workDrift(ctx: WorkContext, slug: string, approved: ApprovedPlan): string | undefined {
+  const ref = `refs/heads/work/${slug}`;
+  const drift = driftMessage(ctx, slug, approved, ref);
+  return drift?.startsWith(`${ref}:`) === true ? `work/${slug}${drift.slice(ref.length)}` : drift;
+}
 
 /**
  * A run's line: `run <id> <role> T<n>|F<n>|suite|- <milestone>|- <state>[ <handled>] base <sha7>
@@ -55,12 +67,8 @@ export function listTasks(args: TasksArgs, env: NodeJS.ProcessEnv): string {
 
   const lines = state.unrecorded.map((u) => `unrecorded-merge ${short(u.sha)} ${u.run ?? "-"}`);
   if (approved !== undefined) {
-    // By the branch's full ref, so no tag of the name is read; the message names it as the spec does.
-    const ref = `refs/heads/work/${slug}`;
-    const drift = driftMessage(ctx, slug, approved, ref);
-    if (drift !== undefined) {
-      lines.push(`plan-drift: ${drift.startsWith(`${ref}:`) ? `work/${slug}${drift.slice(ref.length)}` : drift}`);
-    }
+    const drift = workDrift(ctx, slug, approved);
+    if (drift !== undefined) lines.push(`plan-drift: ${drift}`);
   }
   for (const r of records) {
     const merge = state.runs.get(r.id);

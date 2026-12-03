@@ -449,13 +449,13 @@ test("a newer workspace is refused, and a migration blocked by work in flight re
   }
   assert.deepEqual(snapshot(newer), before);
 
-  const blocked = MIGRATION_B.replace('templates: [".gitignore"],', 'templates: [".gitignore"],\n  blockedByWork: () => true,');
+  const blocked = MIGRATION_B.replace('templates: [".gitignore"],', 'templates: [".gitignore"],\n  blockedByWork: () => ["work/x is in flight", "work/y too"],');
   const q = pluginWith(t, { "0001-a.ts": MIGRATION_A, "0002-b.ts": blocked });
   const w = upgradeWorkspace(t, q);
   const wBefore = snapshot(w);
   const r = await w.upgrade([]);
   assert.equal(r.code, 65);
-  assert.match(r.stderr, /^factory-upgrade: work-in-flight: migration 0002-b: can't run while a piece of work is in flight/);
+  assert.equal(r.stderr, "factory-upgrade: work-in-flight: migration 0002-b: can't run while a piece of work is in flight: work/x is in flight; work/y too\n");
   assert.equal(r.stdout, "");
   assert.deepEqual(snapshot(w), wBefore);
   // The dry run shows the refusal under its migration, and exits as the upgrade would.

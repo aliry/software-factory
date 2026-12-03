@@ -566,6 +566,19 @@ describe("step 8: the plan", () => {
     assert.throws(() => m.merge("r0057"), refused("plan-drift", why));
   });
 
+  test("bytes on the branch that aren't UTF-8 are plan-drift, even where they read back as the approved copy's U+FFFD (security m6)", (t) => {
+    const m = setup(t, { plan: true });
+    writeFileSync(join(m.workspace, "proposals/unitconv/plan-v1.md"), "# The plan\n\nTask 5 \uFFFD.\n");
+    writeFileSync(join(m.integration, "docs/plans/unitconv.md"), Buffer.from("# The plan\n\nTask 5 \xFF.\n", "latin1"));
+    m.ig("add", "docs/plans/unitconv.md");
+    m.ig("commit", "-q", "-m", "coordinator: a byte that isn't UTF-8");
+    m.built("r0057", "5", m.base, "a.txt");
+    const before = snapshot(m);
+    const why = /^work\/unitconv:docs\/plans\/unitconv\.md differs from proposals\/unitconv\/plan-v1\.md \(promoted 1f2e3d4\); last changed in [0-9a-f]+$/;
+    assert.throws(() => m.merge("r0057"), refused("plan-drift", why));
+    assert.equal(snapshot(m), before);
+  });
+
   test("with the plan unchanged the merge goes on; small work, with no promoted plan, skips the step", (t) => {
     const m = setup(t, { plan: true });
     m.built("r0057", "5", m.base, "a.txt");

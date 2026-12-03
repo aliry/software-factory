@@ -10,6 +10,7 @@ A worker knows only its role prompt, its brief and its inputs. The brief is the 
   - the product repo
   - the workspace's `proposals/`: the one current draft file, never the folder, which holds rejected and superseded versions
   - the folders of open roles' runs, such as `runs/<id>/report.md` of a builder
+- A task's run takes as `--input` only its own task's runs' reports (a fix task: its suite run's).
 - Anything else an open role needs is promoted to the repo first, or said in the brief in your own words.
 - A hidden role gets, as inputs, the workspace material its own job needs: its own kind's earlier findings, or the scenarios.
 
@@ -45,7 +46,7 @@ The role prompts switch mode on these words. Use them as written:
 |---|---|---|---|
 | Fix round | builder, stand-in builder | it "lists findings from a review of your earlier work", then the findings | the earlier report, `runs/<id>/report.md`; `--base factory/<id>` |
 | Continue | builder, stand-in builder | "continue from your branch `factory/<id>`; read the previous report", in those words | the previous report, if there is one; `--base factory/<id>` |
-| Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
+| Scoped re-review | task reviewer, architecture, security, design and final reviewers | "this is a re-review", the findings under verification (copied from that reviewer's own report), FIX_BASE and HEAD; the task reviewer's also the task and the plan file's path, as its first brief gave them | the task reviewer's: the builder's latest report, with its fix reports at the end. The design reviewer's: both versions of the document |
 | Re-run | verifier | "this is a re-run", and the scenario ids to run again | the scenarios, and every earlier verifier report of the milestone |
 | Revision | architect, scenario writer | asks them to "revise", the decisions to fold in (never review text), and the draft's file name. The architect's cut, of a design or a plan over its budget, gives the budget and says "keep every decision, drop the rest" | the current draft |
 | Survey | architect | asks it to "survey the code as it is", then what [Onboarding](#onboarding) lists | none: the code at the onboarding base |
@@ -60,16 +61,17 @@ Milestone fix tasks are not scoped re-reviews. Each is an ordinary task, with a 
 In this order:
 
 1. **One line of context:** where this task fits in the project.
-2. **The task's full text,** from the plan in the repo. Check the plan with `factory-plan`, then extract the task into `briefs/`, from your integration worktree, `<integration>` (`~/.factory-worktrees/<project>/integration`):
+2. **The task's full text,** from the approved plan, `proposals/<slug>/plan-v<n>.md` in this folder, in both modes, never from the work branch's copy. Check the approved version with `factory-plan`, then extract the task into `briefs/` with `task --work`, from this folder:
 
    ```sh
-   factory-plan check <integration>/docs/plans/<slug>.md
-   factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
+   factory-plan check proposals/<slug>/plan-v<n>.md
+   factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md
    ```
 
-   - The plan's path follows `promote.plan-dir`.
-   - `check` prints the plan's outline: each milestone, with its tasks. `task` writes Task `<n>`'s text, up to the next heading of level 3 or less, outside a fence.
-   - A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule.
+   - In `check`, `<n>` is the approved version, the last `plan-v<n>: promoted <sha7>` line in `STATUS.md`; in `task --work`, it is the task's number.
+   - `check` prints the plan's outline: each milestone, with its tasks. `task --work` writes Task `<n>`'s text from that approved version, up to the next heading of level 3 or less, outside a fence.
+   - Before it writes, `task --work` compares the work branch's copy, `<promote.plan-dir>/<slug>.md`, with the approved version. A copy that isn't byte for byte the same is refused (`plan-drift`), and the message names the commit that last changed it. That is a finding, never a reason to read the copy: its fix is a fix task that restores the approved copy, or, if the plan should change, the architect's amended plan, promoted as [changing-course.md](changing-course.md) says.
+   - A refusal of the plan's form, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, no task at all, or no Task `<n>` (`task-missing`). Send it back to the architect, or rule. Any other refusal: read its message, and start no run of the task until it is settled.
    - Append the extracted file to the brief with `cat`, rather than retyping it.
 3. **The interfaces from earlier tasks** that this task touches, and that the plan can't know: names, signatures, the files they live in.
 4. **Your resolution of any ambiguity** you noticed in the task, each as a decision.
@@ -77,16 +79,38 @@ In this order:
 
 Nothing else: no history of earlier tasks, and no other task's text. A stand-in builder's brief is the same, plus the contract of the service it stands in for.
 
+Every builder's brief, in both modes, also says:
+
+- **This line, word for word:** "Never read, fetch or merge another task's `factory/*` or `spike/*` branch, other than the commits this brief names, and never copy from one. If your task needs a sibling's code, stop and report it as a missing edge." A branch that takes another run's commits is refused at its merge (`sibling-ancestor`), so the task is held or rebuilt.
+- **Other builders may share the machine,** so a test that fails on time and passes when run again alone goes under `Flaky` in the report, never under the failures and never fixed by a longer timeout.
+- **A rebuild's brief** names its task's old line, `<task base>..<old head>` as full shas, and says to cherry-pick those commits onto its base, never to merge them, then resolve the conflicts so that the task's requirements still hold.
+- **A rebuild's or a fresh build's brief** says that when a test outside its task fails, it is to report it, not fix it: the report names the test and its output, and the coordinator rules.
+
 In small work, the approved change note is the task's text: append `proposals/<slug>/change-v<n>.md` with `cat`. There is no plan, so there are no Global Constraints ([small-work.md](small-work.md)).
+
+### Dependencies and the environment
+
+1. **Each clone installs its own.** Every run's clone, and every parallel clone or worktree, installs its own dependencies, with the project's own install command (lifecycle scripts off where the toolchain allows). A dependency folder (`node_modules`, a virtualenv, `vendor`) is never linked or shared between clones, and never points outside its clone.
+2. **Why:** a link out of the clone is untracked in git, because an ignore rule ending in a slash (`node_modules/`) matches folders, not links, so every dirty-tree check fails. And under the worker sandbox a lookup that leaves the clone fails (`EPERM`) while a real install passes, so the same tests fail only in the linked clone.
+3. **When the environment fails, the builder stops** and reports `NEEDS_CONTEXT` with the failure. It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.
+4. **A task is verified in its own clone,** with its own install and with every `GIT_*` variable unset: some tools put them into the shell, and they break tests that drive git. A controller outside the factory, when one checks the work, does that. You never do, since you run no product code ([SKILL.md](../SKILL.md), Isolation): your check of a task is its workers' reports and its suite run, each in its own clone with its own install. Never put that `GIT_*` clause into a worker's brief: a worker keeps the runner's own git variables ([runs.md](runs.md)).
+
+Every builder's brief, in both modes, says points 1 and 3 in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.
 
 ## The task reviewer
 
 1. **One line of context.**
 2. **The builder's requirements:** the same task text, interfaces, resolutions of ambiguity and global constraints the builder got. Append the same files, and copy the same interfaces and resolutions. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
-3. **BASE and HEAD:** the commit the builder started from, and its branch's head (`head` in its `run.json`), both as full shas.
+3. **BASE and HEAD:** BASE is the task base, the base of the run that began the task's current line (its first build, a fresh build or a rebuild; the ledger's `line base`), and HEAD its latest branch's head (`head` in its `run.json`), both as full shas. In serial work that is the commit the builder started from.
 4. **The builder's report:** "the builder's report is `.factory-input/report.md`", passed with `--input runs/<id>/report.md`.
+5. **The plan file's path:** `<promote.plan-dir>/<slug>.md`, with the work's folder and slug filled in, so the role's finding for a change to it names a real path.
 
-`--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff.
+`--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff. Its role file makes every file the diff changes outside the task's Files list a finding, and any change to `<promote.plan-dir>/<slug>.md`, so a brief never excuses one ahead of the review.
+
+The role also makes any environment workaround a finding (a `.gitignore` entry, a lockfile change, or production code changed to make a test pass in one environment), even when every test passes because of it. And a reviewer that can't read its brief, the builder's report or the diff reports that and stops: it never reviews blind. What the coordinator does with each:
+
+- **A review that stopped unread is never a pass.** Fix what it couldn't read (the brief, the `--input`, the `--base`) and run the review again.
+- **An environment workaround is undone,** never accepted because the tests pass: a fix round removes it, and the environment failure behind it goes to the owner as one.
 
 ## The milestone checks
 

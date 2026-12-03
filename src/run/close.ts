@@ -157,7 +157,7 @@ export function closeRun(args: CloseArgs, io: RunIo): number {
  *   task's latest run can't be told without them all
  * - `not-a-task`: it has no task of the plan (none, `F<n>` or `suite`), or no work
  * - `run-live`: it may still live (`whyRunMayLive`), or a process carries its marker at the scrub
- * - `already-handled`: it was closed `--replaced-by` (its replacement is the task's latest run)
+ * - `already-handled`: it was closed `--replaced-by`
  * - `not-latest`: it isn't its task's latest run, by id, of any role (`latestRun`), naming that run
  * - `scrub-incomplete`: its run temp still holds something after the scrub
  * - `workspace-unregistered`: the workspace isn't one `factory-init` made (ruling S13)
@@ -182,7 +182,7 @@ export function dropRun(args: DropArgs, io: RunIo): number {
     const live = whyRunMayLive(r, project);
     if (live !== undefined) throw refuse("run-live", live);
     if (r.handled !== undefined && r.handled !== "abandoned" && r.handled !== "dropped") {
-      throw refuse("already-handled", `run ${r.id} is already closed as ${r.handled}; its replacement is T${task}'s latest run`);
+      throw refuse("already-handled", `run ${r.id} is already closed as ${r.handled}`);
     }
     const latest = latestRun(records, r.work, task);
     if (latest === undefined || latest.id !== r.id) {

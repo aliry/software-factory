@@ -1,3 +1,4 @@
+import { isReservedMainBranch, reservedMainBranchMessage } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
@@ -9,11 +10,13 @@ import { batchCheck, checkedRun, ownCommitsByRun } from "./records.ts";
  * What is merged (spec 5.4, 6.4 "What counts as merged", "The work branch's merges", `in-work`;
  * calls 18, 20, 29). "Merged" comes only from a merge the tool made and recorded, never from
  * ancestry. Every record is checked (`checkedRun`) before any of it reaches git, and the git calls
- * are the spec's cost paragraph's and no more: one `cat-file --batch-check`, one `rev-list
- * --no-walk --parents --stdin`, one `rev-list --first-parent --parents <tip> ^<below>`, one
- * `rev-list <tip> ^<below>` for `in-work`; then per bring-in one `merge-base --is-ancestor` and one
- * `merge-tree --write-tree`, and per recorded merge off the first-parent list one
- * `merge-base --is-ancestor`. Everything else is a comparison in memory.
+ * are the spec's cost paragraph's: one `cat-file --batch-check`, one `rev-list --no-walk --parents
+ * --stdin`, one `rev-list --first-parent --parents <tip> ^<below>`, one `rev-list <tip> ^<below>`
+ * for `in-work`; then, for each unrecorded two-parent commit on the first-parent list (a bring-in or
+ * not), one `merge-base --is-ancestor` and one `merge-tree --write-tree`, and per recorded merge off
+ * the first-parent list one `merge-base --is-ancestor`. Besides those, `ownCommitsByRun` adds, for
+ * records from before 0.4.0 with a head and no own-commits file, one `cat-file --batch-check` and
+ * one `rev-list` per such record. Everything else is a comparison in memory.
  */
 
 /** A run line's last field (6.4 `--tasks`): `-` for a run with no head. */
@@ -29,12 +32,42 @@ export interface UnrecordedMerge {
   run: string | undefined;
 }
 
+/** A commit's short form, as the tools print it. */
+export const short = (sha: string): string => sha.slice(0, 7);
+
+/** A run's task as the tools print it: `T5`, `F2`, `suite`, or `-` for none. */
+export const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
+
+/**
+ * `unrecorded-merge`'s message for the first commit on `branch` the tool didn't make, and how many
+ * more there are, worded once for `factory-merge`, `factory-land` and `factory-plan` (spec 6.4).
+ */
+export function unrecordedMessage(
+  first: UnrecordedMerge,
+  more: number,
+  records: readonly RunRecord[],
+  own: Map<string, string>,
+  branch: string,
+): string {
+  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
+  const at = `${short(first.sha)} on ${branch}`;
+  const what =
+    by === undefined
+      ? `${at} is a merge no run's record names; ask the owner`
+      : own.get(first.sha) === by.id
+        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
+        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
+  return more > 0 ? `${what} (and ${more} more)` : what;
+}
+
 export interface WorkState {
   /** Each run of the work's, by id: what git and the records say of its head and merge. */
   runs: Map<string, RunMerge>;
   unrecorded: UnrecordedMerge[];
   /** How many of the work's runs have a recorded head git no longer has. */
   headsMissing: number;
+  /** `ownCommitsByRun`'s map, which `unrecordedMessage` takes. */
+  own: Map<string, string>;
 }
 
 const badRecord = (message: string): FactoryError => new FactoryError("bad-run-record", message, 65);
@@ -173,7 +206,9 @@ export function checkWorkMerges(
  * (`ownCommitsByRun`, so a record with `commits`, a head and no file is `bad-run-record`, R125),
  * the check of the work branch's merges over `refs/heads/work/<slug> ^refs/heads/<mainBranch>`,
  * and for each run of the work its `RunMerge`. `records` is every record of the workspace (each
- * run's own commits count, whatever its work); the runs map holds the work's alone.
+ * run's own commits count, whatever its work); the runs map holds the work's alone. `range`, when
+ * given, is the range by sha instead (`factory-land`'s, the one its guard scanned). A `mainBranch`
+ * that names a factory branch (`isReservedMainBranch`) is `bad-config` (65).
  */
 export function workState(
   g: PinnedGit,
@@ -182,13 +217,15 @@ export function workState(
   slug: string,
   mainBranch: string,
   records: readonly RunRecord[],
+  range?: { tip: string; below: string },
 ): WorkState {
   if (!WORK_SLUG.test(slug)) throw new FactoryError("usage", "not a piece of work's slug", 64);
-  if (!BRANCH_NAME.test(mainBranch)) throw new FactoryError("bad-config", "main-branch is not a branch name", 65);
+  if (range === undefined && !BRANCH_NAME.test(mainBranch)) throw new FactoryError("bad-config", "main-branch is not a branch name", 65);
+  if (isReservedMainBranch(mainBranch)) throw new FactoryError("bad-config", reservedMainBranchMessage(mainBranch), 65);
   checkedAll(records);
   const own = ownCommitsByRun(g, repo, runsDir, records);
-  const tip = `refs/heads/work/${slug}`;
-  const below = `refs/heads/${mainBranch}`;
+  const tip = range?.tip ?? `refs/heads/work/${slug}`;
+  const below = range?.below ?? `refs/heads/${mainBranch}`;
   const mine = records.filter((r) => r.work === slug);
 
   // Every recorded head and merge first, so no later call is given a sha git lacks (call 20).
@@ -253,7 +290,7 @@ export function workState(
     }
     runs.set(r.id, inWork.has(r.head) ? "in-work" : "unmerged");
   }
-  return { runs, unrecorded, headsMissing };
+  return { runs, unrecorded, headsMissing, own };
 }
 
 /** The latest run of work `work`'s task `task`, by id, of any role; `undefined` for none. */

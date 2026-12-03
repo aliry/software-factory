@@ -24,7 +24,7 @@ A repo that already held work when the factory adopted it goes through [onboardi
   ```
 
   Each commit it lists is the owner's. When it lists any, say how many in one line, and offer a re-survey, since the current-system document may no longer be true ([onboarding.md](onboarding.md), "A re-survey"). The owner decides.
-- **Name the work** with a slug: lowercase letters and digits only, at most 40, as `notesexport`, and never `unrecorded`, which `factory-metrics` uses for the runs that name no work, and `factory-run --work` refuses. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only.
+- **Name the work** with a slug: lowercase letters and digits only, at most 40, as `notesexport`, and never `unrecorded`, which `factory-metrics` uses for the runs that name no work, and `factory-run --work` refuses. It names `proposals/<slug>/`, the work branch `work/<slug>`, the promoted files, and the final reviewer's finding ids, which take letters and digits only. A slug is never reused: none that names a `proposals/<slug>/` folder, a `work/<slug>` branch, or a run that `factory-metrics --work <slug>` counts, since `factory-branch` refuses one an earlier work used (`slug-used`). And it is never `software`: its merges' subjects would end in `work/software` just before the `Factory-Merge` trailer, which the guard reads as a hidden phrase at landing.
 - **Record it:**
   - When the intake starts, a ledger entry `intake: <slug> started`, whose result line gives how many lines `ledger/rulings.md` has (`wc -l < ledger/rulings.md`). This work's decisions are the lines after that, for the end-of-work message ([final-and-merge.md](final-and-merge.md)).
   - When it ends, draft the architect's brief (below) as `briefs/<slug>-design.md`. It holds the decisions in the owner's own words, so a later session resumes from it, not from memory.
@@ -173,7 +173,13 @@ The approved text goes into the repo as it is (R13, R25), in your own linked wor
    factory-plan check proposals/<slug>/plan-v<n>.md
    ```
 
-   It prints the outline: each milestone, with its tasks. A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, or no task at all. It goes back to the architect as a revision, before any review: a brief that asks it to "revise", with the refusal's code and line as the decision to fold in. The review reads the version that passes. A revision a refusal forces doesn't count toward `budget.review-rounds`: a round is one review, and no review read that version.
+   It prints the outline: each milestone, with its tasks. A refusal, exit 65, is the plan's defect: a task number used twice (`task-duplicate`), a task outside every milestone, a code fence that never closes, or no task at all; and a task's `Depends on` line that names a later task (`dependency-forward`), a task the plan lacks (`dependency-missing`), or that isn't `none` or a list of `Task <n>`, or comes twice (`dependency-unreadable`). It goes back to the architect as a revision, before any review: a brief that asks it to "revise", with the refusal's code and line as the decision to fold in. The review reads the version that passes. A revision a refusal forces doesn't count toward `budget.review-rounds`: a round is one review, and no review read that version.
+
+   Under `parallel.mode: auto`, run the plain `factory-plan graph <plan>` on the draft too. Its barrier reasons, `no-depends`, `not-a-path`, `bare-name` and `unreadable-interfaces`, are form fixes: they go back to the architect the same way, before promotion, so the plan's tasks can run side by side.
+
+   ```sh
+   factory-plan graph proposals/<slug>/plan-v<n>.md
+   ```
 
 2. **The review.** The design reviewer, with `<doc>` `plan1`, the approved design's path, the decisions, the constraints and the budget when there is one; the plan is its input. File its report as above. Settle, revise and re-review as for the design (steps 3 and 4), in rounds up to `budget.review-rounds`: the plan's rounds are counted on their own, apart from the design's. The design checker doesn't read plans.
 

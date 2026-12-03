@@ -4,7 +4,7 @@
 
 - **At a promotion:** `factory-guard <base>..work/<slug>`, on the one commit that promotes a design or a plan ([design-phase.md](design-phase.md), Promotion), or on the two commits that promote onboarding's documents ([onboarding.md](onboarding.md)).
 - **At a scenario check:** `factory-guard <main-branch>..work/<slug>`, on the whole work branch, as soon as a milestone's scenarios are copied in ([design-phase.md](design-phase.md), Scenarios).
-- **At a task's merge:** `factory-guard work/<slug>..factory/<run-id>`, on the task's latest branch, before it is merged ([milestones.md](milestones.md), step 5). The final review's fix wave ([final-and-merge.md](final-and-merge.md)) and small work's task ([small-work.md](small-work.md)) are merged the same way.
+- **At a task's merge:** `factory-merge <run-id>`'s `guard-hit`, on the task's latest branch: it names how many hits and their kinds, and `factory-guard work/<slug>..factory/<run-id>` lists them ([milestones.md](milestones.md), step 5). The final review's fix wave ([final-and-merge.md](final-and-merge.md)) and small work's task ([small-work.md](small-work.md)) are merged the same way.
 
 Integration worktree commands below use `<integration>` and `<hooks>` as [SKILL.md](../SKILL.md) says. The guard's exit:
 

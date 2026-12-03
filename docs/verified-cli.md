@@ -649,6 +649,16 @@ What it shows:
 
 **Consequence (the workspace's deny rules).** Case variants need no deny rules of their own. On macOS's case-insensitive disk, the existing `Edit(//<abs ws>/.git/**)`, `Edit(//<abs ws>/**/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules refused writes through `.GIT`, `.Git`, `.CLAUDE`, `.Claude` and `sub/.GIT` by the Write tool, `cp` and `>`. Even without the rules, Claude Code's sensitive-path check made those writes ask.
 
+## Q24. A PreToolUse hook for Bash (NOT VERIFIED)
+
+Not probed. `factory-bash-check` (hooks/hooks.json, matcher `Bash`) is written to Claude Code's documented hook contract, which no probe here has confirmed:
+
+- The hook gets one JSON object on stdin, with `session_id`, `transcript_path`, `cwd`, `hook_event_name` (`"PreToolUse"`), `tool_name` (`"Bash"`) and `tool_input`, whose `command` is the command as the model wrote it.
+- Exit 0 lets the call run. Exit 2 blocks it, and the hook's stderr goes to the model as the reason. Any other exit is a non-blocking error: the call runs, and the stderr is shown to the user only.
+- A plugin's `hooks/hooks.json` adds the hook to every session where the plugin is on, so the shim acts only in a factory workspace (a folder with `factory.md` and `ledger/`), found before node starts.
+
+**Consequence (Task 24).** The coordinator skill's prose rule, that long commands run with the Bash tool's `run_in_background` and are never detached, stays the primary control. The hook is a second guard against a slip, not a security boundary: it fails open on input it can't read. If a probe shows another contract, the hook is fixed or dropped, and the rule stands.
+
 ## Q30. Does a worker's `-p` stream carry each message's usage, as it happens?
 
 Spec 8.5's Q30. In a worker's `-p` run (its flags, environment and sandbox): does each `assistant` event carry `message.usage` with `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens`; does a `message.id` repeat across a message's content blocks with the same or growing figures; do a subagent's messages reach the stream while it runs; is a tool's output only ever inside an event; do lines reach the log as they happen; and how do the per-message sums compare with the `result` lines' `usage` and `modelUsage`?

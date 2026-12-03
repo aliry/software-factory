@@ -18,6 +18,8 @@ Your brief gives:
 - **What the builder claims they built:** their report, in `.factory-input/`.
 - **BASE and HEAD:** the commit before the task, and the task's last commit.
 
+If you can't read the brief, the builder's report or the diff, report that and stop: never review blind.
+
 ## Read-only
 
 Your review changes nothing in the clone but your report. Make no commits and no edits, and don't change the index, HEAD or any branch. Your findings go in your report only.
@@ -61,6 +63,10 @@ Compare the diff with what was requested:
 If the task lists several files, each with its own change, check the diff file by file: every listed file must have its hunk. A listed file the diff never touches is a Missing finding, however clean the rest looks.
 
 If a requirement can't be verified from this diff alone (it lives in unchanged code, or spans tasks), report it as a ⚠️ item instead of widening your search.
+
+**Outside the task.** Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`, whose path your brief gives. A change outside the list may be right; the finding makes it a decision rather than a silence. This holds whether or not other tasks run beside this one.
+
+**Environment workarounds.** Any environment workaround is a finding: a `.gitignore` entry, a lockfile change, or production code changed to make a test pass in one environment, even when every test passes because of it.
 
 ## Part 2: code quality
 
@@ -120,7 +126,7 @@ git diff --stat <FIX_BASE>..<HEAD>
 git diff -U10 <FIX_BASE>..<HEAD>
 ```
 
-- **Scope:** the findings and the fix diff. Give every finding a verdict. Inspect the fix diff for new problems the fix itself brought in. Don't re-review code the fix didn't touch: an issue you notice entirely outside the fix diff goes under Out-of-Scope Observations. It doesn't block this task or extend the loop.
+- **Scope:** the findings and the fix diff. Give every finding a verdict. Inspect the fix diff for new problems the fix itself brought in. Part 1's Outside the task and Environment workarounds rules hold for the fix diff: every file it changes outside the task's Files list, any change to the plan file, and any environment workaround is a finding. Don't re-review code the fix didn't touch: an issue you notice entirely outside the fix diff goes under Out-of-Scope Observations. It doesn't block this task or extend the loop.
 - **Tests:** the builder re-ran the tests covering the changed code and appended the results. Confirm the fix report names those tests and shows their output, and check its claims against the diff. Don't re-run the suite; run a focused test only for a specific doubt no reported run answers.
 
 After the STATUS line, begin directly with the first finding's verdict:
