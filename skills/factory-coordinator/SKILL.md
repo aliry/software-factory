@@ -65,7 +65,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
    factory-config get auto-resume
    ```
 
-   - **At `off`:** while any run is live, make the check-in too, but a notify-only one: it runs the briefing, ledgers what ended, and tells the owner in one line what finished and what it would do next; it starts, restarts and continues nothing, so nothing spends the owner's usage pool while they are away. Make it as at `on` below (CronList first, one recurring job every 20 minutes, `check-in-idle` written `0`), with this prompt in place of the one there:
+   - **At `off`:** while any run is live, make the check-in too, but a notify-only one: it runs the briefing, ledgers what ended, and tells the owner in one line what finished and what it would do next; it starts, restarts and continues nothing, so no work spends the owner's usage pool while they are away (each fire is one short turn). Make it as at `on` below (CronList first, one recurring job every 20 minutes, `check-in-idle` written `0`), with this prompt in place of the one there. When CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete first: at `off` it must never fire.
 
      ```text
      Factory check-in for <workspace>, notify only: run factory-briefing; ledger each run that ended; tell the owner in one line what finished and what you would do next; start, restart or continue nothing. If no run is live, or this is the third check-in in a row at which no run ended, delete this check-in with CronDelete and say so in one line.
@@ -73,7 +73,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
 
      A fire at which no run ended is idle; keep the count in `check-in-idle` as at `on`, and at 3 it deletes itself. Make no one-shot at a reset: a run a usage limit stopped waits for the owner's go ([runs.md](references/runs.md)). Once no run is live, delete the check-in with CronDelete.
    - **At `on`:** make the check-in with CronCreate, but only when the briefing lists a live or limit-stopped run. Claude Code has the tool, verified in this version (it is absent when `CLAUDE_CODE_DISABLE_CRON` is set).
-     - First list the scheduled jobs (CronList), and don't add a second check-in for this workspace.
+     - First list the scheduled jobs (CronList), and don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first.
      - It is one recurring job, every 20 minutes, in the form CronCreate takes: as a cron schedule, that is `*/20 * * * *`.
      - Its prompt is exactly this, with the workspace's absolute path in place of `<workspace>`:
 
@@ -85,7 +85,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
      - When it fires, do what it says, and nothing more. A fire at which nothing changed (no run started, ended, restarted or continued) is idle, except that a fire while a limit-stopped run waits for its reset never is. Keep the count of idle fires in a row in `check-in-idle`, where compaction can't lose it: add one at an idle fire, and write `0` at any other. At 3, delete the check-in with CronDelete and say so in one line, even while a run is live: its completion notice still reaches you, and the next run's start makes a new check-in.
      - Without CronCreate, tell the owner in one line. The start-up hook and the runs' completion notices still cover the work.
      - Check-ins end with the session that made them, so every session makes its own. A usage reset gets a one-shot check-in of its own ([runs.md](references/runs.md)).
-   - **While runs go:** completion notices are the signal, and a live run is never polled ([runs.md](references/runs.md)). Starting a run makes the check-in when CronList shows none for this workspace, the acting one at `on` and the notify-only one at `off`. Once none is needed (at `on`, no run is live or limit-stopped; at `off`, no run is live), delete it with CronDelete.
+   - **While runs go:** completion notices are the signal, and a live run is never polled ([runs.md](references/runs.md)). Starting a run makes the check-in when CronList shows none of that kind for this workspace, the acting one at `on` and the notify-only one at `off`. A listed check-in of the other kind is deleted with CronDelete first. Once none is needed (at `on`, no run is live or limit-stopped; at `off`, no run is live), delete it with CronDelete.
    - **When the owner changes the setting mid-session** ([learning.md](references/learning.md)): turned `off`, delete the acting check-in with CronDelete, and make the notify-only one when a run is live; turned `on`, delete a notify-only check-in, and make the acting one as at `on`, when a run is live or limit-stopped.
 5. Go on from the ledger's last `next:` line.
 

@@ -574,6 +574,12 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "while any run is live, make the check-in too, but a notify-only one",
         "it starts, restarts and continues nothing",
         "no one-shot at a reset",
+        // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
+        "When CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete first: at `off` it must never fire.",
+        "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
+        "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
+        "A listed check-in of the other kind is deleted with CronDelete first.",
+        "turned `off`, delete the acting check-in with CronDelete",
       ],
     ],
     [
@@ -588,6 +594,8 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "when the owner asks where things stand",
         "At `off` it only notifies",
         "No one-shot, and the check-in only notifies",
+        "Starting a run makes it when CronList shows none of that kind for this workspace",
+        "A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.",
       ],
     ],
     ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
@@ -600,11 +608,21 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
 });
 
 test("the old check-in wording is gone: no line says there is no check-in at off", () => {
-  for (const [name, text] of [
+  const docs: [string, string][] = [
     ["SKILL.md", coordinatorFile("SKILL.md")],
-    ["runs.md", coordinatorFile("references/runs.md")],
-  ] as const) {
-    for (const gone of ["make no check-in", "exists only at `auto-resume: on`", "At `off` there is none", "no check-in and no one-shot"]) {
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ...["README.md", "defaults/factory.md", "templates/profile.md"].map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]),
+  ];
+  for (const [name, text] of docs) {
+    for (const gone of [
+      "make no check-in",
+      "exists only at `auto-resume: on`",
+      "At `off` there is none",
+      "At `off`, there is none",
+      "no check-in and no one-shot",
+      "no scheduled check-ins",
+      "nothing is scheduled",
+    ]) {
       assert.ok(!text.includes(gone), `${name} still says ${gone}`);
     }
   }
@@ -642,6 +660,8 @@ test("parallel.md's dependencies and environment: each clone installs its own, n
     "It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.",
     // 4. The controller.
     "verifies each task in its own clone, with its own install and with every `GIT_*` variable unset",
+    // Points 1 and 3 reach the builders: parallel.md is the coordinator's, so the brief carries them.
+    "Every parallel builder's brief says points 1 and 3, in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.",
   ]) {
     assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
   }

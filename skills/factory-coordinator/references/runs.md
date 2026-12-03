@@ -91,7 +91,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
 - Meanwhile, do other work, or end your turn. Completion notices are the signal: a live run is never polled, by a check-in or otherwise.
 - **The check-in** exists only while work is in flight (`factory-config get auto-resume`; [the coordinator skill](../SKILL.md), step 4):
-  - Starting a run makes it when CronList shows none for this workspace.
+  - Starting a run makes it when CronList shows none of that kind for this workspace. A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.
   - At `on` it acts: it handles what the briefing lists, restarts limit-stopped runs whose reset has passed, and continues the work. Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
   - At `off` it only notifies, while any run is live: it runs the briefing, ledgers what ended, and tells the owner in one line what finished and what it would do next, and starts, restarts or continues nothing. Once no run is live, delete it with CronDelete.
   - Each counts its idle fires in `check-in-idle`, and deletes itself at 3.

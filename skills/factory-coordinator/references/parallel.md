@@ -97,6 +97,8 @@ Nothing rebases a task's branch: it merges as built and reviewed. A conflict is 
 3. When the environment fails, a builder stops and reports `NEEDS_CONTEXT` with the failure. It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.
 4. Whoever checks the work (you, or a controller outside the factory) verifies each task in its own clone, with its own install and with every `GIT_*` variable unset: some tools put them into the shell, and they break tests that drive git.
 
+Every parallel builder's brief says points 1 and 3, in your words: its clone installs its own dependencies and links none, and when the environment fails it stops and reports `NEEDS_CONTEXT`, patching nothing to get round it.
+
 **Full suites one at a time.** Full test suites of parallel tasks run one at a time on one machine (or within a small cap), while builders run only the test files covering their change. With several suites, builders and builds at once, a load average of 60 made timing tests fail in every task, and builders then edited shared tests' timing, out of scope. A test failing outside a task's files is not that task's to change. It is a finding for the suite run and its fix task.
 
 ## The factors
