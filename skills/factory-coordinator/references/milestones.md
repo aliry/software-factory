@@ -27,18 +27,20 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 
 ## Each task
 
-1. **A builder run,** at the work branch's head, with the brief [briefs.md](briefs.md) gives: the task's text from the plan, extracted with `factory-plan` from the integration worktree. A refusal is the plan's defect: it goes back to the architect, or a ruling. A task that builds a stand-in for an outside service goes to `stand-in-builder` the same way.
+1. **A builder run,** at the work branch's head, with the brief [briefs.md](briefs.md) gives: the task's text from the approved plan, `proposals/<slug>/plan-v<n>.md` in this folder, extracted with `factory-plan task --work`, in both modes, never from the work branch's copy. Its run carries `--task <n>`, the task's number in the plan; a fix task's carries `--task F<n>` (`M2 F1` is `--task F1`). A refusal of the check is the plan's defect: it goes back to the architect, or a ruling. A `plan-drift` refusal, the work branch's copy of the plan differing from the approved one, is a finding whose message names the commit that last changed the copy: its fix is a fix task that restores the approved copy, or, if the plan should change, the architect's amended plan, promoted as [changing-course.md](changing-course.md) says. A task that builds a stand-in for an outside service goes to `stand-in-builder` the same way.
 
    ```sh
-   factory-plan check <integration>/docs/plans/<slug>.md
-   factory-plan task <integration>/docs/plans/<slug>.md <n> --out briefs/<milestone>-T<n>-task.md
-   factory-run builder --brief briefs/<milestone>-T<n>-builder.md --base work/<slug> --milestone <milestone> --work <slug>
+   factory-plan check proposals/<slug>/plan-v<n>.md
+   factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md
+   factory-run builder --brief briefs/<milestone>-T<n>-builder.md --base work/<slug> --milestone <milestone> --work <slug> --task <n>
    ```
+
+   A `sibling-base` refusal is a wrong `--base`: start the run again on the task's own base (`factory-run --tasks <slug>` lists its runs).
 
 2. **A task-reviewer run** on the builder's branch, with the builder's report as its input. BASE is `base` in the task's first `run.json`, and HEAD is `head` in its latest, both in full.
 
    ```sh
-   factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
+   factory-run task-reviewer --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --input runs/<run-id>/report.md
    ```
 
 3. **Fix rounds,** when the review has a ❌ under Spec Compliance, a Critical or Important finding, or a ⚠️ item you confirm as a real gap. Adapted from superpowers' subagent-driven-development (`references/fix-loop.md`):
@@ -49,8 +51,8 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - **Up to `fix-rounds.cap` rounds** (3 at `size: small`, 5 otherwise: `factory-config get fix-rounds.cap`). From round 4 on, the builder runs one effort step above its setting, `--effort xhigh` for `high`, and never on another model (R12). A role already at `max` stays at `max`.
 
      ```sh
-     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --input runs/<run-id>/report.md
-     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --effort xhigh --input runs/<run-id>/report.md
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --input runs/<run-id>/report.md
+     factory-run builder --brief <brief> --base factory/<run-id> --milestone <milestone> --work <slug> --task <n> --effort xhigh --input runs/<run-id>/report.md
      ```
 
    - **After each round,** ledger it (`M1 T3: fix round 2/5`, with how many findings are addressed and how many open). New Critical or Important breakage in the fix diff joins the open findings. Out-of-scope observations become deferred minors: they never extend the loop.
@@ -60,32 +62,36 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
    - real and load-bearing (a later task builds on it, or it shows a defect in the plan): rule on the smallest change that unblocks the work, and carry it into the next task's brief. When every path forward is a guess, take it to the owner.
 
    Settle findings this way only at the cap, never earlier to end a loop. Parked findings go to the final review with both sides, and each task parked at the cap counts in the metrics.
-5. **The guard,** on the task's latest branch, from this folder:
+5. **The merge,** of the task's latest run, with `factory-merge`, in both modes: it checks the branch, does the merge dry, checks the plan's copy, runs the guard over exactly the range it merges, then makes the merge commit in the integration worktree and records it. Nothing else merges onto the work branch.
 
    ```sh
-   factory-guard work/<slug>..factory/<run-id>
+   factory-merge <run-id>
    ```
 
-   On exit 0, merge. A hit blocks the merge: deal with it as [guard-hits.md](guard-hits.md) says, at a task's merge. A fix run on top of the branch can't clear a hit; where a hit calls for a rebuild, that is step 7.
-6. **The merge,** in the integration worktree:
+   It prints the merge commit. Ledger the merge with its commit. When it refuses, it writes nothing:
+   - `sibling-ancestor`: the branch holds another run's commits. Naming another task's run, the task waits for that task as a missing edge ([parallel.md](parallel.md)); naming a run of the task's own, it is a rebuild by cherry-pick, step 7.
+   - `merge-conflict`: step 7, a rebuild; a conflict writes nothing, so there is nothing to undo.
+   - `guard-hit`: deal with it as [guard-hits.md](guard-hits.md) says, at a task's merge. A fix run on top of the branch can't clear a hit; where a hit calls for a rebuild, that is step 7.
+   - `plan-drift`: the finding of step 1.
+   - `no-head`: no branch came back. A plan task's builder that reported DONE gets a task review at the work branch's head, then a fresh build on a finding, or the task dropped when it is clean ([parallel.md](parallel.md), "Runs with no head"). A fix task's is your ruling, ledgered, or the owner's, never `--drop`.
+   - `unrecorded-merge` and `in-work`: a merge on the work branch the tool didn't make. Run `factory-merge <run-id>` once more for the run it names, which adopts the merge if it can; otherwise they stop the work and go to the owner.
+   - `not-on-work`, `integration-dirty` and `git-failed`: stop the work and go to the owner.
+   - `lock-busy`: wait for the next completion notice, then run it again.
 
-   ```sh
-   git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
-   ```
+   Under `off` no suite run is added: each task is built at the head it merges onto, so its builder's own suite saw the merged tree. Under `auto`, a suite run follows each merge ([parallel.md](parallel.md)).
 
-   Don't delete the task's branches, the latest one and its earlier rounds', now or later in an unattended run: a branch delete asks the owner, and the work goes on without it. A merged `factory/*` branch costs nothing, and `factory-run --leftovers` lists it as merged. The owner deletes them when they are back: the summary and the end-of-work message hand them the list, with the command to run. Never use `-D`. Ledger the merge with its commit.
-7. **Rebuilding a branch,** after a merge conflict (`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --abort` first) or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
+6. **The task's branches,** after the merge. Don't delete the task's branches, the latest one and its earlier rounds', now or later in an unattended run: a branch delete asks the owner, and the work goes on without it. A merged `factory/*` branch costs nothing, and `factory-run --leftovers` lists it as merged. The owner deletes them when they are back: the summary and the end-of-work message hand them the list, with the command to run. Never use `-D`.
+7. **Rebuilding a branch,** after a merge conflict (a conflict writes nothing, so there is nothing to abort), a `sibling-ancestor` naming a run of the task's own, or a guard hit. The runner brings a branch back only when it descends from the run's base (`not-descendant`), so the builder never rewrites the old branch: a fresh builder run starts at the work branch's head and applies the task's commits there.
    - **Its brief** is the task's own brief as before, plus: apply the commits `<old base>..<old head>` (full shas, from the task's `run.json` files) one at a time with `git cherry-pick -n`, and commit each again; then run the full suite.
    - **After a conflict,** it resolves the conflicts so that the task's requirements still hold.
    - **After a guard hit,** it leaves out what the hit names: the file and line, or the commit whose message to write anew, in your words, never the matched text.
-   - **Its branch** then has a full task review, BASE being its new base, then the guard and the merge, like any task. The old branch is never merged, so `-d` refuses it: ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run and the rebuild's run ([ledger.md](ledger.md)), and list the old branch for the owner at the end of the work.
+   - **Its run** carries the task's `--task <n>`. **Its branch** then has a full task review, BASE being its new base, then the merge, like any task. The old branch is never merged, so `-d` refuses it: ledger the rebuild's start as `<run-id> replaced by <run-id>`, naming the old branch's latest run and the rebuild's run ([ledger.md](ledger.md)), and list the old branch for the owner at the end of the work.
 
 **A test under `Flaky`** in a worker's report for the task, the builder's, a fix round's or the task reviewer's, one that failed and then passed when run again on its own, is never counted as passed silently. It is a deferred finding: a `- deferred minor:` line in the task's ledger entry, naming the test, for the final review. It doesn't hold the task's merge.
 
 ## Parallel tasks
 
-- Only when the plan says the tasks' files don't overlap, and never more builders at once than `parallel.builders` (the runner refuses the next one with `parallel-cap`, exit 75).
-- Each starts at the same head of the work branch and is reviewed on its own. Merge them one at a time, each through the guard first. A conflict is handled as above.
+When `factory-config get parallel.mode` prints `auto`, a milestone's tasks run in waves, up to `parallel.builders` builders at once, as [parallel.md](parallel.md) says. At `off`, the default, the runner holds committing runs to one at a time, and the tasks go one by one as above.
 
 ## The owner's own commits
 
@@ -130,7 +136,7 @@ The verifier's `Satisfaction:` line is the milestone's score.
 
 ## Fixes
 
-- **Fix tasks.** Group the fix-now rows into tasks, `M2 F1`, `M2 F2`, …, and fill in the triage's `task` column. Each is an ordinary task, as above: a builder run, a full task review, fix rounds, the guard and the merge.
+- **Fix tasks.** Group the fix-now rows into tasks, `M2 F1`, `M2 F2`, …, and fill in the triage's `task` column. Each is an ordinary task, as above: a builder run with `--task F<n>`, a full task review, fix rounds, and the merge.
 - **The fix brief** is the task's text, in your own words: what's wrong, where (file and line), the expected behaviour, and the design section it follows from, then the global constraints. Never a finding's id, its reviewer, its report's words, or a scenario. A failed scenario becomes the behaviour the user expects, in your words ([briefs.md](briefs.md)). Never reuse the summary lines of `earlier-ARCH.md`, `earlier-SEC.md` or the triage: the guard reads every file under `reviews/` as report wording.
 - **Scoped re-reviews (R12).** Once a reviewer's fix tasks are merged, the reviewer that raised the findings re-reviews them, at the work branch's head: its brief says "this is a re-review" and gives its own findings under verification, with their ids, FIX_BASE (the head it reviewed) and HEAD.
 - **The verifier re-runs only the scenarios that failed:** its brief says "this is a re-run" and lists their ids; its inputs are the scenario files that hold them and every verifier report of the milestone filed so far.

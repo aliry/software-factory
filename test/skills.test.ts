@@ -521,6 +521,12 @@ const CHECK_IN_PROMPT =
   "If no run is live or limit-stopped, or this is the third check-in in a row " +
   "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
+/** The check-in's prompt at `auto-resume: off`: it notifies, and starts, restarts or continues nothing. */
+const NOTIFY_CHECK_IN_PROMPT =
+  "Factory check-in for <workspace>, notify only: run factory-briefing; ledger each run that ended; tell the owner in one line what finished " +
+  "and what you would do next; start, restart or continue nothing. If no run is live, or this is the third check-in in a row at which " +
+  "no run ended, delete this check-in with CronDelete and say so in one line.";
+
 /** The decision log's line form (spec 13.5, R76): an id, a class and who decided. */
 const DECISION_FORMAT = "- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>";
 
@@ -552,12 +558,23 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
   assert.equal(body.includes("## Rulings"), false, "SKILL.md still has a Rulings section");
 });
 
-test("the check-in is made only at auto-resume: on, and a limit stop waits for the owner at off", () => {
+test("the check-in acts at auto-resume: on, only notifies at off, and a limit stop waits for the owner at off", () => {
   const files: [string, string, string[]][] = [
     [
       "SKILL.md",
       coordinatorFile("SKILL.md"),
-      [CHECK_IN_PROMPT, "factory-config get auto-resume", "CronList", "CronDelete", "check-in-idle", "never polled"],
+      [
+        CHECK_IN_PROMPT,
+        NOTIFY_CHECK_IN_PROMPT,
+        "factory-config get auto-resume",
+        "CronList",
+        "CronDelete",
+        "check-in-idle",
+        "never polled",
+        "while any run is live, make the check-in too, but a notify-only one",
+        "it starts, restarts and continues nothing",
+        "no one-shot at a reset",
+      ],
     ],
     [
       "runs.md",
@@ -569,6 +586,8 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
         "### At `auto-resume: off`",
         "nothing restarts until",
         "when the owner asks where things stand",
+        "At `off` it only notifies",
+        "No one-shot, and the check-in only notifies",
       ],
     ],
     ["learning.md", coordinatorFile("references/learning.md"), ["A change of `auto-resume`", "a run that hangs"]],
@@ -577,6 +596,87 @@ test("the check-in is made only at auto-resume: on, and a limit stop waits for t
   ];
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+  }
+});
+
+test("the old check-in wording is gone: no line says there is no check-in at off", () => {
+  for (const [name, text] of [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ["runs.md", coordinatorFile("references/runs.md")],
+  ] as const) {
+    for (const gone of ["make no check-in", "exists only at `auto-resume: on`", "At `off` there is none", "no check-in and no one-shot"]) {
+      assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("every command that may outlive the turn runs in the background with a notice, never detached; the hook refuses a detach", () => {
+  for (const [name, text] of [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ["runs.md", coordinatorFile("references/runs.md")],
+  ] as const) {
+    for (const anchor of [
+      "Every command that may outlive the turn (a run, a suite, a build, a deploy, any long tool) is started with the Bash tool's `run_in_background`, or watched with Monitor, so its end produces a notice.",
+      "Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen.",
+      "When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.",
+      "`factory-bash-check`",
+    ]) {
+      assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+    }
+  }
+});
+
+test("parallel.md's dependencies and environment: each clone installs its own, never linked; why; NEEDS_CONTEXT; the controller's check", () => {
+  const text = coordinatorFile("references/parallel.md");
+  for (const anchor of [
+    "## Dependencies and the environment",
+    // 1. Each clone its own install, never a link.
+    "Every parallel clone or worktree installs its own dependencies, with the project's own install command (lifecycle scripts off where the toolchain allows)",
+    "A dependency folder (`node_modules`, a virtualenv, `vendor`) is never linked or shared between clones, and never points outside its clone.",
+    // 2. Why.
+    "an ignore rule ending in a slash (`node_modules/`) matches folders, not links",
+    "so every dirty-tree check fails",
+    "a lookup that leaves the clone fails (`EPERM`) while a real install passes",
+    // 3. A builder stops.
+    "When the environment fails, a builder stops and reports `NEEDS_CONTEXT` with the failure",
+    "It never patches production code, `.gitignore`, lockfiles or any file outside its task's Files list to get round it.",
+    // 4. The controller.
+    "verifies each task in its own clone, with its own install and with every `GIT_*` variable unset",
+  ]) {
+    assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  }
+  // The trap's old wording is absent from every coordinator file.
+  for (const file of ["SKILL.md", ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f) => `references/${f}`)]) {
+    const body = coordinatorFile(file);
+    for (const trap of [/\b(?:ln -s|symlink|link)\b[^.\n]*node_modules/i, /share(?:d)? (?:one|a single) `?node_modules/i, /reuse[^.\n]*node_modules/i]) {
+      for (const line of body.split("\n")) {
+        if (trap.test(line) && !/never linked/.test(line) && !/matches folders, not links/.test(line)) {
+          assert.fail(`${file} holds the trap's wording: ${line}`);
+        }
+      }
+    }
+  }
+});
+
+test("parallel.md: full suites of parallel tasks one at a time; builders run only the tests covering their change", () => {
+  const text = coordinatorFile("references/parallel.md");
+  for (const anchor of [
+    "Full test suites of parallel tasks run one at a time on one machine (or within a small cap), while builders run only the test files covering their change.",
+    "a load average of 60",
+    "builders then edited shared tests' timing, out of scope",
+    "A test failing outside a task's files is not that task's to change.",
+  ]) {
+    assert.ok(text.includes(anchor), `parallel.md doesn't say ${anchor}`);
+  }
+});
+
+test("factory-merge --main's not-on-main and the reserved main-branch names are named, with what to do", () => {
+  const runs = coordinatorFile("references/runs.md");
+  for (const anchor of [
+    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: switch the main checkout back to the main branch, then run it again. |",
+    "a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`",
+  ]) {
+    assert.ok(runs.includes(anchor), `runs.md doesn't say ${anchor}`);
   }
 });
 
@@ -752,10 +852,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
   [
     "milestones.md",
     [
-      "factory-guard work/<slug>..factory/<run-id>",
+      "factory-merge <run-id>",
       "git cherry-pick -n",
       "stays at `max`",
-      "--no-ff",
       "fix-rounds.cap",
       "parallel.builders",
       "factory-metrics --milestone <milestone>",
@@ -1290,7 +1389,10 @@ test("the coordinator reads a plan with factory-plan: each version before its re
   const check = "factory-plan check proposals/<slug>/plan-v<n>.md";
   assert.ok(design.includes(check), "design-phase.md doesn't check each plan version");
   const milestones = coordinatorFile("references/milestones.md");
-  for (const anchor of ["factory-plan check <integration>/", "factory-plan task <integration>/"]) {
+  for (const anchor of [
+    "factory-plan check proposals/<slug>/plan-v<n>.md",
+    "factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md",
+  ]) {
     assert.ok(milestones.includes(anchor), `milestones.md doesn't say ${anchor}`);
   }
   for (const rel of ["references/briefs.md", "references/milestones.md"]) {

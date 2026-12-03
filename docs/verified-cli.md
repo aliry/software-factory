@@ -649,6 +649,16 @@ What it shows:
 
 **Consequence (the workspace's deny rules).** Case variants need no deny rules of their own. On macOS's case-insensitive disk, the existing `Edit(//<abs ws>/.git/**)`, `Edit(//<abs ws>/**/.git/**)` and `Edit(//<abs ws>/.claude/**)` rules refused writes through `.GIT`, `.Git`, `.CLAUDE`, `.Claude` and `sub/.GIT` by the Write tool, `cp` and `>`. Even without the rules, Claude Code's sensitive-path check made those writes ask.
 
+## Q24. A PreToolUse hook for Bash (NOT VERIFIED)
+
+Not probed. `factory-bash-check` (hooks/hooks.json, matcher `Bash`) is written to Claude Code's documented hook contract, which no probe here has confirmed:
+
+- The hook gets one JSON object on stdin, with `session_id`, `transcript_path`, `cwd`, `hook_event_name` (`"PreToolUse"`), `tool_name` (`"Bash"`) and `tool_input`, whose `command` is the command as the model wrote it.
+- Exit 0 lets the call run. Exit 2 blocks it, and the hook's stderr goes to the model as the reason. Any other exit is a non-blocking error: the call runs, and the stderr is shown to the user only.
+- A plugin's `hooks/hooks.json` adds the hook to every session where the plugin is on, so the shim acts only in a factory workspace (a folder with `factory.md` and `ledger/`), found before node starts.
+
+**Consequence (Task 24).** The coordinator skill's prose rule, that long commands run with the Bash tool's `run_in_background` and are never detached, stays the primary control. The hook is a second guard against a slip, not a security boundary: it fails open on input it can't read. If a probe shows another contract, the hook is fixed or dropped, and the rule stands.
+
 ## Consequences, by task
 
 - **Task 4 (sandbox).** `claudeWritable(home)` = `~/Library/Keychains`, `~/.local/state/claude/locks` (Q11, Q14). The worker's own log folder in `~/Library/Caches/claude-cli-nodejs` is allowed back after the cache is denied (Q14). `/usr/bin/security` stays runnable (Q14). Q11 is re-run during the trial with the clone at its real location (Q11's Task 4 consequence). The workers' folder holds its own `.claude.json`, so allowing `WORKER_CLAUDE` should cover it (Q9). This is inferred: P4 ran with the owner's `~/.claude` standing in, so Q11 is re-run with `CLAUDE_CONFIG_DIR` set once the workers' login exists (the trial does it). The binary's folder, `~/.local/share/claude/versions/`, stays read-only.
