@@ -81,14 +81,13 @@ Then the task runs as [milestones.md](milestones.md)'s "Each task" says, with `-
    ```
 
 4. **At the cap,** the breaker rules, as there.
-5. **The guard and the merge into `work/<slug>`,** as there, a rebuild included.
+5. **The merge into `work/<slug>`,** by `factory-merge <run-id>`, as there, a rebuild included: it runs the guard over what it merges, and a `guard-hit` is handled as at a task's merge ([guard-hits.md](guard-hits.md)).
 
 ```sh
 factory-run builder --brief <brief> --base work/<slug> --work <slug>
 factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
 factory-run builder --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
-factory-guard work/<slug>..factory/<run-id>
-git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/<run-id>
+factory-merge <run-id>
 ```
 
 ## 5. One suite run

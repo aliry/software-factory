@@ -192,8 +192,35 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
      git -C <repo> diff --quiet <base> <main-branch> -- CLAUDE.md
      ```
 
-     Then the conventions draft is stale: a revision against the new file, at `--base <main-branch>`, and the owner again, never a merge over it. When the main branch is merged in below, `CLAUDE.md` becomes that approved revision, copied byte for byte: as the resolution of a conflict in it, or else as a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again. A conflict in any other file goes to the owner.
-   - **Bring it in,** on the work branch: `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
+     Then the conventions draft is stale: a revision against the new file, at `--base <main-branch>`, and the owner again, never a merge over it. When the main branch is brought in below, `CLAUDE.md` becomes that approved revision, copied byte for byte.
+   - **Bring it in,** on the work branch, with `factory-merge --main onboarding`, never a merge of your own. It refuses `not-on-main` when the main checkout isn't on the main branch: tell the owner, who switches it back, then run it again. A `bad-config` that says `main-branch` names a factory branch means it names a `factory/`, `spike/` or `work/` branch, which is never the main branch: the owner's to fix, and nothing lands until it is.
+
+     ```sh
+     factory-merge --main onboarding
+     ```
+
+     - **No conflict:** a `CLAUDE.md` that isn't the approved revision is made so by a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again.
+     - **A conflict, in `CLAUDE.md` or elsewhere, writes nothing** (`merge-conflict`). It goes to a builder at `--base work/onboarding`: merge the main branch's head (its full sha) into its branch and resolve the conflicts, its brief giving the approved revision of `CLAUDE.md` to copy byte for byte as its resolution of that file. Then a task review, and its branch merges by `factory-merge <run-id>`.
+     - **Then, by either route, both documents are checked against the approved drafts,** since neither `factory-merge` nor `factory-land` compares them. Each is compared with its own approved version, the last one `STATUS.md` marks `promoted` for that document, or, when its draft was stale (above), the revision the owner approved: the two versions may differ, so `<k>` is the conventions' and `<m>` the current system's. From the workspace, each in its own fence. Run each compare as its own command and read its exit alone: in one call the shell keeps only the last exit, and `--quiet` prints nothing for a difference.
+
+       ```sh
+       git diff --no-index --quiet proposals/onboarding/conventions-v<k>.md <integration>/CLAUDE.md
+       ```
+
+       ```sh
+       git diff --no-index --quiet proposals/onboarding/current-system-v<m>.md <integration>/<promote.design-dir>/current-system.md
+       ```
+
+       - Exit 0 from each, read alone: go on.
+       - Exit 1 with nothing printed: that file differs, and is repaired. A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands. `test -L` on the file, and on each folder between `<integration>` and it, exits 0 for a link. Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again. Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.
+       - Anything else: read the error, and decide nothing. A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.
+     - **Then the names.** `work/onboarding` is meant to hold the main branch with only the documents' commits and merges on top, so it may differ from the main branch in the two documents and nothing else. Once step 2's check exits 0 again (at exit 1, the main branch moved again: back to step 1), this must list only `CLAUDE.md` and `<promote.design-dir>/current-system.md`:
+
+       ```sh
+       git -C <repo> diff --name-only --no-renames <main-branch> work/onboarding
+       ```
+
+       Any other name: nothing lands, and it goes to the owner, with the names: the owner approved two documents. Anything else: read the error, and decide nothing. With `--no-renames`, a file the branch deleted keeps its own name in the list, never paired with an added file under that one's name. The command asks the owner, as every `git diff` does. So a builder's resolution never lands unchecked: its two documents are compared byte for byte, and any other file it changed stops the landing.
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh
@@ -220,7 +247,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
 ## A re-survey
 
-A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids.
+A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids. A second re-survey that day is `resurvey<yyyymmdd>b`, then `c`, never with a hyphen: a slug is never reused, and `factory-branch` refuses one an earlier work used (`slug-used`).
 
 - **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`, and `--work <slug>` on each run in place of `--work onboarding`. It waits for the integration worktree like any work, and its branch is made there with `factory-branch <slug>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
 - **`current-system.md` is rewritten whole,** and the owner sees the diff against the promoted file.

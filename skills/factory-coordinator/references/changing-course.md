@@ -37,11 +37,11 @@ When the design must change after its promotion, whether the owner asks or a fin
    factory-guard <base>..work/<slug>
    ```
 
-5. **The plan,** amended the same way for the milestones the change touches: an architect run in its plan mode at `work/<slug>`, with the current plan version as its input; `factory-plan check` on the new version before any review reads it; the design reviewer's scoped re-review; the owner's yes; and the promotion over `<promote.plan-dir>/<slug>.md`, committed alone as `docs: <slug> plan, amended`, with its line in `STATUS.md`. `factory-plan check` reads the promoted plan again before the next task's text is taken from it ([milestones.md](milestones.md)):
+5. **The plan,** amended the same way for the milestones the change touches: an architect run in its plan mode at `work/<slug>`, with the current plan version as its input; `factory-plan check` on the new version before any review reads it; the design reviewer's scoped re-review; the owner's yes; and the promotion over `<promote.plan-dir>/<slug>.md`, committed alone as `docs: <slug> plan, amended`, with its line in `STATUS.md`. `factory-plan check` reads the new version, and `factory-plan task --work`'s drift check reads the promoted copy before the next task's text is taken from it ([milestones.md](milestones.md)): a copy at `<promote.plan-dir>/<slug>.md` that isn't byte for byte the approved version is refused (`plan-drift`):
 
    ```sh
    factory-plan check proposals/<slug>/plan-v<n>.md
-   factory-plan check <integration>/docs/plans/<slug>.md
+   factory-plan task --work <slug> <n> --out briefs/<milestone>-T<n>-task.md
    ```
 
 6. **From then on,** every later milestone reviewer's brief, the architecture and security reviewers', the verifier's and the final reviewer's, says that the design and the plan were amended at that commit, its full sha, and that the amended text is the source of truth, so an agreed change isn't reported as a departure. A scenario written before the amendment that asks for what it changed is triaged `won't fix`, with the amendment as the reason. Later milestones' scenarios are written from the amended design.
