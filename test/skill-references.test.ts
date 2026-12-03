@@ -111,11 +111,17 @@ test("onboarding.md: the main branch comes in by factory-merge --main onboarding
     "A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands.",
     "`test -L`",
     "then `factory-guard <base>..work/onboarding` again",
-    "Then both compares run again, and the work goes on only at exit 0 for both; otherwise it goes to the owner.",
+    "Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.",
     "Anything else: read the error, and decide nothing.",
     "A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.",
   ]);
   assert.equal(compare.includes("-v<n>.md"), false, "one <n> still stands for both documents' versions");
+  says(compare, "step 3's compare", [
+    "Run each compare as its own command and read its exit alone: in one call the shell keeps only the last exit, and `--quiet` prints nothing for a difference.",
+  ]);
+  for (const block of compare.split(/^\s*```.*$/m).filter((_, i) => i % 2 === 1)) {
+    assert.ok((block.match(/git diff --no-index/g) ?? []).length <= 1, "one fence holds both compares");
+  }
   const names = section(moved, "**Then the names.**", "- **The baseline again,**");
   says(names, "step 3's names check", [
     "git -C <repo> diff --name-only --no-renames <main-branch> work/onboarding",

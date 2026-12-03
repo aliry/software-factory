@@ -201,15 +201,18 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
      - **No conflict:** a `CLAUDE.md` that isn't the approved revision is made so by a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again.
      - **A conflict, in `CLAUDE.md` or elsewhere, writes nothing** (`merge-conflict`). It goes to a builder at `--base work/onboarding`: merge the main branch's head (its full sha) into its branch and resolve the conflicts, its brief giving the approved revision of `CLAUDE.md` to copy byte for byte as its resolution of that file. Then a task review, and its branch merges by `factory-merge <run-id>`.
-     - **Then, by either route, both documents are checked against the approved drafts,** since neither `factory-merge` nor `factory-land` compares them. Each is compared with its own approved version, the last one `STATUS.md` marks `promoted` for that document, or, when its draft was stale (above), the revision the owner approved: the two versions may differ, so `<k>` is the conventions' and `<m>` the current system's. From the workspace:
+     - **Then, by either route, both documents are checked against the approved drafts,** since neither `factory-merge` nor `factory-land` compares them. Each is compared with its own approved version, the last one `STATUS.md` marks `promoted` for that document, or, when its draft was stale (above), the revision the owner approved: the two versions may differ, so `<k>` is the conventions' and `<m>` the current system's. From the workspace, each in its own fence. Run each compare as its own command and read its exit alone: in one call the shell keeps only the last exit, and `--quiet` prints nothing for a difference.
 
        ```sh
        git diff --no-index --quiet proposals/onboarding/conventions-v<k>.md <integration>/CLAUDE.md
+       ```
+
+       ```sh
        git diff --no-index --quiet proposals/onboarding/current-system-v<m>.md <integration>/<promote.design-dir>/current-system.md
        ```
 
-       - Exit 0 for both: go on.
-       - Exit 1 with nothing printed: that file differs, and is repaired. A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands. `test -L` on the file, and on each folder between `<integration>` and it, exits 0 for a link. Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again. Then both compares run again, and the work goes on only at exit 0 for both; otherwise it goes to the owner.
+       - Exit 0 from each, read alone: go on.
+       - Exit 1 with nothing printed: that file differs, and is repaired. A path that is a link, or reached through one, is not repaired: it goes to the owner, and nothing lands. `test -L` on the file, and on each folder between `<integration>` and it, exits 0 for a link. Otherwise the file is made its approved version, copied byte for byte, by a commit after the merge (`docs: conventions` for `CLAUDE.md`, `docs: current system` for the other), then `factory-guard <base>..work/onboarding` again. Then both compares run again, each as its own command, and the work goes on only at exit 0 for both; otherwise it goes to the owner.
        - Anything else: read the error, and decide nothing. A missing file, a draft or the file in the integration worktree, is one of these: it exits 1 too, but prints `error: Could not access …`.
      - **Then the names.** `work/onboarding` is meant to hold the main branch with only the documents' commits and merges on top, so it may differ from the main branch in the two documents and nothing else. Once step 2's check exits 0 again (at exit 1, the main branch moved again: back to step 1), this must list only `CLAUDE.md` and `<promote.design-dir>/current-system.md`:
 
