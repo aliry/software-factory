@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -2947,7 +2947,6 @@ test("0.3.0 is released: the changelog dates it, with no Upgrade line (no migrat
   const changelog = readRepo("CHANGELOG.md");
   const heading = /^## 0\.3\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
   assert.ok(heading, "the changelog has no `## 0.3.0 (<YYYY-MM-DD>)` heading");
-  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has `## Unreleased`");
   assert.equal(sectionOf(changelog, heading[0]).trimStart().startsWith("- **Upgrade**"), false, "the 0.3.0 section starts with an Upgrade line, with no migration");
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0.4.0's 0002 was added since 0.2.0: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
@@ -3026,4 +3025,274 @@ test("C17's one PASS is recorded with its conditions, and no doc claims more of 
       assert.equal(readRepo(rel).includes(claim), false, `${rel} says ${claim}`);
     }
   }
+});
+
+/** The inline code spans of a line: a run of backticks to the next run of the same length (CommonMark). */
+function codeSpans(line: string): string[] {
+  const spans: string[] = [];
+  const runAt = (i: number): number => {
+    let j = i;
+    while (line[j] === "`") j++;
+    return j - i;
+  };
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    const n = runAt(i);
+    let k = i + n;
+    let close = -1;
+    while (k < line.length) {
+      if (line[k] !== "`") {
+        k++;
+        continue;
+      }
+      const m = runAt(k);
+      if (m === n) {
+        close = k;
+        break;
+      }
+      k += m;
+    }
+    if (close < 0) {
+      i += n;
+      continue;
+    }
+    let body = line.slice(i + n, close);
+    if (body.length > 2 && body.startsWith(" ") && body.endsWith(" ")) body = body.slice(1, -1);
+    spans.push(body);
+    i = close + n;
+  }
+  return spans;
+}
+
+/** A simple command that runs git (`git` or a path ending in `/git`) with `merge` as one of its later words (R145). */
+function isRawMerge(words: readonly string[]): boolean {
+  const [first, ...rest] = words;
+  return first !== undefined && (first === "git" || first.endsWith("/git")) && rest.includes("merge");
+}
+
+/**
+ * R145's exempt lines: each forbids a raw merge rather than giving one, pinned by its file in the
+ * coordinator skill and its full trimmed text, and each must be found.
+ */
+const RAW_MERGE_EXEMPT: readonly { file: string; line: string }[] = [
+  {
+    file: "SKILL.md",
+    line: "**Commands run as written.** Setup gave this folder allow rules for most of the commands this skill and its references show, and the `acceptEdits` mode, with your integration worktree as an additional folder: edits and file commands in this folder and in that worktree go through, and so does each command that matches a rule. In those commands, type `<workspace>`, `<repo>` and `<integration>` as absolute paths, single-quoted when they hold a space or another shell character, as the rules hold them: `<workspace>` is this folder, `<repo>` is the `repo` line of `factory.md`, and `<integration>` is `~/.factory-worktrees/<project>/integration` with the home folder written out. Every git command names its repo with `-C`, never by the folder it runs in, and every git command in this folder or in the integration worktree pins that repo's own hooks folder: `git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …` here, and `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> …` there, where `<hooks>` is the product repo's hooks folder, `<repo>/.git/hooks`, and `<integration-gitdir>` the integration worktree's own git folder, `<repo>/.git/worktrees/integration`, each as the workspace's `.claude/settings.json` writes it. So the repos' own hooks run, and never a hooks folder their files hold, and git never reads a `.git` in the integration folder, which you can write. Each option with its value, and the hooks pin, is one shell word: when its path holds a space or another shell character, quote the whole word, as in `-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks'` and `'--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration'`. A path written another way (relative, with `~`, or with a trailing `/`), or a git command without its `-C` or its pin, matches no rule, and the command asks the owner. So does every command no rule covers: a raw `git push` above all; `git log`, `diff`, `show` and `grep`, `git worktree add` and branch deletes, whose arguments can write files or run programs; and a raw `git switch -c`, `git merge --ff-only` or `git merge`, which git's `--no-<option>` forms would widen, and which the coordinator never runs. Those ask even in an unattended check-in. A work branch is made with `factory-branch <slug>` instead, every merge onto a work branch with `factory-merge <run-id>`, the landing onto the main branch with `factory-land <slug>`, and the push of the main branch to the remote `push.remote` names with `factory-push`: each builds its one git command itself and takes nothing else, so its rule covers it. `factory-deploy` takes nothing either: it runs only the local deploy block the owner approved, as the main branch holds it ([final-and-merge.md](references/final-and-merge.md)).",
+  },
+  {
+    file: "references/parallel.md",
+    line: "- **Every merge is `factory-merge`'s,** in both modes: never a raw `git merge`, which the coordinator never runs.",
+  },
+  { file: "references/final-and-merge.md", line: "Never another kind of merge here, and never a `git merge` of your own onto the main branch." },
+];
+
+/**
+ * R145's check of a coordinator skill folder: every fenced line of its SKILL.md and references (any
+ * language, a trailing `\\` joining the next line) and every inline code span of the other lines, each
+ * through `shellCommands`. Returns each raw merge found as `<file>:<line>: <text>`, the exempt lines
+ * aside, and each exempt line not found as `<file>: <text>`.
+ */
+function rawMerges(skillDir: string): { hits: string[]; missing: string[] } {
+  const files = ["SKILL.md", ...readdirSync(join(skillDir, "references")).filter((f) => f.endsWith(".md")).sort().map((f) => `references/${f}`)];
+  const hits: string[] = [];
+  const found = new Set<string>();
+  for (const file of files) {
+    const text = readFileSync(join(skillDir, file), "utf8");
+    const fenced = fencedLines(text);
+    const inFence = new Set(fenced.map((l) => l.n));
+    for (let k = 0; k < fenced.length; k++) {
+      const first = fenced[k];
+      if (first === undefined) continue;
+      let line = first.line;
+      while (line.endsWith("\\") && k + 1 < fenced.length) line = `${line.slice(0, -1)} ${fenced[++k]?.line ?? ""}`;
+      if (shellCommands(line).some(({ words }) => isRawMerge(words))) hits.push(`${file}:${first.n}: ${line.trim()}`);
+    }
+    text.split("\n").forEach((line, i) => {
+      if (inFence.has(i + 1) || /^\s*(`{3,}|~{3,})/.test(line)) return;
+      const exempt = RAW_MERGE_EXEMPT.find((e) => e.file === file && e.line === line.trim());
+      if (exempt !== undefined) {
+        found.add(`${exempt.file}: ${exempt.line}`);
+        return;
+      }
+      for (const span of codeSpans(line)) {
+        if (shellCommands(span).some(({ words }) => isRawMerge(words))) hits.push(`${file}:${i + 1}: ${span}`);
+      }
+    });
+  }
+  const missing = RAW_MERGE_EXEMPT.map((e) => `${e.file}: ${e.line}`).filter((e) => !found.has(e));
+  return { hits, missing };
+}
+
+test("no reference, nor SKILL.md, holds a raw git … merge command: only R145's three prohibitions name one (R145)", () => {
+  const { hits, missing } = rawMerges(join(root, "skills/factory-coordinator"));
+  assert.deepEqual(hits, [], "a raw git … merge in the coordinator skill");
+  assert.deepEqual(missing, [], "an exempt line of R145 is gone or changed");
+});
+
+test("the raw-merge check finds a merge behind global options, in a fenced line or elided, and passes merge-base and --no-merges (R145)", (t) => {
+  const copy = join(tempDir(t), "factory-coordinator");
+  cpSync(join(root, "skills/factory-coordinator"), copy, { recursive: true });
+  const runs = join(copy, "references/runs.md");
+  const original = readFileSync(runs, "utf8");
+  const withLine = (added: string): { hits: string[]; missing: string[] } => {
+    writeFileSync(runs, `${original}\n${added}\n`);
+    return rawMerges(copy);
+  };
+  for (const added of [
+    "Then `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit factory/r0001`.",
+    "```sh\ngit -C <repo> merge x\n```",
+    "Undo it with `git … merge --abort`.",
+  ]) {
+    const { hits, missing } = withLine(added);
+    assert.equal(hits.length, 1, `not one hit for ${added}: ${hits.join("; ")}`);
+    assert.ok(hits[0]?.startsWith("references/runs.md:"), `the hit isn't runs.md's: ${hits[0] ?? ""}`);
+    assert.deepEqual(missing, []);
+  }
+  for (const added of ["Check it with `git -C <repo> merge-base --is-ancestor a b`.", "List them with `git log --no-merges`."]) {
+    assert.deepEqual(withLine(added).hits, [], `a hit for ${added}`);
+  }
+  writeFileSync(runs, original);
+
+  const skill = join(copy, "SKILL.md");
+  const text = readFileSync(skill, "utf8");
+  const changed = "which the coordinator never ran. Those ask";
+  assert.ok(text.includes("which the coordinator never runs. Those ask"), "SKILL.md's paragraph lacks the word this test changes");
+  writeFileSync(skill, text.replace("which the coordinator never runs. Those ask", changed));
+  const { hits, missing } = rawMerges(copy);
+  assert.ok(hits.some((h) => h.startsWith("SKILL.md:") && h.endsWith(": git merge")), `the changed paragraph isn't a hit: ${hits.join("; ")}`);
+  assert.deepEqual(missing, [`SKILL.md: ${RAW_MERGE_EXEMPT[0]?.line ?? ""}`], "the changed exemption isn't reported missing");
+});
+
+test("the README covers parallel workers: the keys, the waves, the plan's lines, the rulings, the resources and the residuals (spec 11, 8.5, 12)", () => {
+  const readme = readRepo("README.md");
+  const config = sectionOf(readme, "## Configuration");
+  for (const anchor of [
+    "- **`parallel.mode`**, `off` by default, or `auto`",
+    "counts only in your profile (`parallel-outside-profile` elsewhere, and every run is refused)",
+    "With `off`, the runner holds the builders' cap to one",
+    "With `auto`, both caps, `parallel.builders` and `parallel.checks`, are clamped to your own",
+    "(`parallel-clamped`)",
+    "- **`parallel.shared-files`**, in a project's `factory.md` only",
+    "(`project-only-key`)",
+  ]) {
+    assert.ok(config.includes(anchor), `the README's Configuration doesn't say ${anchor}`);
+  }
+
+  const how = sectionOf(readme, "## How it works");
+  const waves = how.split("\n").find((l) => l.startsWith("**Parallel tasks, in waves.**")) ?? "";
+  for (const anchor of [
+    "With `parallel.mode: auto` in your profile",
+    "up to `parallel.builders` builders",
+    "`factory-plan graph --work <slug>`",
+    "never from the work branch's copy",
+    "the coordinator may narrow a wave, never widen it",
+    "merged by `factory-merge`",
+    "a suite run at the new head passes before the next merge",
+    "with no other builder live",
+    "a plan written before 0.4.0 runs one task at a time whatever the mode",
+    "Milestones, triage fix tasks and the final review's fix wave run one at a time",
+    "With `off`, the default, tasks run one at a time, as before.",
+  ]) {
+    assert.ok(waves.includes(anchor), `the README's waves paragraph doesn't say ${anchor}`);
+  }
+  for (const where of [waves, readme.split("\n").find((l) => l.startsWith("- `factory-plan` ")) ?? ""]) {
+    for (const line of ["`**Depends on:**`", "`**Alone:**`"]) assert.ok(where.includes(line), `the README doesn't name the plan's ${line} line where plans are`);
+  }
+
+  const security = sectionOf(readme, "## Security model and known limits");
+  const parallel = sectionOf(security, "### Parallel workers");
+  for (let n = 30; n <= 39; n++) {
+    assert.equal(parallel.split("\n").filter((l) => l.startsWith(`- **S${n}.** `)).length, 1, `the README's Parallel workers has no one line for S${n}`);
+  }
+  for (const anchor of [
+    "every worker can read the product repo, its `.git` and every `factory/*` and `spike/*` branch included",
+    "every Claude worker writes the one folder `~/.config/software-factory/claude`",
+    "- **Per workspace.** The caps and the count of live runs are one workspace's",
+    "two factories on one Mac double the runs and share its CPU",
+    "- **CPU.** ",
+    "the suite run that closes a wave runs with no other builder of the workspace live",
+    "- **Disk.** Each live builder holds a clone, its installed dependencies and its caches",
+    "a disk that fills fails a run",
+  ]) {
+    assert.ok(parallel.includes(anchor), `the README's Parallel workers doesn't say ${anchor}`);
+  }
+  const residuals: [string, string[]][] = [
+    ["1. **Another's content taken as new commits.**", ["a cherry-pick", "`merge --squash`", "no ancestry test sees"]],
+    ["2. **A worker can stall the work, never land unreviewed code.**", ["a clean result", "the architect's amended plan and your yes", "a rebuild", "with a second it can guess"]],
+    ["3. **The repo's refs are readable by every worker.**", ["`FETCH_HEAD`", "deferred to 0.4.x"]],
+    ["4. **The repo's objects, read through a clone's alternates.**", ["`git cat-file --batch-all-objects`", "no sandbox rule can deny"]],
+    ["5. **Smaller ones.**", ["`git worktree add -b`", "`slug-used`", "2^-128", "an unreadable run record", "refuses every new branch and every landing"]],
+  ];
+  for (const [start, anchors] of residuals) {
+    const line = parallel.split("\n").find((l) => l.startsWith(start));
+    assert.ok(line !== undefined, `the README's residuals lack ${start}`);
+    for (const anchor of anchors) assert.ok(line.includes(anchor), `the residual ${start} doesn't say ${anchor}`);
+    assert.match(line, /Accepted (by|in|with) [^.]+\./, `the residual ${start} doesn't say who accepts it`);
+  }
+
+  const start = sectionOf(readme, "## Quick start");
+  for (const anchor of [
+    "with the Bash tool's `run_in_background`, so its end brings a notice",
+    "never detaches one with a trailing `&`, `nohup`, `setsid`, `disown` or a terminal multiplexer",
+    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches",
+  ]) {
+    assert.ok(start.includes(anchor), `the README's Quick start doesn't say ${anchor}`);
+  }
+
+  const run = readme.split("\n").find((l) => l.startsWith("- `factory-run` ")) ?? "";
+  for (const anchor of ["`--drop <run-id>` gives a task up", "(`not-latest`, naming the latest)", "(`not-a-task`)"]) {
+    assert.ok(run.includes(anchor), `the README's factory-run line doesn't say ${anchor}`);
+  }
+  const merge = readme.split("\n").find((l) => l.startsWith("- `factory-merge` ")) ?? "";
+  assert.ok(merge.includes("a merge on the work branch that no record names (`unrecorded-merge`) unless it adopts the run's merge"), "the README's factory-merge line doesn't say unrecorded-merge stops it unless it adopts the run's merge");
+});
+
+test("the changelog's Unreleased section starts with 0.4.0's Upgrade line and names each change for existing owners (spec 11)", () => {
+  const changelog = readRepo("CHANGELOG.md");
+  assert.ok(changelog.indexOf("\n## Unreleased\n") >= 0 && changelog.indexOf("\n## Unreleased\n") < changelog.indexOf("\n## 0.3.0 ("), "the changelog has no `## Unreleased` above 0.3.0");
+  const unreleased = sectionOf(changelog, "## Unreleased\n").trimStart();
+  assert.ok(unreleased.startsWith("- **Upgrade**"), "the Unreleased section doesn't start with its Upgrade line");
+  const upgrade = unreleased.split("\n")[0] ?? "";
+  for (const anchor of [
+    "`0002-merge-tool`",
+    "`work-in-flight`",
+    "land or stop each piece of work under 0.3.0 before updating",
+    "A work marked stopped that still has commits its main branch lacks lands only after each of its merges is adopted",
+    "`upgrade-pending`",
+  ]) {
+    assert.ok(upgrade.includes(anchor), `the Upgrade line doesn't say ${anchor}`);
+  }
+  for (const anchor of [
+    "every merge onto a work branch is made by `factory-merge`",
+    "the coordinator's own `git merge` rule is gone, so a raw merge asks",
+    "a `parallel.builders` above 1 no longer runs builders at once without `auto`",
+    "under `auto` a cap above the profile's is clamped to it",
+    "a role file with `commits: true` and a kind other than `builder` is refused (`bad-role`)",
+    "a committing run with `--milestone` needs `--task`",
+    "one based on another task's run is refused (`sibling-base`)",
+    "(`plan-drift`)",
+    "a task counts as merged only by its recorded merge, never by ancestry",
+    "`factory-land` refuses a work branch with a merge the tool didn't make (`unrecorded-merge`)",
+    "ends with a random `Factory-Merge:` trailer",
+    "records no head",
+    "(`not-latest`)",
+    "a stop while a run's bring-back waits for the runs' lock ends the run `stopped` with nothing brought back",
+    "(`slug-used`)",
+    "a work is never named `software`",
+    "every builder's brief forbids reading another task's branch",
+    "the task reviewer flags changes outside a task's Files list",
+    "an old plan runs one task at a time whatever the mode",
+    "`factory-bash-check`",
+  ]) {
+    assert.ok(unreleased.includes(anchor), `the Unreleased section doesn't say ${anchor}`);
+  }
+});
+
+test("design.md's section 15 points to the parallel workers' design as item 12", () => {
+  const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
+  assert.match(changes, /^12\. \*\*Parallel workers \(2026-11-30\)\.\*\* \[2026-11-30-parallel-workers\.md\]\(2026-11-30-parallel-workers\.md\)/m);
 });
