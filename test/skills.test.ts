@@ -341,11 +341,19 @@ test("the README's factory-merge line says what the tool does, and no more", () 
     "the merge, and every check of the run and of the work branch it merges onto, run under the runs' lock",
     "own commits of a run that isn't on this run's line",
     "a merge that fails is undone with `git merge --abort`, and when that fails too it says so",
-    "`--main` is not yet a mode it runs: it is a usage error for now",
+    "it adopts a merge of the run's head already on the work branch when it is the only one, exactly git's merge of the head, no run's own commit, and passes the commit-set, plan and guard checks as of its first parent",
+    "prints `<run-id> T<n> adopted <sha7>`",
+    "a merge of the head that fails a check is refused `in-work` with that check's reason",
+    "`factory-merge --main <slug>` brings the main branch's tip into `work/<slug>`",
+    "no guard scan and no record",
+    "`up to date`",
+    "`<main-branch> <sha7> brought into work/<slug> in <sha7> onto <sha7>`",
+    "a `main-branch` that names a `factory/`, `spike/` or `work/` branch (`bad-config`)",
+    "your main checkout not on the main branch (`not-on-main`)",
   ]) {
     assert.ok(line.includes(anchor), `the README's factory-merge line doesn't say ${anchor}`);
   }
-  for (const stale of ["all under the runs' lock", "another task's or another run's own commits"]) {
+  for (const stale of ["all under the runs' lock", "another task's or another run's own commits", "`--main` is not yet a mode it runs", "a head already on the work branch, or a merge on it"]) {
     assert.equal(line.includes(stale), false, `the README's factory-merge line still says ${stale}`);
   }
 });
