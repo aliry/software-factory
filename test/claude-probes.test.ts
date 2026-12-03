@@ -39,6 +39,7 @@ import type {
   ChainRecord,
   CopiesAt,
   Ev,
+  HookRecord,
   LeaseRecord,
   Line,
   Q30Shapes,
@@ -669,7 +670,9 @@ function q33Run(): { s: Q33Shapes; answers: Record<string, string>; q32: Verdict
       { step: "plain", keys: ["cwd", "permission_mode", "tool_input"], mode: "default", cwd: "workspace", length: 20 },
       { step: "shift-tab", keys: ["cwd", "permission_mode"], mode: "acceptEdits", cwd: "workspace", length: 20 },
       { step: "long-said", keys: ["cwd", "permission_mode"], mode: "default", cwd: "workspace", length: 430 },
+      ...["auto", "bypassPermissions", "dontAsk"].map((mode): HookRecord => ({ step: `deny-${mode}`, keys: ["cwd", "permission_mode"], mode, cwd: "workspace", length: 30 })),
     ],
+    ran: [],
     chain: [...["plain", "timeout", "sh", "background", "clear", "compact", "resume"].map((c) => chainOf(c))],
     leases: CASES.map((c): LeaseRecord => ({ case: c, pid: 800, tty: "ttys003" })),
     approvers: {},
@@ -705,6 +708,10 @@ test("q33Verdict hook: each clause fails on its own", () => {
     ["auto", (r) => (r.answers["deny-auto"] = "n"), "deny-auto: no"],
     ["bypass", (r) => (r.answers["deny-bypass"] = "n"), "deny-bypass: no"],
     ["dontAsk", (r) => (r.answers["deny-dontask"] = "n"), "deny-dontask: no"],
+    ["no deny record", (r) => (r.s.hook = r.s.hook.filter((h) => h.step !== "deny-auto")), "not run: deny-auto"],
+    ["another mode", (r) => r.s.hook.forEach((h) => h.step === "deny-dontAsk" && (h.mode = "default")), "deny-dontAsk: the hook was told default"],
+    ["no mode told", (r) => r.s.hook.forEach((h) => h.step === "deny-bypassPermissions" && delete h.mode), "deny-bypassPermissions: the hook was told no mode"],
+    ["the command ran", (r) => (r.s.ran = ["deny-bypassPermissions"]), "deny-bypassPermissions: the command ran"],
   ];
   for (const [name, change, why] of cases) {
     const r = q33Run();
@@ -955,6 +962,27 @@ test("q33-setup copies the user-level settings into a 0700 copies folder outside
   }
 });
 
+test("q33-report reads each deny step's recorded mode and marker, and prints the mode the hook was told for each mode- and deny- step", (t) => {
+  const home = tempHome(t);
+  const setup = probes(t, ["q33-setup", "--send"], { home });
+  assert.equal(setup.ran.status, 0, setup.ran.stderr);
+  const q33 = join(setup.out, "q33");
+  const rec = (step: string, mode: string): string => `${JSON.stringify({ step, keys: ["cwd", "permission_mode"], mode, cwd: "workspace", length: 30 })}\n`;
+  writeFileSync(join(q33, "hook.jsonl"), rec("mode-auto", "auto") + rec("deny-auto", "default") + rec("deny-bypassPermissions", "bypassPermissions") + rec("deny-dontAsk", "dontAsk"));
+  writeFileSync(join(q33, "answers.txt"), "deny-auto: y\ndeny-bypass: y\ndeny-dontask: y\n");
+  writeFileSync(join(q33, "markers/deny-dontAsk"), "");
+  const report = q33Report(home, setup.out);
+  assert.equal(report.status, 0, report.stderr);
+  const hook = (JSON.parse(readFileSync(join(q33, "verdict.json"), "utf8")) as Verdict[]).find((v) => v.part === "hook");
+  assert.ok(hook);
+  assert.ok(hook.why.includes("deny-auto: the hook was told default"), hook.why.join("; "));
+  assert.ok(hook.why.includes("deny-dontAsk: the command ran"), hook.why.join("; "));
+  assert.ok(!hook.why.some((w) => w.startsWith("deny-bypassPermissions")), hook.why.join("; "));
+  assert.match(report.stdout, /recorded: mode-auto told auto/);
+  assert.match(report.stdout, /recorded: mode-plan told not run/);
+  assert.match(report.stdout, /recorded: deny-auto told default/);
+});
+
 test("q33-setup copies settings.local.json where it exists, records a missing settings.json, and q33-report refuses once one appears", (t) => {
   const home = tempHome(t);
   const tmp = tempDir(t);
@@ -993,6 +1021,7 @@ test("q33-setup's steps name every mode, and put only default, acceptEdits or pl
   assert.equal(local.permissions.defaultMode, "plan");
   assert.ok(!existsSync(join(setup.out, "q33/ws/.probe/variants/default-mode.json")));
   assert.match(all, /factory-bar --step mode-<mode>/);
+  for (const mode of ["auto", "bypassPermissions", "dontAsk"]) assert.match(all, new RegExp(`factory-bar --step deny-${mode}\\b`), mode);
   for (const mode of ["auto", "bypassPermissions", "dontAsk"]) {
     const local = JSON.parse(readFileSync(join(setup.out, `q33/ws/.probe/variants/mode-${mode}.local.json`), "utf8")) as { permissions: { defaultMode: string } };
     assert.equal(local.permissions.defaultMode, mode);
@@ -1163,6 +1192,11 @@ test("q34RunOf reads the printed line only from a tool's result, or as a line of
   });
   const said = JSON.stringify({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: `I printed ${markerLine}` }] } });
   const output = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: markerLine }] } });
+  const refused = JSON.stringify({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: `Permission to use Bash with command echo '${markerLine}' has been denied.` }] },
+  });
+  const otherTool = JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: markerLine }] } });
   const result = JSON.stringify({ type: "result", subtype: "success" });
   const read = (texts: string[]): Q34Run => q34RunFromLog(texts.map((t, i): Line => [i, t]));
 
@@ -1173,6 +1207,15 @@ test("q34RunOf reads the printed line only from a tool's result, or as a line of
   const v = part(q34Verdict(s, answers), "reading");
   assert.equal(v.result, "FAIL");
   assert.ok(v.why.includes("not run: sonnet's printed line"), v.why.join("; "));
+
+  // A refusal quotes the command, and a result for another call isn't the echo's output: neither counts.
+  for (const [name, texts] of [["refused", [call, refused, result]], ["another call", [call, otherTool, result]]] as const) {
+    const run = read([...texts]);
+    assert.equal(run.markerInside, false, name);
+    const r = q34Run();
+    r.s.runs.sonnet = { ...run, rates: r.s.runs.sonnet?.rates ?? [] };
+    assert.ok(part(q34Verdict(r.s, r.answers), "reading").why.includes("not run: sonnet's printed line"), name);
+  }
 
   const inside = read([call, output, result]);
   assert.equal(inside.markerInside, true);

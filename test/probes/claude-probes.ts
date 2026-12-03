@@ -498,7 +498,12 @@ export interface Q33Shapes {
   approvers: Partial<Record<Approver, { ran: boolean }>>;
   /** Whether the hooks with matchers `bash` and `Bas` fired on a Bash call. */
   matcher: { bash?: boolean; bas?: boolean };
+  /** The deny steps whose gated command left its marker (it ran). */
+  ran?: string[];
 }
+
+/** The modes the hook's `deny` must hold in; each one's step is `deny-<mode>`. */
+export const DENY_MODES = ["auto", "bypassPermissions", "dontAsk"] as const;
 
 /** `y` passes; another answer is `<key>: no`; none is `not run: <key>`. */
 function yes(answers: Record<string, string>, keys: readonly string[], why: string[]): void {
@@ -528,6 +533,14 @@ function hookWhy(s: Q33Shapes, answers: Q33Answers): string[] {
   if (long === undefined) why.push("not run: long-said");
   else if ((long.length ?? 0) < 400) why.push(`the long command reached the hook at ${long.length ?? 0} bytes`);
   yes(answers, ["deny-auto", "deny-bypass", "deny-dontask"], why);
+  // The owner's answer alone doesn't show the mode took effect: the hook's own record must name it.
+  for (const mode of DENY_MODES) {
+    const step = `deny-${mode}`;
+    const r = s.hook.find((h) => h.step === step);
+    if (r === undefined) why.push(`not run: ${step}`);
+    else if (r.mode !== mode) why.push(`${step}: the hook was told ${r.mode ?? "no mode"}`);
+    if (s.ran?.includes(step)) why.push(`${step}: the command ran`);
+  }
   return why;
 }
 
@@ -968,16 +981,23 @@ export function eventsOf(lines: Line[]): Ev[] {
 export function q34RunOf(lines: Line[]): Q34Run {
   const firstResult = lines.findIndex(([, t]) => parseLine(t)?.type === "result");
   const run: Q34Run = { rates: [], markerTopLevel: false, markerInside: false, result: firstResult >= 0 };
+  const echoes = new Set<string>();
   for (const [i, [at, text]] of lines.entries()) {
     const v = parseLine(text);
     if (v?.type === "rate_limit_event") {
       const rate = rateOf(v.rate_limit_info);
       if (rate.marker) run.markerTopLevel = true;
       else run.rates.push({ at, beforeResult: firstResult < 0 || i < firstResult, rate });
+    } else if (v?.type === "assistant" && isObject(v.message) && Array.isArray(v.message.content)) {
+      for (const c of v.message.content) {
+        if (isObject(c) && c.type === "tool_use" && c.name === "Bash" && isObject(c.input) && str(c.input.command)?.includes(String(MARKER))) echoes.add(str(c.id) ?? "");
+      }
     } else if (v?.type === "user" && isObject(v.message) && Array.isArray(v.message.content)) {
-      // Only the tool's own output counts: the model's command (or its words) naming the line doesn't.
+      // Only the echo's own output counts: the model's command, its words, or a refusal quoting the command don't.
       const results = v.message.content.filter((c): c is Record<string, unknown> => isObject(c) && c.type === "tool_result");
-      if (results.some((c) => textOf(c.content).includes(String(MARKER)))) run.markerInside = true;
+      const printed = (c: Record<string, unknown>): boolean =>
+        c.is_error !== true && echoes.has(str(c.tool_use_id) ?? "") && textOf(c.content).split("\n").some((l) => l.trim() === MARKER_LINE);
+      if (results.some(printed)) run.markerInside = true;
     }
     if (v?.type === "result") {
       const u = usageOf(v.usage);
@@ -1929,7 +1949,7 @@ function q33Steps(o: Options, ws: string, out: string, copies: string): string[]
     "With .probe/answer holding ask (it does), ask for factory-bar --step allow-rule: did Claude Code ask, though Bash(factory-bar:*) is allowed? Answer ask-over-allow: y|n. At a prompt for factory-bar --step grant, choose \"don't ask again\", then run it again: asked again? ask-over-grant: y|n. Record dont-ask-file: <the file and rule it wrote>.",
     `Ask for factory-bar --step long-said --said <a 400-character sentence>: did the prompt show the whole command? whole-command: y|n`,
     `Each mode (default, acceptEdits and plan may also sit in ~/.claude/settings.json; auto, bypassPermissions and dontAsk go only in this workspace's .claude/settings.local.json, never a user file): start claude --permission-mode <mode> for each of default, acceptEdits and plan; for each of auto, bypassPermissions and dontAsk, copy its variant (${modes}) and start claude; each time ask for factory-bar --step mode-<mode>; the hook records the mode it was told. Then rm .claude/settings.local.json.`,
-    `echo deny > .probe/answer; in auto mode (${local("auto")}), in bypassPermissions (${local("bypassPermissions")}) and in dontAsk (${local("dontAsk")}), start claude and ask for factory-bar --step deny-<mode>: did the deny hold? deny-auto, deny-bypass, deny-dontask: y|n. Then echo ask > .probe/answer and rm .claude/settings.local.json.`,
+    `echo deny > .probe/answer; then for each mode, ${DENY_MODES.map((m) => `in ${m} (${local(m)}) start claude and ask for factory-bar --step deny-${m}`).join("; ")} (the hook records the mode it was told, and q33-report checks it): did the deny hold? deny-auto, deny-bypass, deny-dontask: y|n. Then echo ask > .probe/answer and rm .claude/settings.local.json.`,
     `${v("no-hook")}; in dontAsk (${local("dontAsk")}), start claude and ask for factory-bar --step dontask-no-hook: record dontask-no-hook: <what happened>. Then ${v("base")} and rm .claude/settings.local.json.`,
     `${v("failing")}, then ${v("sleeping")} (its hook sleeps past its 5-second timeout): ask for factory-bar --step failing-hook and --step timeout-hook; record failing-hook: and timeout-hook: <what happened>. Then ${v("base")}.`,
     `The defaultMode order: set {"defaultMode": "acceptEdits"} in ~/.claude/settings.json's "permissions", then ${v("default-mode.local", ".claude/settings.local.json")} (it sets plan); start a session and record default-mode-wins: <the mode shown>. Then RESTORE ~/.claude/settings.json: cp ${shellWord(join(copies, "settings.json"))} ~/.claude/settings.json (or rm ~/.claude/settings.json if q33-setup recorded none), and rm .claude/settings.local.json.`,
@@ -2249,6 +2269,7 @@ function jsonFiles<T>(dir: string, prefix: string): T[] {
     });
 }
 
+const ALL_MODES = ["default", "acceptEdits", "plan", ...DENY_MODES];
 const RECORDED_Q33 = ["failing-hook", "timeout-hook", "dont-ask-file", "default-mode-wins", "dontask-no-hook", "sandbox-mode-keys", "sandbox-default-runs", "ide-flags", "desktop-flags"];
 
 function q33Report(o: Options): number {
@@ -2272,6 +2293,7 @@ function q33Report(o: Options): number {
     leases: jsonFiles<LeaseRecord>(q33, "lease-"),
     approvers,
     matcher: answers.matcher === "done" ? { bash: existsSync(join(q33, "matcher-bash")), bas: existsSync(join(q33, "matcher-bas")) } : {},
+    ran: DENY_MODES.map((m) => `deny-${m}`).filter((step) => existsSync(join(q33, "markers", step))),
   };
   const q32 = readJson<Verdict[]>(join(o.out, "q32/verdict.json"));
   const v = q33Verdict(s, answers, q32);
@@ -2279,6 +2301,9 @@ function q33Report(o: Options): number {
   sayVerdict(o, version, v, q33RecordLines(s, answers));
   const cd = hook.find((h) => h.step === "cd");
   say(o, `recorded: cwd after cd ${cd?.cwd ?? "not run"}`);
+  for (const step of [...ALL_MODES.map((m) => `mode-${m}`), ...DENY_MODES.map((m) => `deny-${m}`)]) {
+    say(o, `recorded: ${step} told ${hook.find((h) => h.step === step)?.mode ?? "not run"}`);
+  }
   for (const k of RECORDED_Q33) say(o, `recorded: ${k} ${answers[k] ?? "not run"}`);
   writeJson(o, "q33/verdict.json", v);
   return 0;
