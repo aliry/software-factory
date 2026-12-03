@@ -655,7 +655,7 @@ function briefingPick(ps: string, start: number): string {
 test("q33-lease picks the process the briefing's session_process walk picks, on a stand-in ps", (t) => {
   const tables: [string[], number][] = [
     [["500 1 ttys003 01:00 /bin/zsh", "800 500 ttys003 00:50 claude", "900 800 ?? 00:01 /bin/zsh", "950 900 ?? 00:01 -bash"], 950],
-    [["800 1 ttys003 00:50 /Users/x/.local/share/claude/versions/2.1.332", "910 800 ?? 00:01 sh"], 910],
+    [["800 1 ttys003 00:50 /opt/claude/versions/2.1.332", "910 800 ?? 00:01 sh"], 910],
     [["800 1 ttys003 1-02:03:04 node", "905 800 ?? 00:02 dash"], 905],
   ];
   for (const [table, start] of tables) {
