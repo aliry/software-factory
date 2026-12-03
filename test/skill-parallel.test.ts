@@ -461,6 +461,8 @@ test("runs.md: the caps by mode, lock-busy, --task, --tasks, --drop, a builder w
     "`fetched: false`",
     "the review at the head",
     "while its bring-back waits for the lock",
+    "one whose worker had already ended at a usage limit stays `stopped-limit` (exit 3), its reset time kept",
+    "`running runner-gone` for a `running` run whose runner is gone",
     "its record staying as it is",
   ]);
 });

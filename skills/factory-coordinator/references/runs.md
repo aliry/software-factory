@@ -162,7 +162,7 @@ A milestone's runs of a committing role (the builder, the stand-in builder, a pr
 factory-run --tasks <slug>
 ```
 
-It lists the work's runs by task, from the records and git, and writes nothing. A task line says what its latest line has come to, `merged <sha7>` among them; a run line says each run's state and head, `head - -` for one with none. What stops the work is a task line `task <n> in-work` or an `unrecorded-merge` line, never a run line `in-work` under a task line `merged`, which is an earlier round ([parallel.md](parallel.md), "Stopping the work").
+It lists the work's runs by task, from the records and git, and writes nothing. A task line says what its latest line has come to, `merged <sha7>` among them; a run line says each run's state and head, `head - -` for one with none, and `running runner-gone` for a `running` run whose runner is gone, which closing or dropping it records as `failed` ("Closing a run", above). What stops the work is a task line `task <n> in-work` or an `unrecorded-merge` line, never a run line `in-work` under a task line `merged`, which is an earlier round ([parallel.md](parallel.md), "Stopping the work").
 
 ## Reading a run
 

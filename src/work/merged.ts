@@ -10,11 +10,13 @@ import { batchCheck, checkedRun, ownCommitsByRun } from "./records.ts";
  * What is merged (spec 5.4, 6.4 "What counts as merged", "The work branch's merges", `in-work`;
  * calls 18, 20, 29). "Merged" comes only from a merge the tool made and recorded, never from
  * ancestry. Every record is checked (`checkedRun`) before any of it reaches git, and the git calls
- * are the spec's cost paragraph's and no more: one `cat-file --batch-check`, one `rev-list
- * --no-walk --parents --stdin`, one `rev-list --first-parent --parents <tip> ^<below>`, one
- * `rev-list <tip> ^<below>` for `in-work`; then per bring-in one `merge-base --is-ancestor` and one
- * `merge-tree --write-tree`, and per recorded merge off the first-parent list one
- * `merge-base --is-ancestor`. Everything else is a comparison in memory.
+ * are the spec's cost paragraph's: one `cat-file --batch-check`, one `rev-list --no-walk --parents
+ * --stdin`, one `rev-list --first-parent --parents <tip> ^<below>`, one `rev-list <tip> ^<below>`
+ * for `in-work`; then, for each unrecorded two-parent commit on the first-parent list (a bring-in or
+ * not), one `merge-base --is-ancestor` and one `merge-tree --write-tree`, and per recorded merge off
+ * the first-parent list one `merge-base --is-ancestor`. Besides those, `ownCommitsByRun` adds, for
+ * records from before 0.4.0 with a head and no own-commits file, one `cat-file --batch-check` and
+ * one `rev-list` per such record. Everything else is a comparison in memory.
  */
 
 /** A run line's last field (6.4 `--tasks`): `-` for a run with no head. */

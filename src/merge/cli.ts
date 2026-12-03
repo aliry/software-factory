@@ -450,7 +450,7 @@ function mergeChecked(
  * first parent already holds the head is `in-work`. Returns the line to print.
  */
 export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): string {
-  if (args.run === undefined) throw usage("no run id: --main is mergeMain's");
+  if (args.run === undefined) throw usage("factory-merge needs a run id or --main <slug>");
   const id = args.run;
   const { ctx, project } = opened(args.workspace, env);
   // Before any git: a record that can't be read, or isn't mergeable, reaches none.
