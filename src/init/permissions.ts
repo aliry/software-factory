@@ -160,8 +160,9 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
  * decision's `tally.md` under its `reviews/decisions/`, never a `.git` or `.claude` folder, a link or
  * a pipe. `factory-branch` takes one slug and runs one git command it builds itself, `switch -c
  * work/<slug>` from the main branch in the integration worktree, with the repo's hooks pinned.
- * `factory-merge` makes every merge onto a work branch in the integration worktree, and the main
- * branch's bring-in, after its own checks and the guard's scan (spec 6.4).
+ * `factory-merge` makes every merge of a run onto a work branch in the integration worktree after
+ * its own checks and the guard's scan, and the main branch's bring-in (`--main`) after its own
+ * checks, unscanned since the main branch is the owner's (spec 6.4).
  * `factory-land` takes one slug too, and, once no run is live, the main checkout is on the main
  * branch with nothing uncommitted and the guard finds nothing in what would land, runs one git
  * command it builds itself, `merge --ff-only --no-autostash` of the commit of `work/<slug>` the
