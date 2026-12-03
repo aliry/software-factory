@@ -184,4 +184,34 @@ describe("the hold under off and the clamp under auto (spec 6.1)", { skip: proce
     const verifier = await runIn(f, "verifier");
     assert.equal(verifier.code, 0, verifier.stderr);
   });
+
+  test("a live record whose kind isn't a role kind, or whose commits isn't true or false, counts under both caps (code M7)", async (t) => {
+    for (const odd of [{ kind: "Builder" }, { kind: "reviewer", commits: "yes" }]) {
+      const f = factory(t, { commit: COMMIT }, { lines: ["parallel.checks: 1"] });
+      const dir = runDir(f, "r0001");
+      mkdirSync(dir, { recursive: true });
+      writeStatus(dir, {
+        id: "r0001",
+        role: "verifier",
+        model: "opus",
+        effort: "high",
+        base: "0".repeat(40),
+        branch: "factory/r0001",
+        clone: "/nowhere",
+        startedAt: new Date().toISOString(),
+        pid: process.pid,
+        state: "running",
+        fetched: false,
+        integrity: [],
+        // A hand-edited or corrupt record: what no runner writes.
+        ...(odd as object),
+      });
+      const builder = await refused(f, "builder");
+      assert.equal(builder.code, 75, builder.stderr);
+      assert.ok(builder.stderr.includes("1 live run(s) under parallel.builders: 1; start it again"), builder.stderr);
+      const verifier = await refused(f, "verifier");
+      assert.equal(verifier.code, 75, verifier.stderr);
+      assert.ok(verifier.stderr.includes("1 live run(s) under parallel.checks: 1"), verifier.stderr);
+    }
+  });
 });

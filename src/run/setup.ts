@@ -49,7 +49,7 @@ import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
 import { openInputs, preflight } from "./preflight.ts";
-import { builderRoles, committing, composePrompt, promptSources, resolveRole } from "./roles.ts";
+import { KINDS, builderRoles, committing, composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
 import type { RunRecord } from "./status.ts";
@@ -187,15 +187,18 @@ function capFor(c: Effective, role: { kind: RoleKind; commits: boolean }): Plan[
 /**
  * The caps a live run counts under: its recorded kind's and commits'; for a record without a kind
  * (an older run), the role file's today, unless the record says it commits; and when that can't be
- * told either, every cap, so the check fails closed.
+ * told either, or the record holds a kind that isn't a role kind or a `commits` that isn't true or
+ * false (hand-edited or corrupt), every cap, so the check fails closed.
  */
 function capsOf(r: RunRecord, workspace: string, pluginRoot: string): CapKey[] {
+  const both: CapKey[] = ["parallel.builders", "parallel.checks"];
+  if ((r.kind !== undefined && !KINDS.includes(r.kind)) || (r.commits !== undefined && typeof r.commits !== "boolean")) return both;
   if (r.kind !== undefined) return [capKey({ kind: r.kind, commits: r.commits === true })];
   if (r.commits === true) return ["parallel.builders"];
   try {
     return [capKey(resolveRole(r.role, workspace, pluginRoot))];
   } catch {
-    return ["parallel.builders", "parallel.checks"];
+    return both;
   }
 }
 

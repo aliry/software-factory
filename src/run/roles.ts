@@ -22,7 +22,7 @@ export interface RolePrompt {
   base?: RolePrompt;
 }
 
-const KINDS: readonly RoleKind[] = ["builder", "reviewer", "writer"];
+export const KINDS: readonly RoleKind[] = ["builder", "reviewer", "writer"];
 const CLEARANCES: readonly Clearance[] = ["open", "hidden"];
 
 function badRole(path: string, why: string): FactoryError {
