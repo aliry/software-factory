@@ -1878,16 +1878,16 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
     "`git -C <workspace> -c core.hooksPath=<workspace>/.git/hooks …`",
     "`git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> …`",
     // The pin is one word: a spaced path quotes all of it, as `shellWord` writes the rule.
-    "`-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks'`",
-    "`'--git-dir=/Users/me/My Code/app/.git/worktrees/integration'`",
+    "`-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks'`",
+    "`'--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration'`",
     "`<integration-gitdir>` the integration worktree's own git folder, `<repo>/.git/worktrees/integration`",
   ]) {
     assert.ok(skill.includes(says), `SKILL.md doesn't say ${says}`);
   }
   assert.ok(
-    coordinatorRules({ workspace: "/w", repo: "/Users/me/My Code/app", integration: "/i" }).includes(
-      "Bash(git -C /i '--git-dir=/Users/me/My Code/app/.git/worktrees/integration' --work-tree=/i " +
-        "-c 'core.hooksPath=/Users/me/My Code/app/.git/hooks' add:*)",
+    coordinatorRules({ workspace: "/w", repo: "/Volumes/Work/My Code/app", integration: "/i" }).includes(
+      "Bash(git -C /i '--git-dir=/Volumes/Work/My Code/app/.git/worktrees/integration' --work-tree=/i " +
+        "-c 'core.hooksPath=/Volumes/Work/My Code/app/.git/hooks' add:*)",
     ),
     "SKILL.md's quoted pin isn't the rule's",
   );
