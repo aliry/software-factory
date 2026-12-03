@@ -1,6 +1,6 @@
 import { isSharedFilesEntry } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { escaped } from "../lib/escape.ts";
+import { escapeControls, escaped } from "../lib/escape.ts";
 import { readPlan, taskText } from "./read.ts";
 import type { Plan } from "./read.ts";
 import { checkDependencies, readTaskLines } from "./task-lines.ts";
@@ -200,7 +200,8 @@ export function graphMilestone(input: GraphInput, earlierMerged: (n: number) => 
 /**
  * A milestone's graph as the tools print it: `milestone <n>: tasks …`, the `dropped` and `held`
  * lines, `edge <i> <j> <reasons>` (with `unstated` last where it is), `barrier <n> <reasons>`, and
- * `wave <w>: …`, each list in task order.
+ * `wave <w>: …`, each list in task order. Edge labels and barrier reasons are plan text, so each
+ * line's control characters are escaped (`escapeControls`).
  */
 export function formatGraph(g: MilestoneGraph): string {
   const out = [`${g.milestone === "" ? "" : `milestone ${g.milestone}: `}tasks${g.tasks.map((n) => ` ${n}`).join("")}`];
@@ -208,7 +209,7 @@ export function formatGraph(g: MilestoneGraph): string {
   for (const e of g.edges) out.push(`edge ${e.from} ${e.to} ${[...e.reasons, ...(e.unstated ? ["unstated"] : [])].join(", ")}`);
   for (const [n, reasons] of g.barriers) out.push(`barrier ${n} ${reasons.join(", ")}`);
   for (const [w, tasks] of g.waves.entries()) out.push(`wave ${w + 1}: ${tasks.join(" ")}`);
-  return out.map((line) => `${line}\n`).join("");
+  return out.map((line) => `${escapeControls(line)}\n`).join("");
 }
 
 /** A milestone's input, its tasks' lines read from the plan's text as `taskText` gives each. */
