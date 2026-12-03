@@ -1418,16 +1418,19 @@ function recordsIn(dir: string): { argv: string[]; inputs: Record<string, string
 /**
  * C21's run, its clock compressed: two model calls 0.2 s apart, each line on its own, the tokens
  * on `model.call_finished` as parts (640 and 860) and the premium requests on
- * `session.usage_checkpoint` as running totals (1, 1); the usage file 1500 tokens, 1 premium request.
- * One event holds model text and the home, which no printed line may hold.
+ * `session.usage_checkpoint` as running totals (1, 1), a `sleep 150` call between the calls; the
+ * usage file 1500 tokens, 1 premium request. One event holds model text and the home, which no
+ * printed line may hold. A real run's clock would pass; this one's lines all come within its last
+ * 5 s, and its sleeps return at once, as a log held to the end would.
  */
 const C21_SHELL = [
   `e() { printf '%s\\n' "$1"; sleep 0.2; }`,
   `e '{"type":"session.start","data":{"sessionId":"s"}}'`,
   `e '{"type":"model.call_start","data":{}}'`,
   `e '{"type":"model.call_finished","data":{"inputTokens":600,"outputTokens":40}}'`,
-  `printf '{"type":"assistant.message","data":{"content":"%s","toolRequests":[]}}\\n' "${SENTINEL} $HOME"`,
+  `printf '{"type":"assistant.message","data":{"content":"%s","toolRequests":[{"toolCallId":"t1","name":"bash","arguments":{"command":"sleep 150"}}]}}\\n' "${SENTINEL} $HOME"`,
   `e '{"type":"session.usage_checkpoint","data":{"premiumRequests":1}}'`,
+  `e '{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true}}'`,
   `e '{"type":"model.call_start","data":{}}'`,
   `e '{"type":"model.call_finished","data":{"inputTokens":800,"outputTokens":60}}'`,
   `e '{"type":"session.usage_checkpoint","data":{"premiumRequests":1}}'`,
@@ -1453,33 +1456,46 @@ test("c21 runs one long task with the workers' argv and --stream off, and judges
   for (const [flag, value] of [["--output-format", "json"], ["--stream", "off"], ["--model", "claude-sonnet-0.test"]]) {
     assert.equal(argv[argv.indexOf(flag ?? "") + 1], value, `${flag} ${value}: ${JSON.stringify(argv)}`);
   }
-  assert.match(records[0]?.inputs["brief.md"] ?? "", /sleep/, "the brief is not a long task");
+  assert.match(records[0]?.inputs["brief.md"] ?? "", /sleep 150/, "the brief is not a long task");
   assert.match(ran.stdout, /^\s*\+\d+\.\d s model\.call_start data$/m);
-  assert.match(ran.stdout, /^\*\*Verdict \(\d{4}-\d\d-\d\d, GitHub Copilot CLI [^)]*\):\*\*\n- meter \(units: tokens, premium-requests\): PASS\n- silence: PASS$/m);
-  assert.match(ran.stdout, /tokens: model\.call_finished, as parts/);
-  assert.match(ran.stdout, /premium-requests: session\.usage_checkpoint, as running totals/);
+  assert.match(ran.stdout, /^model\.call_finished: 2, carrying tokens 2, premium requests 0$/m);
+  assert.match(ran.stdout, /^session\.usage_checkpoint: 2, carrying tokens 0, premium requests 2$/m);
+  assert.match(ran.stdout, /^sleep 150 calls: 1, their results 1, the shortest \d+\.\d s after its call$/m);
+  // The compressed clock is a held log's: both parts fail on time, never on the figures.
+  assert.match(ran.stdout, /^\*\*Verdict \(\d{4}-\d\d-\d\d, GitHub Copilot CLI [^)]*\):\*\*\n- meter \(units: none\): FAIL\n- silence: FAIL$/m);
+  assert.match(ran.stdout, /^ {2}meter: tokens: no event type's figures meter it: model\.call_finished carried none before model call 2 started$/m);
+  assert.match(ran.stdout, /^ {2}meter: premium-requests: no event type's figures meter it: session\.usage_checkpoint carried none before model call 2 started$/m);
+  assert.match(ran.stdout, /^ {2}silence: a sleep 150's result came 0 s after its call, under 140$/m);
   const printed = ran.stdout + ran.stderr + readFileSync(join(out, "C21.txt"), "utf8");
   for (const s of [SENTINEL, home, COPILOT_ROLE_PROMPT, SYNTHETIC_TOKEN]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
   assert.deepEqual(runsLeft(home), []);
 });
 
-/** C21's shapes: calls at 0, 60 and 120 s, each finished 10 s on with its tokens as parts, a checkpoint of running premium totals after each. */
+/**
+ * C21's shapes: calls at 1, 162 and 323 s, each finished 8 s on with its tokens as parts, a
+ * `sleep 150` after each of the first two (its result 150 s on), a checkpoint of running premium
+ * totals after each call.
+ */
 function c21Run(): C21Shapes {
   return {
     events: [
       { at: 0, type: "session.start" },
       { at: 1000, type: "model.call_start" },
-      { at: 11_000, type: "model.call_finished", tokens: 400 },
-      { at: 12_000, type: "session.usage_checkpoint", premiumRequests: 1 },
-      { at: 61_000, type: "model.call_start" },
-      { at: 71_000, type: "model.call_finished", tokens: 500 },
-      { at: 72_000, type: "session.usage_checkpoint", premiumRequests: 1 },
-      { at: 121_000, type: "model.call_start" },
-      { at: 131_000, type: "model.call_finished", tokens: 600 },
-      { at: 132_000, type: "session.usage_checkpoint", premiumRequests: 1 },
-      { at: 133_000, type: "result" },
+      { at: 9000, type: "model.call_finished", tokens: 400 },
+      { at: 10_000, type: "assistant.message", calls: [{ id: "t1", sleep: 150 }] },
+      { at: 11_000, type: "session.usage_checkpoint", premiumRequests: 1 },
+      { at: 160_000, type: "tool.execution_complete", completes: "t1" },
+      { at: 162_000, type: "model.call_start" },
+      { at: 170_000, type: "model.call_finished", tokens: 500 },
+      { at: 171_000, type: "assistant.message", calls: [{ id: "t2", sleep: 150 }] },
+      { at: 172_000, type: "session.usage_checkpoint", premiumRequests: 1 },
+      { at: 321_000, type: "tool.execution_complete", completes: "t2" },
+      { at: 323_000, type: "model.call_start" },
+      { at: 331_000, type: "model.call_finished", tokens: 600 },
+      { at: 332_000, type: "session.usage_checkpoint", premiumRequests: 1 },
+      { at: 333_000, type: "result" },
     ],
-    endMs: 134_000,
+    endMs: 334_000,
     file: { tokens: 1500, premiumRequests: 1 },
   };
 }
@@ -1502,8 +1518,9 @@ test("c21Verdict: the meter passes on parts or running totals within 10% of the 
   ]);
   // Running totals of tokens on the checkpoints, 9% under the file: still a pass, read as totals.
   const totals = c21Run();
+  const running = [400, 900, 1365];
   totals.events = totals.events.map((e) => (e.type === "model.call_finished" ? { at: e.at, type: e.type } : e));
-  totals.events = totals.events.map((e, i) => (e.type === "session.usage_checkpoint" ? { at: e.at, type: e.type, tokens: [400, 900, 1365][Math.floor(i / 3) - 1] ?? 0 } : e));
+  totals.events = totals.events.map((e) => (e.type === "session.usage_checkpoint" ? { at: e.at, type: e.type, tokens: running.shift() ?? 0 } : e));
   const t = c21Part(totals, "meter");
   assert.equal(t?.result, "PASS", JSON.stringify(t));
   assert.deepEqual(t?.units, ["tokens"]);
@@ -1516,12 +1533,49 @@ test("c21Verdict: the meter fails a sum 11% off either way, and usage that came 
     s.file = { tokens, premiumRequests: 1 };
     const m = c21Part(s, "meter");
     assert.equal(m?.result, "FAIL", JSON.stringify(m));
-    assert.match(m?.why.join("\n") ?? "", /^tokens: the events' sums are outside 0\.90 to 1\.10 of the usage file's: model\.call_finished (1\.11|0\.89) as parts, 0\.(44|36) as running totals$/m);
-    assert.deepEqual(m?.units, ["tokens", "premium-requests"]);
+    assert.match(m?.why.join("\n") ?? "", /^tokens: no event type's figures meter it: model\.call_finished (1\.11|0\.89) as parts, 0\.(44|36) as running totals$/m);
+    assert.deepEqual(m?.units, ["premium-requests"]);
   }
   const late = c21Run();
-  late.events = late.events.map((e) => (e.type === "model.call_finished" || e.type === "session.usage_checkpoint" ? { ...e, at: 132_500 } : e));
-  assert.deepEqual(c21Part(late, "meter")?.why, ["every usage event arrived after the last model call started"]);
+  late.events = late.events.map((e) => (e.type === "model.call_finished" || e.type === "session.usage_checkpoint" ? { ...e, at: 332_500 } : e));
+  assert.deepEqual(c21Part(late, "meter")?.why, [
+    "tokens: no event type's figures meter it: model.call_finished carried none before model call 2 started",
+    "premium-requests: no event type's figures meter it: session.usage_checkpoint carried none before model call 2 started",
+  ]);
+  assert.deepEqual(c21Part(late, "meter")?.units, []);
+});
+
+test("c21Verdict: the meter counts only the lines carrying a unit, before each later model call, two figures at least, against a non-zero file", () => {
+  // A: the call lines carry no figure; one checkpoint after the last call carries both units.
+  const a = c21Run();
+  a.events = a.events.flatMap((e) => (e.type === "session.usage_checkpoint" ? [] : e.type === "model.call_finished" ? [{ at: e.at, type: e.type }] : [e]));
+  a.events.splice(-1, 0, { at: 332_000, type: "session.usage_checkpoint", tokens: 1500, premiumRequests: 1 });
+  const ma = c21Part(a, "meter");
+  assert.equal(ma?.result, "FAIL", JSON.stringify(ma));
+  assert.deepEqual(ma?.why, [
+    "tokens: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two",
+    "premium-requests: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two",
+  ]);
+  assert.deepEqual(ma?.units, []);
+  // B: the tokens arrive live, the premium requests only on the last checkpoint.
+  const b = c21Run();
+  b.events = b.events.map((e) => (e.type === "session.usage_checkpoint" && e.at < 332_000 ? { at: e.at, type: e.type } : e));
+  const mb = c21Part(b, "meter");
+  assert.equal(mb?.result, "FAIL", JSON.stringify(mb));
+  assert.deepEqual(mb?.why, ["premium-requests: no event type's figures meter it: session.usage_checkpoint carried 1 figure, not two"]);
+  assert.deepEqual(mb?.units, ["tokens"]);
+  // A live figure before only some of the later calls.
+  const gap = c21Run();
+  gap.events = gap.events.map((e) => (e.type === "session.usage_checkpoint" && e.at === 172_000 ? { at: e.at, type: e.type } : e));
+  assert.deepEqual(c21Part(gap, "meter")?.why, ["premium-requests: no event type's figures meter it: session.usage_checkpoint carried none before model call 3 started"]);
+  // C: a 0x model, every premium figure 0 and the file's too.
+  const c = c21Run();
+  c.events = c.events.map((e) => (e.premiumRequests !== undefined ? { ...e, premiumRequests: 0 } : e));
+  c.file = { tokens: 1500, premiumRequests: 0 };
+  const mc = c21Part(c, "meter");
+  assert.equal(mc?.result, "FAIL", JSON.stringify(mc));
+  assert.deepEqual(mc?.why, ["not run: a non-zero premium-requests in the usage file"]);
+  assert.deepEqual(mc?.units, ["tokens"]);
 });
 
 test("c21Verdict: the meter fails, not run, without usage in the events or the file", () => {
@@ -1535,21 +1589,39 @@ test("c21Verdict: the meter fails, not run, without usage in the events or the f
   const noPremium = c21Run();
   noPremium.file = { tokens: 1500 };
   assert.deepEqual(c21Part(noPremium, "meter")?.why, ["not run: the usage file's premium-requests"]);
+  const oneCall = c21Run();
+  oneCall.events = oneCall.events.filter((e) => e.type !== "model.call_start" || e.at === 1000);
+  assert.deepEqual(c21Part(oneCall, "meter")?.why, ["not run: two model calls"]);
   const noCalls = c21Run();
   noCalls.events = noCalls.events.filter((e) => e.type !== "model.call_start");
-  assert.deepEqual(c21Part(noCalls, "meter")?.why, ["not run: model calls"]);
+  assert.deepEqual(c21Part(noCalls, "meter")?.why, ["not run: two model calls"]);
   assert.deepEqual(c21Part(noCalls, "silence")?.why, ["not run: model calls"]);
 });
 
-test("c21Verdict: silence fails when the lines came all at the end, or one model call's with the last's", () => {
-  const dumped = c21Run();
-  dumped.events = dumped.events.map((e) => ({ ...e, at: 133_900 }));
-  const why = c21Part(dumped, "silence")?.why ?? [];
-  assert.ok(why.includes("every line arrived in the run's last tenth"), JSON.stringify(why));
-  assert.ok(why.includes("model call 2's first line came with call 1's"), JSON.stringify(why));
+test("c21Verdict: silence fails a sleep 150 whose result came under 140 s on, a call begun in the run's last 5 s, and one call's line with the last's", () => {
+  const short = c21Run();
+  short.events = short.events.map((e) => (e.completes === "t2" ? { ...e, at: 300_000 } : e));
+  assert.deepEqual(c21Part(short, "silence")?.why, ["a sleep 150's result came 129 s after its call, under 140"]);
   const joined = c21Run();
-  joined.events = joined.events.map((e) => (e.at === 121_000 ? { ...e, at: 61_000 } : e));
+  joined.events = joined.events.map((e) => (e.at === 323_000 ? { ...e, at: 162_000 } : e));
   assert.deepEqual(c21Part(joined, "silence")?.why, ["model call 3's first line came with call 2's"]);
+  const noSleep = c21Run();
+  noSleep.events = noSleep.events.map((e) => ({ at: e.at, type: e.type, ...(e.tokens === undefined ? {} : { tokens: e.tokens }) }));
+  assert.deepEqual(c21Part(noSleep, "silence")?.why, ["not run: sleep 150"]);
+  const noResult = c21Run();
+  noResult.events = noResult.events.filter((e) => e.completes === undefined);
+  assert.deepEqual(c21Part(noResult, "silence")?.why, ["not run: sleep 150's result"]);
+});
+
+test("c21Verdict: a log held to the end of a twenty-minute run, its first line alone early, fails both parts", () => {
+  const held = c21Run();
+  held.endMs = 1_200_000;
+  held.events = held.events.map((e, i) => (i === 0 ? e : { ...e, at: 1_199_900 + i }));
+  const [meter, silence] = c21Verdict(held);
+  assert.equal(meter?.result, "FAIL", JSON.stringify(meter));
+  assert.deepEqual(meter?.units, []);
+  assert.equal(silence?.result, "FAIL", JSON.stringify(silence));
+  assert.deepEqual(silence?.why, ["a sleep 150's result came 0 s after its call, under 140", "2 model call(s) before the last began within the run's last 5 s"]);
 });
 
 const NO_INPUT_HELP = "Usage: copilot [options]\n  -p, --prompt <text>  run one prompt\n  --output-format <format>  text or json";
@@ -1582,6 +1654,65 @@ test("c22 with an input flag runs the argument run and the input run, and judges
   assert.match(ran.stdout, /^ {2}steering: not run: steering$/m);
   const printed = ran.stdout + ran.stderr + readFileSync(join(out, "C22.txt"), "utf8");
   for (const s of [SENTINEL, home, COPILOT_ROLE_PROMPT, SYNTHETIC_TOKEN]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+});
+
+/**
+ * Q31's brief run by a stand-in, its clock compressed: `sleep 30` requested (the harness's
+ * trigger), its result 0.5 s on, then the marker's answer (first, or after a message that doesn't
+ * answer), the `cat` call reading 0 bytes, the report, `assistant.idle`, and the `result` 0.5 s on.
+ */
+const c22Timeline = (answerFirst: boolean): string =>
+  [
+    `e() { printf '%s\\n' "$1"; sleep 0.2; }`,
+    `e '{"type":"session.start","data":{"sessionId":"s"}}'`,
+    `e '{"type":"session.tools_updated","data":{"tools":[{"name":"bash"},{"name":"view"}]}}'`,
+    `e '{"type":"assistant.message","data":{"model":"claude-sonnet-0.test","content":"","toolRequests":[{"toolCallId":"s1","name":"bash","arguments":{"command":"sleep 30"}}]}}'`,
+    "sleep 0.5",
+    `e '{"type":"tool.execution_complete","data":{"toolCallId":"s1","success":true,"result":{"content":""}}}'`,
+    ...(answerFirst ? [] : [`e '{"type":"assistant.message","data":{"model":"claude-sonnet-0.test","content":"Next step.","toolRequests":[]}}'`]),
+    `printf '{"type":"assistant.message","data":{"model":"claude-sonnet-0.test","content":"PELICAN %s","toolRequests":[{"toolCallId":"c1","name":"bash","arguments":{"command":"cat | wc -c"}}]}}\\n' "${SENTINEL} $HOME"`,
+    `e '{"type":"tool.execution_complete","data":{"toolCallId":"c1","success":true,"result":{"content":"0"}}}'`,
+    "mkdir -p .factory-output && printf 'STATUS: DONE\\n' > .factory-output/report.md",
+    `e '{"type":"assistant.idle","data":{}}'`,
+    "sleep 0.5",
+    `printf '%s\\n' '{"type":"result","exitCode":0}'`,
+  ].join("; ");
+
+test("c22 with an input flag reaches steering PASS when the marker is answered right after sleep 30's result, the input closed before the exit", (t) => {
+  const dir = tempDir(t);
+  const { ran, out, home } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir, c22Timeline(true)), help: INPUT_HELP });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.equal(recordsIn(dir).length, 2);
+  assert.match(ran.stdout, /message written: at \d+\.\d s; input closed: at \d+\.\d s/);
+  assert.match(ran.stdout, /recorded: 1 result line\(s\); the cat call's result 1 bytes/);
+  assert.match(ran.stdout, /^- steering: PASS$/m);
+  const printed = ran.stdout + ran.stderr + readFileSync(join(out, "C22.txt"), "utf8");
+  for (const s of [SENTINEL, home, COPILOT_ROLE_PROMPT, SYNTHETIC_TOKEN]) assert.ok(!printed.includes(s), `${s} printed:\n${printed}`);
+});
+
+test("c22 with an input flag fails steering when the next message after sleep 30's result doesn't answer", (t) => {
+  const dir = tempDir(t);
+  const { ran } = probes(t, ["c22", "--send", ...MODEL], { token: 0o600, shell: keepRecords(dir, c22Timeline(false)), help: INPUT_HELP });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^- steering: FAIL\n {2}steering: the next message after the tool's result didn't answer$/m);
+});
+
+test("the harness's steer closes the input at assistant.idle once the message is answered, for a session whose result waits on the input's end", async (t) => {
+  const script = [
+    `printf '%s\\n' '{"type":"assistant.message","data":{"content":"","toolRequests":[{"toolCallId":"s1","arguments":{"command":"sleep 30"}}]}}'`,
+    "sleep 0.3",
+    `printf '%s\\n' '{"type":"tool.execution_complete","data":{"toolCallId":"s1"}}'`,
+    `printf '%s\\n' '{"type":"assistant.message","data":{"content":"PELICAN"}}'`,
+    `printf '%s\\n' '{"type":"assistant.idle","data":{}}'`,
+    "cat > /dev/null",
+    `printf '%s\\n' '{"type":"result","exitCode":0}'`,
+  ].join("; ");
+  const steer = { trigger: "sleep 30", message: "steer\n", marker: "PELICAN" };
+  const spec = { argv: ["/bin/sh", "-c", script], env: { PATH: "/usr/bin:/bin" }, cwd: tempDir(t), timeoutMs: 10_000, owner: process.pid, stamp: true, stdin: "first\n", steer };
+  const r = JSON.parse(await harness(spec).out) as { timedOut: boolean; exit: number; written?: number; inputClosed?: number; endMs?: number };
+  assert.equal(r.timedOut, false, JSON.stringify(r));
+  assert.equal(r.exit, 0);
+  assert.ok(r.written !== undefined && r.inputClosed !== undefined && r.endMs !== undefined && r.inputClosed <= r.endMs, JSON.stringify(r));
 });
 
 test("c22Verdict: steering fails without an input flag, and is q31Verdict's with one", () => {

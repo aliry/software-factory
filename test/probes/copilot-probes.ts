@@ -94,6 +94,7 @@ export const USAGE =
   "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
   "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then Ctrl-C.\n" +
   "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.\n" +
+  "  c21 and c22 take the workers' model (--model claude-sonnet-5.5), not the cheapest: a 0x model counts no premium requests.\n" +
   "  c21 runs one task of about twenty minutes (its run may take 45); c22 sends its 2 prompts only when `copilot --help` names an input flag.\n" +
   "  c17 uses your own copilot login, not the workers' token, and sends up to 3 prompts: (0) with no copy of your config, (1) unsandboxed, (2) under the profile.\n" +
   "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.\n" +
@@ -562,9 +563,9 @@ interface Spec {
   stamp?: boolean;
   /**
    * C22's steering: once an `assistant.message` or `tool.execution_start` event's `data` holds
-   * `trigger`, write `message` to the open stdin; close it at a `result` event once the message
-   * was answered (an `assistant.message` whose content holds `marker`), none was written, or a
-   * second `result` came.
+   * `trigger`, write `message` to the open stdin; close it at a `result` or `assistant.idle` event
+   * (Copilot's session waits idle on its input, its `result` last) once the message was answered
+   * (an `assistant.message` whose content holds `marker`), none was written, or a second `result` came.
    */
   steer?: { trigger: string; message: string; marker: string };
   /** SIGTERM the command's group at its first line of output (C13). */
@@ -654,7 +655,8 @@ const onLine = (text) => {
     r.written = at; child.stdin.write(s.steer.message);
   }
   if (r.written !== undefined && v.type === "assistant.message" && typeof data?.content === "string" && data.content.includes(s.steer.marker)) answered = true;
-  if (v.type === "result") { results++; if (r.written === undefined || answered || results >= 2) close(); }
+  if (v.type === "result") results++;
+  if ((v.type === "result" || v.type === "assistant.idle") && (r.written === undefined || answered || results >= 2)) close();
 };
 child.stdout.on("data", (d) => {
   r.stdout += d;
@@ -2051,6 +2053,10 @@ export interface C21Event {
   tokens?: number;
   /** A usage event's premium requests. */
   premiumRequests?: number;
+  /** The tool calls the line requests (`assistant.message`'s `toolRequests`, `tool.execution_start`), each with the seconds its arguments `sleep`. */
+  calls?: { id: string; sleep?: number }[];
+  /** A `tool.execution_complete`'s call id. */
+  completes?: string;
 }
 
 export interface C21Shapes {
@@ -2062,7 +2068,7 @@ export interface C21Shapes {
 }
 
 export interface C21Verdict extends Verdict {
-  /** The meter's: the units the usage events carried (`tokens`, `premium-requests`). */
+  /** The meter's: the units the events metered, each with a reading (`tokens`, `premium-requests`). */
   units?: string[];
   /** The meter's, on a pass: each unit's event type, its reading (parts or running totals) and its ratio to the usage file. */
   readings?: string[];
@@ -2084,28 +2090,71 @@ function partOf(part: string, why: string[]): C21Verdict {
   return { part, result: list.length === 0 ? "PASS" : "FAIL", why: list };
 }
 
+/** C21's brief's sleeps, and how far on their results must come for the lines to have arrived as they happened. */
+const C21_SLEEP_S = 150;
+const C21_SLEEP_MIN_MS = 140_000;
+/** A line in the run's last 5 s may have been held to its end. */
+const C21_END_MS = 5000;
+
+const callStarts = (s: C21Shapes): number[] => s.events.filter((e) => e.type === "model.call_start").map((e) => e.at);
+
+/** Each `sleep 150` call's result's arrival less its first request's, in arrival order; `asked` counts the calls. */
+function c21Sleeps(s: C21Shapes): { asked: number; gaps: number[] } {
+  const asked = new Map<string, number>();
+  const done = new Set<string>();
+  const gaps: number[] = [];
+  for (const e of s.events) {
+    for (const c of e.calls ?? []) if (c.sleep === C21_SLEEP_S && !asked.has(c.id)) asked.set(c.id, e.at);
+    const id = e.completes;
+    const from = id === undefined ? undefined : asked.get(id);
+    if (id !== undefined && from !== undefined && !done.has(id)) {
+      done.add(id);
+      gaps.push(e.at - from);
+    }
+  }
+  return { asked: asked.size, gaps };
+}
+
 function c21Meter(s: C21Shapes): C21Verdict {
   const usage = s.events.filter((e) => USAGE_EVENTS.includes(e.type));
-  const units = UNITS.filter(([, key]) => usage.some((e) => e[key] !== undefined));
-  const fail = (why: string[]): C21Verdict => ({ ...partOf("meter", why), units: units.map(([u]) => u) });
-  if (units.length === 0) return fail(["not run: usage in the events"]);
-  const file = s.file;
-  if (file === undefined) return fail(["not run: the usage file"]);
-  const missing = units.filter(([, key]) => file[key] === undefined);
-  if (missing.length > 0) return fail(missing.map(([u]) => `not run: the usage file's ${u}`));
-  const calls = s.events.filter((e) => e.type === "model.call_start").map((e) => e.at);
-  if (calls.length === 0) return fail(["not run: model calls"]);
-  const why: string[] = [];
-  const last = Math.max(...calls);
-  if (usage.every((e) => e.at >= last)) why.push("every usage event arrived after the last model call started");
+  const carried = UNITS.filter(([, key]) => usage.some((e) => e[key] !== undefined));
+  const units: string[] = [];
   const readings: string[] = [];
-  for (const [unit, key] of units) {
+  const meterOf = (why: string[]): C21Verdict => {
+    const v: C21Verdict = { ...partOf("meter", why), units };
+    return v.result === "PASS" ? { ...v, readings } : v;
+  };
+  if (carried.length === 0) return meterOf(["not run: usage in the events"]);
+  const file = s.file;
+  if (file === undefined) return meterOf(["not run: the usage file"]);
+  const missing = carried.filter(([, key]) => file[key] === undefined);
+  if (missing.length > 0) return meterOf(missing.map(([u]) => `not run: the usage file's ${u}`));
+  const calls = callStarts(s);
+  if (calls.length < 2) return meterOf(["not run: two model calls"]);
+  const why: string[] = [];
+  for (const [unit, key] of carried) {
     const total = file[key] ?? 0;
+    // Zero against zero shows nothing (R147).
+    if (total === 0) {
+      why.push(`not run: a non-zero ${unit} in the usage file`);
+      continue;
+    }
     const tried: string[] = [];
     let found: string | undefined;
     for (const type of USAGE_EVENTS) {
-      const values = usage.filter((e) => e.type === type).flatMap((e) => (e[key] === undefined ? [] : [e[key]]));
-      if (values.length === 0) continue;
+      const figures = usage.filter((e) => e.type === type && e[key] !== undefined);
+      if (figures.length === 0) continue;
+      if (figures.length < 2) {
+        tried.push(`${type} carried 1 figure, not two`);
+        continue;
+      }
+      // A figure while the run ran: between each model call's start and the next's, not in the run's last 5 s.
+      const gap = calls.findIndex((at, k) => k > 0 && !figures.some((e) => e.at >= (calls[k - 1] ?? 0) && e.at < at && s.endMs - e.at > C21_END_MS));
+      if (gap > 0) {
+        tried.push(`${type} carried none before model call ${gap + 1} started`);
+        continue;
+      }
+      const values = figures.map((e) => e[key] ?? 0);
       const parts = ratioOf(values.reduce((a, n) => a + n, 0), total);
       // Figures that ever fall are parts; else the file says which reading they are.
       const falls = values.some((n, i) => i > 0 && n < (values[i - 1] ?? 0));
@@ -2114,19 +2163,27 @@ function c21Meter(s: C21Shapes): C21Verdict {
       else if (within(parts)) found ??= `${unit}: ${type}, as parts, ${twoPlaces(parts)} of the usage file`;
       tried.push(`${type} ${twoPlaces(parts)} as parts, ${totals === undefined ? "falling, so not running totals" : `${twoPlaces(totals)} as running totals`}`);
     }
-    if (found !== undefined) readings.push(found);
-    else why.push(`${unit}: the events' sums are outside 0.90 to 1.10 of the usage file's: ${tried.join("; ")}`);
+    if (found !== undefined) {
+      units.push(unit);
+      readings.push(found);
+    } else why.push(`${unit}: no event type's figures meter it: ${tried.join("; ")}`);
   }
-  const v = fail(why);
-  return v.result === "PASS" ? { ...v, readings } : v;
+  return meterOf(why);
 }
 
 function c21Silence(s: C21Shapes): string[] {
-  const calls = s.events.filter((e) => e.type === "model.call_start").map((e) => e.at);
+  const calls = callStarts(s);
   if (calls.length === 0) return ["not run: model calls"];
   const why: string[] = [];
-  const first = Math.min(...s.events.map((e) => e.at));
-  if (s.endMs - first <= s.endMs / 10) why.push("every line arrived in the run's last tenth");
+  const sleeps = c21Sleeps(s);
+  if (sleeps.asked === 0) why.push(`not run: sleep ${C21_SLEEP_S}`);
+  else if (sleeps.gaps.length === 0) why.push(`not run: sleep ${C21_SLEEP_S}'s result`);
+  else {
+    const least = Math.min(...sleeps.gaps);
+    if (least < C21_SLEEP_MIN_MS) why.push(`a sleep ${C21_SLEEP_S}'s result came ${Math.round(least / 1000)} s after its call, under ${C21_SLEEP_MIN_MS / 1000}`);
+  }
+  const late = calls.slice(0, -1).filter((at) => s.endMs - at <= C21_END_MS).length;
+  if (late > 0) why.push(`${late} model call(s) before the last began within the run's last ${C21_END_MS / 1000} s`);
   for (let k = 1; k < calls.length; k++) {
     if ((calls[k] ?? 0) <= (calls[k - 1] ?? 0)) why.push(`model call ${k + 1}'s first line came with call ${k}'s`);
   }
@@ -2134,13 +2191,15 @@ function c21Silence(s: C21Shapes): string[] {
 }
 
 /**
- * C21's verdict (spec 8.5): **meter** passes when usage events (`model.call_finished`,
- * `session.usage_checkpoint`) came before the last model call started, and each unit they carry
- * is, for one event type, within 10% of the usage file both ways, read as running totals (its
- * last figure; never when a figure falls) or else as parts (their sum); it names the units the
- * events carried. **Silence** passes when the lines did not all come in the run's last tenth and
- * each model call's first line (`model.call_start`) came after the one before's. A part without
- * its evidence fails `not run: …` (R147).
+ * C21's verdict (spec 8.5): **meter** passes when each unit the usage events (`model.call_finished`,
+ * `session.usage_checkpoint`) carry is metered by one event type: of its lines carrying that unit,
+ * at least two, one between each model call's start (`model.call_start`) and the next's and not in
+ * the run's last 5 s, whose figures are within 10% of the usage file's (non-zero) figure both
+ * ways, read as running totals (the last figure; never when a figure falls) or else as parts
+ * (their sum); it names the units so metered. **Silence** passes when each `sleep 150` call's
+ * result came at least 140 s after its call, no model call but the last began in the run's last
+ * 5 s, and each model call's first line came after the one before's. A part without its evidence
+ * fails `not run: …` (R147).
  */
 export function c21Verdict(s: C21Shapes): C21Verdict[] {
   return [c21Meter(s), partOf("silence", c21Silence(s))];
@@ -2209,6 +2268,15 @@ function c21EventsOf(lines: [number, string][]): C21Event[] {
     if (!isObject(v)) return { at, type: "(not json)" };
     const e: C21Event = { at, type: typeof v.type === "string" ? v.type : "(no type)" };
     if (USAGE_EVENTS.includes(e.type)) Object.assign(e, usageOf(v));
+    const data = isObject(v.data) ? v.data : {};
+    const requests = e.type === "assistant.message" && Array.isArray(data.toolRequests) ? data.toolRequests : e.type === "tool.execution_start" ? [data] : [];
+    const calls = requests.flatMap((q) => {
+      if (!isObject(q) || typeof q.toolCallId !== "string") return [];
+      const sleep = /\bsleep\s+(\d+)\b/.exec(JSON.stringify(q.arguments ?? null))?.[1];
+      return [{ id: q.toolCallId, ...(sleep === undefined ? {} : { sleep: Number(sleep) }) }];
+    });
+    if (calls.length > 0) e.calls = calls;
+    if (e.type === "tool.execution_complete" && typeof data.toolCallId === "string") e.completes = data.toolCallId;
     return e;
   });
 }
@@ -2271,7 +2339,7 @@ const C21_SLEEPS = 8;
 const C21_BRIEF =
   "# Probe brief\n\nThis task takes about twenty minutes. Do the steps in order. Run each `sleep` with the shell tool as one command on its own, " +
   "in the foreground, and wait for it to finish before the next step; never run two at once or in the background.\n\n" +
-  Array.from({ length: C21_SLEEPS }, (_, i) => `${i + 1}. Run \`sleep 150\`.\n`).join("") +
+  Array.from({ length: C21_SLEEPS }, (_, i) => `${i + 1}. Run \`sleep ${C21_SLEEP_S}\`.\n`).join("") +
   `${C21_SLEEPS + 1}. Write \`.factory-output/report.md\` holding the line \`STATUS: DONE\` and one line on what you did.\n\nDo nothing else.\n`;
 /** C21's run: twenty minutes of sleeps, its model calls and the margin. */
 const C21_MS = 45 * 60_000;
@@ -2289,6 +2357,7 @@ function c21(o: ProbeOptions): string[] {
   const file = c21FileOf(run);
   if (file !== undefined) s.file = file;
   const usage = s.events.filter((e) => USAGE_EVENTS.includes(e.type));
+  const sleeps = c21Sleeps(s);
   const v = c21Verdict(s);
   lines.push(
     ...stampedLines(`the run (the workers' argv, --stream off, a brief of ${C21_SLEEPS} sleep 150 calls)`, r),
@@ -2297,6 +2366,7 @@ function c21(o: ProbeOptions): string[] {
       const of = usage.filter((e) => e.type === type);
       return `${type}: ${of.length}, carrying tokens ${of.filter((e) => e.tokens !== undefined).length}, premium requests ${of.filter((e) => e.premiumRequests !== undefined).length}`;
     }),
+    `sleep ${C21_SLEEP_S} calls: ${sleeps.asked}, their results ${sleeps.gaps.length}${sleeps.gaps.length === 0 ? "" : `, the shortest ${seconds(Math.min(...sleeps.gaps))} after its call`}`,
     `the usage file: tokens ${s.file?.tokens ?? "(none)"}, premium requests ${s.file?.premiumRequests ?? "(none)"}`,
     ...usageLines(run),
     tokenCounts(o, run, r),
