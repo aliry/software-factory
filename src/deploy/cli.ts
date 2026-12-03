@@ -7,9 +7,11 @@ import {
   approvalList,
   DEPLOY_APPROVAL,
   isMinutes,
+  isReservedMainBranch,
   loadConfig,
   PROJECT_NAME,
   profileOnlyProblem,
+  reservedMainBranchMessage,
 } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
@@ -192,7 +194,7 @@ export interface DeployOptions {
  * Refuses (65), running nothing: `workspace-unregistered`, `upgrade-pending`, `workspace-newer`,
  * `repo-unrecorded` and `repo-mismatch` as those do; `gate-owner` unless `gates.merge` is
  * `coordinator` (below it, a deploy is the owner's); `bad-config` for a project that isn't a
- * project's name, a `main-branch` that isn't a branch of the repo, a bad cap, an approval list not
+ * project's name, a `main-branch` naming a factory branch or that isn't a branch of the repo, a bad cap, an approval list not
  * of its form, or one set anywhere but the owner's profile (`approval-outside-profile`). Then,
  * holding the runs' lock (`lock-busy`, 75, when it stays held) until the last line ends, in this
  * order: `run-live`; `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty`
@@ -220,6 +222,7 @@ export function deploy(args: DeployArgs, env: NodeJS.ProcessEnv = process.env, o
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const main = setting(loaded, "main-branch");
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
   // A deploy follows the merge gate: below the coordinator's, it is the owner's, whatever is typed.
   const gate = loaded.values.get("gates.merge");
   if (gate?.value !== "coordinator") {

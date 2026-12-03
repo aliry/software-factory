@@ -117,7 +117,8 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    - `not-fast-forward`: the main branch moved again. Back to step 1.
    - `not-on-main` or `checkout-dirty`: tell the owner and wait, as in step 1.
    - `no-branch` or `nothing-to-land`: `work/<slug>` isn't a branch of the repo, or is already at the main branch's head. Check the slug and the ledger; if the work was landed, ledger it and go on.
-   - `unrecorded-merge` or `bad-run-record`: the work branch holds a merge `factory-merge` didn't make and record, or a run's record can't be read. Nothing lands: the owner's, at every autonomy level. Tell them, naming the merge or the record, and ledger it.
+   - `unrecorded-merge` or `bad-run-record`: the work branch holds a merge `factory-merge` didn't make and record, or a run's record can't be read. Nothing lands. An `unrecorded-merge` stops the work as [parallel.md](parallel.md)'s "Stopping the work" says: when the merge's second parent is a run's head, run `factory-merge <run-id>` once, which adopts the merge if it passes, then `factory-land <slug>` again; otherwise, and for a `bad-run-record`, it is the owner's, at every autonomy level. Tell them, naming the merge or the record, and ledger it.
+   - `in-work`: a run's head is on the work branch with no merge of its own; another merge brought it in. Nothing lands: it stops the work as an `unrecorded-merge` does, and with no merge of the head to adopt, it is the owner's. Tell them, naming the run and its task, and ledger it.
    - `run-live`: a run may still be going. Wait for it, or stop it ([runs.md](runs.md)), then step 1.
    - `guard-hit`: it names how many hits and their kinds. `factory-guard <main-branch>..work/<slug>` lists them, to handle as [guard-hits.md](guard-hits.md) says.
    - Anything else, a git failure included: read the error, and decide nothing.

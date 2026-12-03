@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
 import { runOk } from "../src/lib/proc.ts";
@@ -562,6 +562,30 @@ describe("task --work", () => {
       assert.match(r.stderr, /^factory-plan: out-outside: /, out);
     }
     assert.equal(spy.calls(), "");
+  });
+
+  test("--out naming a symlink or a file with a second link in briefs/ is out-outside, with nothing written through it (code M11)", (t) => {
+    const w = setup(t);
+    w.mergeM1();
+    const outside = tempDir(t);
+    writeFileSync(join(outside, "target.md"), "kept\n");
+    const briefs = join(w.workspace, "briefs");
+    mkdirSync(briefs, { recursive: true });
+    symlinkSync(join(outside, "target.md"), join(briefs, "link.md"));
+    writeFileSync(join(briefs, "once.md"), "kept\n");
+    linkSync(join(briefs, "once.md"), join(briefs, "twice.md"));
+    const cases: [string, string][] = [
+      ["briefs/link.md", "--out must not name a symlink"],
+      ["briefs/twice.md", "--out must name a new file or a regular file with one link"],
+    ];
+    for (const [out, why] of cases) {
+      assert.equal(refusal(() => w.task(5, out), "out-outside").message, why, out);
+      const r = w.bin(["task", "--work", "unitconv", "5", "--out", out]);
+      assert.equal(r.status, 65, out);
+      assert.equal(r.stderr, `factory-plan: out-outside: ${why}\n`, out);
+    }
+    assert.equal(readFileSync(join(outside, "target.md"), "utf8"), "kept\n");
+    assert.equal(readFileSync(join(briefs, "once.md"), "utf8"), "kept\n");
   });
 });
 

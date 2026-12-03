@@ -446,11 +446,11 @@ function mergeChecked(
  * (`no-integration`); then, under one `withLock`, every step in the spec's order, each git call in
  * the Global Constraints' forms: the integration worktree's through `inIntegration`, the product
  * repo's through `pinnedGit`. Step 4 adopts a merge of the head already on the branch that passes
- * (`adoptable`, then steps 6, 8 and 9 at its first parent), and step 5 doesn't block it. Returns
- * the line to print.
+ * (`adoptable`, then steps 6, 8 and 9 at its first parent), and step 5 doesn't block it; one whose
+ * first parent already holds the head is `in-work`. Returns the line to print.
  */
 export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): string {
-  if (args.run === undefined) throw usage("no run id: --main is mergeMain's");
+  if (args.run === undefined) throw usage("factory-merge needs a run id or --main <slug>");
   const id = args.run;
   const { ctx, project } = opened(args.workspace, env);
   // Before any git: a record that can't be read, or isn't mergeable, reaches none.
@@ -487,6 +487,12 @@ export function mergeRun(args: MergeArgs, env: NodeJS.ProcessEnv, io: MergeIo): 
         const inWork = `${id}'s head ${short(head)} is on ${branch} with no merge of its own; ask the owner`;
         const adopt = adoptable(i, records, own, T, head, mainBranch);
         if (adopt === undefined) throw refuse("in-work", inWork);
+        // A first parent that already holds the head (a commit-tree can make one): nothing of the head to adopt.
+        const holds = i.read(["merge-base", "--is-ancestor", "--end-of-options", head, adopt.at]);
+        if (holds.status === 0) {
+          throw refuse("in-work", `${inWork} (${short(adopt.merge)} isn't adopted: its first parent ${short(adopt.at)} already holds the head)`);
+        }
+        if (holds.status !== 1) throw gitFailed(`git can't tell whether ${short(adopt.at)} holds ${id}'s head`, holds);
         // An `in-work` run is adopted or refused `in-work` (spec 6.4), whatever step refuses its merge; a git failure stays one.
         try {
           commitSet(m, adopt.at);

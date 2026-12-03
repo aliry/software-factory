@@ -874,7 +874,8 @@ function checkReservedPaths(o: {
  * fast-forwarded to, commits the repo already holds), or no commits beyond `base`: null, and no
  * file, ref or head. Otherwise the head.
  * The lookup, the file and the fetch run as one step under the runs' lock (`runsDir`), so a commit
- * two workers made alike is only the first fetcher's. The lock is taken in turns of `LOCK_TURN_MS`
+ * two workers made alike is only the first fetcher's; the fetch and the checks after it each have
+ * `stepTimeoutMs` (`command-failed` past it) and `GIT_NO_LAZY_FETCH=1`. The lock is taken in turns of `LOCK_TURN_MS`
  * (R114): after each failed try the event loop turns, so a signal reaches its handler, and then
  * `stopped()` is asked; true ends the wait with `{ stopped: true }`, nothing fetched. Past
  * `lockWaitMs` (by default `stepTimeoutMs` when given, else ten minutes, R140) the last `lock-busy`
@@ -940,6 +941,24 @@ export async function bringBranchBack(
       throw new FactoryError("collect-failed", `looking up the branch's own commits in the repo failed: ${why}`);
     }
   };
+  // Under the lock, the fetch, rev-parse and merge-base below have the step's time limit, their
+  // group killed past it, and never fetch a missing object from a promisor remote: a hung one would
+  // hold the lock. The own-commits batch-check, show-ref and the cleanup update-ref have neither.
+  const lockedEnv = { ...repoEnv, GIT_NO_LAZY_FETCH: "1" };
+  const timeoutMs = o.stepTimeoutMs ?? 10 * 60 * 1000;
+  const underLock = (...args: string[]): RunResult => {
+    const r = runCapped("git", ["-C", o.repo, ...args], { env: lockedEnv, timeoutMs });
+    if (r.timedOut) throw new FactoryError("command-failed", `git -C ${o.repo} ${args.join(" ")} took over ${timeoutMs / 1000} s`);
+    return r;
+  };
+  const underLockOk = (...args: string[]): string => {
+    const r = underLock(...args);
+    if (r.status !== 0) {
+      const how = r.status === null ? "did not start or was killed" : `exited ${r.status}`;
+      throw new FactoryError("command-failed", `git -C ${o.repo} ${args.join(" ")} ${how}: ${r.stderr.trim().split("\n").slice(-5).join("\n")}`);
+    }
+    return r.stdout.trim();
+  };
   const fetchIt = (): { head: string } | null => {
     const own = ownCommits();
     if (own.length === 0) return null;
@@ -952,10 +971,10 @@ export async function bringBranchBack(
       // --no-tags: git would otherwise follow any tag in the bundle into the repo. Submodules are
       // never fetched: git would recurse into the owner's initialized ones, over the network.
       const fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no"];
-      inRepo("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
-      const head = inRepo("rev-parse", "--verify", `${ref}^{commit}`);
+      underLockOk("-c", "transfer.fsckObjects=true", ...fetch, "--no-auto-maintenance", file, `${ref}:${ref}`);
+      const head = underLockOk("rev-parse", "--verify", `${ref}^{commit}`);
       if (!own.includes(head)) throw new FactoryError("collect-failed", `${ref}'s head is not one of the run's own commits`);
-      if (run("git", ["-C", o.repo, "merge-base", "--is-ancestor", o.base, head], { env: repoEnv }).status !== 0) {
+      if (underLock("merge-base", "--is-ancestor", o.base, head).status !== 0) {
         throw new FactoryError("not-descendant", `${ref} does not descend from the base`);
       }
       return { head };

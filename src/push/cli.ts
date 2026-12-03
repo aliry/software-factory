@@ -2,7 +2,8 @@ import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { carriesCredentials, loadConfig, PROJECT_NAME, profileOnlyProblem, remoteList } from "../config/resolve.ts";
+import { carriesCredentials, isReservedMainBranch, loadConfig, PROJECT_NAME, profileOnlyProblem } from "../config/resolve.ts";
+import { remoteList, reservedMainBranchMessage } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
@@ -193,8 +194,8 @@ export interface PushOptions {
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded` and
  * `repo-mismatch` as those do; `no-push-remote` when `push.remote` is empty or absent; `gate-owner`
  * unless `gates.merge` is `coordinator` (below it, a push goes to the owner with the landing);
- * `bad-config` for a project that isn't a project's name, a `main-branch` that isn't a branch of the
- * repo, or a `push.private-remotes` set anywhere but the owner's profile; `no-such-remote` when the
+ * `bad-config` for a project that isn't a project's name, a `main-branch` naming a factory branch or
+ * that isn't a branch of the repo, or a `push.private-remotes` set anywhere but the owner's profile; `no-such-remote` when the
  * repo's config has no `remote.<name>.url` (a legacy remotes file is none); `remote-credentials`
  * when a URL the push goes to carries a credential; `public-remote` and `visibility-unknown`
  * (`refuseUnlessPrivate`), checking every URL the push goes to, as git works them out (`remote
@@ -216,6 +217,7 @@ export function push(args: PushArgs, env: NodeJS.ProcessEnv = process.env, o: Pu
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const main = setting(loaded, "main-branch");
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
   const remote = loaded.values.get("push.remote")?.value ?? "";
   if (remote === "") throw refuse("no-push-remote", "push.remote is not set: every push goes to the owner");
   // A push follows the merge gate: below the coordinator's, it is the owner's, whatever is typed.

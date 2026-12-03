@@ -175,6 +175,16 @@ test("parallel.shared-files: the project's alone, shown as written, entries chec
     const p = problems(load(t, [...VALID, `parallel.shared-files: ${bad}`]));
     assert.deepEqual(p, [`bad-value: parallel.shared-files = ${bad}  (project)`], bad);
   }
+  // What the graph refuses, check reports first (code M1): one rule for both.
+  for (const bad of ["./package.json, src/gen/", "-x", "--all", ":(glob)src", ":/", "a//b", "a/./b", ".", "src/./"]) {
+    const p = problems(load(t, [...VALID, `parallel.shared-files: ${bad}`]));
+    assert.deepEqual(p, [`bad-value: parallel.shared-files = ${bad}  (project)`], bad);
+  }
+  const dotted = setup(t, [...VALID, "parallel.shared-files: ./x"]);
+  const checked = run(["check"], dotted);
+  assert.equal(checked.status, 1, checked.stderr);
+  assert.ok(checked.stdout.includes("bad-value: parallel.shared-files = ./x  (project)\n"), checked.stdout);
+  assert.deepEqual(problems(load(t, [...VALID, "parallel.shared-files: .github/workflows/, Makefile, .env, docs/api/"])), []);
 
   // Anywhere but the project's own lines: the load-time throw, for every command.
   for (const [project, profile] of [
@@ -262,7 +272,7 @@ test("defaults/factory.md's parallel prose gives the four keys' rules, the hold 
     "A project or shape line may narrow a cap, never widen it past the owner's: one above the ceiling is honoured as the ceiling, and one below it as it is;",
     "`factory-config show` and `get` print the cap that is honoured, and `check` notes each clamp (`parallel-clamped`).",
     "Under `off` the caps are as any layer sets them, and `show` prints them so: the checks cap is any layer's to set, as in 0.3.0, and the runner holds committing roles to one live run anyway.",
-    "with no `..` part and no glob character (`*`, `?`, `[`, `]`, `{`, `}`), else `factory-config check` reports `bad-value`",
+    "not starting with `-` or `:`, with no `.` or `..` part (so no leading `./`), no doubled `/`, no control character and no glob character (`*`, `?`, `[`, `]`, `{`, `}`), else `factory-config check` reports `bad-value`",
     "a line of it in the owner's profile, a shape or a stage line stops every `factory-config` command (`project-only-key`)",
   ]) {
     assert.ok(text.includes(sentence), sentence);

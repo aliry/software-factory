@@ -317,9 +317,13 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const stepsCut = stepTimeout !== undefined && got.sandboxedSteps === true;
     if (hurried) r.note(hurryNote(stopper.killedEarly, reapHurried, stepsCut));
     const ended = outcome === "stopped-limit" ? outcome : failure ? "failed" : outcome;
-    // A stop at the lock is the first stop's: the one during the worker, else the late signal's.
-    const state = stop?.state ?? (got.stopped ? "stopped" : ended);
-    const stopReason = stop?.reason ?? (got.stopped ? late : undefined);
+    // A stop at the lock is the first stop's: the one during the worker, else the late signal's. A
+    // worker that ended at a usage limit stays stopped-limit, with its reset time and reason (S37),
+    // and the stop that ended the wait is said.
+    const limitAtLock = got.stopped === true && stop === undefined && ended === "stopped-limit";
+    const state = stop?.state ?? (got.stopped && !limitAtLock ? "stopped" : ended);
+    const stopReason = stop?.reason ?? (got.stopped && !limitAtLock ? late : undefined);
+    if (limitAtLock) r.note(`${late ?? "a stop"} came while the bring-back waited for the runs' lock: nothing was brought back`);
     return r.end(
       {
         ...details,

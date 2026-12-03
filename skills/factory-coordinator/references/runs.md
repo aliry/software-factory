@@ -85,7 +85,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 ## Running in the background
 
 - Every command that may outlive the turn (a run, a suite, a build, a deploy, any long tool) is started with the Bash tool's `run_in_background`, or watched with Monitor, so its end produces a notice. Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen. When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.
-- In a workspace, the plugin's `factory-bash-check` hook, run before each Bash command, refuses one that detaches, and says to use `run_in_background` instead. It is a guard against a slip, not the rule: the rule above is.
+- In a workspace, the plugin's `factory-bash-check` hook, run before each Bash command, refuses the common detaching forms, and says to use `run_in_background` instead. It is a guard against a slip, not the rule: the rule above is, for the forms it misses too.
 - Start each run with `run_in_background`, one run per call. Never wait in the foreground, poll, or sleep.
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
@@ -162,7 +162,7 @@ A milestone's runs of a committing role (the builder, the stand-in builder, a pr
 factory-run --tasks <slug>
 ```
 
-It lists the work's runs by task, from the records and git, and writes nothing. A task line says what its latest line has come to, `merged <sha7>` among them; a run line says each run's state and head, `head - -` for one with none. What stops the work is a task line `task <n> in-work` or an `unrecorded-merge` line, never a run line `in-work` under a task line `merged`, which is an earlier round ([parallel.md](parallel.md), "Stopping the work").
+It lists the work's runs by task, from the records and git, and writes nothing. A task line says what its latest line has come to, `merged <sha7>` among them; a run line says each run's state and head, `head - -` for one with none, and `running runner-gone` for a `running` run whose runner is gone, which closing or dropping it records as `failed` ("Closing a run", above). What stops the work is a task line `task <n> in-work` or an `unrecorded-merge` line, never a run line `in-work` under a task line `merged`, which is an earlier round ([parallel.md](parallel.md), "Stopping the work").
 
 ## Reading a run
 
@@ -333,7 +333,7 @@ A Copilot run may also have waited on a usage limit: how Copilot behaves at one 
 factory-run --stop <run-id>
 ```
 
-- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run. The one exception: a run stopped while its bring-back waits for the lock ends `stopped` with nothing brought back (`fetched: false`, its clone kept), so it is started again at its old base, or, for a stop you sent, handled as the ledger says.
+- **It prints `run <id>: stop sent`** and exits 0. The runner ends the run as `stopped` (exit 4), brings its branch back, and the completion notice comes as for any run. The one exception: a run stopped while its bring-back waits for the lock ends `stopped` with nothing brought back (`fetched: false`, its clone kept), so it is started again at its old base, or, for a stop you sent, handled as the ledger says; one whose worker had already ended at a usage limit stays `stopped-limit` (exit 3), its reset time kept.
 - **Send it once, then wait** for the completion notice. A second stop hurries the run: its worker's processes are killed at once, with no grace to finish what they were writing.
 - **`run-not-live`** (65): the run isn't `running`, or its runner is gone, or can't be shown to be the run's. Look at the briefing: a runner gone is "process gone" (above), and a pid that can't be shown to be the runner's goes to the owner.
 - **Ledger it** as `<run-id> stopped: <why>`, in your words. Once the run has ended, give it one of the two fixed entries, `<run-id> abandoned` when nothing takes over its work or `<run-id> replaced by <run-id>` when a run does, and close it ("Runs the briefing lists" and "Closing a run", above).
@@ -394,7 +394,7 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `branch-exists` | The repo already has the run's branch, or one that clashes with it. | Tell the owner. Never delete a branch yourself. |
 | `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise for a task that needs it is a small change: yours, as a decision, at `major-decisions` and `autonomous`; the owner's yes at `all-decisions` ([learning.md](learning.md), Raising a model or an effort). Never a raise to get round a usage limit. |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
-| `bad-config` | The settings have problems. | `factory-config check` lists them. From `factory-merge --main`, it is a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`, names the factory keeps for its own branches: the owner's to change. |
+| `bad-config` | The settings have problems. | `factory-config check` lists them. From any tool but `factory-config check`, it may be a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`, names the factory keeps for its own branches: the owner's to change. |
 | `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |
 | `workers-config-too-large` | The workers' Claude folder holds more instruction files and folders than the integrity check walks (20,000). | Tell the owner: a plugin or skill folder there has grown past what a check can cover. |
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
@@ -430,10 +430,10 @@ Each tool prints `<tool>: <code>: <message>`, and exits 65 unless the code is fo
 | `factory-merge` | `sibling-ancestor`, `merge-conflict`, `guard-hit`, `plan-drift` | A missing edge or a rebuild, a rebuild, a guard hit, and a finding: [milestones.md](milestones.md), step 5. |
 | `factory-merge` | `in-work`, `unrecorded-merge` | A merge on the work branch the tool didn't make: one adoption try, then the owner ([parallel.md](parallel.md), "Stopping the work"). |
 | `factory-merge` | `not-on-work`, `integration-dirty`, `git-failed` (70) | The integration worktree isn't on the work branch, has changes, or git failed. Stop the work and tell the owner. |
-| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: switch the main checkout back to the main branch, then run it again. |
+| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |
 | `factory-merge` | `no-integration`, `upgrade-pending` | No integration worktree, or an upgrade to run: as for `factory-branch` and `factory-run`. |
 | `factory-merge` | `lock-busy` (75) | The runs' lock was held too long: wait for the next completion notice, then run it again. |
-| `factory-upgrade` | `work-in-flight` | A migration can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped. (A run that may be live is `run-live`, SKILL.md's step 2.) |
+| `factory-upgrade` | `work-in-flight` | A migration can't run while a piece of work is in flight. The message names each: `` `work/<slug>` has commits `<main>` lacks and no `stopped:` line in `proposals/<slug>/STATUS.md`: land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), or mark it stopped, then upgrade ``. Tell the owner: installing 0.3.0 again is theirs, and so is stopping a piece of work ([changing-course.md](changing-course.md), "Stopping a piece of work"). (A run that may be live is `run-live`, SKILL.md's step 2.) |
 | `factory-upgrade` | `workspace-not-repo`, `bad-ledger`, `bad-factory-version`, `settings-unreadable` | The workspace isn't a git repo of its own, its ledger has no `- next:` line, its `factory-version` can't be read, or its `.claude/settings.json` isn't the JSON it should be. Tell the owner; each is mended by hand, and the message says where. |
 | `factory-upgrade` | `project-unrecorded` | The workspace records its repo but not its project. Tell the owner, who checks that `factory.md`'s name is right and runs `git -C <workspace> config factory.project <name>`, which the message prints, in their own terminal, then upgrades again. Never run it yourself: `factory.md` is a file you edit. |
 | `factory-upgrade` | `project-mismatch` | `factory.md` names another project than the one the workspace recorded. Restore `factory.md`'s name; if the record itself is wrong, the owner corrects `factory.project` with `git config`. Never edit the record yourself. |

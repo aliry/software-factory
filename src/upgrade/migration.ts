@@ -32,8 +32,11 @@ export interface Migration {
   notes: readonly string[];
   /** Workspace template paths this migration refreshes (Task 18's drift test). */
   templates: readonly string[];
-  /** True when it can't run while a piece of work is in flight. */
-  blockedByWork?: (u: UpgradeContext) => boolean;
+  /**
+   * The pieces of work in flight it can't run past, a line each naming its branch and what to do;
+   * none when it can run.
+   */
+  blockedByWork?: (u: UpgradeContext) => readonly string[];
   check(u: UpgradeContext): Change[];
   /** Owner notes: config the upgrade leaves alone (the profile). */
   ownerNotes(u: UpgradeContext): string[];

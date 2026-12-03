@@ -848,6 +848,19 @@ test("bad values", (t) => {
   assert.deepEqual(codes(problems(load(t, ["stage: building"]))), ["missing-key", "missing-key"]);
 });
 
+test("a main-branch whose first component, case-folded, is factory, spike or work is bad-value, in check too", (t) => {
+  for (const name of ["factory/r0057", "Work/x", "spike/s1", "work", "FACTORY"]) {
+    assert.deepEqual(problems(load(t, [...VALID, `main-branch: ${name}`])), [`bad-value: main-branch = ${name}  (project)`], name);
+  }
+  for (const name of ["main", "trunk", "release/factory", "workshop", "factory-x/y"]) {
+    assert.deepEqual(problems(load(t, [...VALID, `main-branch: ${name}`])), [], name);
+  }
+  const s = setup(t, [...VALID, "main-branch: factory/r0057"]);
+  const r = run(["check"], s.home, s.workspace);
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout, "bad-value: main-branch = factory/r0057  (project)\n");
+});
+
 test("custom role", (t) => {
   const lines = [...VALID, "roles.privacy-reviewer.model: opus", "roles.privacy-reviewer.effort: high"];
   const s = setup(t, lines);

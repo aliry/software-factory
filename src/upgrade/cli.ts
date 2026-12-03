@@ -67,18 +67,18 @@ function pendingOf(u: UpgradeContext, all: Migration[]): { pending: Migration[];
 
 /**
  * What migration `m` would do in `u`: its changes and notes. Throws its refusal: `work-in-flight`
- * when it is blocked by work in flight, else what its own code throws, with that code.
+ * when it is blocked by work in flight, naming each piece as `blockedByWork` says it, else what its
+ * own code throws, with that code.
  */
 function planOf(m: Migration, u: UpgradeContext): { changes: Change[]; notes: string[]; repoNotes: string[] } {
-  let blocked: boolean;
+  let blocked: readonly string[];
   try {
-    blocked = m.blockedByWork?.(u) === true;
+    blocked = m.blockedByWork?.(u) ?? [];
   } catch (e) {
     throw toFactoryError(e);
   }
-  if (blocked) {
-    const why = "can't run while a piece of work is in flight: upgrade once the ledger shows it merged or stopped";
-    throw new FactoryError("work-in-flight", why, 65);
+  if (blocked.length > 0) {
+    throw new FactoryError("work-in-flight", `can't run while a piece of work is in flight: ${blocked.join("; ")}`, 65);
   }
   try {
     return { changes: m.check(u), notes: [...m.notes, ...m.ownerNotes(u)], repoNotes: m.repoNotes(u) };

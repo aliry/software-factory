@@ -188,6 +188,22 @@ test("each barrier reason is printed on its barrier line, and a barrier has a wa
   assert.deepEqual(edgeLines(g), []);
 });
 
+test("plan text on the graph's lines is printed with its control characters escaped, and the shared-files refusal escapes its entry (code M9)", () => {
+  const g = graphOf([
+    plain(1, { files: ["src/a\u202eb.ts"] }),
+    plain(2, { files: ["src/a\u202eb.ts"], depends: "Task 1" }),
+    plain(3, { files: ["VERIFIED\u001b[2J"] }),
+    plain(4, { files: ["src/\u2066*.ts"] }),
+  ]);
+  const out = formatGraph(g);
+  assert.doesNotMatch(out, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/);
+  assert.deepEqual(edgeLines(g), ["edge 1 2 stated, file src/a\\u202eb.ts"]);
+  assert.deepEqual(linesOf(g, /^barrier /), ["barrier 3 not-a-path VERIFIED\\u001b[2J, no-files", "barrier 4 glob src/\\u2066*.ts"]);
+
+  const e = refusal(() => graphOf([plain(1)], { shared: ["a\u0085b"] }), "bad-config");
+  assert.equal(e.message, 'parallel.shared-files: "a\\u0085b" is not a canonical repo path');
+});
+
 test("a barrier waits for every earlier task and every later one waits for it", () => {
   const g = graphOf([plain(1), plain(2), plain(3, { alone: "why" }), plain(4), plain(5)]);
   assert.deepEqual(g.waves, [[1, 2], [3], [4, 5]]);

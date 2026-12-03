@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
-import { loadConfig, PROJECT_NAME } from "../config/resolve.ts";
+import { isReservedMainBranch, loadConfig, PROJECT_NAME, reservedMainBranchMessage } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "../guard/patterns.ts";
 import { scanRange } from "../guard/scan.ts";
@@ -14,9 +14,9 @@ import { refuseLiveRuns } from "../run/control.ts";
 import { withLock } from "../run/lock.ts";
 import type { RunRecord } from "../run/status.ts";
 import { checkUpgradeState } from "../upgrade/state.ts";
-import { checkWorkMerges, unrecordedMessage } from "../work/merged.ts";
-import type { UnrecordedMerge } from "../work/merged.ts";
-import { ownCommitsByRun, readRecords } from "../work/records.ts";
+import { latestRun, short, taskStates, tn, unrecordedMessage, workState } from "../work/merged.ts";
+import type { WorkState } from "../work/merged.ts";
+import { readRecords } from "../work/records.ts";
 
 /*
  * `factory-land <slug>`: fast-forwards the main branch to `work/<slug>` in the owner's main
@@ -78,6 +78,20 @@ function setting(c: Effective, key: string): string {
 
 
 
+/**
+ * The first run, in the records' order, that holds an `in-work` task of work `slug` up: the task's
+ * latest run (`latestRun`, of any role) when it reads `in-work`, else, for a task whose state is
+ * `in-work` (`taskStates`: no run of it merged), its first run that reads so. None when no task is.
+ */
+function inWorkRun(records: readonly RunRecord[], ws: WorkState, slug: string): RunRecord | undefined {
+  const states = taskStates(records, ws, () => false);
+  for (const r of records) {
+    if (r.work !== slug || r.task === undefined || ws.runs.get(r.id) !== "in-work") continue;
+    if (latestRun(records, slug, r.task)?.id === r.id || states.get(r.task) === "in-work") return r;
+  }
+  return undefined;
+}
+
 export interface LandOptions {
   /** How long to wait for a held `runs/.lock` (`withLock`'s default when not given). */
   lockWaitMs?: number;
@@ -95,19 +109,23 @@ export interface LandOptions {
  * path is the one git is run in (`useRecordedRepo`, S11, S12).
  *
  * Refuses (65) `workspace-unregistered`, `upgrade-pending`, `workspace-newer`, `repo-unrecorded`
- * and `repo-mismatch` as those do; `bad-config` for a project that isn't a project's name or a
- * `main-branch` that isn't a branch of the repo. Then, holding the runs' lock (`lock-busy`, 75, when
+ * and `repo-mismatch` as those do; `bad-config` for a project that isn't a project's name, a
+ * `main-branch` that names a factory branch (`isReservedMainBranch`, before any git runs) or one
+ * that isn't a branch of the repo. Then, holding the runs' lock (`lock-busy`, 75, when
  * it stays held), so no run starts until the landing is done, and in this order: `run-live`;
  * `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty` when it has
  * anything uncommitted, untracked files included; `no-branch` when `work/<slug>` is missing;
  * `not-fast-forward` when the main branch isn't an ancestor of it; `nothing-to-land` when they are
  * the same commit; and `guard-hit` when the guard's range scan of what would land finds anything
  * (the merge gate's own check), naming the count and the kinds of hits only; then the check of the
- * work branch's merges over the range scanned, `<tip> ^<old>` (`checkWorkMerges`, spec 6.4, S31):
+ * work branch's merges over the range scanned, `<tip> ^<old>` (`workState`, spec 6.4, S31):
  * `unrecorded-merge` for a merge on its first-parent line that `factory-merge` didn't make and
  * record, or a run's own commit a fast-forward put there, and `bad-run-record` for a run record or
- * own-commits file it can't read, never skipped. A refusal writes
- * nothing in the main checkout: every read there runs with `--no-optional-locks`. It never stashes
+ * own-commits file it can't read, never skipped; then `in-work` for a task whose latest run, or,
+ * with no run of it merged, any run of it, has its head in the range with no merge of its own
+ * (`inWorkRun`): it came in by ancestry alone. A refusal makes no ref, index or worktree change in the main checkout (every
+ * read there runs with `--no-optional-locks`), though a `merge-tree` of the check may leave loose
+ * objects nothing names. It never stashes
  * (`--no-autostash`), and an ignored file the landing would overwrite fails it
  * (`--no-overwrite-ignore`): uncommitted files in the main checkout are the owner's. A git failure,
  * the check's included, or a main branch that lands anywhere but the commit scanned, is `git-failed` (70).
@@ -121,6 +139,8 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
   const project = setting(loaded, "project");
   if (!PROJECT_NAME.test(project)) throw refuse("bad-config", `not a project name: ${project}`);
   const main = setting(loaded, "main-branch");
+  // The coordinator can edit main-branch: one naming a run's branch would put that run's commits below it (S31).
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
   // From here on, the recorded repo's path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), env);
   const g = pinnedGit(repo, env);
@@ -182,19 +202,23 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
       // the tool didn't make and record lands nothing, and no record is skipped (`refuseLiveRuns` skips one).
       const runsDir = join(c.workspace, "runs");
       const records = readRecords(runsDir);
-      let own: Map<string, string>;
-      let unrecorded: UnrecordedMerge[];
+      let ws: WorkState;
       try {
-        own = ownCommitsByRun(g, repo, runsDir, records);
-        unrecorded = checkWorkMerges(g, repo, records, own, tip, old);
+        ws = workState(g, repo, runsDir, args.slug, main, records, { tip, below: old });
       } catch (e) {
         // At landing a git answer that is neither yes nor no is a git failure (6.4).
         if (e instanceof FactoryError && e.code === "ancestry-unknown") throw new FactoryError("git-failed", e.message, 70);
         throw e;
       }
-      const [first, ...others] = unrecorded;
+      const [first, ...others] = ws.unrecorded;
       if (first !== undefined) {
-        throw refuse("unrecorded-merge", unrecordedMessage(first, others.length, records, own, branch));
+        throw refuse("unrecorded-merge", unrecordedMessage(first, others.length, records, ws.own, branch));
+      }
+      // A run's head in the work with no merge of its own came in by ancestry alone, past its own review.
+      const stuck = inWorkRun(records, ws, args.slug);
+      if (stuck !== undefined) {
+        const why = `${stuck.id} (${tn(stuck)})'s head ${short(stuck.head ?? "")} is in ${branch} with no merge of its own`;
+        throw refuse("in-work", `${why}: it stops the work as an unrecorded-merge does; ask the owner`);
       }
 
       // The commit scanned, by its sha, never the branch by name, which may have moved since.

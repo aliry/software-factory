@@ -575,7 +575,8 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "it starts, restarts and continues nothing",
         "no one-shot at a reset",
         // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
-        "When CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete first: at `off` it must never fire.",
+        "first, when CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete, whether a run is live or not: at `off` it must never fire.",
+        "At `off`, an acting check-in CronList shows is deleted whenever you see it, a run live or not.",
         "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
         "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
         "A listed check-in of the other kind is deleted with CronDelete first.",
@@ -662,9 +663,15 @@ test("every command that may outlive the turn runs in the background with a noti
       "Never detach it with a trailing `&`, `nohup`, `setsid`, `disown`, `( … & )` or a terminal multiplexer: a detached command ends without a notice, and its result waits unseen.",
       "When a notice arrives, act on it in that turn: never end a turn with a finished result unhandled.",
       "`factory-bash-check`",
+      "refuses the common detaching forms",
     ]) {
       assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
     }
+  }
+  // The hook's reach, said no stronger than the code (security m3).
+  const changelog = readRepo("CHANGELOG.md").split("\n").find((l) => l.startsWith("- **The `factory-bash-check` hook.**")) ?? "";
+  for (const anchor of ["refuses the common detaching forms", "not a security boundary", "a command built from a variable gets past"]) {
+    assert.ok(changelog.includes(anchor), `the changelog's hook line doesn't say ${anchor}`);
   }
 });
 
@@ -741,7 +748,7 @@ test("a parallel builder's brief limits it to the tests covering its change, as 
 test("factory-merge --main's not-on-main and the reserved main-branch names are named, with what to do", () => {
   const runs = coordinatorFile("references/runs.md");
   for (const anchor of [
-    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: switch the main checkout back to the main branch, then run it again. |",
+    "| `factory-merge` | `not-on-main` | The main checkout isn't on the main branch: tell the owner, who switches it back, and wait. |",
     "a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`",
   ]) {
     assert.ok(runs.includes(anchor), `runs.md doesn't say ${anchor}`);
@@ -3239,7 +3246,7 @@ test("the README covers parallel workers: the keys, the waves, the plan's lines,
   for (const anchor of [
     "with the Bash tool's `run_in_background`, so its end brings a notice",
     "never detaches one with a trailing `&`, `nohup`, `setsid`, `disown` or a terminal multiplexer",
-    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches",
+    "the plugin's `factory-bash-check` hook refuses a Bash command that detaches, in the common detaching forms: a guard against a mistake, not a security boundary",
   ]) {
     assert.ok(start.includes(anchor), `the README's Quick start doesn't say ${anchor}`);
   }

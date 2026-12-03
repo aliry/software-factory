@@ -87,7 +87,7 @@ Nothing rebases a task's branch: it merges as built and reviewed. A conflict is 
 - **S35. A task that changes what the product trusts** (authentication, permissions, a sandbox, credentials, input from outside, the build or the test harness) runs alone, in a wave of its own, even when the plan didn't mark it, so its review saw exactly the head it merges onto. It keeps any extra review the factory gives it.
 - **S36. Autonomy and the gates are unchanged.** A question holds only its task and the tasks that wait for it, never the wave.
 - **S37. After a `stopped-limit` on an engine, start nothing new on that engine;** runs on another engine may go on. `parallel-cap` and `lock-busy` are waited out, for the next completion notice: never a reason to raise a cap.
-- **Siblings' branches (S31).** Every builder's brief has this line, word for word: "Never read, fetch or merge another task's `factory/*` or `spike/*` branch, other than the commits this brief names, and never copy from one. If your task needs a sibling's code, stop and report it as a missing edge." A branch that takes another run's commits is refused at its merge.
+- **Siblings' branches (S31).** Every builder's brief has this line, word for word: "Never read, fetch or merge another task's `factory/*` or `spike/*` branch, other than the commits this brief names, and never copy from one. If your task needs a sibling's code, stop and report it as a missing edge." A branch that takes another run's commits is refused at its merge. A task's run takes as `--input` only its own task's runs' reports (a fix task: its suite run's).
 - **Every merge is `factory-merge`'s,** in both modes: never a raw `git merge`, which the coordinator never runs.
 
 ## Dependencies and the environment
