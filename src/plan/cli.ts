@@ -16,12 +16,10 @@ import { checkRegistered } from "../config/repo-record.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { WORK_SLUG } from "../run/args.ts";
-import { runnerLiveness } from "../run/status.ts";
-import type { RunRecord } from "../run/status.ts";
-import { approvedPlan, driftMessage } from "../work/approved.ts";
+import { isLive, workDrift } from "../run/tasks.ts";
+import { approvedPlan } from "../work/approved.ts";
 import { workContext } from "../work/context.ts";
-import { taskStates, workState } from "../work/merged.ts";
-import type { UnrecordedMerge } from "../work/merged.ts";
+import { taskStates, unrecordedMessage, workState } from "../work/merged.ts";
 import { ownCommitsByRun, readRecords } from "../work/records.ts";
 import { formatGraph, openGraph, plainGraph } from "./graph.ts";
 import { outline, readPlan, taskText } from "./read.ts";
@@ -31,8 +29,7 @@ export const USAGE =
   "usage: factory-plan check <plan> | task <plan> <n> --out <file> | task --work <slug> <n> --out <file> | graph <plan> | graph --work <slug>";
 
 export type PlanArgs =
-  | { command: "check"; plan: string }
-  | { command: "graph"; plan: string }
+  | { command: "check" | "graph"; plan: string }
   | { command: "task"; plan: string; n: number; out: string }
   | { command: "graph"; work: string }
   | { command: "task"; work: string; n: number; out: string };
@@ -67,25 +64,26 @@ export function parsePlanArgs(argv: string[]): PlanArgs {
   if (work !== undefined) {
     if (command === "check") throw usage("check takes a plan, never --work");
     if (!WORK_SLUG.test(work)) throw usage(`not a piece of work's slug: ${JSON.stringify(work)}`);
-  }
-  const rest = work === undefined ? args.slice(1) : args;
-  if (work === undefined) {
-    const plan = args[0];
-    if (plan === undefined || plan === "") throw usage("no plan");
-    if (command === "check" || command === "graph") {
-      if (rest.length > 0 || out !== undefined) throw usage(`${command} takes a plan and nothing else`);
-      return command === "check" ? { command, plan } : { command, plan };
+    if (command === "graph") {
+      if (args.length > 0 || out !== undefined) throw usage("graph --work takes a slug and nothing else");
+      return { command, work };
     }
-  } else if (command === "graph") {
-    if (rest.length > 0 || out !== undefined) throw usage("graph --work takes a slug and nothing else");
-    return { command, work };
+    return { command, work, ...taskArgs(args, out) };
   }
+  const [plan, ...rest] = args;
+  if (plan === undefined || plan === "") throw usage("no plan");
+  if (command === "task") return { command, plan, ...taskArgs(rest, out) };
+  if (rest.length > 0 || out !== undefined) throw usage(`${command} takes a plan and nothing else`);
+  return { command, plan };
+}
+
+/** `task`'s `<n>` and `--out <file>`, after its plan or slug; throws `usage` on anything else. */
+function taskArgs(rest: string[], out: string | undefined): { n: number; out: string } {
   const [n, ...more] = rest;
   if (n === undefined || !/^\d+$/.test(n)) throw usage(n === undefined ? "no task number" : `not a task number: ${n}`);
   if (more.length > 0) throw usage(`unexpected argument: ${more[0] ?? ""}`);
   if (out === undefined || out === "") throw usage("task needs --out <file>");
-  const plan = args[0] ?? "";
-  return work === undefined ? { command: "task", plan, n: Number(n), out } : { command: "task", work, n: Number(n), out };
+  return { n: Number(n), out };
 }
 
 /** The folder of a factory workspace that `--out` writes into. */
@@ -173,33 +171,11 @@ function writeOut(file: string, text: string): void {
   }
 }
 
-const short = (sha: string): string => sha.slice(0, 7);
-const tn = (r: RunRecord): string => (r.task === undefined ? "-" : /^\d+$/.test(r.task) ? `T${r.task}` : r.task);
-
-/** A run is live while its record says `running` and its runner isn't shown gone (`runnerLiveness`). */
-const isLive = (r: RunRecord): boolean => r.state === "running" && runnerLiveness(r.pid, r.startedAt) !== "gone";
 
 /**
  * `unrecorded-merge`'s message for the first commit the tool didn't make on `branch`, in the form
  * `factory-merge` and `factory-land` give it (spec 6.4), and how many more there are.
  */
-function unrecordedMessage(
-  first: UnrecordedMerge,
-  more: number,
-  records: readonly RunRecord[],
-  own: Map<string, string>,
-  branch: string,
-): string {
-  const by = first.run === undefined ? undefined : records.find((x) => x.id === first.run);
-  const at = `${short(first.sha)} on ${branch}`;
-  const what =
-    by === undefined
-      ? `${at} is a merge no run's record names; ask the owner`
-      : own.get(first.sha) === by.id
-        ? `${at} is an own commit of ${by.id} (${tn(by)}) with no record; ask the owner`
-        : `${at} merged ${by.id}'s head (${tn(by)}) with no record; factory-merge ${by.id} adopts it if it passes, else ask the owner`;
-  return more > 0 ? `${what} (and ${more} more)` : what;
-}
 
 interface InForce {
   /** The approved copy's text. */
@@ -236,12 +212,8 @@ function inForce(slug: string, env: NodeJS.ProcessEnv): InForce {
   const text = approved.text.toString("utf8");
   const records = readRecords(ctx.runsDir);
   const state = workState(ctx.g, ctx.repo, ctx.runsDir, slug, ctx.mainBranch, records);
-  // By the branch's full ref, so no tag of the name is read; the message names it as the spec does.
-  const ref = `refs/heads/${branch}`;
-  const drift = driftMessage(ctx, slug, approved, ref);
-  if (drift !== undefined) {
-    throw new FactoryError("plan-drift", drift.startsWith(`${ref}:`) ? `${branch}${drift.slice(ref.length)}` : drift, 65);
-  }
+  const drift = workDrift(ctx, slug, approved);
+  if (drift !== undefined) throw new FactoryError("plan-drift", drift, 65);
   const [first, ...others] = state.unrecorded;
   if (first !== undefined) {
     const own = ownCommitsByRun(ctx.g, ctx.repo, ctx.runsDir, records);
@@ -336,7 +308,7 @@ export function main(argv: string[]): number {
       process.stdout.write(outline(plan));
       return 0;
     }
-    if (args.command === "graph") {
+    if (args.command !== "task") {
       process.stdout.write(plainGraph(text));
       return 0;
     }

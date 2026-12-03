@@ -287,6 +287,9 @@ describe("the arguments", () => {
     refusal(() => w.task(5, BRIEF, "../x", e), "usage", 64);
     assert.equal(spy.calls(), "");
     assert.equal(existsSync(join(w.workspace, BRIEF)), false);
+    // The spy's positive control: a graph --work that passes reaches git through it.
+    w.graph("unitconv", e);
+    assert.notEqual(spy.calls(), "");
   });
 });
 
@@ -296,7 +299,7 @@ describe("graph --work", () => {
     w.mergeM1();
     const expected = lines(PLAN_LINE, "merged: 1 2 3 4", ...MILESTONE_2, "wave 1: 5 6 8", "wave 2: 7", "wave 3: 9");
     assert.equal(w.graph(), expected);
-    // The CLI prints the same, exit 0, and writes nothing.
+    // The CLI prints the same, exit 0.
     const r = w.bin(["graph", "--work", "unitconv"]);
     assert.equal(r.stderr, "");
     assert.equal(r.status, 0);
@@ -332,6 +335,15 @@ describe("graph --work", () => {
       e.message,
       `work/unitconv:docs/approved/unitconv.md differs from proposals/unitconv/plan-v2.md (promoted 1f2e3d4); last changed in ${short(head)}`,
     );
+  });
+
+  test("with no open milestone, only the dropped lines follow merged:", (t) => {
+    const w = setup(t);
+    w.mergeM1();
+    for (const n of [5, 6, 7, 8, 9]) {
+      w.write(rec(`r00${60 + n}`, w.tip(), { task: String(n), state: "failed", handled: "dropped", fetched: false }));
+    }
+    assert.equal(w.graph(), lines(PLAN_LINE, "merged: 1 2 3 4", "dropped 5", "dropped 6", "dropped 7", "dropped 8", "dropped 9"));
   });
 
   test("a builder that recorded no head keeps its task in its wave", (t) => {
@@ -437,6 +449,21 @@ describe("graph --work", () => {
     assert.equal(r.stderr, `factory-plan: unrecorded-merge: ${e.message}\n`);
   });
 
+  test("a merge no run's record names, and more after it, is worded as factory-merge words it", (t) => {
+    const w = setup(t);
+    w.mergeM1();
+    w.built("r0057", "5", w.tip(), "src/units/length.ts");
+    const raws: string[] = [];
+    for (const path of ["src/side1.ts", "src/side2.ts"]) {
+      const side = w.commit(`side/${raws.length}`, path, w.tip());
+      w.ig("merge", "-q", "--no-ff", "-m", "a raw merge", side);
+      raws.push(w.tip());
+    }
+    const e = refusal(() => w.graph(), "unrecorded-merge");
+    assert.equal(e.message, `${short(raws[1] ?? "")} on work/unitconv is a merge no run's record names; ask the owner (and 1 more)`);
+    assert.equal(refusal(() => w.merge("r0057"), "unrecorded-merge").message, e.message);
+  });
+
   test("a fast-forward onto a run's own commit is unrecorded-merge naming the run", (t) => {
     const w = setup(t);
     w.mergeM1();
@@ -482,7 +509,7 @@ describe("task --work", () => {
     assert.equal(readFileSync(join(w.workspace, BRIEF), "utf8"), text);
   });
 
-  test("refuses as graph --work does, writing nothing: plan-drift, plan-unpromoted, unrecorded-merge, ancestry-unknown", (t) => {
+  test("refuses as graph --work does, writing nothing: plan-drift, plan-unpromoted, unrecorded-merge", (t) => {
     const w = setup(t);
     w.mergeM1();
     const head = w.built("r0057", "5", w.tip(), "docs/plans/unitconv.md", {}, `${PLAN}### Task 10: smuggled\n`).head ?? "";
@@ -517,8 +544,10 @@ describe("task --work", () => {
 
   test("a task the approved copy lacks is refused as task <plan> refuses it", (t) => {
     const w = setup(t);
+    refusal(() => w.task(10, BRIEF), "task-missing");
     const r = w.bin(["task", "--work", "unitconv", "10", "--out", BRIEF]);
     assert.equal(r.status, 65, r.stderr);
+    assert.match(r.stderr, /^factory-plan: task-missing: /);
     assert.equal(existsSync(join(w.workspace, BRIEF)), false);
   });
 
