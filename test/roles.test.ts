@@ -271,7 +271,7 @@ test("no prompt asks a person", () => {
 
 test("the architect's plan header and the design checker's empty answer are exact", () => {
   const header =
-    "> This plan is built task by task: each task is implemented test-first and reviewed before the next begins.";
+    "> This plan is built task by task: each task is implemented test-first and reviewed before it is merged.";
   assert.ok(role("architect").body.split("\n").includes(header), "architect.md lacks the plan header line");
   const empty = "`nothing important left`";
   assert.ok(role("design-checker").body.includes(empty), "design-checker.md lacks `nothing important left`");
