@@ -36,7 +36,12 @@ function pathsOf(u: UpgradeContext): CoordinatorPaths {
   return coordinatorPaths(u, productRepo(u).repo, projectName(u).project);
 }
 
-/** The rule `coordinatorRules` built in 0.3.0 for a raw merge in the integration worktree, which 0002 removes. */
+/**
+ * The rule `coordinatorRules` built in 0.3.0 for a raw merge in the integration worktree, which 0002
+ * removes however its paths are spelled, so long as they name the same folders (`swapRules`):
+ * `factory-init` wrote them from the repo's path as typed, which on a case-insensitive volume can
+ * differ in case from the recorded one.
+ */
 function rawMergeRule(p: CoordinatorPaths): string {
   return `Bash(${pinnedIntegrationGit(p)} merge:*)`;
 }
@@ -44,9 +49,10 @@ function rawMergeRule(p: CoordinatorPaths): string {
 const MERGE_TOOL_RULE = "Bash(factory-merge:*)";
 
 /**
- * The workspace's settings with 0.3.0's raw merge rule taken out, matched exactly, and
- * `factory-merge`'s put in where a new workspace has it (`swapRules`). A missing file reads as `{}`;
- * one that isn't JSON is refused `settings-unreadable` (65), in 0001's words.
+ * The workspace's settings with 0.3.0's raw merge rule taken out, matched whole, its paths as the
+ * file system spells them, never by prefix, and `factory-merge`'s put in where a new workspace has
+ * it (`swapRules`). A missing file reads as `{}`; one that isn't JSON is refused
+ * `settings-unreadable` (65), in 0001's words.
  */
 function settingsPlan(u: UpgradeContext, p: CoordinatorPaths): { settings: Record<string, unknown>; changed: boolean } {
   const existing = textOf(join(u.workspace, SETTINGS)) ?? "{}";

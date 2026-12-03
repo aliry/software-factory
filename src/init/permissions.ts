@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { canonicalLoose } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 
@@ -355,7 +356,9 @@ export function mergeSettings(
 
 /**
  * `existing` settings (a JSON text, or the value parsed from one) with each of `remove` taken out of
- * `permissions.allow`, matched exactly, never by prefix, and each of `add` it lacks put in once: after
+ * `permissions.allow`: a rule goes when it is one of them whole, word for word, with each absolute
+ * path in it read as the file system spells it (`canonicalRule`), so a path typed in another case or
+ * through a link is the same path; never by prefix. Each of `add` it lacks is put in once: after
  * the nearest rule before it in `order` (`coordinatorRules`' list) that `allow` holds, else at the
  * end, so a workspace's rules come out in a new workspace's order. Nothing else changes: every other
  * entry, the owner's among them, stays, in its order, and `defaultMode` is left as it is. The removal
@@ -371,7 +374,8 @@ export function swapRules(
 ): { settings: Record<string, unknown>; changed: boolean } {
   const { value, permissions } = settingsValue(existing);
   const allow = stringList(permissions.allow, "allow");
-  const out = allow.filter((rule) => !remove.includes(rule));
+  const removed = remove.map(canonicalRule);
+  const out = allow.filter((rule) => !removed.includes(canonicalRule(rule)));
   for (const rule of add) {
     if (out.includes(rule)) continue;
     const before = order.slice(0, Math.max(order.indexOf(rule), 0)).reverse().find((r) => out.includes(r));
@@ -388,19 +392,83 @@ export function swapRules(
  * `ruleCovers` finds covering the integration worktree's `merge --no-ff x`, as `pinnedIntegrationGit`
  * types it (`Bash(git:*)`, or that git command with a shorter prefix), or the bare
  * `git merge --no-ff x` (`Bash(git merge:*)`, which lets a raw merge through in another shape), and
- * a bare `Bash`, which allows every command and which `ruleCovers` doesn't read. In the file's order,
- * each once. A value that holds no list of allow rules has none; entries that aren't strings are
- * skipped.
+ * a bare `Bash`, which allows every command and which `ruleCovers` doesn't read. A rule and the
+ * command are also compared with each absolute path in them read as the file system spells it
+ * (`canonicalRule`), so a rule that names the integration worktree in another case or through a link
+ * is named too. In the file's order, each once. A value that holds no list of allow rules has none;
+ * entries that aren't strings are skipped.
  */
 export function coveringMergeRules(settings: unknown, p: CoordinatorPaths): string[] {
   if (!isRecord(settings) || !isRecord(settings.permissions)) return [];
   const allow = settings.permissions.allow;
   if (!Array.isArray(allow)) return [];
   const commands = [`${pinnedIntegrationGit(p)} merge --no-ff x`, "git merge --no-ff x"];
+  const canonical = commands.map(canonicalCommand);
   const out: string[] = [];
   for (const rule of allow) {
     if (typeof rule !== "string" || out.includes(rule)) continue;
-    if (rule === "Bash" || commands.some((c) => ruleCovers(rule, c))) out.push(rule);
+    const spelled = canonicalRule(rule);
+    const covers = (c: string, k: number): boolean => ruleCovers(rule, c) || ruleCovers(spelled, canonical[k] ?? c);
+    if (rule === "Bash" || commands.some(covers)) out.push(rule);
   }
   return out;
+}
+
+/** One shell word as `shellWord` writes it: characters no shell treats specially, `'…'` parts, and `\'`. */
+const SHELL_WORD = /(?:[A-Za-z0-9_./:=@%+-]+|'[^']*'|\\')+/y;
+
+/**
+ * `text` as the shell words it holds, unquoted, when it is words `shellWord` writes, each after the
+ * last and one or more spaces; else undefined.
+ */
+function shellWords(text: string): string[] | undefined {
+  const words: string[] = [];
+  let at = 0;
+  while (at < text.length) {
+    if (words.length > 0) {
+      const gap = / +/y;
+      gap.lastIndex = at;
+      if (gap.exec(text) === null) return undefined;
+      at = gap.lastIndex;
+    }
+    SHELL_WORD.lastIndex = at;
+    const word = SHELL_WORD.exec(text)?.[0];
+    if (word === undefined) return undefined;
+    words.push(word.replace(/'([^']*)'|\\'/g, (_, quoted: string | undefined) => quoted ?? "'"));
+    at += word.length;
+  }
+  return words;
+}
+
+/**
+ * `word` with the absolute path it is, or holds after its first `=` (`--git-dir=<path>`,
+ * `core.hooksPath=<path>`), as the file system spells it (`canonicalLoose`); else as it is.
+ */
+function canonicalWord(word: string): string {
+  const m = /^([^/=]*=)?(\/.*)$/s.exec(word);
+  if (m === null) return word;
+  try {
+    return `${m[1] ?? ""}${canonicalLoose(m[2] ?? "")}`;
+  } catch {
+    return word;
+  }
+}
+
+/**
+ * `command` with each absolute path in it as the file system spells it, each word written by
+ * `shellWord`; `command` itself when it isn't such words.
+ */
+function canonicalCommand(command: string): string {
+  const words = shellWords(command);
+  return words === undefined ? command : words.map((w) => shellWord(canonicalWord(w))).join(" ");
+}
+
+/**
+ * `rule` (`Bash(<command>)` or `Bash(<command>:*)`) with its command's absolute paths as the file
+ * system spells them (`canonicalLoose`: on-disk case, links resolved), so two rules that name the
+ * same folders compare equal however they were typed; any other rule as it is.
+ */
+function canonicalRule(rule: string): string {
+  const m = /^Bash\((.*?)(:\*)?\)$/s.exec(rule);
+  return m === null ? rule : `Bash(${canonicalCommand(m[1] ?? "")}${m[2] ?? ""})`;
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { recordProject } from "../src/config/repo-record.ts";
@@ -60,19 +60,28 @@ interface W {
   ctx: () => UpgradeContext;
 }
 
+/** `path` with the last part of `root`, a folder it is in, in capitals: the same folder on a case-insensitive volume. */
+function shout(path: string, root: string): string {
+  return join(dirname(root), basename(root).toUpperCase(), relative(root, path));
+}
+
 /**
  * A workspace as 0.3.0's `factory-init` made it: its repo and project recorded, the settings
  * `factory-init` wrote with 0.3.0's rules, and a `factory-version`
- * that lists 0001 alone, committed. `lines` go in factory.md's block.
+ * that lists 0001 alone, committed. `lines` go in factory.md's block. With `shout`, the rules spell
+ * the repo and the home folder in capitals (`shout`), as `factory-init` wrote them from a path typed
+ * in another case, while the workspace records the repo as the file system spells it.
  */
-function workspace030(t: TestContext, o: { lines?: string[] } = {}): W {
+function workspace030(t: TestContext, o: { lines?: string[]; shout?: boolean } = {}): W {
   const f = factory(t, {}, { lines: o.lines });
   const env = gitEnv(f.home);
   const ws = f.workspace;
   recordProject(ws, PROJECT, env);
-  const common = repoCommonDir(f.repo, env);
-  const integration = join(layout({ HOME: f.home }).worktreesRoot, PROJECT, "integration");
-  const p = { workspace: ws, repo: f.repo, integration, common, hooks: join(common, "hooks") };
+  const repo = o.shout === true ? shout(f.repo, f.repo) : f.repo;
+  const common = repoCommonDir(repo, env);
+  const worktrees = layout({ HOME: f.home }).worktreesRoot;
+  const integration = join(o.shout === true ? shout(worktrees, f.home) : worktrees, PROJECT, "integration");
+  const p = { workspace: ws, repo, integration, common, hooks: join(common, "hooks") };
   const settings = initSettings(p, rules030(p));
   mkdirSync(join(ws, ".claude"), { recursive: true });
   mkdirSync(join(ws, "runs"));
@@ -110,6 +119,15 @@ function unlanded(w: W, name: string): void {
 function status(w: W, slug: string, text: string): void {
   mkdirSync(join(w.ws, "proposals", slug), { recursive: true });
   writeFileSync(join(w.ws, "proposals", slug, "STATUS.md"), text);
+}
+
+/** The owner note that names `rule` in `file`, a rule that lets a raw merge through. */
+function coveringNote(file: string, rule: string): string {
+  return (
+    `${file} allows ${rule}, which lets a raw git merge through without asking: 0002 leaves it, since it is ` +
+    "yours; while it stays, a raw merge doesn't ask, and the check of the work branch's merges reports it " +
+    "(unrecorded-merge)"
+  );
 }
 
 /** The dry run and the upgrade are both refused `code`/`exit` with `stderr`, and nothing in the workspace changes. */
@@ -171,6 +189,34 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
 });
 
+test("0002 takes out 0.3.0's raw merge rule whose paths are in another case than the record's, and names one so spelled that it leaves", async (t) => {
+  const w = workspace030(t, { shout: true });
+  if (!existsSync(w.p.repo)) {
+    t.skip("the volume is case-sensitive");
+    return;
+  }
+  assert.notEqual(w.p.repo, w.repo, "the rules spell the repo otherwise than the workspace records it");
+  const raw = `Bash(${pinnedIntegrationGit(w.p)} merge:*)`;
+  assert.ok(w.settings().permissions.allow.includes(raw), "the fixture holds 0.3.0's rule, so spelled");
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.deepEqual(w.settings(), initSettings(w.p, coordinatorRules(w.p)), "a new workspace's settings, but for spelling");
+  assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
+
+  // Rules so spelled that 0002 leaves: the owner's shorter one, and 0.3.0's own in settings.local.json, never written.
+  const shorter = `Bash(${pinnedIntegrationGit(w.p)} merge --no-ff:*)`;
+  const settings = w.settings();
+  settings.permissions.allow.push(shorter);
+  writeFileSync(join(w.ws, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+  writeFileSync(join(w.ws, LOCAL), `${JSON.stringify({ permissions: { allow: [raw] } }, null, 2)}\n`);
+  assert.deepEqual(migration.check(w.ctx()), [], "the owner's rule stays");
+  assert.deepEqual(migration.ownerNotes(w.ctx()), [coveringNote(SETTINGS, shorter), coveringNote(LOCAL, raw)]);
+});
+
 test("0002 keeps every other rule, the owner's included, in place and in order, and names each that still lets a raw merge through, in settings.json and settings.local.json alike", async (t) => {
   const igit = (w: W): string => pinnedIntegrationGit(w.p);
   const covering = (w: W): string[] => [
@@ -194,13 +240,7 @@ test("0002 keeps every other rule, the owner's included, in place and in order, 
   w.git("add", "-A");
   w.git("commit", "-q", "-m", "the owner's rules");
 
-  const said = (file: string): string[] =>
-    owners.map(
-      (rule) =>
-        `note: ${file} allows ${rule}, which lets a raw git merge through without asking: 0002 leaves it, since it is ` +
-        "yours; while it stays, a raw merge doesn't ask, and the check of the work branch's merges reports it " +
-        "(unrecorded-merge)",
-    );
+  const said = (file: string): string[] => owners.map((rule) => `note: ${coveringNote(file, rule)}`);
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.code, 0, dry.stderr);
   assert.equal(

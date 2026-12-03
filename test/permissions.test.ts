@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FactoryError } from "../src/lib/errors.ts";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   coordinatorDeny,
@@ -15,7 +15,7 @@ import {
   swapRules,
 } from "../src/init/permissions.ts";
 import { runOk } from "../src/lib/proc.ts";
-import { gitEnv, tempHome } from "./helpers/tmp.ts";
+import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
 
 const PATHS = {
   workspace: "/tmp/x/factories/demo",
@@ -93,7 +93,7 @@ test("factory-merge has a rule and no rule lets a raw merge through in the integ
   }
 });
 
-test("swapRules takes a rule out by its exact text only, puts the new one where coordinatorRules has it, and keeps the rest in order", () => {
+test("swapRules takes a rule out whole, never by prefix, puts the new one where coordinatorRules has it, and keeps the rest in order", () => {
   const rules = coordinatorRules(PATHS);
   const raw = `Bash(${IGIT} merge:*)`;
   const shorter = `Bash(${IGIT} merge --no-ff:*)`;
@@ -142,6 +142,34 @@ test("coveringMergeRules names each allow rule that lets a raw merge through, by
   for (const none of [undefined, "x", {}, { permissions: [] }, { permissions: { allow: "Bash" } }]) {
     assert.deepEqual(coveringMergeRules(none, PATHS), [], JSON.stringify(none));
   }
+});
+
+test("swapRules and coveringMergeRules read a rule's paths as the file system spells them: a rule spelled through a link is the same rule", (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "real"));
+  symlinkSync(join(dir, "real"), join(dir, "link"));
+  const at = (root: string): typeof PATHS => ({
+    workspace: join(root, "factories/demo"),
+    repo: join(root, "repos/demo"),
+    integration: join(root, ".factory-worktrees/demo/integration"),
+  });
+  const real = at(join(dir, "real"));
+  const linked = at(join(dir, "link"));
+  const raw = (p: typeof PATHS): string => `Bash(${pinnedIntegrationGit(p)} merge:*)`;
+  const shorter = `Bash(${pinnedIntegrationGit(linked)} merge --no-ff:*)`;
+  const exact = `Bash(${pinnedIntegrationGit(linked)} merge)`;
+  const elsewhere = raw(at(join(dir, "other")));
+  const kept = [shorter, exact, elsewhere];
+  // The whole rule, never a prefix of it: the shorter one and the exact one stay, as does one for another folder.
+  assert.deepEqual(swapRules({ permissions: { allow: [raw(linked), ...kept] } }, [raw(real)], [], []), {
+    settings: { permissions: { allow: kept } },
+    changed: true,
+  });
+  const integration = `Bash(git -C ${linked.integration}:*)`;
+  assert.deepEqual(
+    coveringMergeRules({ permissions: { allow: [raw(linked), integration, ...kept] } }, real),
+    [raw(linked), integration, shorter],
+  );
 });
 
 /**
