@@ -83,7 +83,7 @@ The plan starts with this header, and its tasks follow this structure:
 ````markdown
 # [Feature Name] Implementation Plan
 
-> This plan is built task by task: each task is implemented test-first and reviewed before the next begins.
+> This plan is built task by task: each task is implemented test-first and reviewed before it is merged.
 
 **Goal:** [One sentence describing what this builds]
 
@@ -122,12 +122,17 @@ code, in that task's own step style.]
 **Files:**
 - Create: `exact/path/to/file.py`
 - Modify: `exact/path/to/existing.py:123-145`
+- Modify: `./pyproject.toml`
 - Test: `tests/exact/path/to/test.py`
 
 **Interfaces:**
-- Consumes: [what this task uses from earlier tasks: exact signatures]
-- Produces: [what later tasks rely on: exact function names, parameter
-  and return types]
+- Consumes: none
+- Produces: `function(input: InputType) -> ResultType`, which later tasks
+  call (each name in backticks, with its exact parameter and return types)
+
+**Depends on:** none
+[**Alone:** one line of why, only when the task must run in a wave of its own]
+**Install:** `<the project's install command>`, in each clone of its own: dependencies are never linked or shared between clones
 
 - [ ] **Step 1: Write the failing test**
 
@@ -158,13 +163,26 @@ Expected: PASS
 
 A builder sees only their own task: its Interfaces block is how they learn the names and types neighbouring tasks use.
 
+**The task's lines.** Tasks may run in parallel, and a tool reads these lines to decide which can:
+
+- **Files:** each path in full from the repo's root, one to a backticked span, with an optional `:<lines>` after it; every file at the repo's root is written with `./` (`./README.md`, `./CHANGELOG.md`, `./package.json`, `./Makefile`), because a bare root name makes the task wait; nothing else in backticks on a Files line: what a file gains goes under Interfaces.
+- **Interfaces:** each bullet begins `Consumes:` or `Produces:`, with each name in backticks, or `none`: `Consumes:` names what the task uses from earlier tasks and `Produces:` what later tasks rely on, each in backticks with its exact signature, or `none`.
+- **Depends on:** every task has this line: `none`, or the earlier tasks whose work it needs, as `Task <n>` separated by `,` or `and` (`**Depends on:** Task 5, Task 6`). A task of an earlier milestone may be named.
+- **Alone:** optional, written without the brackets as `**Alone:** <why>` on one line: the task then runs by itself, for instance when it changes how the product parses untrusted input, or touches what every other task relies on.
+
+**Parallel tasks.** So that tasks can run at once, keep a file to one task of a milestone where the work allows; put a new dependency (the manifest and its lockfile) in an early task of its own; and gather the README, the changelog and similar shared documents into one late task. Tasks may also run one at a time in their numbered order, so the plan's numbering must stay a valid serial order: no task depends on a later one.
+
+**Install and verify.** Each task names the command that installs its dependencies and the command that verifies it, and says that dependencies are installed in each clone of its own, by the project's own install command: a dependency folder is never linked or shared between clones.
+
 **Self-review.** When the plan is written, read the design again with fresh eyes and check the plan against it, yourself:
 
 1. **Coverage:** can you point to a task for each section and requirement of the design? Add a task for any that has none.
 2. **Steps:** does every step let the builder write exactly one reasonable thing, and no more? A line that decides nothing is a gap; a function body the signature and tests already determine is a transcript. Fix both.
 3. **Consistency:** do the types, signatures and names used in later tasks match the ones defined earlier?
 4. **Review Focus:** for each input class or failure mode the design implies, is there a task whose tests exercise it? The five uncovered ones most likely to bite a person go in Review Focus, each with its test added to the owning task. An empty section means you checked and found none.
-5. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
+5. **Install and verify:** does every task name its install command and its verify command, and say its dependencies are installed in each clone of its own?
+6. **Task lines:** is every root file in a Files line written with `./`, and does every Alone line start `**Alone:**`, with no brackets?
+7. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline. There is no closing question: the plan is done when it is written and checked.
 
