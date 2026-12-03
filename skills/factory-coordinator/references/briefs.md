@@ -77,16 +77,23 @@ In this order:
 
 Nothing else: no history of earlier tasks, and no other task's text. A stand-in builder's brief is the same, plus the contract of the service it stands in for.
 
+Every builder's brief, in both modes, also says:
+
+- **This line, word for word:** "Never read, fetch or merge another task's `factory/*` or `spike/*` branch, other than the commits this brief names, and never copy from one. If your task needs a sibling's code, stop and report it as a missing edge." A branch that takes another run's commits is refused at its merge (`sibling-ancestor`), so the task is held or rebuilt.
+- **Other builders may share the machine,** so a test that fails on time and passes when run again alone goes under `Flaky` in the report, never under the failures and never fixed by a longer timeout.
+- **A rebuild's brief** names its task's old line, `<task base>..<old head>` as full shas, and says to cherry-pick those commits onto its base, never to merge them, then resolve the conflicts so that the task's requirements still hold.
+- **A rebuild's or a fresh build's brief** says that when a test outside its task fails, it is to report it, not fix it: the report names the test and its output, and the coordinator rules.
+
 In small work, the approved change note is the task's text: append `proposals/<slug>/change-v<n>.md` with `cat`. There is no plan, so there are no Global Constraints ([small-work.md](small-work.md)).
 
 ## The task reviewer
 
 1. **One line of context.**
 2. **The builder's requirements:** the same task text, interfaces, resolutions of ambiguity and global constraints the builder got. Append the same files, and copy the same interfaces and resolutions. The builder's brief can't be an input: its name, `brief.md`, is taken, and `briefs/` is closed.
-3. **BASE and HEAD:** the commit the builder started from, and its branch's head (`head` in its `run.json`), both as full shas.
+3. **BASE and HEAD:** BASE is the task base, the base of the run that began the task's current line (its first build, a fresh build or a rebuild; the ledger's `line base`), and HEAD its latest branch's head (`head` in its `run.json`), both as full shas. In serial work that is the commit the builder started from.
 4. **The builder's report:** "the builder's report is `.factory-input/report.md`", passed with `--input runs/<id>/report.md`.
 
-`--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff.
+`--base` is the builder's branch, `factory/<id>`, so the clone is at HEAD. The reviewer computes its own diff. Its role file makes every file the diff changes outside the task's Files list a finding, and any change to `<promote.plan-dir>/<slug>.md`, so a brief never excuses one ahead of the review.
 
 ## The milestone checks
 

@@ -46,6 +46,8 @@ Every change to the factory, whoever asked for it, goes the same way:
 - **Less owner involvement:** a gate moved toward you (`owner` to `owner-skim` to `coordinator`, `ask` to `decide`, `wait` to `inform`), `autonomy` moved toward `autonomous`, a window toward less involvement ([decisions.md](decisions.md), Windows), `push.remote` set, or a local deploy block approved (`deploy.local.approved`, below).
 - **A new stage:** any change of `stage` (the floor).
 - **A higher parallel cap:** more runs at once spend the owner's usage limits faster.
+- **`parallel.mode` set to `auto`,** which the owner sets in their profile: tasks of one milestone then run side by side, in waves.
+- **Removing a `parallel.shared-files` entry:** a file two tasks may then both change runs them side by side, and their merge may conflict.
 - **A change of `board.size`,** from `3` to `5` or back: a smaller decision board checks less, and a larger one spends more of the owner's usage ([decisions.md](decisions.md)).
 - **Choosing or changing a role's engine,** `engine` or `roles.<role>.engine`, its first setting included: it decides which program the role's workers run on, whose account and usage limit they spend, and whose login they need. Propose it, with why; for Copilot, name the README's [Workers on Copilot](../../../README.md#workers-on-copilot) item 6 in the proposal: the owner should keep no `copilot login` of their own on this Mac, because of the Claude workers, whatever C17 shows (README Workers on Copilot item 6). C17 passed once, on 2026-12-01, on the plugin owner's Mac and Copilot CLI 1.0.117: one run, on that Mac and that Copilot version, and it shows nothing about Claude workers; the owner re-runs it after a Copilot CLI upgrade. A C17 PASS covers Copilot workers only; the Claude rule (README, Pushing with another app's token) stands whatever C17 shows. At their yes, make it as for `board.size`. Never move a role to another engine on your own, to get round a refusal or a usage limit included. Asking the owner, who may move a role by hand, is allowed.
 - **A raise of `timeout.minutes`,** or of a role's `roles.<role>.timeout-minutes`: a longer cap lets a run that hangs spend more of the owner's usage before it is stopped.
@@ -62,6 +64,7 @@ Every change to the factory, whoever asked for it, goes the same way:
 - a gate moved toward the owner, or a window toward more involvement, which follows the level as such a gate does
 - a phrase added to `guard.extra-phrases`
 - a role file that adds a rule, with nothing taken out
+- adding a `parallel.shared-files` entry, with no run live: it keeps more tasks apart
 
 **Taking a change to the owner:** what would change (the lines), why, the evidence (a metric, a preference, an escaped bug), what it costs, and how it is undone. Wait for their yes. Until then the factory stays as it is, and the work goes on under it.
 
@@ -210,7 +213,7 @@ Those lines are the defaults' own, so a later layer wins over them. They apply u
 A project can add a role the library lacks: an accessibility reviewer, a data-migration checker, an iOS UI tester, a privacy reviewer. Adding one always goes to the owner.
 
 1. **Write `roles/<name>.md`,** in the workspace, as a role file the runner accepts:
-   - **The frontmatter:** `name` (the file's name: a lowercase letter, then lowercase letters, digits and hyphens), `kind` (`builder`, `reviewer` or `writer`), `clearance` (`open` or `hidden`), `commits` (`true` only for a role whose branch comes back to be merged), and `extends`, optionally.
+   - **The frontmatter:** `name` (the file's name: a lowercase letter, then lowercase letters, digits and hyphens), `kind` (`builder`, `reviewer` or `writer`), `clearance` (`open` or `hidden`), `commits` (`true` only for a role whose branch comes back to be merged; `commits: true` needs `kind: builder` (`bad-role`)), and `extends`, optionally.
    - **The common contract.** Every run's prompt starts with the plugin's common text: where the worker is, its rules, and the report's `STATUS:` line. The role file never repeats it, and never contradicts it.
    - **A clearance.** `open` for a role that works beside the builders: the task text, the repo, and findings that go to the builder as written. It gets only what an open role may get ([briefs.md](briefs.md)). `hidden` for a role that judges what the builders must not tune their work toward: a milestone check, whose report is filed under `reviews/<m>/` and triaged.
    - **A report format:** what follows the `STATUS:` line. For findings: a severity, the file and line, what is wrong, and what is expected.

@@ -192,8 +192,15 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
      git -C <repo> diff --quiet <base> <main-branch> -- CLAUDE.md
      ```
 
-     Then the conventions draft is stale: a revision against the new file, at `--base <main-branch>`, and the owner again, never a merge over it. When the main branch is merged in below, `CLAUDE.md` becomes that approved revision, copied byte for byte: as the resolution of a conflict in it, or else as a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again. A conflict in any other file goes to the owner.
-   - **Bring it in,** on the work branch: `git -C <integration> --git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks> merge --no-ff --no-edit <main-branch>`.
+     Then the conventions draft is stale: a revision against the new file, at `--base <main-branch>`, and the owner again, never a merge over it. When the main branch is brought in below, `CLAUDE.md` becomes that approved revision, copied byte for byte.
+   - **Bring it in,** on the work branch, with `factory-merge --main onboarding`, never a merge of your own. It refuses `not-on-main` when the main checkout isn't on the main branch: tell the owner, who switches it back, then run it again.
+
+     ```sh
+     factory-merge --main onboarding
+     ```
+
+     - **No conflict:** a `CLAUDE.md` that isn't the approved revision is made so by a commit `docs: conventions` after the merge, then `factory-guard <base>..work/onboarding` again.
+     - **A conflict, in `CLAUDE.md` or elsewhere, writes nothing** (`merge-conflict`). It goes to a builder at `--base work/onboarding`: merge the main branch's head (its full sha) into its branch and resolve the conflicts, its brief giving the approved revision of `CLAUDE.md` to copy byte for byte as its resolution of that file. Then a task review, and its branch merges by `factory-merge <run-id>`.
    - **The baseline again,** at the new head, with the same brief:
 
      ```sh
@@ -220,7 +227,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
 
 ## A re-survey
 
-A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids.
+A re-survey mid-project is a new piece of work, whose slug is `resurvey<yyyymmdd>`, as `resurvey20261201`: letters and digits only, since the slug names the proposals folder, the work branch and finding ids. A second re-survey that day is `resurvey<yyyymmdd>b`, then `c`, never with a hyphen: a slug is never reused, and `factory-branch` refuses one an earlier work used (`slug-used`).
 
 - **The same flow,** from the readiness check to the landing, with its own briefs, `proposals/<slug>/` and `work/<slug>`, and `--work <slug>` on each run in place of `--work onboarding`. It waits for the integration worktree like any work, and its branch is made there with `factory-branch <slug>`. Its survey's brief gives the path of the `current-system.md` that the repo already has.
 - **`current-system.md` is rewritten whole,** and the owner sees the diff against the promoted file.

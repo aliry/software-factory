@@ -337,7 +337,7 @@ test("the README's factory-merge line says what the tool does, and no more", () 
   codes.push("in-work", "unrecorded-merge", "sibling-ancestor", "merge-conflict", "plan-drift", "guard-hit", "git-failed", "lock-busy");
   for (const code of codes) assert.ok(line.includes(`\`${code}\``), `the README's factory-merge line doesn't name ${code}`);
   for (const anchor of [
-    "takes only the run id, reads the slug from the run's record",
+    "takes a run id, or `--main <slug>` (below), reads the slug from the run's record",
     "the merge, and every check of the run and of the work branch it merges onto, run under the runs' lock",
     "own commits of a run that isn't on this run's line",
     "a merge that fails is undone with `git merge --abort`, and when that fails too it says so",
