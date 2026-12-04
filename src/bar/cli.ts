@@ -359,9 +359,22 @@ function waive(a: Extract<BarArgs, { command: "waive" }>, argv: string[], env: N
       argv: ["factory-bar", ...argv],
       block,
       write: () => {
-        appendWaiver(l, project, a.slug, { at: "", kind: "waive", items, said: a.said }, lockWaitMs === undefined ? {} : { lockWaitMs });
-        // After the waivers' lock is let go: `withLock` isn't reentrant, and the ledger has a lock of its own to none.
-        appendFileSync(ledger, `\n## ${stamp(new Date())} — waiver: ${a.slug} ${items.join(",")} ${said(a.said)}\n`);
+        // The ledger line goes in under the waivers' lock, once the block is written (spec 6.4).
+        const after = (): void => {
+          const line = `waiver: ${a.slug} ${items.join(",")} ${said(a.said)}`;
+          try {
+            appendFileSync(ledger, `\n## ${stamp(new Date())} — ${line}\n`);
+          } catch (e) {
+            const file = join(l.configRoot, "waivers", project, `${a.slug}.md`);
+            const why = e instanceof Error ? e.message : String(e);
+            throw new FactoryError(
+              "ledger-unwritten",
+              `the waiver block was written to ${escapeControls(file)}, but its ledger line could not be appended to ${escapeControls(ledger)} (${escapeControls(why)}): add it yourself: ${escapeControls(line)}`,
+              65,
+            );
+          }
+        };
+        appendWaiver(l, project, a.slug, { at: "", kind: "waive", items, said: a.said }, lockWaitMs === undefined ? { after } : { lockWaitMs, after });
       },
     },
     { ...realGateIo(env, cwd), ...gate },

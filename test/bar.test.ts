@@ -2,10 +2,11 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { USAGE, main, parseBarArgs } from "../src/bar/cli.ts";
+import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { GATE_TAIL } from "../src/lib/owner-gate.ts";
@@ -269,7 +270,7 @@ describe("show with no --work", () => {
 });
 
 describe("show --work", () => {
-  test("5.1.3's light example: the lane, the task review, the missing security review, the run set aside, waived: none", (t) => {
+  test("5.1.3's light example: the lane, the task review, the missing security review, the suite run, the run set aside, waived: none", (t) => {
     const w = work(t);
     w.status("size: small\nchange-v1: approved\n");
     const head = built(w, "r0211", undefined, { base: mainSha(w) });
@@ -566,6 +567,46 @@ describe("waive through the gate, in this process", () => {
     assert.equal(r.code, 65);
     assert.match(r.stderr, /^factory-bar: project-unrecorded: /);
     nothingWritten(w);
+  });
+});
+
+describe("the ledger line under the waivers' lock", () => {
+  test("appendWaiver's after runs under the same lock, after the block is written", (t) => {
+    const w = work(t);
+    const lock = join(w.configRoot, "waivers", PROJECT, ".lock");
+    const seen: [boolean, string][] = [];
+    appendWaiver(layout(w.env), PROJECT, SLUG, { at: "", kind: "waive", items: ["security-review"], said: WORDS }, {
+      after: () => {
+        seen.push([existsSync(lock), readFileSync(w.waivers, "utf8")]);
+      },
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.[0], true, "the lock was let go before after ran");
+    assert.match(seen[0]?.[1] ?? "", /- said: "this export is for me alone"\n/);
+    assert.equal(existsSync(lock), false);
+  });
+
+  test("a ledger that can't be written: ledger-unwritten (65), the waiver block kept, its message naming the ledger", (t) => {
+    const w = work(t);
+    rmSync(w.ledger);
+    mkdirSync(w.ledger);
+    const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /^factory-bar: ledger-unwritten: the waiver block was written to .*waivers\/notesapp\/notesexport\.md/);
+    assert.ok(r.stderr.includes(w.ledger), r.stderr);
+    assert.match(r.stderr, /waiver: notesexport security-review "this export is for me alone"/);
+    assert.deepEqual(blocks(w), ["waive"]);
+    assert.equal(existsSync(join(w.configRoot, "waivers", PROJECT, ".lock")), false);
+  });
+
+  test("two waives in sequence keep their blocks and their ledger lines in the same order", (t) => {
+    const w = work(t);
+    assert.equal(inProcess(w, waiveArgv("first words"), { hookShipped: false }).code, 0);
+    assert.equal(inProcess(w, waiveArgv("second words", "scenarios"), { hookShipped: false }).code, 0);
+    const saids = [...readFileSync(w.waivers, "utf8").matchAll(/^- said: "(.*)"$/gm)].map((m) => m[1]);
+    const lines = [...readFileSync(w.ledger, "utf8").matchAll(/— waiver: \S+ \S+ "(.*)"$/gm)].map((m) => m[1]);
+    assert.deepEqual(saids, ["first words", "second words"]);
+    assert.deepEqual(lines, saids);
   });
 });
 
