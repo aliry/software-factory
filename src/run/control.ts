@@ -141,7 +141,7 @@ export function stopRun(args: StopArgs, io: RunIo): number {
  * `bad-run-record`, `run-not-live`; and `bad-run-record` for a log that isn't a regular file.
  */
 export function peekRun(args: PeekArgs, io: RunIo): number {
-  const { runDir, r } = liveRun(args.workspace, args.peek, io, "look at it by hand");
+  const { runDir, r } = liveRun(args.workspace, args.peek, io, "the owner checks that process by hand, and its log is not read while the run may live");
   let read: ReturnType<typeof readTail>;
   try {
     read = readTail(join(runDir, "log.jsonl"));

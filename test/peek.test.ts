@@ -226,6 +226,19 @@ describe("factory-run --peek", { skip: process.platform !== "darwin" }, () => {
     for (const r of [unknown, bad, other, done, gone]) assert.equal(r.stdout, "");
   });
 
+  test("an unverified runner refuses run-not-live, and the refusal never points at the log", async (t: TestContext) => {
+    const f = factory(t);
+    const rec = { id: "r0001", role: "builder", pid: process.pid, state: "running", startedAt: "not a time" };
+    plantRun(f, "r0001", { json: JSON.stringify(rec), log: FIXTURE });
+    const r = await peek(f, ["--peek", "r0001"]);
+    assert.equal(r.code, 65, r.stderr);
+    assert.equal(
+      r.stderr,
+      `factory-run: run-not-live: run r0001's pid ${process.pid} is alive and can't be shown to be its runner: the owner checks that process by hand, and its log is not read while the run may live\n`,
+    );
+    assert.equal(r.stdout, "");
+  });
+
   test("a usage error names the usage line", async (t: TestContext) => {
     const f = factory(t);
     for (const argv of [["--peek", "x1"], ["--peek", "r0001", "--abandoned"], ["--peek", "r0001", "extra"]]) {
