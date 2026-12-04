@@ -46,6 +46,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     ...(plan.engineModel !== plan.model ? { engineModel: plan.engineModel } : {}),
     ...(plan.fableFallback ? { fableFallback: true as const } : {}),
     timeoutMinutes: plan.timeoutMinutes,
+    ...(plan.engine.stallMeaningful ? { stallMinutes: plan.stall.minutes } : {}),
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
     ...(args.work !== undefined ? { work: args.work } : {}),
     ...(args.task !== undefined ? { task: args.task } : {}),
@@ -336,6 +337,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         fetched: got.head !== undefined,
         ...(pipesCut > 0 ? { pipesCut } : {}),
         ...(outputErrors.length > 0 ? { outputErrors } : {}),
+        longestSilenceS: worker.longestSilenceS,
         integrity,
         ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
@@ -357,7 +359,16 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     }
     r.warn(err);
     if (r.ended) return r.end({ state: "failed" });
-    return r.end({ state: "failed", reason: err.code, failure: err.code, ...kept() }, 1);
+    return r.end(
+      {
+        state: "failed",
+        reason: err.code,
+        failure: err.code,
+        ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS } : {}),
+        ...kept(),
+      },
+      1,
+    );
   }
 }
 

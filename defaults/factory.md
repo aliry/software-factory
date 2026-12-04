@@ -55,6 +55,8 @@ Any layer may set these:
 - `intake.default-size`: the size the coordinator proposes for a new piece of work at its intake, with one line on why: `project`, the project's own `size`, or `small`, `medium` or `large`. The owner confirms or corrects it, and the piece of work's size sets its budgets and its fix-round cap. The `maintaining` stage sets `small`.
 - `timeout.minutes`: how long a run may take, in minutes, before the runner stops it as `stopped`, with reason `timeout` (1 to 999). A raise is the owner's, since it spends their usage.
 - `roles.<role>.timeout-minutes`: the same cap for one role's runs, over `timeout.minutes` (1 to 999).
+- `stall.minutes`: how long a live run may go without a line in its log, in minutes, before the briefing flags it as silent, on an engine whose output shows progress while it runs (1 to 999). It only shapes a flag, never stops a run.
+- `roles.<role>.stall-minutes`: the same limit for one role's runs, over `stall.minutes` (1 to 999).
 - `budget.design-lines`: the most lines a design should have (1 to 99999).
 - `budget.plan-lines`: the most lines a plan should have (1 to 99999).
 - `budget.review-rounds`: the most full review rounds each document gets, the design and the plan each counted on its own (1 to 9).
@@ -188,6 +190,7 @@ parallel.start: eager
 fix-rounds.cap: 5
 intake.default-size: project
 timeout.minutes: 120
+stall.minutes: 15
 deploy.timeout-minutes: 10
 scenarios.depth: standard
 security.review-designs: true

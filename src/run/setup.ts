@@ -24,7 +24,7 @@ import {
   tableAdvice,
   validate,
 } from "../config/resolve.ts";
-import { roleTimeout } from "../config/resolve.ts";
+import { roleStall, roleTimeout } from "../config/resolve.ts";
 import type { CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
@@ -134,6 +134,8 @@ export interface Plan {
   sessionId: string;
   /** The run's time cap in minutes (`roleTimeout`, spec 5.1). */
   timeoutMinutes: number;
+  /** The run's stall limit and its source (`roleStall`, spec 5.6.2); the record holds it only where `engine.stallMeaningful`. */
+  stall: { minutes: number; from: string };
   /** The base commit's full id. */
   base: string;
   brief: string;
@@ -406,6 +408,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     if (state.state !== "ok") throw refuse("engine-logged-out", state.why);
   }
   const timeoutMinutes = roleTimeout(c, args.role);
+  const stall = roleStall(c, args.role);
 
   const env = ownerGitEnv(io.env);
   checkRepo(repo, env);
@@ -470,6 +473,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     fableFallback,
     sessionId: randomUUID(),
     timeoutMinutes,
+    stall,
     base: base.stdout.trim(),
     brief,
     prompt,
@@ -616,6 +620,9 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,
     `branch: ${plan.role.commits ? p.branch : `${p.branch} (made, never brought back: the role doesn't commit)`}`,
+    plan.engine.stallMeaningful
+      ? `stall: ${plan.stall.minutes} min  (${plan.stall.from})`
+      : `stall: none  (${plan.engine.name}: silence isn't shown while it runs)`,
     ...plan.inputs.map((input) => `input: ${input}`),
     ...Object.entries(env).map(([key, value]) => `env: ${key}=${plan.engine.secretEnv.includes(key) ? "(withheld)" : value}`),
     `argv: ${JSON.stringify(argv)}`,

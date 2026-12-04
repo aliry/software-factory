@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import type { WriteStream } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { SANDBOX_EXEC } from "./setup.ts";
@@ -38,15 +39,21 @@ export interface Worker {
   drain: () => Promise<number>;
   /** The run folder's files that failed while the worker wrote (`log.jsonl: ENOSPC`, say). */
   outputErrors: string[];
+  /**
+   * The longest gap, in whole seconds, between the worker's start and its first line of
+   * `log.jsonl`, two of its lines, or its last line and its exit (spec 5.6.2). Read once `drain`
+   * has settled: a line the pipe still held at the exit counts then.
+   */
+  readonly longestSilenceS: number;
 }
 
 /**
  * Listens to `src` beside its pipe and gives `onLine` each whole line (its newline dropped) of up
  * to `LINE_MAX` bytes, in order, with the time its last bytes came. A longer line's bytes are
- * dropped here until its newline; the pipe still copies it whole. A last line with no newline is
- * given once `src` ends.
+ * dropped here until its newline, and it is given as undefined; the pipe still copies it whole. A
+ * last line with no newline is given once `src` ends.
  */
-function readLines(src: Readable, onLine: (line: string, atMs: number) => void): void {
+function readLines(src: Readable, onLine: (line: string | undefined, atMs: number) => void): void {
   let held: Buffer[] = [];
   let size = 0;
   let tooLong = false;
@@ -62,7 +69,7 @@ function readLines(src: Readable, onLine: (line: string, atMs: number) => void):
     size += piece.length;
   };
   const end = (atMs: number): void => {
-    if (!tooLong) onLine(Buffer.concat(held, size).toString("utf8"), atMs);
+    onLine(tooLong ? undefined : Buffer.concat(held, size).toString("utf8"), atMs);
     held = [];
     size = 0;
     tooLong = false;
@@ -128,8 +135,18 @@ export async function runWorker(
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // Gaps are measured on the monotonic clock, so a step of the wall clock can't skew them.
+  const startMs = performance.now();
   const outputErrors: string[] = [];
-  if (o.onLine !== undefined) readLines(child.stdout, o.onLine);
+  // The longest gap between two lines so far, and the last line's time (the start's before one).
+  let longestMs = 0;
+  let lastMs = startMs;
+  readLines(child.stdout, (line, atMs) => {
+    const nowMs = performance.now();
+    longestMs = Math.max(longestMs, nowMs - lastMs);
+    lastMs = nowMs;
+    if (line !== undefined) o.onLine?.(line, atMs);
+  });
   const open = new Set(["log.jsonl", "stderr.log"]);
   const pipe = (src: Readable, dst: WriteStream, name: string): Promise<void> =>
     carry(src, dst, name, outputErrors).then(() => void open.delete(name));
@@ -145,8 +162,10 @@ export async function runWorker(
     await written;
     return cut;
   };
+  let exitMs = startMs;
   const code = new Promise<number | null>((resolve) => {
     const ended = (exit: number | null): void => {
+      exitMs = performance.now();
       o.onExit?.();
       resolve(exit);
     };
@@ -154,5 +173,14 @@ export async function runWorker(
     child.once("exit", (exit) => ended(exit));
   });
   if (child.pid !== undefined) o.onStart?.(child.pid);
-  return { pid: child.pid, code: await code, drain, outputErrors };
+  return {
+    pid: child.pid,
+    code: await code,
+    drain,
+    outputErrors,
+    get longestSilenceS(): number {
+      // A line the pipe gave after the exit was written before it: no gap after it.
+      return Math.floor(Math.max(longestMs, exitMs - lastMs) / 1000);
+    },
+  };
 }

@@ -34,6 +34,16 @@ export interface RunRecord {
   fableFallback?: true;
   /** The run's time cap in minutes, set when it started (older records lack it: no cap shown). */
   timeoutMinutes?: number;
+  /**
+   * The run's stall limit in minutes (`roleStall`), set when it started, only on an engine whose
+   * silence means something (`stallMeaningful`): a record without it is never flagged as silent.
+   */
+  stallMinutes?: number;
+  /**
+   * The longest time, in whole seconds, the worker went without a line in its log: from its start
+   * to its first line, between two lines, or from its last line to its exit. Set at the end.
+   */
+  longestSilenceS?: number;
   milestone?: string;
   /** The piece of work's slug (`--work`), when given. */
   work?: string;
