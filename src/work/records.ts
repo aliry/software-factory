@@ -65,11 +65,21 @@ const linesOf = (text: string): string[] => (text.endsWith("\n") ? text.slice(0,
  * Every run folder's record in `runsDir` (folders of the run-id form), in id order, each through
  * `checkedRun`; none when there is no `runsDir`. A folder with neither a record nor an own-commits
  * file is one a runner has just claimed, whose first record it writes under the lock: it is
- * skipped, as `liveRuns` skips it. A run folder that is a link or not a folder, and a `run.json`
+ * skipped, as `liveRuns` skips it. A `runsDir` or run folder that is a link or not a folder, and a `run.json`
  * that is a link or not a regular file, is `record-unreadable` (65, R159), never read through
  * (`lstat`, then `readNoFollow`). Any other record that can't be read is `bad-run-record`.
  */
 export function readRecords(runsDir: string): RunRecord[] {
+  let root;
+  try {
+    root = lstatSync(runsDir, { throwIfNoEntry: false });
+  } catch (e) {
+    throw badRecord(`${runsDir} can't be read (${errCode(e)})`);
+  }
+  if (root === undefined) return [];
+  if (!root.isDirectory()) {
+    throw new FactoryError("record-unreadable", `runs is ${root.isSymbolicLink() ? "a link" : "not a folder"}; no record is read through it`, 65);
+  }
   let folders: string[];
   try {
     folders = runFolders(runsDir);

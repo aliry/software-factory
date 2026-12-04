@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describeLane, gatherEvidence, laneOf, pathInRange, SURVEY_SLUG } from "../src/bar/lane.ts";
 import type { LaneEvidence } from "../src/bar/lane.ts";
@@ -266,6 +266,21 @@ describe("readRecords' records (R159, R160)", () => {
     symlinkSync(join(f.workspace, "real-r0001"), join(runs, "r0001"));
     assert.throws(() => readRecords(runs), isCode("record-unreadable"));
     assert.throws(() => lane(f), isCode("record-unreadable"));
+  });
+
+  test("a runs folder that is a link, or not a folder, is record-unreadable", (t) => {
+    const f = barFixture(t, "notesexport");
+    writeRun(f.workspace, { id: "r0001", role: "verifier", work: "notesexport", base: mainSha(f) });
+    const runs = join(f.workspace, "runs");
+    renameSync(runs, join(f.workspace, "real-runs"));
+    symlinkSync(join(f.workspace, "real-runs"), runs);
+    assert.throws(() => readRecords(runs), isCode("record-unreadable"));
+    assert.throws(() => lane(f), isCode("record-unreadable"));
+    const g = barFixture(t, "notesexport");
+    const gRuns = join(g.workspace, "runs");
+    rmSync(gRuns, { recursive: true, force: true });
+    writeFileSync(gRuns, "{}\n");
+    assert.throws(() => readRecords(gRuns), isCode("record-unreadable"));
   });
 
   test("a run.json that is a link is record-unreadable", (t) => {
