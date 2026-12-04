@@ -4,7 +4,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { run } from "../lib/proc.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
-import type { UsageKey } from "../engines/engine.ts";
+import type { BudgetUnit, UsageKey } from "../engines/engine.ts";
 
 /** R9: the design's four states, plus `stopped` for a runner a signal or the time cap interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
@@ -44,6 +44,16 @@ export interface RunRecord {
    * to its first line, between two lines, or from its last line to its exit. Set at the end.
    */
   longestSilenceS?: number;
+  /**
+   * The run's budget (`roleBudget`, spec 5.6.3), set when it started, only when one is set: its cap,
+   * its unit, and the key and source it came from (`roles.builder.run-budget@profile`).
+   */
+  budget?: { cap: number; unit: BudgetUnit; from: string };
+  /**
+   * What the run spent, set at the end, budget or not, for every unit its engine meters: each the
+   * larger of the meter's total and the engine's final account (spec 5.6.3).
+   */
+  spent?: Partial<Record<BudgetUnit, number>>;
   milestone?: string;
   /** The piece of work's slug (`--work`), when given. */
   work?: string;

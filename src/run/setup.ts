@@ -24,8 +24,8 @@ import {
   tableAdvice,
   validate,
 } from "../config/resolve.ts";
-import { roleStall, roleTimeout } from "../config/resolve.ts";
-import type { CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
+import { roleBudget, roleStall, roleTimeout } from "../config/resolve.ts";
+import type { Budget, CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
@@ -136,6 +136,8 @@ export interface Plan {
   timeoutMinutes: number;
   /** The run's stall limit and its source (`roleStall`, spec 5.6.2); the record holds it only where `engine.stallMeaningful`. */
   stall: { minutes: number; from: string };
+  /** The run's budget (`roleBudget`, spec 5.6.3), the meter stops the run at; undefined when none is set. */
+  budget: Budget | undefined;
   /** The base commit's full id. */
   base: string;
   brief: string;
@@ -409,6 +411,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   }
   const timeoutMinutes = roleTimeout(c, args.role);
   const stall = roleStall(c, args.role);
+  const budget = roleBudget(c, args.role);
 
   const env = ownerGitEnv(io.env);
   checkRepo(repo, env);
@@ -474,6 +477,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     sessionId: randomUUID(),
     timeoutMinutes,
     stall,
+    budget,
     base: base.stdout.trim(),
     brief,
     prompt,
@@ -620,6 +624,7 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,
     `branch: ${plan.role.commits ? p.branch : `${p.branch} (made, never brought back: the role doesn't commit)`}`,
+    plan.budget ? `budget: ${plan.budget.cap} ${plan.budget.unit}  (${plan.budget.from})` : "budget: none",
     plan.engine.stallMeaningful
       ? `stall: ${plan.stall.minutes} min  (${plan.stall.from})`
       : `stall: none  (${plan.engine.name}: silence isn't shown while it runs)`,

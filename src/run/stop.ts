@@ -1,11 +1,13 @@
 /*
  * Stopping a run partway: on SIGINT, SIGTERM or SIGHUP to the runner, at the run's time cap
- * (`capAfter`, spec 5.1), or after the trial's `--simulate-limit-after` (R23). The worker's
+ * (`capAfter`, spec 5.1), at its budget (`budgetSpent`, spec 5.6.3), or after the trial's
+ * `--simulate-limit-after` (R23). The worker's
  * process group gets SIGTERM, then SIGKILL once `GRACE_MS` has passed. The runner then goes on as
  * after any exit: the reap and its proof, the outputs, the branch, and the record, as `stopped`
- * (reason the signal, or `timeout`) or `stopped-limit`. A second signal hurries it: the group
- * gets SIGKILL at once, the reap checks once instead of waiting, and the steps after it get a
- * short timeout. The cap, like the simulated limit, is no signal: a signal after it is a first.
+ * (reason the signal, `timeout` or `budget`) or `stopped-limit`. The first stop wins. A second
+ * signal hurries it: the group gets SIGKILL at once, the reap checks once instead of waiting, and
+ * the steps after it get a short timeout. The cap, the budget and the simulated limit are no
+ * signal: a signal after one is a first.
  */
 
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -31,7 +33,7 @@ export async function turns(): Promise<void> {
 }
 
 export type Stop =
-  | { state: "stopped"; reason: NodeJS.Signals | "timeout" }
+  | { state: "stopped"; reason: NodeJS.Signals | "timeout" | "budget" }
   | { state: "stopped-limit"; reason: "simulated-limit"; resetsAt: string };
 
 /**
@@ -52,7 +54,7 @@ export class Stopper {
   /** A signal that came after the worker had exited: its outcome stands, and this is said. */
   late: NodeJS.Signals | undefined;
   #hurried = false;
-  /** True once a signal has come: the next one hurries the run (the cap and the simulated limit aren't signals). */
+  /** True once a signal has come: the next one hurries the run (the cap, the budget and the simulated limit aren't signals). */
   #signalled = false;
   /** True when a second signal killed the worker's group before its grace was over. */
   #killedEarly = false;
@@ -79,6 +81,15 @@ export class Stopper {
    */
   capAfter(ms: number): void {
     this.#capMs = ms;
+  }
+
+  /**
+   * Stops the run at its budget, as the time cap does, with reason `budget` (spec 5.6.3): SIGTERM
+   * to the worker's group, SIGKILL after the grace. It only asks: a stop already asked wins, and
+   * after the worker's exit it does nothing. Called by the runner's meter, between two lines.
+   */
+  budgetSpent(): void {
+    this.#request({ state: "stopped", reason: "budget" });
   }
 
   /**
@@ -141,8 +152,8 @@ export class Stopper {
 
   #request(stop: Stop): void {
     if (this.#exited) {
-      // Only a signal can come late: the cap's timer ends at the exit.
-      if (stop.state === "stopped" && stop.reason !== "timeout") this.late = stop.reason;
+      // Only a signal can come late: the cap's timer ends at the exit, and the budget is no signal.
+      if (stop.state === "stopped" && stop.reason !== "timeout" && stop.reason !== "budget") this.late = stop.reason;
       return;
     }
     if (this.#stop) return;
