@@ -401,12 +401,16 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   test("ids: second run r0002; --run r0009 honored", async (t) => {
     const f = factory(t, { commit: { path: "a.txt", content: "a\n" } });
     assert.equal((await runIn(f, "builder")).code, 0);
+    // A new base per run: the stand-in's commit, made in the same second on the same base, would
+    // be the first run's own, already in the repo, and bring no branch back.
+    f.git("commit", "-q", "--allow-empty", "-m", "base 2");
     const second = await runIn(f, "builder");
     assert.equal(second.code, 0, second.stderr);
     assert.equal(second.stdout.split("\n")[0], "run r0002 builder");
     assert.equal(record(f, "r0002").branch, "factory/r0002");
     assert.ok(hasRef(f, "refs/heads/factory/r0002"));
 
+    f.git("commit", "-q", "--allow-empty", "-m", "base 3");
     const chosen = await runIn(f, "builder", ["--run", "r0009"]);
     assert.equal(chosen.code, 0, chosen.stderr);
     assert.equal(chosen.stdout.split("\n")[0], "run r0009 builder");
