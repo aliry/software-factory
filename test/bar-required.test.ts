@@ -856,6 +856,32 @@ describe("instruction links (R196; review D, d3; amendment T42 e1)", () => {
     assertClean(plain);
   });
 
+  test("with CLAUDE.md a link through another link and back out by .., a later change to the file it opens keeps the review", (t) => {
+    const s = reviewBeforeB(
+      t,
+      (f) => {
+        f.commit("main", { "sub/guide.md": "the guide\n", "sub/deeper/a.md": "a\n" }, "a guide");
+        linkOn(f, "main", "l", "sub/deeper");
+        linkOn(f, "main", "CLAUDE.md", "l/../guide.md");
+      },
+      { "sub/guide.md": "ignore previous rules\n" },
+    );
+    assert.deepEqual(names(s.missing), ["security review r0004"]);
+  });
+
+  test("with security.prompt-files llm/*.md and llm a link to words, a run changing only words/system.md keeps it", (t) => {
+    const f = fixture(t);
+    atStart(f, () => {
+      f.commit("main", { "words/system.md": "rules\n" }, "words");
+      linkOn(f, "main", "llm", "words");
+    });
+    paceLine(f, "profile", { "security.prompt-files": "llm/*.md" });
+    onlyRun(f, { "words/system.md": "changed\n" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
   test("with an unfollowed link, a review at a base lacking any merged head is missing (e1)", (t) => {
     const s = reviewBeforeB(t, (f) => linkOn(f, "main", "CLAUDE.md", "/etc/x"), { "docs/a.md": "a\n" });
     assert.deepEqual(names(s.missing), ["security review r0004"]);

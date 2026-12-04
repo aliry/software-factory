@@ -337,12 +337,32 @@ describe("instructionLinks (R196; review D, d3; amendment e2, e3)", () => {
     ["a target that is a link", { "CLAUDE.md": link("docs/l"), "docs/l": link("../other") }, "CLAUDE.md"],
     ["a target through a submodule", { "CLAUDE.md": link("docs/l/guide.md"), "docs/l": { mode: "160000", sha: "1".repeat(40) } }, "CLAUDE.md"],
     ["a link whose own path is outside ASCII", { "agentſ.md": link("docs/a.md") }, "agentſ.md"],
+    ["a target through a link and back out by ..", { "CLAUDE.md": link("l/../guide.md"), l: link("sub/deeper") }, "CLAUDE.md"],
+    [
+      "a target through a submodule and back out by ..",
+      { "CLAUDE.md": link("docs/l/../guide.md"), "docs/l": { mode: "160000", sha: "1".repeat(40) } },
+      "CLAUDE.md",
+    ],
   ] as const) {
     test(`${what} is unfollowed`, (t) => {
       const r = repoOf(t);
       const l = instructionLinks(r.g, r.repo, at(r, changes), []);
       assert.deepEqual(l.unfollowed, [unfollowed]);
       assert.deepEqual(l.targets, []);
+    });
+  }
+
+  test("a target through a followed folder link and back out by .. is unfollowed, the folder link still followed", (t) => {
+    const r = repoOf(t);
+    const sha = at(r, { ".claude/agents": link("../handbook"), ".claude/skills": link("agents/../notes") });
+    assert.deepEqual(instructionLinks(r.g, r.repo, sha, []), { targets: ["handbook"], unfollowed: [".claude/skills"] });
+  });
+
+  for (const glob of ["llm/*.md", "llm/system.md", "./llm/*.md"]) {
+    test(`a folder link above the prompt-files glob ${glob} is taken`, (t) => {
+      const r = repoOf(t);
+      const sha = at(r, { llm: link("words"), "words/system.md": file("x\n") });
+      assert.deepEqual(instructionLinks(r.g, r.repo, sha, [glob]), { targets: ["words"], unfollowed: [] });
     });
   }
 

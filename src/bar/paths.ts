@@ -206,11 +206,13 @@ const TREE_ENTRY = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}(?:[0-9a-f]{24})
 /**
  * The links among `sha`'s instruction files (R196; amendment T42 e2, e3), by one `ls-tree -r -z
  * --full-tree` and one `cat-file --batch` through `g`: each `120000` entry whose path is an instruction
- * path (`instructionPath`), or would be with one more part after it, resolved from the link's folder
- * (empty and `.` parts dropped, `..` popping a part). A link is `unfollowed` (its path) when its own
- * path or its target holds a character outside printable ASCII, or its target is empty, absolute,
- * climbs to the top or above, or is, or has a leading folder that is, a `120000` or `160000` entry of
- * the tree (matched lowercased); else its resolved target is in `targets`. A sha that isn't an `OID`,
+ * path (`instructionPath`), or would be with one more part after it (a `security.prompt-files` glob
+ * with its last part dropped matching it included), or whose own path holds a character outside
+ * printable ASCII, resolved from the link's folder (empty and `.` parts dropped, `..` popping a part).
+ * A link is `unfollowed` (its path) when its own path or its target holds a character outside
+ * printable ASCII, or its target is empty, absolute, climbs to the top or above, or walks through (on
+ * the way, before any later `..`) or ends at a `120000` or `160000` entry of the tree (matched
+ * lowercased); else its resolved target is in `targets`. A sha that isn't an `OID`,
  * or a failed read, is `ancestry-unknown` (65).
  */
 export function instructionLinks(
@@ -233,7 +235,13 @@ export function instructionLinks(
     if (mode === "120000" || mode === "160000") opaque.add(path.toLowerCase());
     if (mode === "120000") links.push({ path, oid });
   }
-  const taken = links.filter((l) => !printable(l.path) || instructionPath(l.path, promptFiles) || instructionPath(`${l.path}/x`, promptFiles));
+  const taken = links.filter(
+    (l) =>
+      !printable(l.path) ||
+      instructionPath(l.path, promptFiles) ||
+      instructionPath(`${l.path}/x`, promptFiles) ||
+      promptFiles.some((g) => globFolderMatch(g, l.path)),
+  );
   const targets: string[] = [];
   const unfollowed: string[] = [];
   if (taken.length === 0) return { targets, unfollowed };
@@ -263,20 +271,19 @@ export function instructionLinks(
 
   for (const l of taken) {
     const target = text.get(l.oid);
-    const resolved = target === undefined || !printable(l.path) ? undefined : resolve(l.path, target);
-    if (resolved === undefined) {
-      unfollowed.push(l.path);
-      continue;
-    }
-    const parts = resolved.toLowerCase().split("/");
-    if (parts.some((_, i) => opaque.has(parts.slice(0, i + 1).join("/")))) unfollowed.push(l.path);
+    const resolved = target === undefined || !printable(l.path) ? undefined : resolve(l.path, target, opaque);
+    if (resolved === undefined) unfollowed.push(l.path);
     else if (!targets.includes(resolved)) targets.push(resolved);
   }
   return { targets, unfollowed };
 }
 
-/** A link's target from its folder (`linkPath`'s): undefined when empty, absolute, outside printable ASCII, or at or above the top. */
-function resolve(linkPath: string, target: string): string | undefined {
+/**
+ * A link's target from its folder (`linkPath`'s): undefined when empty, absolute, outside printable
+ * ASCII, at or above the top, or when any path walked on the way (checked as each part is taken, so
+ * before a later `..` pops it) is an `opaque` entry (lowercased), as the OS resolves a link part first.
+ */
+function resolve(linkPath: string, target: string, opaque: ReadonlySet<string>): string | undefined {
   if (target === "" || target.startsWith("/") || !printable(target)) return undefined;
   const parts = linkPath.split("/").slice(0, -1);
   for (const p of target.split("/")) {
@@ -284,7 +291,16 @@ function resolve(linkPath: string, target: string): string | undefined {
     if (p === "..") {
       if (parts.length === 0) return undefined;
       parts.pop();
-    } else parts.push(p);
+    } else {
+      parts.push(p);
+      if (opaque.has(parts.join("/").toLowerCase())) return undefined;
+    }
   }
   return parts.length === 0 ? undefined : parts.join("/");
+}
+
+/** Whether `path` matches `glob` with its last part dropped (amendment T42 e2: a folder one more part above it). */
+function globFolderMatch(glob: string, path: string): boolean {
+  const parts = glob.split("/").filter((p) => p !== "" && p !== ".");
+  return parts.length > 1 && globMatch(parts.slice(0, -1).join("/"), path);
 }
