@@ -13,6 +13,9 @@ export const REAP_MS = 10_000;
 /** How long the runner then waits for the worker's output pipes to close. */
 const DRAIN_MS = 5_000;
 
+/** The longest log line, in bytes without its newline, that `onLine` is given (spec 5.6.3, call 38). */
+export const LINE_MAX = 1024 * 1024;
+
 /** True when `p` settles within `ms`; false (and `p` left alone) otherwise. */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
@@ -35,6 +38,49 @@ export interface Worker {
   drain: () => Promise<number>;
   /** The run folder's files that failed while the worker wrote (`log.jsonl: ENOSPC`, say). */
   outputErrors: string[];
+}
+
+/**
+ * Listens to `src` beside its pipe and gives `onLine` each whole line (its newline dropped) of up
+ * to `LINE_MAX` bytes, in order, with the time its last bytes came. A longer line's bytes are
+ * dropped here until its newline; the pipe still copies it whole. A last line with no newline is
+ * given once `src` ends.
+ */
+function readLines(src: Readable, onLine: (line: string, atMs: number) => void): void {
+  let held: Buffer[] = [];
+  let size = 0;
+  let tooLong = false;
+  const take = (piece: Buffer): void => {
+    if (tooLong) return;
+    if (size + piece.length > LINE_MAX) {
+      tooLong = true;
+      held = [];
+      size = 0;
+      return;
+    }
+    held.push(piece);
+    size += piece.length;
+  };
+  const end = (atMs: number): void => {
+    if (!tooLong) onLine(Buffer.concat(held, size).toString("utf8"), atMs);
+    held = [];
+    size = 0;
+    tooLong = false;
+  };
+  src.on("data", (chunk: Buffer | string) => {
+    const atMs = Date.now();
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    let from = 0;
+    for (let nl = bytes.indexOf(10, from); nl >= 0; nl = bytes.indexOf(10, from)) {
+      take(bytes.subarray(from, nl));
+      end(atMs);
+      from = nl + 1;
+    }
+    if (from < bytes.length) take(bytes.subarray(from));
+  });
+  src.once("end", () => {
+    if (size > 0 || tooLong) end(Date.now());
+  });
 }
 
 /**
@@ -70,6 +116,8 @@ export async function runWorker(
     /** Told the worker's pid (its group's id) once it has started, and when it has exited. */
     onStart?: (pgid: number) => void;
     onExit?: () => void;
+    /** Given each whole line of `log.jsonl` up to `LINE_MAX` bytes, in order, as it is copied, with its arrival in ms since the epoch. */
+    onLine?: (line: string, atMs: number) => void;
   },
 ): Promise<Worker> {
   const out = createWriteStream(join(o.runDir, "log.jsonl"), { flags: "wx" });
@@ -81,6 +129,7 @@ export async function runWorker(
     stdio: ["ignore", "pipe", "pipe"],
   });
   const outputErrors: string[] = [];
+  if (o.onLine !== undefined) readLines(child.stdout, o.onLine);
   const open = new Set(["log.jsonl", "stderr.log"]);
   const pipe = (src: Readable, dst: WriteStream, name: string): Promise<void> =>
     carry(src, dst, name, outputErrors).then(() => void open.delete(name));

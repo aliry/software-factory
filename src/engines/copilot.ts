@@ -7,9 +7,9 @@ import { FactoryError } from "../lib/errors.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { passedEnv } from "../run/env.ts";
-import { finiteNumber, isObject, parseLine, SESSION_ID } from "./claude.ts";
+import { countOf, finiteNumber, isObject, parseLine, SESSION_ID } from "./claude.ts";
 import type { Json } from "./claude.ts";
-import type { Engine, EngineRun, EngineSandbox, LoginStep, Outcome, Readiness, StagedFile } from "./engine.ts";
+import type { BudgetUnit, Engine, EngineRun, EngineSandbox, LoginStep, Meter, Outcome, Readiness, StagedFile } from "./engine.ts";
 import { parseReset } from "./reset.ts";
 
 /** A Copilot id of a factory model's family: Sonnet, Opus or Fable, never Haiku, `auto` or another vendor's (S27). */
@@ -412,23 +412,64 @@ function sessionIdOf(v: unknown): string | undefined {
   return typeof v === "string" && SESSION_ID.test(v) ? v : undefined;
 }
 
-/** `usage` and `otherModels` from the usage file's text (C7); nothing of a file that isn't C7's object. */
-function copilotUsage(text: string | undefined, modelId: string): Pick<Outcome, "usage" | "otherModels"> {
-  if (text === undefined) return {};
+/** The usage file's object (C7), from its text; none of a missing file or one that isn't an object. */
+function usageFileOf(text: string | undefined): Json | undefined {
+  if (text === undefined) return undefined;
   let v: unknown;
   try {
     v = JSON.parse(text);
   } catch {
-    return {};
+    return undefined;
   }
-  if (!isObject(v)) return {};
+  return isObject(v) ? v : undefined;
+}
+
+/** The usage file's `totalPremiumRequestCost` (C7), as a count. */
+function premiumOf(v: Json): number | undefined {
+  return countOf(v.totalPremiumRequestCost);
+}
+
+/** `usage` and `otherModels` from the usage file's text (C7); nothing of a file that isn't C7's object. */
+function copilotUsage(text: string | undefined, modelId: string): Pick<Outcome, "usage" | "otherModels"> {
+  const v = usageFileOf(text);
+  if (v === undefined) return {};
   const out: Pick<Outcome, "usage" | "otherModels"> = {};
-  const premium = finiteNumber(v.totalPremiumRequestCost);
-  if (premium !== undefined && premium >= 0) out.usage = { "premium-requests": premium };
+  const premium = premiumOf(v);
+  if (premium !== undefined) out.usage = { "premium-requests": premium };
   if (isObject(v.modelMetrics)) {
     const others = Object.keys(v.modelMetrics).filter((id) => id !== modelId && COPILOT_ID.test(id)).sort();
     if (others.length > 0) out.otherModels = others;
   }
+  return out;
+}
+
+/**
+ * Copilot's meter: C21's meter FAILed (no per-call figure reaches the log while the run runs; the
+ * usage file holds the totals only at the end), so it counts nothing.
+ */
+export function copilotMeter(): Meter {
+  return { line: () => undefined, total: () => ({}) };
+}
+
+/** The usage file's `tokenDetails.<kind>.tokenCount` (C7). */
+const TOKEN_KINDS = ["input", "cache_read", "cache_write", "output"] as const;
+
+/**
+ * Copilot's own account of a run: its usage file (C7), `tokenDetails`' four counts summed and
+ * `totalPremiumRequestCost`; empty of what the file doesn't hold as a count.
+ */
+export function copilotFinalAccount(o: { usage?: string }): Partial<Record<BudgetUnit, number>> {
+  const v = usageFileOf(o.usage);
+  if (v === undefined) return {};
+  const out: Partial<Record<BudgetUnit, number>> = {};
+  const details = v.tokenDetails;
+  const counts = TOKEN_KINDS.map((k) => {
+    const kind = isObject(details) ? details[k] : undefined;
+    return isObject(kind) ? countOf(kind.tokenCount) : undefined;
+  }).filter((n) => n !== undefined);
+  if (counts.length > 0) out.tokens = counts.reduce((a, n) => a + n, 0);
+  const premium = premiumOf(v);
+  if (premium !== undefined) out["premium-requests"] = premium;
   return out;
 }
 
@@ -539,5 +580,10 @@ export const copilotEngine: Engine = {
   beforeWorker: copilotLoginStep,
   scrub: (r) => [copilotHome(r.runTmp), copilotCache(r.runTmp)],
   usageFile: COPILOT_USAGE_FILE,
+  // C21 (2026-12-03, docs/verified-cli.md): silence PASS; meter (units: none) FAIL.
+  stallMeaningful: true,
+  metered: [],
+  meter: copilotMeter,
+  finalAccount: copilotFinalAccount,
   classify: classifyCopilot,
 };
