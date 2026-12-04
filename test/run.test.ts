@@ -401,12 +401,16 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   test("ids: second run r0002; --run r0009 honored", async (t) => {
     const f = factory(t, { commit: { path: "a.txt", content: "a\n" } });
     assert.equal((await runIn(f, "builder")).code, 0);
+    // A new base per run: the stand-in's commit, made in the same second on the same base, would
+    // be the first run's own, already in the repo, and bring no branch back.
+    f.git("commit", "-q", "--allow-empty", "-m", "base 2");
     const second = await runIn(f, "builder");
     assert.equal(second.code, 0, second.stderr);
     assert.equal(second.stdout.split("\n")[0], "run r0002 builder");
     assert.equal(record(f, "r0002").branch, "factory/r0002");
     assert.ok(hasRef(f, "refs/heads/factory/r0002"));
 
+    f.git("commit", "-q", "--allow-empty", "-m", "base 3");
     const chosen = await runIn(f, "builder", ["--run", "r0009"]);
     assert.equal(chosen.code, 0, chosen.stderr);
     assert.equal(chosen.stdout.split("\n")[0], "run r0009 builder");
@@ -1417,7 +1421,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // An id of Opus's family that COPILOT_EFFORTS doesn't list: the run's own effort check passes it.
     const table = ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-0.test"];
     const f = onCopilot(t, { events: "effort-refused" }, { lines: ["roles.task-reviewer.engine: copilot"], table });
-    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "high"]);
+    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "xhigh"]);
     assert.equal(r.code, 1, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.engine, rec.engineModel, rec.state, rec.reason], ["copilot", "claude-opus-0.test", "failed", "effort-unsupported"]);

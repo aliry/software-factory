@@ -3,23 +3,29 @@ import type { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
+import { readWaivers, waivedSet, waiverFloor } from "../bar/waivers.ts";
+import { checkRegistered, recordedProject, useRecordedRepo } from "../config/repo-record.ts";
 import {
   ALLOWED_MODEL,
+  EFFORTS,
   FABLE_FALLBACK_EFFORT,
   FABLE_FALLBACK_MODEL,
+  FABLE_MODEL,
   fableImplements,
   fableUnavailable,
+  floorOf,
   honouredCap,
   knownRoles,
   loadConfig,
+  meetsFloor,
+  modelRank,
   parallelMode,
   roleConfig,
   tableAdvice,
   validate,
 } from "../config/resolve.ts";
 import { roleTimeout } from "../config/resolve.ts";
-import type { CapKey, Effective, Effort } from "../config/resolve.ts";
+import type { CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
@@ -310,6 +316,35 @@ function withFableRule(
 }
 
 /**
+ * Refuses `below-bar` (65) a library role's run whose model and effort, after the Fable rule, fall
+ * below its floor (`floorOf`, the plugin's defaults' base lines), lowered only by the waivers of the
+ * run's `--work`, read under the project the workspace records (`recordedProject`; none recorded or
+ * no `--work`, none read). A custom role has no floor. The waivers' own refusals are `bad-waiver`
+ * and `waiver-unreadable` (65).
+ */
+function checkBar(c: Effective, args: RunArgs, l: Layout, env: NodeJS.ProcessEnv, model: string, effort: Effort): void {
+  const base = floorOf(c.layers.defaults, args.role);
+  if (base === undefined) return;
+  const project = args.work === undefined ? undefined : recordedProject(c.workspace, env);
+  const events = project === undefined || args.work === undefined ? [] : readWaivers(l, project, args.work);
+  const floor = waiverFloor(waivedSet(events), args.role, base);
+  if (meetsFloor(model, effort, floor)) return;
+  throw refuse("below-bar", `${args.role} at ${belowWhat(model, effort, floor)}; only the owner can lower it, for one work`);
+}
+
+/** What falls short of `floor`, and the floor it falls short of: the effort alone, the model alone, or the pair. */
+function belowWhat(model: string, effort: Effort, floor: Floor): string {
+  const rank = modelRank(model) ?? -1;
+  const floorRank = modelRank(floor.model) ?? 0;
+  const opusOnFable = FABLE_MODEL.test(floor.model) && rank === modelRank("opus");
+  const modelLow = rank < floorRank && !opusOnFable;
+  const effortLow = EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor.effort);
+  if (!modelLow && !opusOnFable) return `${effort} is below its floor, ${floor.effort}`;
+  if (modelLow && !effortLow) return `${model} is below its floor, ${floor.model}`;
+  return `${model} at ${effort} is below its floor, ${floor.model} at ${floor.effort}`;
+}
+
+/**
  * The engine's own id for `model` (`modelId`): none is `model-unmapped`, one outside the model's
  * floor is `model-below-floor`, and one whose verified efforts (`effortsFor`) lack `effort` is
  * `effort-unsupported`. A settings line's fault was reported first, as `bad-config` (`validate`);
@@ -363,6 +398,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
   const engine = engineNamed(rc.engine, engines);
   const { model, effort, fableFallback } = withFableRule(c, args, rc, engine, builders, io);
+  checkBar(c, args, l, ownerGitEnv(io.env), model, effort);
   const engineModel = mappedModel(c, engine, model, effort);
   if (engine.ready) {
     const state = engine.ready(l, { ...io.env, PATH: workerPathOf(l, io.env, engines) });
