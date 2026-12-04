@@ -182,12 +182,16 @@ main-branch: main
 parallel.mode: off
 parallel.builders: 1
 parallel.checks: 3
+parallel.start: eager
 fix-rounds.cap: 5
 intake.default-size: project
 timeout.minutes: 120
 deploy.timeout-minutes: 10
 scenarios.depth: standard
 security.review-designs: true
+security.review-docs-and-tests: false
+security.prompt-files: none
+builders.truth-edits: allow
 sandbox.code-root: ~/repos
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans
