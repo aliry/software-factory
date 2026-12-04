@@ -19,7 +19,7 @@ import { recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./h
 import { tempDir } from "./helpers/tmp.ts";
 
 /*
- * `factory-memory` (spec 5.3.1–5.3.4, 5.3.7, 6.1, 6.4; 10.1 #6 for memory, #8; R153, R160, R170):
+ * `factory-memory` (spec 5.3.1–5.3.5, 5.3.7, 6.1, 6.4; 10.1 #6 for memory, #8, #9; R153, R160, R170):
  * the whole-tool properties run `bin/factory-memory` as a child; the rest run `main` in this process,
  * with `io` for the clock, the fault and the lock's wait.
  */
@@ -163,7 +163,7 @@ The test database listens on port 5433.
 
 function seeded(t: TestContext): M {
   const m = mem(t);
-  writeRun(m.workspace, { id: "r0001", role: "security-reviewer" });
+  writeRun(m.workspace, { id: "r0001", role: "security-reviewer", clearance: "hidden" });
   writeFileSync(m.store, SEED);
   return m;
 }
@@ -216,12 +216,12 @@ test("add's refusals each write nothing", (t) => {
   assert.equal(ok(m, [...works.slice(0, -2), "--body", "x".repeat(600)]), "mem-6 added: works, hidden, for verifier\n");
 });
 
-test("add writes every entry hidden, every fact verified: no, a lesson's measure and baseline, and --replaces' retire in the same write", (t) => {
+test("add writes clearance from its sources, every fact verified: no, a lesson's measure and baseline, and --replaces' retire in the same write", (t) => {
   const m = seeded(t);
   const main7 = m.git("rev-parse", "main").slice(0, 7);
   assert.equal(
     ok(m, ["add", "--kind", "fact", "--roles", "builder,verifier", "--tags", "db,setup", "--repo", `README.md@${main7}`, "--body", "Read the README first."], at(NOW)),
-    "mem-6 added: fact, hidden, for builder, verifier\n",
+    "mem-6 added: fact, open, for builder, verifier\n",
   );
   ok(m, ["add", "--kind", "fact", "--roles", "all", "--worker", "r0001", "--body", "Port 5433."], at(NOW));
   ok(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."], at(NOW));
@@ -239,7 +239,7 @@ test("add writes every entry hidden, every fact verified: no, a lesson's measure
   assert.equal(nine?.measure, "m");
   assert.equal(nine?.baseline, "b");
   assert.deepEqual(nine?.from, ["r0001", "mem-3"]);
-  for (const e of entries.values()) if (e.id !== "mem-1" && e.id !== "mem-4") assert.equal(e.clearance, "hidden", e.id);
+  for (const e of entries.values()) assert.equal(e.clearance, ["mem-1", "mem-4", "mem-6", "mem-8"].includes(e.id) ? "open" : "hidden", e.id);
   // --replaces: the new entry and the old one's retire, one write.
   const before = read(m);
   assert.equal(ok(m, ["add", ...LESSON, "--from", "r0001", "--replaces", "mem-3", "--body", "A better lesson."], at(NOW)), "mem-10 added: lesson, hidden, for architect\n");
@@ -247,7 +247,7 @@ test("add writes every entry hidden, every fact verified: no, a lesson's measure
   assert.match(added, /^\n## mem-10 · add · 2026-12-10\n(?:- .*\n)*- replaces: mem-3\n\nA better lesson\.\n\n## mem-3 · retire · 2026-12-10\n- why: replaced by mem-10\n$/);
   assert.deepEqual(readStore(m.dir, "memory").entries.get("mem-3")?.retired, { date: "2026-12-10", why: "replaced by mem-10" });
   // A tentative owner entry.
-  assert.equal(ok(m, ["add", "--kind", "owner", "--roles", "all", "--owner-inferred", "their choice of SQLite twice", "--body", "Prefer SQLite."]), "mem-11 added: owner, hidden, for all\n");
+  assert.equal(ok(m, ["add", "--kind", "owner", "--roles", "all", "--owner-inferred", "their choice of SQLite twice", "--body", "Prefer SQLite."]), "mem-11 added: owner, open, for all\n");
   const eleven = readStore(m.dir, "memory").entries.get("mem-11");
   assert.equal(eleven?.status, "tentative");
   assert.equal(eleven?.source, "owner (inferred from their choice of SQLite twice)");
@@ -257,10 +257,10 @@ test("ids: one above the highest ever used, show keeps a retired entry, a bad id
   const m = mem(t);
   writeRun(m.workspace, { id: "r0001", role: "builder" });
   const works = ["add", "--kind", "works", "--roles", "builder", "--inferred", "x", "--from", "r0001", "--body"];
-  assert.equal(ok(m, [...works, "one"]), "mem-1 added: works, hidden, for builder\n");
-  assert.equal(ok(m, [...works, "two"]), "mem-2 added: works, hidden, for builder\n");
+  assert.equal(ok(m, [...works, "one"]), "mem-1 added: works, open, for builder\n");
+  assert.equal(ok(m, [...works, "two"]), "mem-2 added: works, open, for builder\n");
   ok(m, ["retire", "mem-2", "--why", "wrong"]);
-  assert.equal(ok(m, [...works, "three"]), "mem-3 added: works, hidden, for builder\n");
+  assert.equal(ok(m, [...works, "three"]), "mem-3 added: works, open, for builder\n");
   const shown = ok(m, ["show", "mem-2"]);
   assert.match(shown, /^## mem-2 · add · \d{4}-\d{2}-\d{2}\n- kind: works\n[\s\S]*\ntwo\n\n## mem-2 · retire · \d{4}-\d{2}-\d{2}\n- why: wrong\n$/);
   assert.equal(nextId(readStore(m.dir, "memory").entries, "mem"), "mem-4");
@@ -570,4 +570,132 @@ test("the memory keys: any layer, each bad-value at its bounds", (t) => {
   assert.equal(c.values.get("memory.brief-entries")?.value, "8");
   assert.equal(c.values.get("memory.brief-bytes")?.value, "4000");
   assert.equal(c.values.get("memory.fact-days")?.value, "30");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Clearance (spec 5.3.5, S48, call 9; 10.1 #9): from the sources the coordinator names; memory-leak.
+
+/** A hidden review run's words, more than ten in a row. */
+const REVIEW_PROSE = "The session cookie never expires and the logout handler leaves the token valid on the server.";
+
+/** A store with an open "works" entry (mem-3) and a hidden lesson (mem-4); r0007 a hidden run, r0008 an open one, and r0007's review. */
+function cleared(t: TestContext, lines: string[] = []): M {
+  const m = mem(t, lines);
+  writeRun(m.workspace, { id: "r0007", role: "security-reviewer", clearance: "hidden" });
+  writeRun(m.workspace, { id: "r0008", role: "builder", clearance: "open" });
+  mkdirSync(join(m.workspace, "reviews", "notesexport"), { recursive: true });
+  writeFileSync(join(m.workspace, "reviews", "notesexport", "r0007-security-reviewer.md"), `# Review\n\n## SEC-notesexport-1\n\n${REVIEW_PROSE}\n`);
+  writeFileSync(
+    m.store,
+    [
+      "# Memory",
+      "",
+      "## mem-3 · add · 2026-12-02",
+      "- kind: works",
+      "- roles: builder",
+      "- tags: none",
+      "- source: coordinator (inferred from r0008)",
+      "- from: r0008",
+      "- clearance: open",
+      "- replaces: none",
+      "",
+      "Run the unit tests before the integration ones.",
+      "",
+      "## mem-4 · add · 2026-12-02",
+      "- kind: lesson",
+      "- roles: architect",
+      "- tags: sessions",
+      "- source: coordinator (inferred from r0007)",
+      "- from: r0007",
+      "- clearance: hidden",
+      "- measure: m",
+      "- baseline: b",
+      "- replaces: none",
+      "",
+      "Session lifetime findings in two works.",
+      "",
+    ].join("\n"),
+  );
+  return m;
+}
+
+const clearanceOfLast = (m: M): string | undefined => [...readStore(m.dir, "memory").entries.values()].at(-1)?.clearance;
+
+test("clearance: hidden from each hidden source the coordinator names, open from open ones; no flag sets it", (t) => {
+  const m = cleared(t);
+  const lesson = (from: string, body = "State how long a session lives."): string[] => ["add", ...LESSON, "--from", from, "--body", body];
+  const hidden: [string, string[]][] = [
+    ["a hidden run", lesson("r0007")],
+    ["a hidden worker run", ["add", "--kind", "fact", "--roles", "all", "--worker", "r0007", "--body", "Port 5433."]],
+    ["a review", lesson("reviews/notesexport/r0007-security-reviewer.md")],
+    ["a review, by another case and form", lesson("./Reviews/notesexport")],
+    ["a scenario", lesson("scenarios/notesexport.md")],
+    ["a hidden run's folder", lesson("runs/r0007/report.md")],
+    ["a hidden entry", lesson("mem-4")],
+    ["a finding id in the body", lesson("r0008", "Mind SEC-notesexport-1 when designing.")],
+    ["a finding id in from", lesson("SEC-notesexport-1")],
+    ["none", lesson("none")],
+    ["an open and a hidden source", lesson("r0008, r0007")],
+  ];
+  for (const [what, args] of hidden) {
+    assert.match(ok(m, args), /^mem-\d+ added: \w+, hidden, for /, what);
+    assert.equal(clearanceOfLast(m), "hidden", what);
+  }
+  const open: [string, string[]][] = [
+    ["an open run", lesson("r0008")],
+    ["an open worker run", ["add", "--kind", "fact", "--roles", "all", "--worker", "r0008", "--body", "Port 5433."]],
+    ["a proposal", lesson("proposals/sessions.md")],
+    ["an open run's folder", lesson("runs/r0008/report.md")],
+    ["an open entry", lesson("mem-3")],
+    ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."]],
+  ];
+  for (const [what, args] of open) {
+    assert.match(ok(m, args), /^mem-\d+ added: \w+, open, for /, what);
+    assert.equal(clearanceOfLast(m), "open", what);
+  }
+  // A path that is a link into reviews/ is hidden by where it leads.
+  mkdirSync(join(m.workspace, "proposals"), { recursive: true });
+  symlinkSync(join(m.workspace, "reviews", "notesexport"), join(m.workspace, "proposals", "notes"));
+  assert.match(ok(m, lesson("proposals/notes/r0007-security-reviewer.md")), /, hidden, /);
+  // No flag sets clearance.
+  refused(m, [...lesson("r0008"), "--clearance", "open"], "usage", 64);
+  refused(m, [...lesson("r0007"), "--clearance", "hidden"], "usage", 64);
+});
+
+test("--open-rewrite-of: the one way to an open entry with a hidden from; an open entry named is memory-kind", (t) => {
+  const m = cleared(t);
+  const rewrite = (of: string, from: string, body: string): string[] => ["add", ...LESSON, "--from", from, "--open-rewrite-of", of, "--body", body];
+  assert.equal(ok(m, rewrite("mem-4", "r0007", "A design that adds sign-in states how long a session lives."), at(NOW)), "mem-5 added: lesson, open, for architect\n");
+  const five = readStore(m.dir, "memory").entries.get("mem-5");
+  assert.equal(five?.clearance, "open");
+  assert.deepEqual(five?.from, ["r0007", "mem-4"]);
+  refused(m, rewrite("mem-3", "r0008", "x"), "memory-kind", 64);
+  refused(m, rewrite("mem-99", "r0008", "x"), "memory-unknown", 65);
+});
+
+test("memory-leak: an open body with a brief phrase, a finding id or a review's ten words is refused, naming the kind only", (t) => {
+  const m = cleared(t);
+  const open = (body: string): string[] => ["add", ...LESSON, "--from", "r0008", "--body", body];
+  const cases: [string[], string, string][] = [
+    [open("Ask for a security review before the design is final."), "a phrase an open brief never holds", "security"],
+    [["add", ...LESSON, "--from", "r0007", "--open-rewrite-of", "mem-4", "--body", "Do not repeat SEC-notesexport-1 again."], "a finding id", "SEC"],
+    [open(`Remember: ${REVIEW_PROSE}`), "a hidden review's wording", "cookie"],
+  ];
+  for (const [args, kind, word] of cases) {
+    const r = refused(m, args, "memory-leak", 65);
+    assert.ok(r.stderr.includes(kind), r.stderr);
+    assert.ok(!r.stderr.includes(word), `${kind}: ${r.stderr}`);
+    assert.ok(!r.stderr.includes("expires"), r.stderr);
+  }
+  // A hidden body is never leak-checked.
+  assert.match(ok(m, ["add", ...LESSON, "--from", "r0007", "--body", `Remember: ${REVIEW_PROSE}`]), /, hidden, /);
+  // guard.allow lets its phrase through.
+  const a = cleared(t, ["guard.allow: security review"]);
+  assert.equal(ok(a, open("Ask for a security review before the design is final.")), "mem-5 added: lesson, open, for architect\n");
+});
+
+test("add prints an open lesson's line", (t) => {
+  const m = mem(t);
+  writeRun(m.workspace, { id: "r0001", role: "architect", clearance: "open" });
+  assert.equal(ok(m, ["add", ...LESSON, "--from", "r0001", "--body", "State how long a session lives."]), "mem-1 added: lesson, open, for architect\n");
 });

@@ -11,6 +11,8 @@ import { ROLE_NAME, RUN_ID_FORM } from "../run/args.ts";
 import { runFolders } from "../run/status.ts";
 import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
+import { clearanceOf, leakCheck, parseFrom, relPath } from "./clearance.ts";
+import type { FromItem } from "./clearance.ts";
 import {
   BODY_CONTROL,
   BODY_MAX,
@@ -34,7 +36,8 @@ import type { Entry, Kind, MemEvent, StoreRef } from "./store.ts";
 /*
  * factory-memory (spec 5.3, 6.4): the coordinator's subcommands, each under an allow rule: `add`,
  * `verify`, `retire`, `list`, `show` and `due`. Every refusal comes before the store's lock; the
- * write is `appendEvents`'. Every entry is added `clearance: hidden` until Task 15 derives it (R170).
+ * write is `appendEvents`'. An entry's clearance follows the sources it names (`clearanceOf`, 5.3.5),
+ * and an open body is leak-checked (`leakCheck`).
  */
 
 export const USAGE = [
@@ -60,8 +63,8 @@ export type MemoryArgs =
       kind: Kind;
       roles: string[];
       tags: string[];
-      /** The `--from` items; empty for `none` or none given. */
-      from: string[];
+      /** The `--from` items: `none` for `none`, empty for none given. */
+      from: FromItem[] | "none";
       source: Source;
       measure?: string;
       baseline?: string;
@@ -96,8 +99,6 @@ function usage(message: string): FactoryError {
 const TEXT_MAX = 500;
 const TAG = /^[a-z0-9][a-z0-9-]*$/;
 const MAX_TAGS = 8;
-/** What looks like an entry id or a run id, right or not: a `--from` item of these forms is an id, never a path. */
-const ID_LIKE = /^(?:(?:mem|shared)-|r\d+$)/;
 
 const OPTIONS = {
   kind: { type: "string" },
@@ -165,26 +166,6 @@ function tagsOf(v: string | undefined): string[] {
   return tags;
 }
 
-/** A path relative to the workspace or the repo: not absolute, not `~`-based, no `..` part, no control character, no `,`. */
-function relPath(what: string, p: string): string {
-  if (p === "" || p.startsWith("/") || p.startsWith("~") || p.startsWith("-") || p.split("/").includes("..") || VALUE_CONTROL.test(p) || p.includes(",")) {
-    throw usage(`${what} is not a relative path: ${escapeControls(p)}`);
-  }
-  return p;
-}
-
-function fromOf(v: string): string[] {
-  if (v.trim() === "none") return [];
-  const out: string[] = [];
-  for (const item of items(v)) {
-    if (MEMORY_ID.test(item) || RUN_ID_FORM.test(item)) out.push(item);
-    else if (ID_LIKE.test(item)) throw usage(`--from: not an entry id or a run id: ${escapeControls(item)}`);
-    else out.push(relPath("a --from item", item));
-  }
-  if (out.length === 0) throw usage("--from is empty: give its items, or none");
-  return [...new Set(out)];
-}
-
 function bodyOf(v: string): string {
   const body = v.replace(/^\n+|\n+$/g, "");
   if (body.trim() === "") throw usage("--body is empty");
@@ -225,7 +206,7 @@ function parseAdd(v: Values, workspace: string): MemoryArgs {
     throw new FactoryError("memory-from-required", `a ${k === "works" ? '"works" entry' : "lesson"} needs --from: the runs, paths or entries it was drawn from, or none`, 64);
   }
   const tags = tagsOf(v.tags);
-  const from = v.from === undefined ? [] : fromOf(v.from);
+  const from = v.from === undefined ? [] : parseFrom(v.from, workspace);
   let source: Source;
   if (v["owner-inferred"] !== undefined) source = { type: "owner-inferred", what: text("owner-inferred", v["owner-inferred"]) };
   else if (v.inferred !== undefined) source = { type: "inferred", what: text("inferred", v.inferred) };
@@ -300,7 +281,7 @@ export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
 
 // ---------------------------------------------------------------------------------------------
 
-type Ctx = { ctx: WorkContext; l: Layout; local: StoreRef; shared: StoreRef; now: Date; io: MemoryIo };
+type Ctx = { ctx: WorkContext; l: Layout; local: StoreRef; shared: StoreRef; now: Date; io: MemoryIo; env: NodeJS.ProcessEnv };
 
 type Read = { ref: StoreRef; events: MemEvent[]; entries: Map<string, Entry> };
 
@@ -355,10 +336,10 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
     const s = id.startsWith("shared-") ? (shared ??= load(c.shared)) : local;
     if (!s.entries.has(id)) throw unknown(id, s.ref);
   };
-  const from = [...a.from];
-  for (const item of from) {
-    if (RUN_ID_FORM.test(item)) runExists(c, item);
-    else if (MEMORY_ID.test(item)) entryExists(item);
+  const from = a.from === "none" ? [] : a.from.map((i) => i.ref);
+  for (const item of a.from === "none" ? [] : a.from) {
+    if (item.kind === "run") runExists(c, item.ref);
+    else if (item.kind === "entry") entryExists(item.ref);
   }
   if (a.openRewriteOf !== undefined) {
     entryExists(a.openRewriteOf);
@@ -372,6 +353,12 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
     source = `worker ${a.source.run}`;
     if (!from.includes(a.source.run)) from.push(a.source.run);
   } else source = repoSource(c, a.source.path, a.source.sha);
+  const entries = new Map([...local.entries, ...(shared?.entries ?? [])]);
+  const o: Parameters<typeof clearanceOf>[0] = { from: a.from, body: a.body, workspace: c.ctx.workspace, entries };
+  if (a.source.type === "worker") o.worker = a.source.run;
+  if (a.openRewriteOf !== undefined) o.openRewriteOf = a.openRewriteOf;
+  const clearance = clearanceOf(o);
+  if (clearance === "open") leakCheck(a.body, c.ctx.workspace, c.ctx.c, c.env);
   const replaceable = (entries: Map<string, Entry>, replaces: string): void => {
     const old = active(local, replaces, entries);
     if (isOwnersOwn(old)) {
@@ -390,8 +377,7 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
     ["tags", a.tags.length === 0 ? "none" : a.tags.join(", ")],
     ["source", source],
     ["from", from.length === 0 ? "none" : from.join(", ")],
-    // Task 15 derives it from `from` (5.3.5); until then every entry is hidden (R170).
-    ["clearance", "hidden"],
+    ["clearance", clearance],
   ]);
   if (a.kind === "owner") fields.set("status", "tentative");
   if (a.measure !== undefined) fields.set("measure", a.measure);
@@ -409,7 +395,7 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
     }
     return events;
   });
-  out(`${id} added: ${a.kind}, hidden, for ${a.roles.join(", ")}\n`);
+  out(`${id} added: ${a.kind}, ${clearance}, for ${a.roles.join(", ")}\n`);
 }
 
 function write(c: Ctx, ref: StoreRef, events: (entries: Map<string, Entry>) => MemEvent[]): void {
@@ -576,7 +562,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: M
     const a = parseMemoryArgs(argv, cwd);
     const l = layout(env);
     const ctx = workContext(a.workspace, env);
-    const c: Ctx = { ctx, l, local: workspaceStore(ctx.workspace), shared: sharedStore(l), now: io.now?.() ?? new Date(), io };
+    const c: Ctx = { ctx, l, local: workspaceStore(ctx.workspace), shared: sharedStore(l), now: io.now?.() ?? new Date(), io, env };
     if (a.command === "add") add(a, c, out);
     else if (a.command === "verify") verify(a, c, out);
     else if (a.command === "retire") retire(a, c, out);
