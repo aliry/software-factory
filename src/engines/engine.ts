@@ -80,6 +80,16 @@ export interface LoginStep {
   cwd: string;
 }
 
+/** The account check's reach (spec 5.6.7): one `auth status` call, and what its probe recorded (Q34). */
+export interface ClaudeAccountIo {
+  /** `<command> auth status` in `env`, killed after `capMs`: its exit and stdout, or `timeout`. */
+  authStatus(env: NodeJS.ProcessEnv, capMs: number): { exit: number | null; stdout: string } | "timeout";
+  /** Whether a folder's account fields can't be written by its owner (Q34's `account` PASS). */
+  readonly fieldsUnwritable: boolean;
+  /** The `authMethod` values that are an API key's (Q34's `method` PASS); never `none` or `claude.ai`. */
+  readonly apiAuthMethods: readonly string[];
+}
+
 /** A worker's CLI: everything the runner, `factory-init` and the settings need to know of it. */
 export interface Engine {
   readonly name: string;
@@ -117,6 +127,12 @@ export interface Engine {
   ready?(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness;
   beforeWorker?(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv): LoginStep;
   scrub(r: Pick<EngineRun, "runTmp">): string[];
+  /**
+   * Whether the workers' login is the coordinator's account (spec 5.6.7, the reserve's `auto`):
+   * `shared`, `separate`, or `unknown` when it can't tell. `ownerEnv` is the coordinator's
+   * environment. Only an engine whose workers can share the coordinator's subscription has it.
+   */
+  sharesCoordinator?(l: Layout, ownerEnv: NodeJS.ProcessEnv, io?: ClaudeAccountIo): "shared" | "separate" | "unknown";
   readonly usageFile?: string;
   /**
    * Whether the engine's events reach the log while its worker runs, so a silent log means

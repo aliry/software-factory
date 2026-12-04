@@ -179,6 +179,10 @@ engine: claude
 engines.claude.fable: available
 # Copilot: none, for the tested seat has no Fable there (C5); set available in your profile if yours has it.
 engines.copilot.fable: none
+# The reserve (spec 5.6.7): from the profile's own lines only, never a project's or a stage line.
+reserve.at: 80%
+reserve.engines: all
+engines.claude.account: auto
 autonomy: autonomous
 board.size: 3
 auto-resume: off

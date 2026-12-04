@@ -109,7 +109,8 @@ function annotation(c: Effective, key: string, source: string): string {
  * shape-unbarred: …`) and the parallel notes, all from `configNotes`; a note alone exits 0. `show` and
  * `get` print a cap the runner clamps as it honours it (R123); `show` adds a library role's floor to its
  * model and effort (spec 6.3), each pace key's lines where they differ (R184), and the profile's figure
- * beside a project's budget (spec 6.3).
+ * beside a project's budget (spec 6.3). The reserve's three lines (`reserve.at`, `reserve.engines`,
+ * `engines.claude.account`, spec 5.6.7) print as any key does, each with its source (spec 6.3).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
