@@ -2,27 +2,34 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ROLES } from "../config/resolve.ts";
-import { ENGINE_NAME, USAGE_KEYS } from "../engines/engine.ts";
-import type { UsageKey } from "../engines/engine.ts";
+import { BUDGET_UNITS, ENGINE_NAME, USAGE_KEYS } from "../engines/engine.ts";
+import type { BudgetUnit, UsageKey } from "../engines/engine.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { readRegular } from "../lib/no-link.ts";
 import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, WORK_SLUG } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
 
-export const USAGE = "usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]";
+export const USAGE =
+  "usage: factory-metrics --work <slug> | --milestone <id> | --all | --supervision [--work <slug>] [--workspace <dir>]";
 
-/** What to count: a piece of work's runs, a milestone's, or every run by its piece of work. */
+/**
+ * What to count: a piece of work's runs, a milestone's, every run by its piece of work, or the
+ * supervision table of every run or of a piece of work's.
+ */
 export type MetricsArgs = {
   /** As given; when absent, `$CLAUDE_PROJECT_DIR`, else the current folder. */
   workspace?: string;
-} & ({ milestone: string } | { work: string } | { all: true });
+} & ({ milestone: string } | { work: string } | { all: true } | { supervision: true; work: string | undefined });
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
-/** Throws `usage` (exit 64) unless exactly one of `--work`, `--milestone` and `--all` is given, well formed. */
+/**
+ * Throws `usage` (exit 64) unless exactly one of `--work`, `--milestone` and `--all` is given, well
+ * formed, or `--supervision` with at most `--work`.
+ */
 export function parseMetricsArgs(argv: string[]): MetricsArgs {
   let parsed;
   try {
@@ -32,6 +39,7 @@ export function parseMetricsArgs(argv: string[]): MetricsArgs {
         work: { type: "string" },
         milestone: { type: "string" },
         all: { type: "boolean" },
+        supervision: { type: "boolean" },
         workspace: { type: "string" },
       },
       strict: true,
@@ -42,6 +50,12 @@ export function parseMetricsArgs(argv: string[]): MetricsArgs {
   }
   const v = parsed.values;
   if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0] ?? ""}`);
+  if (v.supervision === true) {
+    if (v.milestone !== undefined || v.all === true) throw usage("--supervision takes only --work");
+    if (v.workspace === "") throw usage("--workspace is empty");
+    if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${v.work}`);
+    return { supervision: true, work: v.work, workspace: v.workspace };
+  }
   const given = [v.work !== undefined, v.milestone !== undefined, v.all === true].filter(Boolean).length;
   if (given !== 1) throw usage("give exactly one of --work, --milestone and --all");
   if (v.workspace === "") throw usage("--workspace is empty");
@@ -233,6 +247,142 @@ export function tallyBy(runs: RunRecord[], key: (r: RunRecord) => string | undef
   return [...groups.entries()].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : byId(a, b)));
 }
 
+/** A run's supervision, from its record alone (spec 5.6.6): never a log, a steer or a report. */
+export interface Supervision {
+  runs: number;
+  /** Stopped at the time cap (`reason: timeout`). */
+  cap: number;
+  /** Stopped at the budget (`reason: budget`). */
+  budget: number;
+  /** Stopped by a signal (`reason: SIGTERM` and the like). */
+  signal: number;
+  /** `longestSilenceS` at least `stallMinutes` × 60; a record without `stallMinutes` never is. */
+  stalled: number;
+  /** A run some record `continues`. */
+  continued: number;
+  /** Over the runs that ended `done`: what each spent, per unit, and its longest silence. */
+  spent: Record<BudgetUnit, number[]>;
+  silenceS: number[];
+}
+
+/** The runs some record (of any work) continues. */
+export function continuedIds(runs: RunRecord[]): Set<string> {
+  return new Set(runs.flatMap((r) => (typeof r.continues === "string" ? [r.continues] : [])));
+}
+
+/** True when `r`'s longest silence reached its stall limit, both recorded. */
+function stalled(r: RunRecord): boolean {
+  const limit = r.stallMinutes;
+  const silence = r.longestSilenceS;
+  return (
+    typeof limit === "number" && Number.isFinite(limit) && limit > 0 &&
+    typeof silence === "number" && Number.isFinite(silence) && silence >= limit * 60
+  );
+}
+
+/** What `r` spent in `unit`, when its record holds a figure. */
+function spentIn(r: RunRecord, unit: BudgetUnit): number | undefined {
+  const spent: unknown = r.spent;
+  if (typeof spent !== "object" || spent === null || Array.isArray(spent)) return undefined;
+  const v: unknown = (spent as Record<string, unknown>)[unit];
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+function noSupervision(): Supervision {
+  const spent = {} as Record<BudgetUnit, number[]>;
+  for (const unit of BUDGET_UNITS) spent[unit] = [];
+  return { runs: 0, cap: 0, budget: 0, signal: 0, stalled: 0, continued: 0, spent, silenceS: [] };
+}
+
+/** Adds `r` to `s`; `continued` holds the ids some record continues (`continuedIds`). */
+function addSupervision(s: Supervision, r: RunRecord, continued: Set<string>): void {
+  s.runs++;
+  if (r.state === "stopped") {
+    if (r.reason === "timeout") s.cap++;
+    else if (r.reason === "budget") s.budget++;
+    else if (typeof r.reason === "string" && /^SIG[A-Z0-9]+$/.test(r.reason)) s.signal++;
+  }
+  if (stalled(r)) s.stalled++;
+  if (continued.has(r.id)) s.continued++;
+  if (r.state !== "done") return;
+  for (const unit of BUDGET_UNITS) {
+    const n = spentIn(r, unit);
+    if (n !== undefined) s.spent[unit].push(n);
+  }
+  const silence = r.longestSilenceS;
+  if (typeof silence === "number" && Number.isFinite(silence) && silence >= 0) s.silenceS.push(silence);
+}
+
+/** `runs`' supervision; `continued` as `continuedIds` gives it over every record. */
+export function collectSupervision(runs: RunRecord[], continued: Set<string>): Supervision {
+  const s = noSupervision();
+  for (const r of runs) addSupervision(s, r, continued);
+  return s;
+}
+
+/** `runs`' supervision per role and engine: roles in the role table's order, then by name; Claude first, then engines by name. */
+export function supervisionBy(runs: RunRecord[], continued: Set<string>): [string, string, Supervision][] {
+  const groups = new Map<string, Map<string, Supervision>>();
+  for (const r of runs) {
+    const byEngine = groups.get(r.role) ?? new Map<string, Supervision>();
+    const s = byEngine.get(engineOf(r)) ?? noSupervision();
+    addSupervision(s, r, continued);
+    byEngine.set(engineOf(r), s);
+    groups.set(r.role, byEngine);
+  }
+  const others = [...groups.keys()].filter((role) => !ROLES.includes(role)).sort(byName);
+  const rows: [string, string, Supervision][] = [];
+  for (const role of [...ROLES, ...others]) {
+    const byEngine = groups.get(role);
+    if (byEngine === undefined) continue;
+    const engines = [...byEngine.keys()].sort((a, b) => (a === "claude" ? -1 : b === "claude" ? 1 : byName(a, b)));
+    for (const engine of engines) rows.push([role, engine, byEngine.get(engine) ?? noSupervision()]);
+  }
+  return rows;
+}
+
+/** A figure with at most two decimals, trailing zeros dropped; `—` for none (R181). */
+function figure(n: number | undefined): string {
+  return n === undefined ? "—" : String(Math.round(n * 100) / 100);
+}
+
+function median(ns: number[]): number | undefined {
+  if (ns.length === 0) return undefined;
+  const sorted = [...ns].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const hi = sorted[mid] ?? 0;
+  return sorted.length % 2 === 1 ? hi : ((sorted[mid - 1] ?? 0) + hi) / 2;
+}
+
+function largest(ns: number[]): number | undefined {
+  return ns.length === 0 ? undefined : Math.max(...ns);
+}
+
+/**
+ * The supervision table (spec 5.6.6): a header, then a row per role and engine, the cells
+ * left-aligned in columns two spaces apart. A median or a maximum over no `done` run, or of a unit
+ * no `done` run spent, is `—`.
+ */
+export function supervisionTable(rows: [string, string, Supervision][]): string[] {
+  const header = ["role", "engine", "runs", "cap", "budget", "signal", "stalled", "continued"];
+  for (const unit of BUDGET_UNITS) header.push(`done ${unit} median`, `done ${unit} max`);
+  header.push("done silence s median", "done silence s max");
+  const cells = [header];
+  for (const [role, engine, s] of rows) {
+    const row = [role, engine, ...[s.runs, s.cap, s.budget, s.signal, s.stalled, s.continued].map(String)];
+    for (const unit of BUDGET_UNITS) row.push(figure(median(s.spent[unit])), figure(largest(s.spent[unit])));
+    row.push(figure(median(s.silenceS)), figure(largest(s.silenceS)));
+    cells.push(row);
+  }
+  const widths = header.map((_, i) => Math.max(...cells.map((row) => (row[i] ?? "").length)));
+  return cells.map((row) => row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join("  ").trimEnd());
+}
+
+/** `supervision: <n> stalled, <n> budget-stopped, 0 steered, <n> continued` (R165: no run is steered before Task 28). */
+export function formatSupervision(s: Supervision): string {
+  return `supervision: ${s.stalled} stalled, ${s.budget} budget-stopped, 0 steered, ${s.continued} continued`;
+}
+
 /** `<h>h<mm>m`, to the nearest minute. */
 export function formatDuration(ms: number): string {
   const minutes = Math.round(ms / 60_000);
@@ -372,11 +522,19 @@ export function formatLessons(l: Lessons): string {
  * (`lessonsApplied`, from `workspace`'s run folders; a brief it can't read is an unreadable record). With a run of an engine other than Claude
  * among those counted, each adds the runs by engine and the usage (`formatUsage`). `--all` gives each
  * piece of work's runs, worker time, cost and its usage when any, then the runs that name none (records from before 0.2.0) as `unrecorded`.
+ * `--work` ends with its `supervision:` line (`formatSupervision`). `--supervision` gives the
+ * supervision table (`supervisionTable`) of every run, or of the piece of work's: from the records
+ * alone, never a log or a brief.
  */
 export function metricsLines(args: MetricsArgs, records: Records, workspace: string): string[] {
   let lines: string[];
   let unreadable = records.unreadable;
-  if ("milestone" in args) {
+  if ("supervision" in args) {
+    const runs = args.work === undefined ? records.runs : records.runs.filter((r) => r.work === args.work);
+    lines = runs.length === 0
+      ? [args.work === undefined ? "no runs" : `no runs for ${args.work}`]
+      : supervisionTable(supervisionBy(runs, continuedIds(records.runs)));
+  } else if ("milestone" in args) {
     lines = summaryLines(args.milestone, collectMetrics(records.runs.filter((r) => r.milestone === args.milestone)));
   } else if ("work" in args) {
     const runs = records.runs.filter((r) => r.work === args.work);
@@ -391,6 +549,7 @@ export function metricsLines(args: MetricsArgs, records: Records, workspace: str
       const lessons = lessonsApplied(workspace, runs, records.folders);
       lines.push(formatLessons(lessons));
       unreadable += lessons.unreadable;
+      lines.push(formatSupervision(collectSupervision(runs, continuedIds(records.runs))));
     }
   } else {
     lines = tallyBy(records.runs, (r) => r.work).map(

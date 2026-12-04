@@ -214,7 +214,7 @@ usage: factory-init <project> --repo <path> [--workspace <dir>] [--scope <folder
        factory-init --git-preview <folder>
 usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <dir>]
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
-usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]
+usage: factory-metrics --work <slug> | --milestone <id> | --all | --supervision [--work <slug>] [--workspace <dir>]
 usage: factory-bar show [--work <slug>] | waive <slug> <item>[,<item>] --said "<words>" | restore <slug> <item>[,<item>] [--workspace <dir>]
 usage: factory-memory add --kind lesson|works|fact|owner --roles <r>[,<r>] [--tags <t>[,<t>]] [--from <ref>[,<ref>]|none] --owner-inferred "<what>"|--inferred "<what>"|--worker <run-id>|--repo <path>@<sha7> [--measure "<m>" --baseline "<b>"] [--replaces <id>] [--open-rewrite-of <id>] --body "<text>"
 usage: factory-memory verify <id> --how "<how>" | --outcome held|no-effect|worse --evidence "<counts, run ids>"
