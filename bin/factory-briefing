@@ -78,6 +78,20 @@
 # and an old level name given by its new one; a time window at or past its end is `Autonomy window
 # ended at <HH:MM>: digest due`. A malformed window, which factory-config ignores, gives no line
 # (PF24), and so does a time date can't read.
+#
+# The additions and waived lines (spec 5.1.4, 5.2, 6.4; R163, R168), under "Needs attention", after
+# the upgrade line and before the runs. Each additions file, roles/architect.add.md and
+# roles/builder.add.md, is `roles/<name>.add.md: <n> lines added to a library role` (`1 line`), <n>
+# counted as readAdditions in src/config/resolve.ts counts it, or `roles/<name>.add.md: ?` for one
+# the tools refuse (a link, not a regular file, a second name, over 16 KB, empty, front matter).
+# Then, for each work in flight (a `proposals/<slug>/STATUS.md` that is a regular file with no
+# `stopped:` line), `waived (<slug>): <item>, <item>`: the items its waivers file,
+# ~/.config/software-factory/waivers/<project>/<slug>.md, holds waived (as waivedSet in
+# src/bar/waivers.ts takes them), each that isn't of 5.2's fixed list printed "?", or `waived
+# (<slug>): ?` for a file (or a folder on the way) that is a link, not a regular file with one name,
+# unreadable, or not in the form factory-bar writes. The project is the `project` line of the
+# `[factory]` section of the workspace's own .git/config, read as text, never by git and never from
+# factory.md; with none in the project-name form, no waived line is printed.
 
 usage='usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]'
 hook=0
@@ -172,6 +186,25 @@ re_blank=$'^[ \t]*$'
 WINDOW_LIMIT=1024
 re_time='20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}'
 re_window="^level: (all-decisions|major-decisions|autonomous|guided|balanced)${nl}(scope: milestone ([A-Za-z0-9]{1,40})|scope: work ([a-z0-9]{1,40})|until: (${re_time}))${nl}started: (${re_time})${nl}decision: D[0-9]{4}(${nl})?\$"
+# The waivers' fixed lists (src/bar/waivers.ts's CHECK_ITEMS, src/config/resolve.ts's ROLES and
+# EFFORTS, each in its order: a test pins them) and the forms of a waivers file's lines.
+check_items='design-check|design-review|design-security-review|architecture-review|security-review|scenarios|final-review'
+library_roles='architect|design-checker|design-reviewer|builder|task-reviewer|architecture-reviewer|security-reviewer|scenario-writer|verifier|stand-in-builder|final-reviewer|board-product|board-architecture|board-risk'
+efforts='low|medium|high|xhigh|max'
+re_check_item="^($check_items)\$"
+re_role_item="^(effort:($library_roles)=($efforts)|model:($library_roles)=(sonnet|opus|fable|claude-(sonnet|opus|fable)-[a-z0-9-]+))\$"
+re_waiver_heading='^## [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} · (waive|restore)$'
+re_waiver_items='^- items: (.+)$'
+re_waiver_said='^- said: "([^"\\]|\\.)*"$'
+re_waiver_by="^- by: factory-bar [0-9]+\\.[0-9]+\\.[0-9]+, at the owner's prompt\$"
+# A work's slug (WORK_SLUG), a project's name (PROJECT_NAME), and its line in .git/config.
+re_slug='^[a-z0-9]{1,40}$'
+re_project='^[a-z0-9][a-z0-9-]{0,40}$'
+re_git_section='^[[:space:]]*\[([^]]*)\][[:space:]]*$'
+re_git_project='^[[:space:]]*project[[:space:]]*=[[:space:]]*([^[:space:]]*)[[:space:]]*$'
+# The most an additions file may hold (src/config/resolve.ts's ADDITIONS_MAX).
+ADDITIONS_MAX=16384
+re_front_matter=$'^(\xef\xbb\xbf)?---[ \t]*\r?(\n|$)'
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
 byte() {
@@ -674,6 +707,190 @@ window_line() {
   return 0
 }
 
+# Sets `content` to the whole text of $1, a regular file and no link. Returns 1 when it isn't one,
+# can't be read, or holds a NUL or more than $2 bytes.
+read_plain() {
+  content=''
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
+  : <"$1" || return 1
+  {
+    # As read_record's read: status 0 means a NUL or more than $2 bytes.
+    if IFS= read -r -d '' -n $(($2 + 1)) content; then return 1; fi
+  } <"$1"
+}
+
+# Appends to `notes` a line for each additions file, roles/architect.add.md and roles/builder.add.md
+# (spec 5.1.4): the count of the lines the runner appends (its text trimmed, as readAdditions in
+# src/config/resolve.ts counts them), or "?" for one the tools refuse: a link, not a regular file,
+# one with a second name, over 16 KB, empty, or with front matter.
+additions_lines() {
+  local role file links l i first last n
+  for role in architect builder; do
+    file=roles/$role.add.md
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    n='?'
+    if read_plain "$file" $ADDITIONS_MAX && ! [[ $content =~ $re_front_matter ]]; then
+      # The lines from the first to the last that holds more than white space: the text trimmed.
+      i=0 first=0 last=0
+      while IFS= read -r l || [ -n "$l" ]; do
+        i=$((i + 1))
+        if [[ $l == *[![:space:]]* ]]; then
+          [ $first -gt 0 ] || first=$i
+          last=$i
+        fi
+      done <"$file"
+      links=$(/usr/bin/stat -f '%l' "$file") || links=''
+      if [ $first -gt 0 ] && [ "$links" = 1 ]; then
+        n=$((last - first + 1))
+        if [ $n = 1 ]; then n='1 line'; else n="$n lines"; fi
+        n="$n added to a library role"
+      fi
+    fi
+    notes+="  $file: $n$nl"
+  done
+}
+
+# Sets `project` to the name the workspace (the current folder) records as factory.project in its
+# own .git/config, read as text, never by git: the last `project` line of its [factory] section, as
+# `git config --get` takes it, through clean and the project-name pattern; empty when there is none.
+recorded_project() {
+  local rest line section='' value=''
+  project=''
+  [ -d .git ] && [ ! -L .git ] || return 0
+  read_plain .git/config $LIMIT || return 0
+  rest=$content
+  while [ -n "$rest" ]; do
+    if [[ $rest == *$nl* ]]; then
+      line=${rest%%$nl*}
+      rest=${rest#*$nl}
+    else
+      line=$rest
+      rest=''
+    fi
+    line=${line%$'\r'}
+    if [[ $line =~ $re_git_section ]]; then
+      section=${BASH_REMATCH[1]}
+    elif [ "$section" = factory ] && [[ $line =~ $re_git_project ]]; then
+      value=${BASH_REMATCH[1]}
+    fi
+  done
+  clean "$value" 0
+  if [ $pure = 1 ] && [[ $line =~ $re_project ]]; then project=$line; fi
+  return 0
+}
+
+# Adds item $2 to `held` (newline-separated, from and to a newline) on a waive ($1), or takes it
+# away on a restore, as waivedSet does: an item waived again keeps its place.
+waiver_item() {
+  if [ "$1" = waive ]; then
+    [[ $held == *"$nl$2$nl"* ]] || held+="$2$nl"
+  else
+    held=${held/"$nl$2$nl"/$nl}
+  fi
+}
+
+# Sets `waived` to the items of work $2's waivers file in folder $1 that no later restore took
+# back (waivedSet in src/bar/waivers.ts, `prototype` as every check item), in order, joined by
+# ", ", each that isn't of 5.2's fixed list (a check item, or effort:<role>=<effort> or
+# model:<role>=<model> for a library role) as "?"; empty when there is no file, or nothing is
+# waived. Returns 1 when the waivers folder or $1 is a link or not a folder; the file is a link,
+# not a regular file, has a second name, can't be read or is over LIMIT; or its lines aren't in
+# the form factory-bar writes them (an item aside).
+read_waivers() {
+  local dir=$1 slug=$2 file=$1/$2.md at rest line kind items item links n=0 i=1 held=$nl
+  local -a ls
+  waived=''
+  for at in "${dir%/*}" "$dir"; do
+    [ -e "$at" ] || [ -L "$at" ] || return 0
+    [ -d "$at" ] && [ ! -L "$at" ] || return 1
+  done
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  read_plain "$file" $LIMIT || return 1
+  links=$(/usr/bin/stat -f '%l' "$file") || return 1
+  [ "$links" = 1 ] || return 1
+  rest=${content%$nl}
+  while [ -n "$rest" ]; do
+    if [[ $rest == *$nl* ]]; then
+      ls[n]=${rest%%$nl*}
+      rest=${rest#*$nl}
+    else
+      ls[n]=$rest
+      rest=''
+    fi
+    n=$((n + 1))
+  done
+  [ $n -gt 0 ] && [ "${ls[0]}" = "# Waivers: $slug" ] || return 1
+  while [ $i -lt $n ]; do
+    if [ -z "${ls[i]}" ]; then
+      i=$((i + 1))
+      continue
+    fi
+    [[ ${ls[i]} =~ $re_waiver_heading ]] || return 1
+    kind=${BASH_REMATCH[1]}
+    i=$((i + 1))
+    [ $i -lt $n ] && [[ ${ls[i]} =~ $re_waiver_items ]] || return 1
+    items=${BASH_REMATCH[1]},
+    i=$((i + 1))
+    if [ "$kind" = waive ]; then
+      [ $i -lt $n ] && [[ ${ls[i]} =~ $re_waiver_said ]] || return 1
+      i=$((i + 1))
+      [ $i -lt $n ] && [[ ${ls[i]} =~ $re_waiver_by ]] || return 1
+      i=$((i + 1))
+    fi
+    [ $i -ge $n ] || [ -z "${ls[i]}" ] || return 1
+    while [ -n "$items" ]; do
+      item=${items%%,*}
+      items=${items#*,}
+      if [ "$item" = prototype ]; then
+        rest=$check_items'|'
+        while [ -n "$rest" ]; do
+          waiver_item "$kind" "${rest%%|*}"
+          rest=${rest#*|}
+        done
+      else
+        waiver_item "$kind" "$item"
+      fi
+    done
+  done
+  rest=${held#$nl}
+  while [ -n "$rest" ]; do
+    item=${rest%%$nl*}
+    rest=${rest#*$nl}
+    clean "$item" 200
+    if [ $pure = 1 ] && { [[ $line =~ $re_check_item ]] || [[ $line =~ $re_role_item ]]; }; then
+      waived+=", $line"
+    else
+      waived+=', ?'
+    fi
+  done
+  waived=${waived#, }
+  return 0
+}
+
+# Appends to `notes` a `waived (<slug>): <items>` line for each work in flight (R168: a slug's
+# proposals/<slug>/STATUS.md is a regular file with no `stopped:` line) whose waivers file, in
+# ~/.config/software-factory/waivers/<project>/, holds a waived item, and `waived (<slug>): ?` for
+# one read_waivers can't read. The project is the one .git/config records ($project), never
+# factory.md's; with none recorded, nothing is read.
+waiver_lines() {
+  local f slug
+  [ -n "$project" ] && [ -n "${HOME:-}" ] || return 0
+  [ -d proposals ] && [ ! -L proposals ] || return 0
+  for f in proposals/*/STATUS.md; do
+    slug=${f#proposals/}
+    slug=${slug%/STATUS.md}
+    [[ $slug =~ $re_slug ]] && [ "$slug" != unrecorded ] || continue
+    [ -d "proposals/$slug" ] && [ ! -L "proposals/$slug" ] && [ -f "$f" ] && [ ! -L "$f" ] || continue
+    # A STATUS.md read whole with a stopped: line is a stopped work; one too big to read is not.
+    if read_plain "$f" $LIMIT && [[ $nl$content == *"${nl}stopped:"* ]]; then continue; fi
+    if read_waivers "$HOME/.config/software-factory/waivers/$project" "$slug"; then
+      [ -z "$waived" ] || notes+="  waived ($slug): $waived$nl"
+    else
+      notes+="  waived ($slug): ?$nl"
+    fi
+  done
+}
+
 # True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init
 # made, exactly. A list that isn't the user's, or that its group or others can write, counts for nothing.
 registered() {
@@ -692,7 +909,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named task
-  local attention='' running='' run_secs age version upgrade window
+  local attention='' running='' run_secs age version upgrade window notes='' project waived
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
@@ -721,6 +938,9 @@ briefing() {
   plugin_version
   upgrade_line
   window_line
+  additions_lines
+  recorded_project
+  waiver_lines
 
   [ -r ledger/progress.md ] || return 1
   ledger=$(/usr/bin/tail -c $((LIMIT + 1)) ledger/progress.md && printf .) || return 1
@@ -819,6 +1039,7 @@ briefing() {
     [ $ledger_n -lt 2 ] || quote "$h2"
     quote "$h3"
   fi
+  attention=$notes$attention
   [ -z "$upgrade" ] || attention="  $upgrade$nl$attention"
   if [ -n "$attention" ]; then
     emit 'Needs attention:'
