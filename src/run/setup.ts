@@ -26,6 +26,7 @@ import {
 } from "../config/resolve.ts";
 import { roleBudget, roleStall, roleTimeout } from "../config/resolve.ts";
 import type { Budget, CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
+import type { ClaudeAccountIo } from "../engines/claude.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
@@ -52,6 +53,8 @@ import type { WorkerGone } from "./clone.ts";
 import { whyRunMayLive } from "./control.ts";
 import { workerPathOf, workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
+import { decide, READING_CAP_MS } from "./reserve.ts";
+import type { PlanReserve, ReadingIo } from "./reserve.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
@@ -111,6 +114,12 @@ export interface RunIo {
    * its last look. Nothing unless a test sets it.
    */
   faultAt?: (at: "login-reaped" | "worker-exited" | "close-scrubbed") => void;
+  /** The reserve's clock, in ms since the epoch: `Date.now` unless a test sets it. */
+  nowMs?: () => number;
+  /** What the reserve's sharing check (`sharesCoordinator`) runs `claude auth status` with: `spawnSync`'s unless a test sets it. */
+  accountIo?: ClaudeAccountIo;
+  /** How long the reserve's reading run may take, in ms: `READING_CAP_MS` unless a test sets it. */
+  readingCapMs?: number;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -170,6 +179,8 @@ export interface Plan {
   workers: WorkersFolder | undefined;
   /** The main checkout and the workspace's control files, before anything is made (step 5). */
   before: Snapshot;
+  /** The coordinator's reserve (spec 5.6.7), for a role on the engine sharing its subscription: its line, the move, what the claim writes. */
+  reserve?: PlanReserve;
 }
 
 /**
@@ -303,7 +314,7 @@ function readText(path: string, code: string, what: string): string {
  * role, the run is Opus at `xhigh`, `--effort` set aside, with a note on stderr. Else the effort is
  * `--effort`, else the role's.
  */
-function withFableRule(
+export function withFableRule(
   c: Effective,
   args: RunArgs,
   rc: { model: string; effort: Effort; fableFallback: boolean },
@@ -361,7 +372,7 @@ function belowWhat(model: string, effort: Effort, floor: Floor): string {
  * `effort-unsupported`. A settings line's fault was reported first, as `bad-config` (`validate`);
  * these are `--model`'s and `--effort`'s.
  */
-function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
+export function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
   const id = engine.modelId(c, model);
   if (id === undefined) {
     const advice = tableAdvice(engine.name, model);
@@ -497,7 +508,12 @@ export function prepare(given: RunArgs, io: RunIo): Plan {
   }
   const rc = roleConfig(c, args.role);
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
-  const engine = engineNamed(rc.engine, engines);
+  const roleEngine = engineNamed(rc.engine, engines);
+  const places = { repo, workspace: c.workspace, codeRoot: setting(c, "sandbox.code-root"), project };
+  const readingIo = (): ReadingIo => readingIoFor(c, l, roleEngine, engines, io, places);
+  const reserve = decide({ c, args, rc, engine: roleEngine, engines, builders, l, io, runsDir, readingIo });
+  // Past the reserve, the run is the alternative's: its engine, model, effort and budget (spec 5.6.7).
+  const engine = reserve?.move?.engine ?? roleEngine;
   const { model, effort, fableFallback } = withFableRule(c, args, rc, engine, builders, io);
   checkBar(c, args, l, ownerGitEnv(io.env), model, effort);
   const engineModel = mappedModel(c, engine, model, effort);
@@ -508,7 +524,7 @@ export function prepare(given: RunArgs, io: RunIo): Plan {
   }
   const timeoutMinutes = roleTimeout(c, args.role);
   const stall = roleStall(c, args.role);
-  const budget = roleBudget(c, args.role);
+  const budget = reserve?.move !== undefined ? reserve.move.budget : roleBudget(c, args.role);
 
   const env = ownerGitEnv(io.env);
   checkRepo(repo, env);
@@ -590,6 +606,51 @@ export function prepare(given: RunArgs, io: RunIo): Plan {
     cap: capFor(c, role),
     workers,
     before,
+    ...(reserve !== undefined ? { reserve } : {}),
+  };
+}
+
+/**
+ * The reserve's reading run's seam (spec 5.6.7): the workers' sandbox and environment, those of a
+ * Claude worker on Sonnet at `low`, working in an empty folder of its own under the project's
+ * worktrees folder, its profile written beside it, with a marker of its own.
+ */
+function readingIoFor(
+  c: Effective,
+  l: Layout,
+  engine: Engine,
+  engines: readonly Engine[],
+  io: RunIo,
+  at: { repo: string; workspace: string; codeRoot: string; project: string },
+): ReadingIo {
+  return {
+    capMs: io.readingCapMs ?? READING_CAP_MS,
+    parent: join(l.worktreesRoot, at.project),
+    wrap(clone, runTmp, profileDir) {
+      const r: EngineRun = { modelId: "sonnet", effort: "low", clone, runTmp, roleFile: join(clone, ".factory-input/role.md"), sessionId: randomUUID() };
+      const marker = runMarker(at.project, `r0000${process.pid}`);
+      const env = workerSpawnEnv(io.env, { runTmp, runId: marker, l, engines, control: engine.controlEnv(r, l) });
+      const { home, pluginRoot, factoriesRoot, worktreesRoot } = l;
+      const sp: SandboxPaths = {
+        home,
+        pluginRoot,
+        factoriesRoot,
+        worktreesRoot,
+        clone,
+        runTmp,
+        repo: at.repo,
+        workspace: at.workspace,
+        codeRoot: at.codeRoot,
+        extraWritable: paths(c, "sandbox.writable"),
+        extraDenyRead: paths(c, "sandbox.deny-read"),
+      };
+      const places = { workspace: at.workspace, codeRoot: at.codeRoot };
+      const profile = sandboxProfile(sp, profileRules(engine, r, l, engines, places), { cloneWritable: true });
+      const file = writeProfile(profileDir, PROFILE_FILE, profile);
+      const program = engine.program ? engine.program(env) : engine.command;
+      if (program === undefined) throw refuse("engine-missing", `no executable ${engine.command} on the workers' PATH`);
+      return { argv: [SANDBOX_EXEC, "-f", file, program], env, marker };
+    },
   };
 }
 
@@ -719,6 +780,7 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `engine: ${plan.engine.name}`,
     `engine model: ${plan.engineModel}`,
     ...(plan.fableFallback ? ["fable fallback: true"] : []),
+    ...(plan.reserve !== undefined ? [plan.reserve.line] : []),
     ...plan.engine.stage(engineRun(plan, p), plan.prompt).map((f) => `staged: ${f.path}${f.readOnly ? " (read-only)" : ""}`),
     ...(plan.continues === undefined
       ? [`base: ${plan.base}`]

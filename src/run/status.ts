@@ -122,6 +122,17 @@ export interface RunRecord {
    * `replaced-by <run-id>` or `abandoned`. The briefing no longer lists a closed run.
    */
   handled?: string;
+  /**
+   * A run moved off the coordinator's Claude subscription past its reserve (spec 5.6.7): the engine
+   * it moved from, why (the window past `reserve.at`, `rejected`, or `unknown`), the windows' use in
+   * whole percents, and when the reading was taken.
+   */
+  reserve?: {
+    from: string;
+    reason: "five-hour" | "weekly" | "rejected" | "unknown";
+    windows: { fiveHour?: number; sevenDay?: number };
+    readAt?: string;
+  };
 }
 
 /** R9's `status` line: `<state> <role> <pid> <resets-at|->`. */
@@ -157,11 +168,30 @@ export function readRun(runDir: string): RunRecord {
     !("id" in v && typeof v.id === "string") ||
     !("role" in v && typeof v.role === "string") ||
     !("pid" in v && isPid(v.pid)) ||
-    !("state" in v && RUN_STATES.some((s) => s === v.state))
+    !("state" in v && RUN_STATES.some((s) => s === v.state)) ||
+    ("reserve" in v && !isReserve(v.reserve))
   ) {
     throw new FactoryError("bad-run-record", `${path} is not a run record`);
   }
   return v as RunRecord;
+}
+
+const RESERVE_REASONS: readonly unknown[] = ["five-hour", "weekly", "rejected", "unknown"];
+const RESERVE_KEYS: readonly string[] = ["from", "reason", "windows", "readAt"];
+const isPercent = (x: unknown): boolean => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 100);
+
+/** A record's `reserve`, strictly: its keys alone, each of its form. */
+function isReserve(v: unknown): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  if (!Object.keys(v).every((k) => RESERVE_KEYS.includes(k))) return false;
+  const r = v as { from?: unknown; reason?: unknown; windows?: unknown; readAt?: unknown };
+  if (typeof r.from !== "string" || !RESERVE_REASONS.includes(r.reason)) return false;
+  if (r.readAt !== undefined && (typeof r.readAt !== "string" || Number.isNaN(Date.parse(r.readAt)))) return false;
+  const w = r.windows;
+  if (typeof w !== "object" || w === null || Array.isArray(w)) return false;
+  if (!Object.keys(w).every((k) => k === "fiveHour" || k === "sevenDay")) return false;
+  const ws = w as { fiveHour?: unknown; sevenDay?: unknown };
+  return isPercent(ws.fiveHour) && isPercent(ws.sevenDay);
 }
 
 /** The run folders in `runsDir`, by number. */

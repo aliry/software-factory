@@ -55,7 +55,7 @@ describe("committing runs", { skip: process.platform !== "darwin" }, () => {
       assert.equal(r.code, 75, `${role}: ${r.stderr}`);
       assert.match(r.stderr, /parallel-cap: 1 live run\(s\) under parallel\.builders/);
     }
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")), ["r0001"]);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).filter((n) => n !== "reserve.json"), ["r0001"]);
   });
 
   test("a live record that says it commits counts under parallel.builders, whatever its kind or role file", async (t) => {
