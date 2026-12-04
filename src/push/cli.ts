@@ -181,8 +181,9 @@ export interface PushOptions {
 
 /**
  * Pushes the main branch to the remote `push.remote` names, with exactly `git -C <repo> -c
- * core.hooksPath=<hooks> -c core.fsmonitor=false push --no-force-with-lease --no-follow-tags
- * --no-recurse-submodules --end-of-options <remote> <sha>:refs/heads/<main>`, where `<sha>` is the
+ * core.hooksPath=<hooks> -c core.fsmonitor=false -c core.useReplaceRefs=false push
+ * --no-force-with-lease --no-follow-tags --no-recurse-submodules --end-of-options <remote>
+ * <sha>:refs/heads/<main>`, where `<sha>` is the
  * main branch's commit, read once and reported, and `<hooks>` is the product repo's own hooks
  * folder (`repoHooks`), with the pins of `pinnedGit`. The push runs with no terminal, no credential
  * prompt (`GIT_TERMINAL_PROMPT=0`) and a time limit. Returns the line to print. Before any git runs,

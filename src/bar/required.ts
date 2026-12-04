@@ -84,17 +84,17 @@ const badRecord = (message: string): FactoryError => new FactoryError("bad-run-r
 
 /**
  * Whether `r` counts as a run of library role `role` at `floor` (5.1.3): of that role and its kind
- * (else `custom role`: a custom role, or a record of another kind, never stands in for a library
- * check); not stopped (`stopped (<reason>)`); `done` (else its state); `DONE` or
+ * (else `custom role` for a custom role, `another role` for another library role's record, `wrong
+ * kind` for a record of another kind: none stands in for a library check); not stopped (`stopped (<reason>)`); `done` (else its state); `DONE` or
  * `DONE_WITH_CONCERNS` (else its `workerStatus`, `missing` when it has none or another); not closed
  * (`closed`); no integrity entry (`integrity`); its model and effort meeting `floor` (`below its
  * floor`). Pure.
  */
 export function countedRun(r: RunRecord, role: string, floor: Floor): { counted: true } | { counted: false; why: string } {
   const no = (why: string): { counted: false; why: string } => ({ counted: false, why });
-  if (r.role !== role || !ROLES.includes(role) || (r.kind !== undefined && r.kind !== (KIND_OF[role] ?? "reviewer"))) {
-    return no("custom role");
-  }
+  if (!ROLES.includes(r.role) || !ROLES.includes(role)) return no("custom role");
+  if (r.role !== role) return no("another role");
+  if (r.kind !== undefined && r.kind !== (KIND_OF[role] ?? "reviewer")) return no("wrong kind");
   if (r.state === "stopped" || r.state === "stopped-limit") {
     // A record's reason reaches a message: only a word of the runner's form is quoted.
     const reason = r.reason !== undefined && /^[A-Za-z0-9_-]{1,40}$/.test(r.reason) ? r.reason : r.state;
@@ -117,7 +117,7 @@ type Requirement = {
   /** For a task review, the head reviewed. */
   at?: { run: string; head: string };
   /** For an ancestry check, the merged builder runs whose heads its base must hold. */
-  heads?: { run: string; head: string; present: boolean }[];
+  heads?: { run: string; head: string; merge?: string; present: boolean }[];
 };
 
 const noMilestone = (r: RunRecord): boolean => r.milestone === undefined;
@@ -144,7 +144,7 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
     const head = b.head ?? "";
     return { check: { name: "task review", forRun: b.id }, fits: (r) => r.base === head, at: { run: b.id, head } };
   };
-  const heads = merged.map((r) => ({ run: r.id, head: r.head ?? "", present: ev.merged.get(r.id) === "merged" }));
+  const heads = merged.map((r) => ({ run: r.id, head: r.head ?? "", merge: r.merged, present: ev.merged.get(r.id) === "merged" }));
 
   if (lane === "light") {
     reqs.push(...merged.map(taskReview));
@@ -235,7 +235,12 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
   const candidates = (q: Requirement): RunRecord[] =>
     runs.filter((r) => r.role === CHECKS[q.check.name]?.role && verdict(r).counted && q.fits(r));
   const looked = batchCheck(o.g, repo, [
-    ...new Set(ancestral.flatMap((q) => [...(q.heads ?? []).filter((h) => h.present).map((h) => h.head), ...candidates(q).map((r) => r.base)])),
+    ...new Set(
+      ancestral.flatMap((q) => [
+        ...(q.heads ?? []).flatMap((h) => (h.present || h.merge === undefined ? [h.head] : [h.head, h.merge])),
+        ...candidates(q).map((r) => r.base),
+      ]),
+    ),
   ]);
 
   const met: BarState["met"] = [];
@@ -251,7 +256,9 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     if (q.heads !== undefined) {
       const gone = q.heads.find((h) => !h.present || looked.get(h.head) !== "commit");
       if (gone !== undefined) {
-        missing.push({ check: { ...q.check, forRun: gone.run }, why: `${gone.run}'s head ${sha7(gone.head)} is not in the repo` });
+        // workState's `missing` is the head's or the merge's: the message names the one the repo lacks.
+        const what = looked.get(gone.head) === "commit" && gone.merge !== undefined ? `merge ${sha7(gone.merge)}` : `head ${sha7(gone.head)}`;
+        missing.push({ check: { ...q.check, forRun: gone.run }, why: `${gone.run}'s ${what} is not in the repo` });
         continue;
       }
       const holds = (r: RunRecord, h: { head: string }): boolean => looked.get(r.base) === "commit" && isAncestor(o.g, repo, h.head, r.base);

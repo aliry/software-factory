@@ -427,7 +427,8 @@ describe("counted runs", () => {
     assert.deepEqual(countedRun({ ...r, workerStatus: "DONE_WITH_CONCERNS" }, "verifier", floor), { counted: true });
     assert.deepEqual(countedRun({ ...r, model: "claude-opus-4-1" }, "verifier", floor), { counted: true });
     assert.deepEqual(countedRun({ ...r, state: "failed" }, "verifier", floor).counted, false);
-    assert.deepEqual(countedRun({ ...r, kind: "builder" }, "verifier", floor), { counted: false, why: "custom role" });
+    assert.deepEqual(countedRun({ ...r, kind: "builder" }, "verifier", floor), { counted: false, why: "wrong kind" });
+    assert.deepEqual(countedRun({ ...r, role: "security-reviewer" }, "verifier", floor), { counted: false, why: "another role" });
     assert.deepEqual(countedRun({ ...r, effort: "huge" }, "verifier", floor), { counted: false, why: "below its floor" });
     assert.deepEqual(
       countedRun({ ...r, role: "security-reviewer", model: "opus", effort: "xhigh" }, "security-reviewer", {
@@ -494,6 +495,20 @@ describe("ancestry", () => {
     assert.deepEqual(names(s.missing), ["security review r0005", "suite run r0005"]);
     assert.match(s.missing[0]?.why ?? "", /fedcba9 is not in the repo/);
     assert.ok(unmet(s) !== undefined);
+  });
+
+  test("a merged head whose merge commit is missing names the merge, not the head", (t) => {
+    const { f } = lightWork(t);
+    const r = check(f, "r0005", "builder", { task: "5" });
+    const head = f.commit(r.branch, { "src/r0005.txt": "r0005\n" }, "r0005: its work", r.base);
+    writeRun(f.workspace, { ...r, head, merged: NO_SHA, fetched: true });
+    check(f, "r0006", "task-reviewer", { base: head });
+    check(f, "r0007", "security-reviewer");
+    check(f, "r0008", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0005", "suite run r0005"]);
+    assert.equal(s.missing[0]?.why, `r0005's merge ${NO_SHA.slice(0, 7)} is not in the repo`);
+    assert.doesNotMatch(unmet(s) ?? "", /r0005's head/);
   });
 
   test("a review whose base is missing from the repo doesn't count, and is no git failure", (t) => {

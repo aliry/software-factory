@@ -9,9 +9,9 @@ import type { RunResult } from "./proc.ts";
  * repo, its worktrees and its main checkout: the one place their pins are written. Every call names
  * its folder by `-C`, pins the repo's own hooks folder (`-c core.hooksPath=<repoHooks>`) and turns
  * fsmonitor off (`-c core.fsmonitor=false`), whatever a config says, so no hook or monitor a work
- * tree holds ever runs; it turns replace refs off (`-c core.useReplaceRefs=false`; R192), since the
- * coordinator's `git` rule lets it write a replace ref (`git replace`) and a read that follows one
- * sees another commit than the one the tools land; a read adds `--no-optional-locks`, so it writes
+ * tree holds ever runs; it turns replace refs off (`-c core.useReplaceRefs=false`; R192), since a
+ * replace ref in the repo, whoever made it (the owner, a hook-less import, a later widened rule),
+ * makes a read see another commit than the one the tools land; a read adds `--no-optional-locks`, so it writes
  * nothing; and git gets the owner's environment less any GIT_* or XDG_* variable (`ownerGitEnv`).
  */
 
