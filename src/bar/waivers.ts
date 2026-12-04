@@ -222,6 +222,21 @@ export function formatWaiverBlock(ev: WaiverEvent): string {
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * Refuses an event the reader would refuse once written, so one bad call never leaves a file no
+ * reader takes again: no items or an item that isn't one (`bad-waiver-item`, 64), a waive without
+ * the owner's words or with words `checkSaid` refuses, a restore with words (`usage`, 64).
+ */
+function checkEvent(ev: WaiverEvent): void {
+  if (ev.items.length === 0) throw new FactoryError("bad-waiver-item", "a waiver names at least one item", 64);
+  for (const item of ev.items) {
+    const why = itemProblem(item);
+    if (why !== undefined) throw new FactoryError("bad-waiver-item", `${escaped(item.slice(0, 80))}: ${why}`, 64);
+  }
+  if (ev.kind === "waive") checkSaid(ev.said ?? "");
+  else if (ev.said !== undefined) throw new FactoryError("usage", "a restore takes no --said", 64);
+}
+
 function stamp(d: Date): string {
   const two = (n: number): string => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
@@ -234,7 +249,8 @@ function stamp(d: Date): string {
  * file that doesn't parse is never appended to), writes the whole new text to
  * `.<slug>.md.<pid>.tmp` in the same folder, then renames it over the file. The folder must exist:
  * `factory-init` and migration 0003 make it, so no forged folder is the first one
- * (`waiver-unreadable`, 65, otherwise). `faultAt` is the tests' seam between the two steps.
+ * (`waiver-unreadable`, 65, otherwise). Before any of it, `ev` is checked as the reader would
+ * check it (`checkEvent`). `faultAt` is the tests' seam between the two steps.
  */
 export function appendWaiver(
   l: Pick<Layout, "configRoot">,
@@ -244,6 +260,7 @@ export function appendWaiver(
   io: { now?: () => Date; faultAt?: (at: "temp-written") => void; lockWaitMs?: number } = {},
 ): void {
   const { root, dir, file } = where(l, project, slug);
+  checkEvent(ev);
   if (!checkDir(dir, root, "waiver-unreadable")) {
     const fix = "factory-init or factory-upgrade makes it; a write never does";
     throw new FactoryError("waiver-unreadable", `${dir} is absent: ${fix}`, 65);

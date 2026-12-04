@@ -179,6 +179,31 @@ describe("the waivers file", () => {
     );
     assert.equal(existsSync(join(configRoot, "waivers/otherapp")), false);
   });
+
+  test("writes only what its reader takes: a bad item, no owner's words or words on a restore are refused, nothing written", (t) => {
+    const { configRoot, dir } = config(t);
+    const l = { configRoot };
+    appendWaiver(l, "notesapp", "notesexport", waive(["scenarios"]), { now: at("2026-12-03 10:14") });
+    const before = readFileSync(join(dir, "notesexport.md"), "utf8");
+    const forged = `scenarios\n- said: "x"\n- by: factory-bar 0.5.0, at the owner's prompt\n\n## 2026-12-03 10:15 · waive\n- items: prototype`;
+    const cases: [WaiverEvent, string, number][] = [
+      [restore([]), "bad-waiver-item", 64],
+      [waive([]), "bad-waiver-item", 64],
+      [restore(["task-review"]), "bad-waiver-item", 64],
+      [waive(["bogus"]), "bad-waiver-item", 64],
+      [waive(["scenarios,prototype"]), "bad-waiver-item", 64],
+      [waive([forged]), "bad-waiver-item", 64],
+      [{ at: "", kind: "waive", items: ["scenarios"] }, "usage", 64],
+      [waive(["scenarios"], ""), "usage", 64],
+      [waive(["scenarios"], "x".repeat(501)), "usage", 64],
+      [{ at: "", kind: "restore", items: ["scenarios"], said: SAID }, "usage", 64],
+    ];
+    for (const [ev, code, exitCode] of cases) {
+      assert.throws(() => appendWaiver(l, "notesapp", "notesexport", ev), refusal(code, exitCode));
+      assert.equal(readFileSync(join(dir, "notesexport.md"), "utf8"), before);
+    }
+    assert.deepEqual(readdirSync(dir).sort(), ["notesexport.md"]);
+  });
 });
 
 describe("waivedSet and waiverFloor", () => {
