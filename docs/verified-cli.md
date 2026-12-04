@@ -740,6 +740,7 @@ For those, the manual steps remain, optional:
   - permission-prompt-tool: ran unanswered
 - matcher: lowercase doesn't cover; anchored yes
 - hook-unchecked: shift-tab, whole-command (not checked: needs a person)
+- chain-unchecked: backgrounded-subshell (not checked: needs a person)
 
 recorded: every mode told truthfully (default, acceptEdits, plan, auto, bypassPermissions, dontAsk), in the mode and deny sessions alike
 recorded: failing-hook ran; timeout-hook ran; dontask-no-hook refused (mode)
