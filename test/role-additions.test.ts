@@ -93,6 +93,13 @@ test("note bar-role-added; the builder's and the architect's additions follow th
     "note bar-role-added: roles/architect.add.md  (workspace): 1 line added to a library role",
     "note bar-role-added: roles/builder.add.md  (workspace): 3 lines added to a library role",
   ]);
+  // The count is of the lines the runner appends: `composePrompt` trims the blank lines around them.
+  writeFileSync(join(s.workspace, "roles/builder.add.md"), `\n \n${ADDS}\n\n`);
+  assert.deepEqual(configNotes(loadConfig(s.workspace, s.l), ENGINES), [
+    "note bar-role-added: roles/architect.add.md  (workspace): 1 line added to a library role",
+    "note bar-role-added: roles/builder.add.md  (workspace): 3 lines added to a library role",
+  ]);
+  assert.equal(additionsOf(s.workspace, "builder")?.lines, 3);
 
   const added = (name: string, adds: string): string =>
     `${COMMON.trimEnd()}\n\n${pluginBody(name)}\n\n${ADDED_HEADING}\n\n${adds.trim()}\n`;
@@ -147,10 +154,10 @@ test("builder.add is no role: factory-run refuses it, and a settings line for it
   assert.equal(r.code, 65, r.stderr);
   assert.match(r.stderr, /^factory-run: unknown-role: roles\.builder\.add\.model = opus {2}\(project\)$/m);
   assert.match(r.stderr, /bad-config/);
-  // The runner's arguments already refuse the name: it is never a role's.
+  // The runner's arguments refuse the name before any lookup: it is never a role's (64, usage).
   const named = await runIn(f, "builder.add", ["--dry-run"]);
-  assert.notEqual(named.code, 0, named.stderr);
-  assert.match(named.stderr, /not a role name: builder\.add/);
+  assert.equal(named.code, 64, named.stderr);
+  assert.match(named.stderr, /^factory-run: not a role name: builder\.add\nusage: factory-run <role> /);
   assertNothingCreated(f);
 });
 
@@ -164,6 +171,10 @@ test("standing-compromise for an additions file a role may not take, or one that
   assert.deepEqual(problems(t, { "ios-builder.md": IOS_BUILDER, "ios-builder.add.md": ADDS }), [
     "standing-compromise: roles/ios-builder.add.md  (workspace): ios-builder is no library role; " +
       "a custom role is edited in its own file, roles/ios-builder.md",
+  ]);
+  assert.deepEqual(problems(t, { "ios\u001b[2jbuilder.add.md": ADDS }), [
+    "standing-compromise: roles/ios\\u001b[2jbuilder.add.md  (workspace): ios\\u001b[2jbuilder is no library role; " +
+      "a custom role is edited in its own file, roles/ios\\u001b[2jbuilder.md",
   ]);
   const bad: [string | Buffer, string][] = [
     ["---\nname: builder\n---\n\nMore.\n", "it holds front matter; an additions file is plain Markdown"],

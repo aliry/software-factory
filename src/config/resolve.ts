@@ -1021,9 +1021,10 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
  * `note renamed-key: <from> → <to>  (<source>)`, one `note effort-unverified: <table key> = <id>`
  * per table line an enabled role uses whose id has no verified efforts, in key order, then the
  * parallel notes (`parallelNotes`). `note shape-unbarred`, and one
- * `note bar-role-added: roles/<name>.add.md  (workspace): <n> lines added to a library role` per
- * additions file the runner appends (`additionsOf`; one `roleFileProblems` refuses gets none), come
- * before `effort-unverified`.
+ * `note bar-role-added: roles/<name>.add.md  (workspace): <n> lines added to a library role` (`1 line`
+ * for one; `<n>` counts the lines the runner appends, after `composePrompt`'s trim) per additions file
+ * the runner appends (`additionsOf`; one `roleFileProblems` refuses gets none), come before
+ * `effort-unverified`.
  */
 export function configNotes(c: Effective, engines: readonly Engine[]): string[] {
   const notes = [
@@ -1120,7 +1121,7 @@ function notPlain(st: Stats): string | undefined {
 
 /**
  * `roles/<role>.add.md` of the workspace, read: undefined when there is none, else its text and
- * line count, or why it is refused (a link, a folder, a second name, over 16 KB, not UTF-8, empty,
+ * the count of the lines the runner appends (its text trimmed, as `composePrompt` does), or why it is refused (a link, a folder, a second name, over 16 KB, not UTF-8, empty,
  * or with front matter). The file is opened `O_NOFOLLOW | O_NONBLOCK` and checked again once open,
  * so a link put in its place after the `lstat` is refused, and a pipe can't hang the read.
  */
@@ -1165,7 +1166,7 @@ function readAdditions(workspace: string, role: string): { text: string; lines: 
   if (/^\uFEFF?---[ \t]*\r?(?:\n|$)/.test(text)) {
     return "it holds front matter; an additions file is plain Markdown";
   }
-  return { text, lines: text.trimEnd().split(/\r?\n/).length };
+  return { text, lines: text.trim().split(/\r?\n/).length };
 }
 
 /**
@@ -1238,7 +1239,7 @@ export function roleFileProblems(workspace: string, pluginRoot: string): string[
         if (typeof read === "string") why = read;
       }
     } else if (name.endsWith(".add.md") && !name.startsWith("_")) {
-      const role = stem.slice(0, -".add".length);
+      const role = escapeControls(stem.slice(0, -".add".length));
       why = `${role} is no library role; a custom role is edited in its own file, roles/${role}.md`;
     }
     if (why !== undefined) out.push(`standing-compromise: roles/${escapeControls(file)}  (workspace): ${why}`);
