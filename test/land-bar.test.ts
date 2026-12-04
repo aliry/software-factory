@@ -267,8 +267,9 @@ test("a work branch moved A to B and back while the bar reads it can't make the 
   const b = f.commit("elsewhere", { "docs/design/notesexport-notes.md": "notes\n" }, "a clean commit", tip(f));
   // A, the work branch's tip: the coordinator's commit to src/, which no check covers.
   const a = f.commit(`work/${f.slug}`, { "src/coord.ts": "export {};\n" }, "coordinator: a change");
-  // A stand-in git that logs each call, moves work/<slug> to B at the bar's first object lookup and back
-  // to A at its listing of the coordinator's commits (rev-list --parents), then runs git.
+  // A stand-in git that logs each call, moves work/<slug> to B at land's own ancestry check (after land
+  // read A, before the bar runs) and back to A at the bar's listing of the coordinator's commits
+  // (rev-list --parents), then runs git. A bar that read the branch by name would judge B and let it land.
   const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
   const dir = tempDir(t);
   const log = join(dir, "calls.log");
@@ -278,9 +279,9 @@ test("a work branch moved A to B and back while the bar reads it can't make the 
   const script = [
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> '${log}'`,
-    "bc=; rl=; par=; other=",
-    'for a; do case "$a" in --batch-check) bc=1;; rev-list) rl=1;; --parents) par=1;; --first-parent|--no-walk) other=1;; esac; done',
-    `if [ -n "$bc" ] && [ ! -e '${toB}' ]; then ${move(toB, b)}; fi`,
+    "anc=; rl=; par=; other=",
+    'for a; do case "$a" in --is-ancestor) anc=1;; rev-list) rl=1;; --parents) par=1;; --first-parent|--no-walk) other=1;; esac; done',
+    `if [ -n "$anc" ] && [ ! -e '${toB}' ]; then ${move(toB, b)}; fi`,
     `if [ -n "$rl" ] && [ -n "$par" ] && [ -z "$other" ] && [ -e '${toB}' ] && [ ! -e '${toA}' ]; then ${move(toA, a)}; fi`,
     `exec '${real}' "$@"`,
   ];
@@ -296,9 +297,9 @@ test("a work branch moved A to B and back while the bar reads it can't make the 
   assert.equal(mainSha(f), old);
   assert.equal(tip(f), a, "the stand-in moved work/<slug> to B and back to A");
   const calls = readFileSync(log, "utf8").split("\n").filter((l) => l !== "");
-  const first = calls.findIndex((l) => l.includes("--batch-check"));
+  const first = calls.findIndex((l) => l.includes("merge-base --is-ancestor"));
   assert.ok(first >= 0, calls.join("\n"));
-  const bar = calls.slice(first);
+  const bar = calls.slice(first + 1);
   assert.ok(bar.some((l) => l.includes(a)), bar.join("\n"));
   for (const l of bar) {
     assert.ok(!l.includes(`work/${f.slug}`), l);
