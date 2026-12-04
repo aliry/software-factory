@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { recordedProject } from "../config/repo-record.ts";
 import { EFFORTS, floorOf, meetsFloor, ROLES } from "../config/resolve.ts";
@@ -28,10 +29,12 @@ import type { WaiverEvent } from "./waivers.ts";
  * (`batchCheck`) first, so a head the repo lacks is missing, never a pass. A full-lane merged
  * builder run with no milestone counts only after a counted final review (else `earlyRuns`), and is
  * then covered by its own task review or a final review holding its head (only the task review under
- * a `final-review` waiver). The full lane's milestones are the promoted plan's (`approvedPlan`,
- * `readPlan`) and any a merged builder run names. The coordinator's commits, the one-parent commits
- * of the range no run claims (`ownCommitsByRun`), and in the survey and None lanes the range's diff
- * from the merge base, may touch only the promotion paths, as regular files (`uncovered`; R192).
+ * a `final-review` waiver). The full lane's milestones are the plan's (`readPlan`): the promoted
+ * plan (`approvedPlan`) when its `<sha7>` names the commit of `work/<slug>` holding it, else the copy
+ * at `work/<slug>`'s tip, never none (`plan-unpromoted`), and any a merged builder run names. The
+ * coordinator's commits, the one-parent commits of the range no run claims (`ownCommitsByRun`), and
+ * in the survey and None lanes the range's diff from the merge base, may touch only the promotion
+ * paths, as regular files (`uncovered`; R192).
  */
 
 /** A required check: its name, its milestone for a milestone's check, and the run a task review is of. */
@@ -156,7 +159,7 @@ function mergedBuilders(ev: LaneEvidence): RunRecord[] {
 
 /**
  * The required checks of `lane` (5.1.3's table), for the work's runs and merges; `planMilestones`
- * are the promoted plan's (`M<n>`). The no-milestone runs' are `barState`'s.
+ * are the plan's (`M<n>`). The no-milestone runs' are `barState`'s.
  */
 function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effective, runsDir: string, planMilestones: string[]): Requirement[] {
   const reqs: Requirement[] = [];
@@ -199,27 +202,64 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
 
 /** A line the lane reads as a promoted plan's (`laneOf`'s form, with or without the sha): its `<n>`. */
 const LANE_PROMOTED = /^plan-v([1-9]\d*): promoted(?:\s|$)/;
+/** A regular file's entry of `ls-tree -z --full-tree`: its blob's id. */
+const FILE_ENTRY = /^(?:100644|100755) blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t/;
+
+const inDir = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
+
+/** git's id of a blob holding `bytes`, in `oid`'s hash (as `approved.ts` compares a plan's copy). */
+function blobIdOf(bytes: Buffer, oid: string): string {
+  const hash = createHash(oid.length === 64 ? "sha256" : "sha1");
+  hash.update(`blob ${bytes.length}\0`);
+  hash.update(bytes);
+  return hash.digest("hex");
+}
+
+/** `path`'s blob at commit `rev` when it is a regular file there (`ls-tree`), else undefined; a git failure is `ancestry-unknown`. */
+function fileAt(g: PinnedGit, repo: string, rev: string, path: string): string | undefined {
+  const r = g.read(repo, ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", "--end-of-options", rev, "--", path]);
+  if (r.status !== 0) throw unknownAncestry(`git ls-tree of ${sha7(rev)} failed (exit ${r.status ?? "signal"})`);
+  const m = FILE_ENTRY.exec(r.stdout);
+  return m !== null && r.stdout === `${m[0]}${path}\0` ? m[1] : undefined;
+}
 
 /**
- * The promoted plan's milestones (`M<n>`), `readPlan`'s refusals kept. Fails closed (S42, R192):
- * when the lane's evidence shows a plan (a promoted line in any form, or a plan file in the range)
- * and `approvedPlan` reads none, or reads another version than the last promoted line's, it is
- * `plan-unpromoted` (65), never read as no milestones. With no plan shown, there are none.
+ * The full lane's plan milestones (`M<n>`), `readPlan`'s refusals kept (S42, R192; the controller's
+ * ruling on T11b). With a `plan-v<n>: promoted <sha7>` line in `STATUS.md`, the promoted plan
+ * (`approvedPlan`), when its `<sha7>` names the promotion commit (a commit of `work/<slug>` whose
+ * `<promote.plan-dir>/<slug>.md` is byte for byte that plan) and no later line the lane reads as
+ * promoted names another version. With none, or a bare one, the copy at `work/<slug>`'s tip, read
+ * through `pinnedGit`, never the working tree. Anything else, and a full lane with no plan copy at
+ * all, is `plan-unpromoted` (65): the milestones are never read as none.
  */
-function planMilestones(workspace: string, ev: LaneEvidence): string[] {
-  const plan = approvedPlan(workspace, ev.slug);
-  let last: string | undefined;
-  for (const l of ev.statusLines) last = LANE_PROMOTED.exec(l)?.[1] ?? last;
+function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, repo: string, ev: LaneEvidence): string[] {
+  const { g } = o;
   const where = `proposals/${ev.slug}/STATUS.md`;
-  if (plan === undefined) {
-    if (last === undefined && !ev.planInRange) return [];
-    const shown = last === undefined ? `a plan file on work/${ev.slug}` : `${where}'s plan-v${last} line`;
-    throw new FactoryError("plan-unpromoted", `${shown} shows a plan, but no plan-v<n>: promoted <sha7> line in ${where} names one to read`, 65);
+  const unpromoted = (why: string): FactoryError => new FactoryError("plan-unpromoted", why, 65);
+  const milestones = (text: string): string[] => readPlan(text).milestones.map((m) => `M${m.n}`);
+  const path = inDir(folderOf(o.c, "promote.plan-dir"), `${ev.slug}.md`);
+  const tip = commitOf(g, repo, `refs/heads/work/${ev.slug}`, true);
+  const plan = approvedPlan(o.workspace, ev.slug);
+  if (plan !== undefined) {
+    let last: string | undefined;
+    for (const l of ev.statusLines) last = LANE_PROMOTED.exec(l)?.[1] ?? last;
+    if (last !== String(plan.version)) {
+      throw unpromoted(`${where}'s last promoted line is plan-v${last ?? "?"}, not a plan-v<n>: promoted <sha7> line (plan-v${plan.version})`);
+    }
+    const promoted = commitOf(g, repo, plan.promoted, true);
+    const blob = promoted === undefined || tip === undefined || !isAncestor(g, repo, promoted, tip) ? undefined : fileAt(g, repo, promoted, path);
+    if (blob === undefined || blobIdOf(plan.text, blob) !== blob) {
+      throw unpromoted(`${where}'s plan-v${plan.version}: promoted ${plan.promoted} names no commit of work/${ev.slug} whose ${path} is ${plan.path}`);
+    }
+    return milestones(plan.text.toString("utf8"));
   }
-  if (last !== String(plan.version)) {
-    throw new FactoryError("plan-unpromoted", `${where}'s last promoted line is plan-v${last ?? "?"}, not a plan-v<n>: promoted <sha7> line (plan-v${plan.version})`, 65);
+  const blob = tip === undefined ? undefined : fileAt(g, repo, tip, path);
+  if (blob === undefined) {
+    throw unpromoted(`the full lane shows no plan to read: no plan-v<n>: promoted <sha7> line in ${where}, and no ${path} at work/${ev.slug}'s tip`);
   }
-  return readPlan(plan.text.toString("utf8")).milestones.map((m) => `M${m.n}`);
+  const r = g.read(repo, ["cat-file", "blob", blob]);
+  if (r.status !== 0) throw unknownAncestry(`git cat-file of work/${ev.slug}:${path} failed (exit ${r.status ?? "signal"})`);
+  return milestones(r.stdout);
 }
 
 /** A side's mode a promotion path may have: a regular file's, or none (absent). */
@@ -256,7 +296,6 @@ function folderOf(c: Effective, key: string): string {
  * and the root `CLAUDE.md`. Compared literally.
  */
 function promotionPath(c: Effective, slug: string): (path: string) => boolean {
-  const inDir = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
   const design = folderOf(c, "promote.design-dir");
   const prefix = inDir(design, slug);
   const exact = new Set([inDir(folderOf(c, "promote.plan-dir"), `${slug}.md`)]);
@@ -356,8 +395,8 @@ function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<stri
  * check met, missing or waived, and the runs set aside. The waivers are read from the project the
  * workspace records (`recordedProject`; none recorded, none read). Refusals are 65: `bad-config`
  * (a library role with no floor in the plugin's defaults, and `gatherEvidence`'s), `bad-run-record`,
- * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`, and for the promoted
- * plan `plan-unpromoted` and `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …).
+ * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`, and for the full
+ * lane's plan `plan-unpromoted` and `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …).
  */
 export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout }): BarState {
   const ev = gatherEvidence(o);
@@ -390,7 +429,7 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     return v;
   };
 
-  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o.workspace, ev) : []).filter((q) => {
+  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o, repo, ev) : []).filter((q) => {
     const item = CHECKS[q.check.name]?.item;
     return item === undefined || !items.has(item);
   });

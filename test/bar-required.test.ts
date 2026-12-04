@@ -257,11 +257,17 @@ const FULL_CHECKS: { name: string; role: string; milestone?: string; item: strin
   { name: "final review", role: "final-reviewer", item: "final-review" },
 ];
 
-/** A full work (a promoted plan), its builder r0001 of M1 merged, and every check but `omit`'s; the task review r0002. */
+/**
+ * A full work (a plan promoted as the coordinator promotes it: the copy committed on `work/<slug>`
+ * and `plan-v1: promoted <sha7>` naming that commit), its builder r0001 of M1 merged, and every
+ * check but `omit`'s; the task review r0002.
+ */
 function fullWork(t: TestContext, omit?: string): BarFixture {
   const f = fixture(t);
-  f.status("size: large\nplan-v1: promoted 1a2b3c4\n");
-  writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n");
+  const plan = "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n";
+  const promoted = f.commit(`work/${f.slug}`, { "docs/plans/notesexport.md": plan }, "docs: notesexport plan");
+  f.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
+  writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), plan);
   const head = built(f, "r0001", { base: mainSha(f), milestone: "M1" }).head ?? "";
   if (omit !== "task review r0001") check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
   let n = 10;
