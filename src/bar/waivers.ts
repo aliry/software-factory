@@ -212,20 +212,25 @@ export function waiverFloor(waived: ReadonlySet<string>, role: string, floor: Fl
   return { model, effort };
 }
 
-/** A block of a waivers file, as 5.2 shows it: a `waive` holds the owner's words, quoted whole, and the tool's line. */
+/**
+ * A block of a waivers file, as 5.2 shows it: a `waive` holds the owner's words, quoted whole, and
+ * the tool's line. U+2028 and U+2029, which `JSON.stringify` leaves raw and `SAID_LINE`'s `.` never
+ * matches, are escaped too; `JSON.parse` reads them back.
+ */
 export function formatWaiverBlock(ev: WaiverEvent): string {
   const lines = [`## ${ev.at} · ${ev.kind}`, `- items: ${ev.items.join(",")}`];
   if (ev.kind === "waive") {
-    lines.push(`- said: ${JSON.stringify(ev.said ?? "")}`);
+    const said = JSON.stringify(ev.said ?? "").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+    lines.push(`- said: ${said}`);
     lines.push(`- by: factory-bar ${pluginVersion(PLUGIN_ROOT)}, at the owner's prompt`);
   }
   return `${lines.join("\n")}\n`;
 }
 
 /**
- * Refuses an event the reader would refuse once written, so one bad call never leaves a file no
- * reader takes again: no items or an item that isn't one (`bad-waiver-item`, 64), a waive without
- * the owner's words or with words `checkSaid` refuses, a restore with words (`usage`, 64).
+ * Refuses, before anything is touched, the events the reader would refuse once written: no items
+ * or an item that isn't one (`bad-waiver-item`, 64), a waive without the owner's words or with
+ * words `checkSaid` refuses, a restore with words (`usage`, 64).
  */
 function checkEvent(ev: WaiverEvent): void {
   if (ev.items.length === 0) throw new FactoryError("bad-waiver-item", "a waiver names at least one item", 64);
@@ -250,7 +255,9 @@ function stamp(d: Date): string {
  * `.<slug>.md.<pid>.tmp` in the same folder, then renames it over the file. The folder must exist:
  * `factory-init` and migration 0003 make it, so no forged folder is the first one
  * (`waiver-unreadable`, 65, otherwise). Before any of it, `ev` is checked as the reader would
- * check it (`checkEvent`). `faultAt` is the tests' seam between the two steps.
+ * check it (`checkEvent`); and the whole new text is parsed as `readWaivers` parses it before the
+ * temp file is made, so one bad call never leaves a file no reader takes again (`bad-waiver`, 65,
+ * nothing written). `faultAt` is the tests' seam between the two steps.
  */
 export function appendWaiver(
   l: Pick<Layout, "configRoot">,
@@ -271,6 +278,7 @@ export function appendWaiver(
     const block = formatWaiverBlock({ ...ev, at: stamp((io.now ?? (() => new Date()))()) });
     const text =
       old === undefined ? `# Waivers: ${slug}\n\n${block}` : `${old.endsWith("\n") ? old : `${old}\n`}\n${block}`;
+    parseWaivers(text, slug, file);
     const tmp = join(dir, `.${slug}.md.${process.pid}.tmp`);
     rmSync(tmp, { force: true });
     try {

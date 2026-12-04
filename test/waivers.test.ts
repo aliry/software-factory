@@ -204,6 +204,28 @@ describe("the waivers file", () => {
     }
     assert.deepEqual(readdirSync(dir).sort(), ["notesexport.md"]);
   });
+
+  test("keeps the owner's words whole with a line or paragraph separator in them, and appends after them", (t) => {
+    const { configRoot, dir } = config(t);
+    const l = { configRoot };
+    const said = "first line\u2028second\u2029third";
+    appendWaiver(l, "notesapp", "notesexport", waive(["scenarios"], said), { now: at("2026-12-03 10:14") });
+    assert.match(readFileSync(join(dir, "notesexport.md"), "utf8"), /^- said: "first line\\u2028second\\u2029third"$/m);
+    assert.deepEqual(readWaivers(l, "notesapp", "notesexport")[0]?.said, said);
+    appendWaiver(l, "notesapp", "notesexport", restore(["scenarios"]), { now: at("2026-12-03 10:15") });
+    assert.deepEqual(readWaivers(l, "notesapp", "notesexport").map((e) => e.kind), ["waive", "restore"]);
+  });
+
+  test("never writes a text its reader refuses: a kind that isn't one is refused, nothing written", (t) => {
+    const { configRoot, dir } = config(t);
+    const l = { configRoot };
+    appendWaiver(l, "notesapp", "notesexport", waive(["scenarios"]), { now: at("2026-12-03 10:14") });
+    const before = readFileSync(join(dir, "notesexport.md"), "utf8");
+    const grant = { at: "", kind: "grant", items: ["scenarios"] } as unknown as WaiverEvent;
+    assert.throws(() => appendWaiver(l, "notesapp", "notesexport", grant), refusal("bad-waiver", 65));
+    assert.equal(readFileSync(join(dir, "notesexport.md"), "utf8"), before);
+    assert.deepEqual(readdirSync(dir).sort(), ["notesexport.md"]);
+  });
 });
 
 describe("waivedSet and waiverFloor", () => {
