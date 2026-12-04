@@ -1,10 +1,10 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
-import { parseRunArgs } from "../src/run/args.ts";
+import { USAGE, parseRunArgs } from "../src/run/args.ts";
 import { factoryRun } from "../src/run/main.ts";
 import { continueFrom } from "../src/run/setup.ts";
 import { writeStatus } from "../src/run/status.ts";
@@ -93,6 +93,12 @@ describe("--continues: the arguments", () => {
     assert.equal(a.continues, "r0214");
   });
 
+  test("the run line gives --base or --continues, never both", () => {
+    const line = USAGE.split("\n").slice(0, 2).join("\n");
+    assert.match(line, /^usage: factory-run <role> --brief <file> \(--base <commit-ish> \| --continues <run-id>\) \[--run rNNNN\]/);
+    assert.equal(line.match(/--continues/g)?.length, 1);
+  });
+
   test("--base or --spike with --continues is a usage error (64); a bad id too", () => {
     const cases = [
       ["--continues", "r0214", "--base", "main"],
@@ -170,12 +176,14 @@ describe("--continues", { skip: process.platform !== "darwin" }, () => {
     assert.equal(record(f, "r0215").continues, "r0214");
   });
 
-  test("a role that doesn't commit takes the old base", async (t) => {
+  test("a role that doesn't commit takes the old base, even with a fetched head", async (t) => {
     const f = factory(t);
     const main = f.git("rev-parse", "main");
     const other = commitOn(f, main, "elsewhere");
     f.git("update-ref", "refs/heads/elsewhere", other);
-    writeRun(f, rec("r0214", other, { role: "verifier", kind: "reviewer", commits: false, fetched: false }));
+    const head = commitOn(f, other, "its head");
+    f.git("update-ref", "refs/heads/factory/r0214", head);
+    writeRun(f, rec("r0214", other, { role: "verifier", kind: "reviewer", commits: false, fetched: true, head }), [head]);
     const r = await run(f, "verifier", ["--continues", "r0214"]);
     assert.equal(r.code, 0, r.stderr);
     const next = record(f, "r0215");
@@ -201,11 +209,13 @@ describe("--continues", { skip: process.platform !== "darwin" }, () => {
   test("a --task given to a continue of a run with no task is continue-mismatch", async (t) => {
     const f = factory(t);
     const main = f.git("rev-parse", "main");
-    const { work: _w, milestone: _m, task: _t, ...bare } = rec("r0214", main, { fetched: false });
+    const { task: _t, ...bare } = rec("r0214", main, { fetched: false });
     writeRun(f, bare);
-    const r = await run(f, "builder", ["--continues", "r0214", "--work", "unitconv", "--milestone", "M2", "--task", "5"]);
+    const r = await run(f, "builder", ["--continues", "r0214", "--task", "5"]);
     assert.equal(r.code, 65, r.stderr);
-    assert.match(r.stderr, /continue-mismatch: .*\bwork\b/);
+    assert.match(r.stderr, /^factory-run: continue-mismatch: .*\btask\b/m);
+    assert.doesNotMatch(r.stderr, /continue-mismatch: .*\b(work|milestone)\b/);
+    assert.deepEqual(runsOf(f), ["r0214"]);
   });
 
   test("--base or --spike with it is 64, and nothing is made", async (t) => {
@@ -231,6 +241,11 @@ describe("--continues", { skip: process.platform !== "darwin" }, () => {
     const broken = await run(f, "builder", ["--continues", "r0214"]);
     assert.equal(broken.code, 65, broken.stderr);
     assert.match(broken.stderr, /^factory-run: bad-run-record: /m);
+    rmSync(join(dir, "run.json"));
+    symlinkSync(join(f.workspace, "elsewhere.json"), join(dir, "run.json"));
+    const linked = await run(f, "builder", ["--continues", "r0214"]);
+    assert.equal(linked.code, 65, linked.stderr);
+    assert.match(linked.stderr, /^factory-run: bad-run-record: /m);
     assert.deepEqual(runsOf(f), ["r0214"]);
   });
 

@@ -431,7 +431,8 @@ export function continueFrom(old: RunRecord, args: RunArgs, records: readonly Ru
 /**
  * `given` with what its continue takes from run `id`'s record (`continueFrom`), before the base is
  * resolved. Refuses (65) `unknown-run` (no such run folder), `bad-run-record` (its record, or any
- * run's, can't be read: `readRecords`, since any of them may be one that continues it), `run-live`
+ * run's, can't be read for any reason, a link's `record-unreadable` included, as `--close` maps
+ * them: `readRecords`, since any of them may be one that continues it), `run-live`
  * (it may still live, so its branch could move after this read: `whyRunMayLive`), and
  * `continueFrom`'s refusals.
  */
@@ -441,8 +442,7 @@ function continuing(given: RunArgs, id: string, runsDir: string, project: string
   try {
     records = readRecords(runsDir);
   } catch (e) {
-    const err = toFactoryError(e);
-    throw err.exitCode === 65 ? err : refuse("bad-run-record", err.message);
+    throw refuse("bad-run-record", toFactoryError(e).message);
   }
   const old = records.find((r) => r.id === id);
   if (old === undefined) throw refuse("bad-run-record", `runs/${id} holds no record`);

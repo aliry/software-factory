@@ -201,8 +201,8 @@ Ask the coordinator for a milestone's decisions, or reopen one by its id: a new 
 The coordinator runs these as bare commands from the workspace: the plugin's `bin/` is on its Bash tool's `PATH`. From a terminal of your own, run them by their path in the installed plugin's `bin/`: for a GitHub install that is `~/.claude/plugins/cache/software-factory/software-factory/<version>/bin/`, and `claude plugin list --json` prints the folder as `installPath`. Each prints its usage on a usage error, and exits 64.
 
 ```text
-usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]
-            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--continues <run-id>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]
+usage: factory-run <role> --brief <file> (--base <commit-ish> | --continues <run-id>) [--run rNNNN] [--input <path>]… [--model M --effort E]
+            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-run --stop <run-id> [--workspace <dir>]
 usage: factory-run --peek <run-id> [--workspace <dir>]
