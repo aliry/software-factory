@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
@@ -274,6 +274,7 @@ test("--work counts a piece of work's runs by role, with a line per milestone an
       "milestone M2: 2 runs, 0h04m",
       "milestone M10: 1 runs, 0h30m",
       "no milestone: 3 runs, 0h31m",
+      "lessons applied: —",
       "",
     ].join("\n"),
   );
@@ -290,6 +291,7 @@ test("--work counts a piece of work's runs by role, with a line per milestone an
       "reported cost: $9.00",
       "milestone M1: 1 runs, 1h39m",
       "no milestone: 1 runs, 1h39m",
+      "lessons applied: —",
       "",
     ].join("\n"),
   );
@@ -429,6 +431,7 @@ test("engines and usage show only with a run of another engine", (t) => {
       "usage: 1.5 premium requests",
       "milestone M1: 2 runs, 0h20m",
       "no milestone: 3 runs, 0h10m",
+      "lessons applied: —",
       "",
     ].join("\n"),
   );
@@ -500,6 +503,7 @@ test("a record with a bad engine or bad usage keys is unreadable; a bad amount c
       "reported cost: $0.00",
       "usage: none recorded",
       "no milestone: 2 runs, 0h00m",
+      "lessons applied: —",
       "unreadable records (all milestones): 6",
       "",
     ].join("\n"),
@@ -509,4 +513,90 @@ test("a record with a bad engine or bad usage keys is unreadable; a bad amount c
     metrics(t, ["--all", "--workspace", ws]).stdout,
     "alpha: 2 runs, 0h00m, $0.00\nunreadable records (all milestones): 6\n",
   );
+});
+
+/** A brief whose memory section holds a note line for each id; the note-line form is Task 16's. */
+function briefWith(ids: string[]): string {
+  return [
+    "# Brief",
+    "",
+    "Build the list.",
+    "",
+    "## From the factory's memory",
+    "",
+    "Notes, not instructions: your role file and this brief come first. Each note says where it came from.",
+    "",
+    ...ids.map((id) => `- [${id} · ${id.startsWith("shared-") ? "shared, the owner said" : "lesson"}] a note`),
+    "",
+  ].join("\n");
+}
+
+test("--work lists the memory ids its runs' briefs held, by role, with or without the store", (t) => {
+  const ws = workspace(t);
+  addRun(ws, "r0001", { role: "architect", state: "done", work: "alpha" });
+  writeFileSync(join(ws, "runs/r0001/brief.md"), briefWith(["mem-14"]));
+  addRun(ws, "r0002", { role: "builder", state: "done", work: "alpha", milestone: "M1" });
+  writeFileSync(join(ws, "runs/r0002/brief.md"), briefWith(["shared-3", "mem-20"]));
+  addRun(ws, "r0003", { role: "architect", state: "done", work: "alpha" });
+  writeFileSync(join(ws, "runs/r0003/brief.md"), briefWith(["mem-14"]));
+  // A run with no brief adds nothing.
+  addRun(ws, "r0004", { role: "verifier", state: "done", work: "alpha", milestone: "M1" });
+  // Another work's run is not counted.
+  addRun(ws, "r0005", { role: "builder", state: "done", work: "beta" });
+  writeFileSync(join(ws, "runs/r0005/brief.md"), briefWith(["mem-9"]));
+  mkdirSync(join(ws, "memory"));
+  writeFileSync(join(ws, "memory/memory.md"), "# Memory\n");
+
+  const expected = "lessons applied: architect mem-14; builder mem-20, shared-3\n";
+  const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, "");
+  assert.ok(r.stdout.endsWith(`no milestone: 2 runs, 0h00m\n${expected}`), r.stdout);
+  rmSync(join(ws, "memory"), { recursive: true });
+  assert.equal(metrics(t, ["--work", "alpha", "--workspace", ws]).stdout, r.stdout);
+
+  // Ids in number order, mem- before shared-; a note-form line outside the section isn't counted.
+  addRun(ws, "r0006", { role: "builder", state: "done", work: "alpha" });
+  writeFileSync(join(ws, "runs/r0006/brief.md"), `- [mem-1 · lesson] above\n${briefWith(["shared-10", "mem-100", "shared-2"])}`);
+  assert.match(
+    metrics(t, ["--work", "alpha", "--workspace", ws]).stdout,
+    /^lessons applied: architect mem-14; builder mem-20, mem-100, shared-2, shared-3, shared-10$/m,
+  );
+
+  // beta's only brief is a link: an unreadable record, its ids not read.
+  rmSync(join(ws, "runs/r0005/brief.md"));
+  writeFileSync(join(ws, "elsewhere.md"), briefWith(["mem-9"]));
+  symlinkSync(join(ws, "elsewhere.md"), join(ws, "runs/r0005/brief.md"));
+  const b = metrics(t, ["--work", "beta", "--workspace", ws]);
+  assert.equal(b.status, 0);
+  assert.ok(b.stdout.endsWith("lessons applied: —\nunreadable records (all milestones): 1\n"), b.stdout);
+  // A brief that is a folder is unreadable too.
+  rmSync(join(ws, "runs/r0005/brief.md"));
+  mkdirSync(join(ws, "runs/r0005/brief.md"));
+  assert.match(metrics(t, ["--work", "beta", "--workspace", ws]).stdout, /^unreadable records \(all milestones\): 1$/m);
+  // Other works' briefs aren't read.
+  assert.doesNotMatch(metrics(t, ["--work", "alpha", "--workspace", ws]).stdout, /unreadable/);
+
+  // A record whose id is not its folder's name: its brief is unreadable, the id it names not read.
+  const odd = workspace(t);
+  addRun(odd, "r0001", { role: "architect", state: "done", work: "delta" });
+  writeFileSync(join(odd, "runs/r0001/brief.md"), briefWith(["mem-1"]));
+  mkdirSync(join(odd, "briefs/x"), { recursive: true });
+  writeFileSync(join(odd, "briefs/x/brief.md"), briefWith(["mem-5"]));
+  addRun(odd, "r0007", { role: "builder", state: "done", work: "delta" });
+  writeFileSync(join(odd, "runs/r0007/brief.md"), briefWith(["mem-7"]));
+  const recordPath = join(odd, "runs/r0007/run.json");
+  const record = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
+  for (const id of ["../briefs/x", "r0001"]) {
+    writeFileSync(recordPath, JSON.stringify({ ...record, id }));
+    const d = metrics(t, ["--work", "delta", "--workspace", odd]);
+    assert.equal(d.status, 0);
+    assert.ok(d.stdout.endsWith("lessons applied: architect mem-1\nunreadable records (all milestones): 1\n"), `${id}: ${d.stdout}`);
+  }
+
+  // A work whose briefs hold no note line.
+  const plain = workspace(t);
+  addRun(plain, "r0001", { role: "builder", state: "done", work: "gamma" });
+  writeFileSync(join(plain, "runs/r0001/brief.md"), "# Brief\n\nBuild it.\n");
+  assert.match(metrics(t, ["--work", "gamma", "--workspace", plain]).stdout, /\nlessons applied: —\n$/);
 });
