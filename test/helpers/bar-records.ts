@@ -80,10 +80,12 @@ export function barFixture(t: TestContext, slug: string, o: { planDir?: string; 
     renamed: [],
     renamedKeys: [],
     ceilings: new Map(),
+    layers: { defaults: { source: "defaults", entries: new Map() }, profile: undefined, project: { source: "project", entries: new Map() } },
     workspace,
     home,
     factoriesRoot: join(home, "factories"),
     worktreesRoot: join(home, "worktrees"),
+    pluginRoot: join(home, "plugins/software-factory"),
   };
   const status = (text: string): void => writeFileSync(join(workspace, "proposals", slug, "STATUS.md"), text);
   return { workspace, repo, slug, main: "main", env, g, c, git, commit, status };
