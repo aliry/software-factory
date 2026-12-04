@@ -204,7 +204,7 @@ test("usage errors exit 64, and so does a folder with no factory.md", (t) => {
   assert.equal(bad.status, 64);
   assert.equal(bad.stdout, "");
   assert.equal(bad.stderr, `factory-metrics: not a milestone id: -x\n${USAGE}\n`);
-  assert.equal(USAGE, "usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]");
+  assert.equal(USAGE, "usage: factory-metrics --work <slug> | --milestone <id> | --all | --supervision [--work <slug>] [--workspace <dir>]");
 
   const nowhere = tempDir(t);
   const r = metrics(t, ["--milestone", "M1", "--workspace", nowhere]);
@@ -275,6 +275,7 @@ test("--work counts a piece of work's runs by role, with a line per milestone an
       "milestone M10: 1 runs, 0h30m",
       "no milestone: 3 runs, 0h31m",
       "lessons applied: —",
+      "supervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued",
       "",
     ].join("\n"),
   );
@@ -292,6 +293,7 @@ test("--work counts a piece of work's runs by role, with a line per milestone an
       "milestone M1: 1 runs, 1h39m",
       "no milestone: 1 runs, 1h39m",
       "lessons applied: —",
+      "supervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued",
       "",
     ].join("\n"),
   );
@@ -432,6 +434,7 @@ test("engines and usage show only with a run of another engine", (t) => {
       "milestone M1: 2 runs, 0h20m",
       "no milestone: 3 runs, 0h10m",
       "lessons applied: —",
+      "supervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued",
       "",
     ].join("\n"),
   );
@@ -504,6 +507,7 @@ test("a record with a bad engine or bad usage keys is unreadable; a bad amount c
       "usage: none recorded",
       "no milestone: 2 runs, 0h00m",
       "lessons applied: —",
+      "supervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued",
       "unreadable records (all milestones): 6",
       "",
     ].join("\n"),
@@ -547,7 +551,7 @@ test("--work lists the memory ids its runs' briefs held, by role, with or withou
   mkdirSync(join(ws, "memory"));
   writeFileSync(join(ws, "memory/memory.md"), "# Memory\n");
 
-  const expected = "lessons applied: architect mem-14; builder mem-20, shared-3\n";
+  const expected = "lessons applied: architect mem-14; builder mem-20, shared-3\nsupervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued\n";
   const r = metrics(t, ["--work", "alpha", "--workspace", ws]);
   assert.equal(r.status, 0);
   assert.equal(r.stderr, "");
@@ -569,7 +573,7 @@ test("--work lists the memory ids its runs' briefs held, by role, with or withou
   symlinkSync(join(ws, "elsewhere.md"), join(ws, "runs/r0005/brief.md"));
   const b = metrics(t, ["--work", "beta", "--workspace", ws]);
   assert.equal(b.status, 0);
-  assert.ok(b.stdout.endsWith("lessons applied: —\nunreadable records (all milestones): 1\n"), b.stdout);
+  assert.ok(b.stdout.endsWith("lessons applied: —\nsupervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued\nunreadable records (all milestones): 1\n"), b.stdout);
   // A brief that is a folder is unreadable too.
   rmSync(join(ws, "runs/r0005/brief.md"));
   mkdirSync(join(ws, "runs/r0005/brief.md"));
@@ -591,12 +595,12 @@ test("--work lists the memory ids its runs' briefs held, by role, with or withou
     writeFileSync(recordPath, JSON.stringify({ ...record, id }));
     const d = metrics(t, ["--work", "delta", "--workspace", odd]);
     assert.equal(d.status, 0);
-    assert.ok(d.stdout.endsWith("lessons applied: architect mem-1\nunreadable records (all milestones): 1\n"), `${id}: ${d.stdout}`);
+    assert.ok(d.stdout.endsWith("lessons applied: architect mem-1\nsupervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued\nunreadable records (all milestones): 1\n"), `${id}: ${d.stdout}`);
   }
 
   // A work whose briefs hold no note line.
   const plain = workspace(t);
   addRun(plain, "r0001", { role: "builder", state: "done", work: "gamma" });
   writeFileSync(join(plain, "runs/r0001/brief.md"), "# Brief\n\nBuild it.\n");
-  assert.match(metrics(t, ["--work", "gamma", "--workspace", plain]).stdout, /\nlessons applied: —\n$/);
+  assert.match(metrics(t, ["--work", "gamma", "--workspace", plain]).stdout, /\nlessons applied: —\nsupervision: 0 stalled, 0 budget-stopped, 0 steered, 0 continued\n$/);
 });
