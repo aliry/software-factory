@@ -29,7 +29,7 @@ import type { Approver, GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const NOW = 1_800_000_000;
-const HOME = "/home-of-test";
+const HOME = "/fake-owner-root";
 const ALL: Approver[] = ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "sandbox", "permission-prompt-tool"];
 
 const p = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
@@ -232,12 +232,12 @@ test("CLAUDE_CODE_PROCESS tells Claude Code by its executable and arguments, nev
   const is = (c: string): boolean => cc(p(10, 1, "??", 1, c));
   assert.equal(is("claude"), true);
   assert.equal(is("claude --resume"), true);
-  assert.equal(is("/Users/someone/.local/bin/claude -p --model sonnet"), true);
-  assert.equal(is("/Users/someone/.local/share/claude/versions/2.1.336 -p --model sonnet"), true);
+  assert.equal(is("/opt/someone/.local/bin/claude -p --model sonnet"), true);
+  assert.equal(is("/opt/someone/.local/share/claude/versions/2.1.336 -p --model sonnet"), true);
   assert.equal(is("node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume"), true);
   assert.equal(is("claude mcp serve"), false);
   assert.equal(is("claude plugin tag ."), false);
-  assert.equal(is("/usr/bin/python3 /tmp/claude"), false);
+  assert.equal(is("/usr/bin/python3 /opt/scripts/claude"), false);
   assert.equal(is("claude-helper --resume"), false);
   assert.equal(is("/bin/zsh -c claude"), false);
   const sh = (c: string): boolean => BASH_TOOL_SHELL(p(10, 1, "??", 1, c));
@@ -256,12 +256,12 @@ test("CLAUDE_CODE_PROCESS tells Claude Code by its executable and arguments, nev
 test("who calls: a Claude Code ancestor is a session, its chain from the tool to it", () => {
   const c = whoCalls(DIRECT, 950, LEASE, NOW);
   assert.deepEqual(c, { kind: "session", via: "ancestor", chain: [SELF, SHELL, CLAUDE] });
-  const versions = p(800, 500, "ttys003", 600, "/Users/someone/.local/share/claude/versions/2.1.336");
+  const versions = p(800, 500, "ttys003", 600, "/opt/someone/.local/share/claude/versions/2.1.336");
   assert.equal(whoCalls(with_(DIRECT, versions), 950, undefined, NOW).kind, "session");
 });
 
 test("who calls: a process named claude with other arguments, or another program called claude, isn't Claude Code", () => {
-  for (const command of ["claude mcp serve", "/usr/bin/python3 /tmp/claude"]) {
+  for (const command of ["claude mcp serve", "/usr/bin/python3 /opt/scripts/claude"]) {
     const table = with_(DIRECT, p(800, 500, "ttys009", 600, command), { ...SHELL, tty: "ttys004" }, { ...SELF, tty: "ttys004" }, { ...ZSH, tty: "ttys009" });
     assert.deepEqual(whoCalls(table, 950, undefined, NOW), { kind: "terminal" }, command);
   }
