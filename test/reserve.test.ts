@@ -567,7 +567,7 @@ const eventLine = (r: RateLimitReading): string =>
   JSON.stringify({ type: "rate_limit_event", rate_limit_info: info(r), uuid: "rl-0001", session_id: "s" });
 
 describe("a worker's readings (fix 1)", () => {
-  test("written only if newer, at most once a minute, and the last at the run's end", (t) => {
+  test("written only if newer, at most once a minute, and the last at the run's end", async (t) => {
     const t0 = Date.now() - 5 * MIN;
     const newer = tempDir(t);
     const later = new Date(t0 + 10 * MIN).toISOString();
@@ -593,7 +593,7 @@ describe("a worker's readings (fix 1)", () => {
     assert.equal(five(), 0.7, "a minute later it is written");
     r.line(eventLine(reading(0.8)), t0 + 70_000);
     assert.equal(five(), 0.7);
-    atRunEnd(runs, ended("claude"), r);
+    await atRunEnd(runs, ended("claude"), r);
     assert.equal(five(), 0.8, "the last reading is written at the run's end");
     assert.equal(readReserve(runs)?.readAt, new Date(t0 + 70_000).toISOString());
   });
@@ -631,6 +631,29 @@ describe("a worker's readings (fix 1)", () => {
     rmSync(join(runs, ".lock"));
     r.flush();
     assert.equal(readReserve(runs)?.readFrom, "r0001");
+  });
+
+  test("a busy runs' lock never holds up a run's end: a stop gives up at once, else the write waits off the thread (fix 2)", async (t) => {
+    const runs = tempDir(t);
+    const seeded = (): void =>
+      writeReserve(runs, () => ({ reading: reading(0.1), readAt: new Date(Date.now() - MIN).toISOString(), line: 80, sharing: "shared", loggedIn: [], exclusions: {}, roles: {} }));
+    seeded();
+    writeFileSync(join(runs, ".lock"), `${process.pid}\n`);
+    t.after(() => rmSync(join(runs, ".lock"), { force: true }));
+    const r = new WorkerReadings(runs, "r0001", 80);
+    r.line(eventLine(reading(0.5)), Date.now());
+    const started = Date.now();
+    await atRunEnd(runs, ended("claude"), r, () => true);
+    assert.ok(Date.now() - started < 1_000, `a stopped run's end waited ${Date.now() - started} ms for the lock`);
+    assert.equal((readReserve(runs)?.reading as RateLimitReading).fiveHour.utilization, 0.1, "nothing written while the lock is held");
+
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 10);
+    t.after(() => clearInterval(timer));
+    setTimeout(() => rmSync(join(runs, ".lock"), { force: true }), 300);
+    await atRunEnd(runs, ended("claude"), r);
+    assert.ok(ticks >= 10, `the event loop turned ${ticks} times while the end waited: it waited off the thread`);
+    assert.equal(readReserve(runs)?.readFrom, "r0001", "once the lock is let go, the end writes its reading");
   });
 
   test("a Claude worker: the forged copies and its words naming a limit or a login change nothing", async (t) => {

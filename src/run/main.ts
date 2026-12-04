@@ -25,7 +25,7 @@ import { listTasks } from "./tasks.ts";
 import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
-import { HURRY_STEP_MS, Stopper, turns } from "./stop.ts";
+import { HURRY_STEP_MS, STOP_SIGNALS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
@@ -176,7 +176,9 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   try {
     return await claimed(plan, args, io, stopper, p, r, readings);
   } finally {
-    atRunEnd(plan.runsDir, r.rec, readings);
+    // A signal (before the worker's end or after it, `late`) never waits here for the runs' lock.
+    const signalled = (): boolean => stopper.late !== undefined || stopper.hurried || STOP_SIGNALS.some((s) => s === stopper.stop?.reason);
+    await atRunEnd(plan.runsDir, r.rec, readings, signalled);
   }
 }
 

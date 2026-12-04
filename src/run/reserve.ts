@@ -819,25 +819,49 @@ export class WorkerReadings {
   }
 }
 
+/** How long a run's end waits for the runs' lock, off the thread, before leaving its write. */
+export const END_WAIT_MS = 5_000;
+const END_RETRY_MS = 50;
+
 /**
  * At a run's end: the worker's last reading, and the exclusion its final record sets for its
  * engine, in one write under the runs' lock, to the file a start made; with none on file, nothing
  * (a run's end never invents the line or the sharing, R182). Nothing changed writes nothing. Never
- * throws.
+ * throws, and never waits for the lock synchronously: one try at a time, the waits between them on
+ * the event loop (so a stop's signal is heard), at most `END_WAIT_MS`, and none once `stopped`
+ * says so (a stop at the lock ends within its limits, fix 2).
  */
-export function atRunEnd(runsDir: string, rec: RunRecord, readings: WorkerReadings | undefined): void {
+export async function atRunEnd(
+  runsDir: string,
+  rec: RunRecord,
+  readings: WorkerReadings | undefined,
+  stopped: () => boolean = () => false,
+): Promise<void> {
+  const deadline = Date.now() + END_WAIT_MS;
   try {
     const engine = rec.engine ?? "claude";
     const onFile = readReserve(runsDir);
     if (onFile === undefined) return;
     if (exclusionFrom(rec, onFile.exclusions[engine]) === undefined && readings === undefined) return;
-    writeReserve(runsDir, (f) => {
-      if (f === undefined) return f;
-      const withRead = readings?.change(f) ?? f;
-      const ex = exclusionFrom(rec, withRead.exclusions[engine]);
-      if (ex === undefined) return withRead;
-      return { ...withRead, exclusions: { ...withRead.exclusions, [engine]: ex } };
-    });
+    for (;;) {
+      try {
+        writeReserve(
+          runsDir,
+          (f) => {
+            if (f === undefined) return f;
+            const withRead = readings?.change(f) ?? f;
+            const ex = exclusionFrom(rec, withRead.exclusions[engine]);
+            if (ex === undefined) return withRead;
+            return { ...withRead, exclusions: { ...withRead.exclusions, [engine]: ex } };
+          },
+          0,
+        );
+        return;
+      } catch (e) {
+        if (toFactoryError(e).code !== "lock-busy" || stopped() || Date.now() >= deadline) return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, END_RETRY_MS));
+    }
   } catch {
     // The file not written: the next start decides on what is there.
   }
