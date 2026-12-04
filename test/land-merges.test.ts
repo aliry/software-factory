@@ -10,7 +10,8 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
-import { writeOwnCommits } from "../src/work/records.ts";
+import { readRecords, writeOwnCommits } from "../src/work/records.ts";
+import { writeRun } from "./helpers/bar-records.ts";
 import { runBin } from "./helpers/cli.ts";
 import { PROJECT, factory, until } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
@@ -67,9 +68,32 @@ function mergesFactory(t: TestContext): MergesFactory {
     writeStatus(dir, r);
     if (own !== undefined) writeOwnCommits(dir, own);
   };
-  commit({ "src/greet.ts": "export const greet = (): string => 'hello';\n" });
+  // A promotion path (5.1.3): the coordinator's own commit, which the bar lets land.
+  commit({ "docs/design/samplework-notes.md": "the coordinator's notes\n" });
   return { ...f, integration, runsDir, inI, commit, runBranch, write };
 }
+
+/**
+ * The bar of work `slug` met as the light lane needs (`test/helpers/bar-records.ts`): `change-v1:
+ * approved`, a task review at each recorded head, and a security review and a suite run at the
+ * work's tip, each at or above every floor, from r0100 on.
+ */
+function meetBar(f: MergesFactory, slug = "samplework"): void {
+  mkdirSync(join(f.workspace, "proposals", slug), { recursive: true });
+  writeFileSync(join(f.workspace, "proposals", slug, "STATUS.md"), "size: small\nchange-v1: approved\n");
+  const check = (role: string, base: string): void => {
+    const id = `r${String(100 + readRecords(f.runsDir).length).padStart(4, "0")}`;
+    writeRun(f.workspace, { id, role, work: slug, model: "fable", effort: "xhigh", base });
+  };
+  const heads = readRecords(f.runsDir).flatMap((r) => (r.work === slug && r.head !== undefined ? [r.head] : []));
+  for (const head of heads) check("task-reviewer", head);
+  const tip = f.git("rev-parse", `work/${slug}`);
+  check("security-reviewer", tip);
+  check("builder", tip);
+}
+
+/** What `factory-land` prints for a work whose bar `meetBar` met. */
+const LANE = "lane: light (change-v1 approved; no plan, no milestone)\n";
 
 /** A builder's ended record, as the runner writes one, of run `id` of task `task`, based on `base`. */
 function rec(id: string, task: string, base: string, extra: Partial<RunRecord> = {}): RunRecord {
@@ -80,7 +104,6 @@ function rec(id: string, task: string, base: string, extra: Partial<RunRecord> =
     commits: true,
     model: "opus",
     effort: "high",
-    milestone: "M2",
     work: "samplework",
     task,
     base,
@@ -121,7 +144,7 @@ function assertLands(f: MergesFactory): void {
   const r = landBin(f);
   assert.equal(r.stderr, "");
   assert.equal(r.status, 0);
-  assert.equal(r.stdout, `work/samplework: landed on main, ${short(old)}..${short(tip)}\n`);
+  assert.equal(r.stdout, `${LANE}work/samplework: landed on main, ${short(old)}..${short(tip)}\n`);
   assert.equal(f.git("rev-parse", "main"), tip);
 }
 
@@ -149,7 +172,8 @@ test("a work branch whose merges are all recorded lands as today", (t) => {
   const f = mergesFactory(t);
   mergedRun(f, "r0001", "1", "src/one.ts");
   mergedRun(f, "r0002", "2", "src/two.ts");
-  f.commit({ "docs/notes.md": "the coordinator's own commit\n" });
+  f.commit({ "docs/design/samplework-later.md": "the coordinator's own commit\n" });
+  meetBar(f);
   assertLands(f);
 });
 
@@ -161,6 +185,7 @@ test("a work with recorded merges and the main branch brought in lands", (t) => 
   f.git("commit", "-q", "-m", "the owner's commit");
   f.inI("merge", "-q", "--no-ff", "--no-edit", "main");
   mergedRun(f, "r0002", "2", "src/two.ts");
+  meetBar(f);
   assertLands(f);
 });
 
@@ -174,6 +199,7 @@ test("a work lands beside a run that recorded no head, and beside another work's
   const otherMerged = f.inI("rev-parse", "HEAD");
   f.write(rec("r0001", "1", otherBase, { work: "otherwork", head: otherHead, merged: otherMerged }), [otherHead]);
   f.inI("switch", "-q", "work/samplework");
+  meetBar(f, "otherwork");
   const first = landBin(f, ["otherwork"]);
   assert.equal(first.status, 0, first.stderr);
   // A run whose worker reset its branch onto a commit of the work branch: no head, nothing of its own.
@@ -181,6 +207,7 @@ test("a work lands beside a run that recorded no head, and beside another work's
   f.write(rec("r0002", "2", tip, { head: undefined }), []);
   f.inI("merge", "-q", "--no-ff", "--no-edit", "main");
   mergedRun(f, "r0003", "3", "src/three.ts");
+  meetBar(f);
   assertLands(f);
 });
 
@@ -192,6 +219,7 @@ test("an unrecorded merge on the range is refused (unrecorded-merge), naming its
   f.write(rec("r0002", "2", base, { head }), [head]);
   f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0002");
   const raw = f.inI("rev-parse", "HEAD");
+  meetBar(f);
   const why = `${short(raw)} on work/samplework merged r0002's head \\(T2\\) with no record; factory-merge r0002 adopts it`;
   assertRefused(f, "unrecorded-merge", 65, new RegExp(why));
 });
@@ -199,10 +227,12 @@ test("an unrecorded merge on the range is refused (unrecorded-merge), naming its
 test("a merge no run's record names is refused (unrecorded-merge)", (t) => {
   const f = mergesFactory(t);
   f.inI("switch", "-q", "-c", "owner-topic", "main");
-  f.commit({ "src/topic.ts": "topic\n" });
+  // A promotion path, so the bar, which comes first, lets it through to the check.
+  f.commit({ "docs/design/samplework-topic.md": "topic\n" });
   f.inI("switch", "-q", "work/samplework");
   f.inI("merge", "-q", "--no-ff", "--no-edit", "owner-topic");
   const raw = f.inI("rev-parse", "HEAD");
+  meetBar(f);
   assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(raw)} on work/samplework is a merge no run's record names`));
 });
 
@@ -213,6 +243,7 @@ test("a run's own commit fast-forwarded onto the work branch is refused (unrecor
   f.write(rec("r0001", "1", base, { head }), [head]);
   f.inI("merge", "-q", "--ff-only", "factory/r0001");
   assert.equal(f.git("rev-parse", "work/samplework"), head);
+  meetBar(f);
   assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(head)} on work/samplework is an own commit of r0001 \\(T1\\)`));
 });
 
@@ -224,6 +255,7 @@ test("another work's unlanded run's own commit fast-forwarded onto the work bran
   f.write(rec("r0002", "2", base, { work: "otherwork", head }), [head]);
   f.inI("merge", "-q", "--ff-only", "factory/r0002");
   assert.equal(f.git("rev-parse", "work/samplework"), head);
+  meetBar(f);
   assertRefused(f, "unrecorded-merge", 65, new RegExp(`${short(head)} on work/samplework is an own commit of r0002 \\(T2\\)`));
 });
 
@@ -235,6 +267,7 @@ test("the check comes after the guard scan: a guard hit is refused first", (t) =
   const head = f.runBranch("r0001", base, { "notes.md": "Quenby oat milk\n" });
   f.write(rec("r0001", "1", base, { head }), [head]);
   f.inI("merge", "-q", "--no-ff", "--no-edit", "factory/r0001");
+  meetBar(f);
   assertRefused(f, "guard-hit", 65, /hit\(s\) \(guard-value\)/);
 });
 
@@ -256,6 +289,7 @@ test("the records are read under the runs' lock: a run that ends while the landi
   const base = f.inI("rev-parse", "HEAD");
   const head = f.runBranch("r0001", base, { "src/one.ts": "one\n" });
   f.inI("merge", "-q", "--ff-only", "factory/r0001");
+  meetBar(f);
   const old = f.git("rev-parse", "main");
   mkdirSync(f.runsDir, { recursive: true });
   writeFileSync(join(f.runsDir, ".lock"), `${process.pid}\n`);
@@ -307,12 +341,16 @@ test("a run record it can't read is refused (bad-run-record), never skipped", (t
 test("a git failure in the check is git-failed (70), with nothing moved", (t) => {
   const f = mergesFactory(t);
   mergedRun(f, "r0001", "1", "src/one.ts");
-  // A stand-in git that fails the first-parent listing only, and runs git for everything else.
+  meetBar(f);
+  // A stand-in git that fails the check's first-parent listing only (the second one; the bar's, before
+  // it, lists the same range by sha), and runs git for everything else.
   const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
   const dir = tempDir(t);
+  const seen = join(dir, "first-parent-seen");
+  const fail = `fp=; for a; do [ "$a" = --first-parent ] && fp=1; done`;
   writeFileSync(
     join(dir, "git"),
-    `#!/bin/sh\nfor a; do if [ "$a" = --first-parent ]; then echo 'fatal: synthetic' >&2; exit 128; fi; done\nexec '${real}' "$@"\n`,
+    `#!/bin/sh\n${fail}\nif [ -n "$fp" ]; then if [ -e '${seen}' ]; then echo 'fatal: synthetic' >&2; exit 128; fi; touch '${seen}'; fi\nexec '${real}' "$@"\n`,
     { mode: 0o755 },
   );
   const why = /^factory-land: git-failed: git rev-list of the work branch's first-parent line failed \(exit 128\)\n$/;
@@ -322,6 +360,7 @@ test("a git failure in the check is git-failed (70), with nothing moved", (t) =>
 test("the check reads the range the landing scanned, by sha, not the branch by name", (t) => {
   const f = mergesFactory(t);
   mergedRun(f, "r0001", "1", "src/one.ts");
+  meetBar(f);
   const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
   const dir = tempDir(t);
   const log = join(dir, "calls.log");
@@ -330,10 +369,11 @@ test("the check reads the range the landing scanned, by sha, not the branch by n
   const tip = f.git("rev-parse", "work/samplework");
   const r = landBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
   assert.equal(r.status, 0, r.stderr);
+  // The bar's own listing, before the check's, reads the same range by sha (`barState` is given the
+  // landing's tip and old).
   const firstParent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--first-parent"));
-  assert.equal(firstParent.length, 1, firstParent.join("\n"));
-  const call = firstParent[0] ?? "";
-  assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
+  assert.equal(firstParent.length, 2, firstParent.join("\n"));
+  for (const call of firstParent) assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
 });
 
 test("factory-land's unrecorded-merge refusal is factory-merge's, word for word", (t) => {
@@ -342,7 +382,7 @@ test("factory-land's unrecorded-merge refusal is factory-merge's, word for word"
   // and with `(and N more)`, and each of a task's four spellings (`T2`, `F2`, `suite`, `-`).
   const ownerMerge = (f: MergesFactory, topic: string): void => {
     f.inI("switch", "-q", "-c", topic, "main");
-    f.commit({ [`src/${topic}.ts`]: `${topic}\n` });
+    f.commit({ [`docs/design/samplework-${topic}.md`]: `${topic}\n` });
     f.inI("switch", "-q", "work/samplework");
     f.inI("merge", "-q", "--no-ff", "--no-edit", topic);
   };
@@ -399,6 +439,7 @@ test("factory-land's unrecorded-merge refusal is factory-merge's, word for word"
     const head = f.runBranch("r0009", base, { "src/nine.ts": "nine\n" });
     f.write(rec("r0009", "9", base, { head }), [head]);
     make(f);
+    meetBar(f);
     const merged = runBin("factory-merge", ["r0009"], { env: f.env, cwd: f.workspace });
     const landed = landBin(f);
     const prefix = (tool: string): RegExp => new RegExp(`^factory-${tool}: unrecorded-merge: `);
@@ -435,6 +476,7 @@ test("a work with a task whose latest run reads in-work, and no unrecorded merge
   f.inI("merge", "-q", "--no-ff", "-m", `merge r0058\n\nFactory-Merge: ${"ab".repeat(16)}`, "--end-of-options", h58);
   const merged = f.inI("rev-parse", "HEAD");
   f.write(rec("r0058", "6", h57, { head: h58, merged }), [h58]);
+  meetBar(f);
   const why = `r0057 \\(T5\\)'s head ${short(h57)} is in work/samplework with no merge of its own: it stops the work as an unrecorded-merge does; ask the owner`;
   assertRefused(f, "in-work", 65, new RegExp(`${why}\\n$`));
 

@@ -38,6 +38,10 @@ export type LaneEvidence = {
   /** Each run of the work's merge state (`workState`). */
   merged: Map<string, RunMerge>;
   slug: string;
+  /** The commit of `work/<slug>` the range was read at (a full sha); none when there is no work branch. */
+  tip?: string;
+  /** The main branch's commit the range is bounded by (a full sha); none when there is no work branch. */
+  below?: string;
 };
 
 /** The roles any run of which shows the full lane (the design reviewer's, a survey excepted, is apart). */
@@ -120,18 +124,42 @@ function workTip(g: PinnedGit, repo: string, slug: string): string | undefined {
   return sha;
 }
 
+/** `tip`, the commit of `work/<slug>` a caller read, when it is a full sha; else `ancestry-unknown`. */
+function checkedTip(slug: string, tip: string): string {
+  if (!OID.test(tip)) throw unknownAncestry(`work/${checkedSlug(slug)}'s tip to read is not a commit's full sha`);
+  return tip;
+}
+
+/** The main branch's commit (`refs/heads/<main>`, read once); a git failure or no such branch is `ancestry-unknown`. */
+function mainTip(g: PinnedGit, repo: string, main: string): string {
+  const r = g.read(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `refs/heads/${checkedMain(main)}^{commit}`]);
+  const sha = r.stdout.trim();
+  if (r.status !== 0 || !OID.test(sha)) throw unknownAncestry(`git can't read ${main}'s head (exit ${exitOf(r.status)})`);
+  return sha;
+}
+
+/** `below`, the main branch's commit a caller read, when it is a full sha; else `ancestry-unknown`. */
+function checkedBelow(main: string, below: string): string {
+  if (!OID.test(below)) throw unknownAncestry(`${checkedMain(main)}'s commit to read below is not a commit's full sha`);
+  return below;
+}
+
 /**
  * Whether `path` (repo-relative, read literally) is present at any commit of `work/<slug>` not on
  * `main`, or at its tip: a commit of the range that touches it (`git log --full-history` over every
  * parent, so a file added and removed on a merged run's branch still shows), or the tip holding it
- * (`cat-file --batch-check`). False when there is no work branch. Every git call is a read through
+ * (`cat-file --batch-check`). The tip is `tip` when given (a full sha), never the branch by name;
+ * else the branch is read; the range's bound is `below` when given (a full sha), never `main` by
+ * name; else `main` is read once. False when there is no work branch. Every git call is a read through
  * `pinnedGit`, with literal pathspecs; a git failure is `ancestry-unknown` (65).
  */
-export function pathInRange(g: PinnedGit, repo: string, main: string, slug: string, path: string): boolean {
+export function pathInRange(g: PinnedGit, repo: string, main: string, slug: string, path: string, tip?: string, below?: string): boolean {
   checkedMain(main);
   if (path === "" || /[\u0000-\u001f\u007f]/.test(path)) throw badConfig(`not a path in the repo: ${escapeControls(path)}`);
-  const tip = workTip(g, repo, slug);
-  if (tip === undefined) return false;
+  if (below !== undefined) checkedBelow(main, below);
+  const commit = tip === undefined ? workTip(g, repo, slug) : checkedTip(slug, tip);
+  if (commit === undefined) return false;
+  const bound = below ?? mainTip(g, repo, main);
   const log = g.read(repo, [
     "--literal-pathspecs",
     "log",
@@ -139,8 +167,8 @@ export function pathInRange(g: PinnedGit, repo: string, main: string, slug: stri
     "--no-renames",
     "--format=%H",
     "--end-of-options",
-    tip,
-    `^refs/heads/${main}`,
+    commit,
+    `^${bound}`,
     "--",
     path,
   ]);
@@ -148,7 +176,7 @@ export function pathInRange(g: PinnedGit, repo: string, main: string, slug: stri
   const shas = log.stdout.split("\n").filter((l) => l !== "");
   if (!shas.every((s) => OID.test(s))) throw unknownAncestry(`git log of work/${slug} printed a line that isn't a sha`);
   if (shas.length > 0) return true;
-  const asked = `${tip}:${path}`;
+  const asked = `${commit}:${path}`;
   const at = g.read(repo, ["cat-file", "--batch-check"], { input: `${asked}\n` });
   if (at.status !== 0) throw unknownAncestry(`git cat-file --batch-check at work/${slug}'s tip failed (exit ${exitOf(at.status)})`);
   const line = at.stdout.replace(/\n$/, "");
@@ -176,13 +204,26 @@ const inFolder = (dir: string, name: string): string => (dir === "" ? name : `${
  * The evidence of work `slug` (5.1.3): `STATUS.md`'s lines (`readStatus`, a link or anything but a
  * regular file `record-unreadable`), every record (`readRecords`) and the work's own by `work`,
  * the merges (`workState`, when `work/<slug>` exists), and whether `<promote.plan-dir>/<slug>.md`
- * and `<promote.design-dir>/<slug>.md` are in the range (`pathInRange`). The repo is the settings'
- * `repo` (the recorded one, `useRecordedRepo`). Refusals are 65: `bad-config`, `bad-run-record`,
- * `record-unreadable`, `ancestry-unknown`.
+ * and `<promote.design-dir>/<slug>.md` are in the range (`pathInRange`), all at one commit of
+ * `work/<slug>`, which the evidence's `tip` holds: `tip` when given (a full sha), never the branch
+ * by name; else the branch read once, here. The range is bounded by one commit of the main branch,
+ * which the evidence's `below` holds: `below` when given (a full sha), never `main` by name; else
+ * `main` read once, here. The repo is the settings' `repo` (the recorded one,
+ * `useRecordedRepo`). Refusals are 65: `bad-config`, `bad-run-record`, `record-unreadable`,
+ * `ancestry-unknown`.
  */
-export function gatherEvidence(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string }): LaneEvidence {
+export function gatherEvidence(o: {
+  workspace: string;
+  slug: string;
+  c: Effective;
+  g: PinnedGit;
+  main: string;
+  tip?: string;
+  below?: string;
+}): LaneEvidence {
   const slug = checkedSlug(o.slug);
   const main = checkedMain(o.main);
+  if (o.below !== undefined) checkedBelow(main, o.below);
   const repo = o.c.values.get("repo")?.value;
   if (repo === undefined || repo === "") throw badConfig("repo is not set");
   const planDir = folderOf(o.c, "promote.plan-dir");
@@ -194,11 +235,13 @@ export function gatherEvidence(o: { workspace: string; slug: string; c: Effectiv
   const records = readRecords(runsDir);
   const runs = records.filter((r) => r.work === slug);
 
-  if (workTip(o.g, repo, slug) === undefined) {
+  const tip = o.tip === undefined ? workTip(o.g, repo, slug) : checkedTip(slug, o.tip);
+  if (tip === undefined) {
     return { statusLines, planInRange: false, designInRange: false, runs, merged: new Map(), slug };
   }
-  const merged = workState(o.g, repo, runsDir, slug, main, records).runs;
-  const planInRange = pathInRange(o.g, repo, main, slug, inFolder(planDir, `${slug}.md`));
-  const designInRange = pathInRange(o.g, repo, main, slug, inFolder(designDir, `${slug}.md`));
-  return { statusLines, planInRange, designInRange, runs, merged, slug };
+  const below = o.below ?? mainTip(o.g, repo, main);
+  const merged = workState(o.g, repo, runsDir, slug, main, records, { tip, below }).runs;
+  const planInRange = pathInRange(o.g, repo, main, slug, inFolder(planDir, `${slug}.md`), tip, below);
+  const designInRange = pathInRange(o.g, repo, main, slug, inFolder(designDir, `${slug}.md`), tip, below);
+  return { statusLines, planInRange, designInRange, runs, merged, slug, tip, below };
 }

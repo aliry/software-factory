@@ -363,7 +363,10 @@ describe("the survey and none lanes", () => {
     check(f, "r0002", "task-reviewer", { base: head });
     check(f, "r0003", "security-reviewer");
     check(f, "r0004", "builder", { task: "suite" });
-    assert.deepEqual(names(state(f).missing), ["survey review"]);
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["survey review"]);
+    assert.equal(s.lane, "light");
+    assert.equal(s.survey, true);
     check(f, "r0005", "design-reviewer");
     assertClean(state(f));
   });
