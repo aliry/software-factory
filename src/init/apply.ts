@@ -110,7 +110,8 @@ function undo(made: Made[]): string[] {
  *   the error is `interrupted`, exit 130 or 143. The flag is checked between steps, so a signal
  *   after the last one still undoes the run.
  * - A staged folder is made with a plain mkdir (the umask's mode); one renamed over an existing
- *   empty folder first takes that folder's mode.
+ *   empty folder first takes that folder's mode. A mkdir with a `mode` is set to it, whatever the
+ *   umask.
  * - A `git-init-in-place` makes an existing folder of code a repo where it is (`--git-init`): it
  *   refuses (`repo-has-git`, 65) a `.git` already there, else records `<folder>/.git` for undo
  *   and runs `git init`. Its `git-commit-all` runs `git add -A` and the commit there, as the
@@ -177,6 +178,11 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
         if (root === undefined) mkdirs(a.path);
         else if (a.path === root) stageOf(root);
         else fsStep("mkdir", a.path, () => mkdirSync(join(stageOf(root), relative(root, a.path))));
+        const mode = a.mode;
+        if (mode !== undefined) {
+          const at = root === undefined ? a.path : join(stageOf(root), relative(root, a.path));
+          fsStep("chmod", a.path, () => chmodSync(at, mode));
+        }
       } else if (a.kind === "write") {
         const text = a.detail ?? "";
         if (root === undefined) {

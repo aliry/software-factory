@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -104,7 +104,8 @@ function workspace010(t: TestContext, edit: (ws: string) => void = () => {}): Ws
 /** The coordinator's paths for `w`, as factory-init gives them. */
 function paths(w: Ws) {
   const integration = join(layout({ HOME: w.home }).worktreesRoot, "sample-app", "integration");
-  return { workspace: w.ws, repo: w.repo, integration, hooks: repoHooks(w.repo, w.env) };
+  const config = realpathSync(layout({ HOME: w.home }).configRoot);
+  return { workspace: w.ws, repo: w.repo, integration, hooks: repoHooks(w.repo, w.env), config };
 }
 
 const settingsOf = (w: Ws): { permissions: Record<string, unknown> } & Record<string, unknown> =>

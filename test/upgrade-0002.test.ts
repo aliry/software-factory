@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -52,7 +52,7 @@ function rules030(p: CoordinatorPaths): string[] {
 }
 
 /** The settings `factory-init` writes for `p` with `rules`: the template's, with them merged in. */
-function initSettings(p: CoordinatorPaths, rules: string[]): Record<string, unknown> {
+function initSettings(p: CoordinatorPaths & { config: string }, rules: string[]): Record<string, unknown> {
   const template = readFileSync(join(root, "templates/workspace", SETTINGS), "utf8");
   return mergeSettings(template, rules, [p.integration], coordinatorDeny(p)).settings;
 }
@@ -62,7 +62,7 @@ interface W {
   ws: string;
   repo: string;
   env: NodeJS.ProcessEnv;
-  p: CoordinatorPaths;
+  p: CoordinatorPaths & { config: string };
   settings: () => { permissions: { allow: string[] } } & Record<string, unknown>;
   git: (...args: string[]) => string;
   repoGit: (...args: string[]) => string;
@@ -91,7 +91,8 @@ function workspace030(t: TestContext, o: { lines?: string[]; shout?: boolean } =
   const common = repoCommonDir(repo, env);
   const worktrees = layout({ HOME: f.home }).worktreesRoot;
   const integration = join(o.shout === true ? shout(worktrees, f.home) : worktrees, PROJECT, "integration");
-  const p = { workspace: ws, repo, integration, common, hooks: join(common, "hooks") };
+  const config = realpathSync(layout({ HOME: f.home }).configRoot);
+  const p = { workspace: ws, repo, integration, common, hooks: join(common, "hooks"), config };
   const settings = initSettings(p, rules030(p));
   mkdirSync(join(ws, ".claude"), { recursive: true });
   mkdirSync(join(ws, "runs"));

@@ -4,9 +4,11 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -172,7 +174,8 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   ]);
   assert.equal(settings.permissions.defaultMode, "acceptEdits");
   assert.deepEqual(settings.permissions.additionalDirectories, [integration]);
-  assert.deepEqual(settings.permissions.deny, coordinatorDeny({ workspace: ws, repo, integration }));
+  const config = realpathSync(layout({ HOME: e.home }).configRoot);
+  assert.deepEqual(settings.permissions.deny, coordinatorDeny({ workspace: ws, repo, integration, config }));
   assert.ok(settings.permissions.deny.includes(`Edit(/${ws}/.git/**)`));
   assert.deepEqual(settings.enabledPlugins, template.enabledPlugins);
   assert.ok(settings.permissions.allow.includes(`Bash(git -C '${repo}' ls-files:*)`));
@@ -182,6 +185,48 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   // And its project's name beside it (ruling S19), which a replay of migration 0001 checks factory.md against.
   assert.equal(recordedProject(ws, gitEnv(e.home)), "demo");
 });
+
+test("factory-init makes the workspace's memory/, the shared store's folder, the project's waivers folder and the gate's, each 0700", (t) => {
+  const e = setup(t);
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+  assert.equal(r.status, 0, r.stderr);
+  const l = layout({ HOME: e.home });
+  const ws = join(e.home, "factories/demo");
+  for (const dir of [
+    join(ws, "memory"),
+    join(l.configRoot, "memory"),
+    join(l.configRoot, "waivers"),
+    join(l.configRoot, "waivers/demo"),
+    join(l.configRoot, "gate"),
+  ]) {
+    const st = lstatSync(dir);
+    assert.ok(st.isDirectory(), `${dir} is a folder`);
+    assert.equal(st.mode & 0o777, 0o700, `${dir} is the owner's alone`);
+  }
+  assert.equal(e.git(ws, "status", "--porcelain"), "");
+});
+
+for (const [rel, code] of [
+  ["memory", "memory-unreadable"],
+  ["waivers", "waiver-unreadable"],
+  ["waivers/demo", "waiver-unreadable"],
+  ["gate", "gate-unconfirmed"],
+] as const) {
+  test(`a shared ${rel} folder that is a link refuses init (${code}), with nothing written`, (t) => {
+    const e = setup(t);
+    const l = layout({ HOME: e.home });
+    const elsewhere = join(e.home, "elsewhere");
+    mkdirSync(elsewhere);
+    mkdirSync(dirname(join(l.configRoot, rel)), { recursive: true });
+    symlinkSync(elsewhere, join(l.configRoot, rel));
+    const before = listing(e.home);
+    const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+    assert.equal(r.status, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`^factory-init: ${code}: `, "m"));
+    assert.deepEqual(listing(e.home), before, "nothing written");
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+}
 
 test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {
   const e = setup(t);

@@ -6,7 +6,7 @@ import { repoCommonDir } from "../init/permissions.ts";
 import type { CoordinatorPaths } from "../init/permissions.ts";
 import { tooWide, widthOf } from "../init/plan.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { canonicalLoose, repoPlacement } from "../lib/paths.ts";
+import { canonicalLoose, realpathLoose, repoPlacement } from "../lib/paths.ts";
 import type { UpgradeContext } from "./migration.ts";
 
 /*
@@ -98,10 +98,16 @@ function isWorkTree(repo: string): boolean {
 /**
  * The coordinator's paths for `repo` and `project`, as `factory-init` builds them: the integration
  * worktree is `<worktreesRoot>/<project>/integration`, `common` the repo's common git folder
- * (`repoCommonDir`, which runs git only when `.git` is a file) and `hooks` its `hooks` folder.
+ * (`repoCommonDir`, which runs git only when `.git` is a file), `hooks` its `hooks` folder, and
+ * `config` the real path of the owner's config folder, whose protected folders `coordinatorDeny` names.
  */
-export function coordinatorPaths(u: UpgradeContext, repo: string, project: string): CoordinatorPaths {
+export function coordinatorPaths(
+  u: UpgradeContext,
+  repo: string,
+  project: string,
+): CoordinatorPaths & { config: string } {
   const integration = join(u.l.worktreesRoot, project, "integration");
   const common = repoCommonDir(repo, u.env);
-  return { workspace: u.workspace, repo, integration, common, hooks: join(common, "hooks") };
+  const config = realpathLoose(u.l.configRoot);
+  return { workspace: u.workspace, repo, integration, common, hooks: join(common, "hooks"), config };
 }
