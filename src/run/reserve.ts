@@ -214,9 +214,16 @@ export function writeReserveLocked(runsDir: string, change: (f: ReserveFile | un
   writeAtomic(join(runsDir, RESERVE_FILE), `${JSON.stringify(next, null, 2)}\n`);
 }
 
-/** `writeReserveLocked`, under the runs' lock. */
-export function writeReserve(runsDir: string, change: (f: ReserveFile | undefined) => ReserveFile | undefined): void {
-  withLock(runsDir, () => writeReserveLocked(runsDir, change));
+/**
+ * `writeReserveLocked`, under the runs' lock, waiting for it at most `waitMs` (`withLock`'s wait
+ * unless given); `lock-busy` after that.
+ */
+export function writeReserve(
+  runsDir: string,
+  change: (f: ReserveFile | undefined) => ReserveFile | undefined,
+  waitMs?: number,
+): void {
+  withLock(runsDir, () => writeReserveLocked(runsDir, change), ...(waitMs !== undefined ? [waitMs] : []));
 }
 
 /** A file to start from: `f`, else an empty one at `line`. */
@@ -383,6 +390,13 @@ function loggedIn(o: AlternativesOptions, engine: Engine): boolean {
   return workerLoggedIn(o.l, o.io.env) === "ok";
 }
 
+/** Test 4: the exclusion on file for `name` still running, as its failed test. */
+function spentOn(o: AlternativesOptions, name: string): FailedTest | undefined {
+  const ex = o.file?.exclusions[name];
+  if (ex === undefined || ex.code === "ran" || ex.until === undefined || !(Date.parse(ex.until) > o.nowMs)) return undefined;
+  return { test: "spent", code: ex.code, until: ex.until };
+}
+
 /**
  * The first engine of `reserve.engines` (the shared one skipped) that passes the four tests, in
  * order: 1 its login, 2 the role's model and effort on it (the Fable rule and its table), 3 the
@@ -404,11 +418,12 @@ export function alternatives(o: AlternativesOptions): Alternative | NoAlternativ
     if (found !== undefined) continue;
     const m = modelOn(o, engine, o.args);
     if ("test" in m) {
+      // `usage-reserved` only where the role's own model and effort pass tests 2 to 4 there.
       if (o.args.model !== undefined || o.args.effort !== undefined) {
         const plain: RunArgs = { ...o.args };
         delete plain.model;
         delete plain.effort;
-        if (!("test" in modelOn(o, engine, plain))) byFlags = true;
+        if (!("test" in modelOn(o, engine, plain)) && !("test" in budgetOn(o, engine)) && spentOn(o, name) === undefined) byFlags = true;
       }
       failed[name] = m;
       continue;
@@ -418,9 +433,9 @@ export function alternatives(o: AlternativesOptions): Alternative | NoAlternativ
       failed[name] = b;
       continue;
     }
-    const ex = o.file?.exclusions[name];
-    if (ex !== undefined && ex.code !== "ran" && ex.until !== undefined && Date.parse(ex.until) > o.nowMs) {
-      failed[name] = { test: "spent", code: ex.code, until: ex.until };
+    const spent = spentOn(o, name);
+    if (spent !== undefined) {
+      failed[name] = spent;
       continue;
     }
     found = { engine, model: m.model, effort: m.effort, ...b };
@@ -635,7 +650,8 @@ export interface DecideOptions {
  * reads or writes the reserve, or runs `claude`): the line (`off` writes only that); the sharing
  * (`separate` writes its verdict and stops; under `auto`, the verdict on file under 10 minutes old,
  * else the compare); the four tests per engine; then, only with an alternative, the reading (the
- * file's, else a reading run, outside the runs' lock). Past the line, or unknown, the run moves.
+ * file's, else a reading run, outside the runs' lock, its reading written as it ends, under the lock,
+ * if newer). Past the line, or unknown, the run moves.
  * A dry run reads the file alone: no `claude`, nothing written. `usage-reserved` (65) when the
  * role's own model has an alternative but `--model` or `--effort` has none.
  */
@@ -700,7 +716,14 @@ export function decide(o: DecideOptions): PlanReserve | undefined {
   if (wanted && !dryRun && needsReading(file, at, nowMs)) {
     reading = readingRun(o.l, io.env, o.readingIo());
     readAt = iso((io.nowMs ?? Date.now)());
-    fresh = { reading, readAt, readFrom: "reading-run" };
+    const got = { reading, readAt, readFrom: "reading-run" };
+    fresh = got;
+    // Written at once, under the lock, if newer: a start refused after it still keeps its reading.
+    try {
+      writeReserve(o.runsDir, (f) => withReading(f, got, at));
+    } catch {
+      // Not written now: the claim writes it with the rest.
+    }
   }
   const reason = dryRun && needsReading(file, at, nowMs) ? undefined : pastLine(reading, at, nowMs);
   const role = args.role;
@@ -787,28 +810,33 @@ export class WorkerReadings {
     if (last === undefined) return;
     this.#writtenAtMs = last.atMs;
     try {
-      writeReserve(this.#runsDir, (f) => this.change(f));
+      // One try, never a wait: this runs in the worker's line reader, which must not block the
+      // runner (the Stopper, the time cap). A busy lock leaves the reading to the next write.
+      writeReserve(this.#runsDir, (f) => this.change(f), 0);
     } catch {
-      // A reading not written: the next start reads afresh.
+      // A reading not written now: the next minute's event or the run's end writes it.
     }
   }
 }
 
 /**
  * At a run's end: the worker's last reading, and the exclusion its final record sets for its
- * engine, in one write under the runs' lock; nothing changed writes nothing. Never throws.
+ * engine, in one write under the runs' lock, to the file a start made; with none on file, nothing
+ * (a run's end never invents the line or the sharing, R182). Nothing changed writes nothing. Never
+ * throws.
  */
-export function atRunEnd(runsDir: string, rec: RunRecord, readings: WorkerReadings | undefined, line: number | "off"): void {
+export function atRunEnd(runsDir: string, rec: RunRecord, readings: WorkerReadings | undefined): void {
   try {
     const engine = rec.engine ?? "claude";
-    const onFile = readReserve(runsDir)?.exclusions[engine];
-    if (exclusionFrom(rec, onFile) === undefined && readings === undefined) return;
+    const onFile = readReserve(runsDir);
+    if (onFile === undefined) return;
+    if (exclusionFrom(rec, onFile.exclusions[engine]) === undefined && readings === undefined) return;
     writeReserve(runsDir, (f) => {
+      if (f === undefined) return f;
       const withRead = readings?.change(f) ?? f;
-      const ex = exclusionFrom(rec, withRead?.exclusions[engine]);
+      const ex = exclusionFrom(rec, withRead.exclusions[engine]);
       if (ex === undefined) return withRead;
-      const base = baseFile(withRead, line);
-      return { ...base, exclusions: { ...base.exclusions, [engine]: ex } };
+      return { ...withRead, exclusions: { ...withRead.exclusions, [engine]: ex } };
     });
   } catch {
     // The file not written: the next start decides on what is there.

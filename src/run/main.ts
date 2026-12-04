@@ -160,7 +160,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   const { p, r } = withLock(plan.runsDir, () => {
     checkContinue(plan);
     checkCap(plan);
-    // What the start learnt of the reserve, written with the claim: a refused or dry start writes none.
+    // What the start learnt of the reserve, written with the claim. A refused start writes only its
+    // reading run's reading (as that run ended); a dry start writes none.
     if (plan.reserve !== undefined) writeReserveLocked(plan.runsDir, plan.reserve.write);
     const p = place(plan, args, claimRunId(plan.runsDir, args.run));
     const r = new RunRecorder(p.runDir, firstRecord(plan, p, plugin), io);
@@ -175,7 +176,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   try {
     return await claimed(plan, args, io, stopper, p, r, readings);
   } finally {
-    atRunEnd(plan.runsDir, r.rec, readings, plan.reserve?.at ?? 80);
+    atRunEnd(plan.runsDir, r.rec, readings);
   }
 }
 

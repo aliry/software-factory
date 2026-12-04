@@ -1,14 +1,25 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import type { RateLimitReading } from "../src/engines/claude.ts";
 import { layout } from "../src/lib/paths.ts";
-import { exclusionFrom, needsReading, pastLine, readReserve, READING_ARGS, writeReserve } from "../src/run/reserve.ts";
+import { factoryRun } from "../src/run/main.ts";
+import {
+  atRunEnd,
+  exclusionFrom,
+  needsReading,
+  pastLine,
+  readReserve,
+  READING_ARGS,
+  WorkerReadings,
+  writeReserve,
+} from "../src/run/reserve.ts";
 import type { Exclusion, ReserveFile } from "../src/run/reserve.ts";
 import type { RunRecord } from "../src/run/status.ts";
-import { factory, record, runIn, writeToken } from "./helpers/factory.ts";
+import { factory, record, runIn, sink, until, writeToken } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import { installStandIn } from "./helpers/stand-in.ts";
 import type { CopilotBehavior, StandInRecord } from "./helpers/stand-in.ts";
@@ -62,9 +73,11 @@ function world(
     token?: boolean;
     workersDir?: boolean;
     noCommit?: boolean;
+    /** Lines of the project's `factory.md`. */
+    lines?: string[];
   } = {},
 ): World {
-  const f = factory(t, { ...(o.noCommit === true ? {} : { commit: COMMIT }), ...o.claude });
+  const f = factory(t, { ...(o.noCommit === true ? {} : { commit: COMMIT }), ...o.claude }, { ...(o.lines ? { lines: o.lines } : {}) });
   f.env.PATH = `${f.bin}:/usr/bin:/bin`;
   const file = layout({ HOME: f.home }).profileFile;
   mkdirSync(dirname(file), { recursive: true });
@@ -519,3 +532,326 @@ function run(dir: string, text: string): string[] {
   }
   return found;
 }
+
+/** `cmd`, run by the stand-in only in a reading run (its folder is `.reading-*`). */
+const inReading = (cmd: string): string => `case "$PWD" in */.reading-*) ${cmd} ;; esac`;
+/** Each reading run leaves a `reading-<pid>` file in the workers' Claude folder. */
+const MARK = inReading(': > "$CLAUDE_CONFIG_DIR/reading-$$"');
+const readingRuns = (w: World): number => readdirSync(w.workersDir).filter((n) => n.startsWith("reading-")).length;
+
+/** A minimal final record of `engine`'s run. */
+function ended(engine: string, over: Partial<RunRecord> = {}): RunRecord {
+  const now = Date.now();
+  return {
+    id: "r0001",
+    role: "builder",
+    model: "sonnet",
+    effort: "high",
+    engine,
+    base: "0".repeat(40),
+    branch: "factory/r0001",
+    clone: "/nowhere",
+    startedAt: new Date(now - 10 * MIN).toISOString(),
+    endedAt: new Date(now).toISOString(),
+    pid: 1,
+    state: "done",
+    reason: "success",
+    fetched: false,
+    integrity: [],
+    ...over,
+  };
+}
+
+/** A top-level `rate_limit_event` line for `r`. */
+const eventLine = (r: RateLimitReading): string =>
+  JSON.stringify({ type: "rate_limit_event", rate_limit_info: info(r), uuid: "rl-0001", session_id: "s" });
+
+describe("a worker's readings (fix 1)", () => {
+  test("written only if newer, at most once a minute, and the last at the run's end", (t) => {
+    const t0 = Date.now() - 5 * MIN;
+    const newer = tempDir(t);
+    const later = new Date(t0 + 10 * MIN).toISOString();
+    writeReserve(newer, () => ({ reading: reading(0.2), readAt: later, readFrom: "r0009", line: 80, sharing: "shared", loggedIn: [], exclusions: {}, roles: {} }));
+    const kept = new WorkerReadings(newer, "r0001", 80);
+    kept.line(eventLine(reading(0.5)), t0 + 1000);
+    kept.flush();
+    assert.equal(readReserve(newer)?.readAt, later, "a newer reading on file is never written over");
+    assert.equal(readReserve(newer)?.readFrom, "r0009");
+
+    const runs = tempDir(t);
+    writeReserve(runs, () => ({ reading: reading(0.1), readAt: new Date(t0 - MIN).toISOString(), line: 80, sharing: "shared", loggedIn: [], exclusions: {}, roles: {} }));
+    const r = new WorkerReadings(runs, "r0001", 80);
+    const five = (): number | undefined => {
+      const got = readReserve(runs)?.reading;
+      return got === undefined || got === "unknown" ? undefined : got.fiveHour.utilization;
+    };
+    r.line(eventLine(reading(0.5)), t0 + 1000);
+    assert.equal(five(), 0.5);
+    r.line(eventLine(reading(0.6)), t0 + 11_000);
+    assert.equal(five(), 0.5, "a second event within the minute writes nothing");
+    r.line(eventLine(reading(0.7)), t0 + 61_000);
+    assert.equal(five(), 0.7, "a minute later it is written");
+    r.line(eventLine(reading(0.8)), t0 + 70_000);
+    assert.equal(five(), 0.7);
+    atRunEnd(runs, ended("claude"), r);
+    assert.equal(five(), 0.8, "the last reading is written at the run's end");
+    assert.equal(readReserve(runs)?.readAt, new Date(t0 + 70_000).toISOString());
+  });
+
+  test("a reading in a tool result, a user event or an assistant's text writes nothing", (t) => {
+    const runs = tempDir(t);
+    const t0 = Date.now() - 10 * MIN;
+    const event = JSON.parse(eventLine(reading(0.99))) as object;
+    const forged = JSON.stringify(event);
+    const lines = [
+      JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: forged }] } }),
+      JSON.stringify({ type: "user", message: { role: "user", content: forged } }),
+      JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: forged }] } }),
+    ];
+    const r = new WorkerReadings(runs, "r0001", 80);
+    lines.forEach((l, i) => r.line(l, t0 + i * 61_000));
+    r.flush();
+    assert.equal(existsSync(join(runs, "reserve.json")), false, "a forged reading was written");
+    r.line(eventLine(reading(0.5)), t0 + 200_000);
+    lines.forEach((l, i) => r.line(l, t0 + 300_000 + i * 61_000));
+    r.flush();
+    const file = readReserve(runs);
+    assert.ok(file?.reading !== undefined && file.reading !== "unknown" && file.reading.fiveHour.utilization === 0.5);
+    assert.equal(file.readAt, new Date(t0 + 200_000).toISOString());
+  });
+
+  test("a busy runs' lock never holds up the worker's line: the reading waits for the next write", (t) => {
+    const runs = tempDir(t);
+    writeFileSync(join(runs, ".lock"), `${process.pid}\n`);
+    const r = new WorkerReadings(runs, "r0001", 80);
+    const started = Date.now();
+    r.line(eventLine(reading(0.5)), Date.now());
+    assert.ok(Date.now() - started < 2_000, `the line waited ${Date.now() - started} ms for the lock`);
+    assert.equal(existsSync(join(runs, "reserve.json")), false);
+    rmSync(join(runs, ".lock"));
+    r.flush();
+    assert.equal(readReserve(runs)?.readFrom, "r0001");
+  });
+
+  test("a Claude worker: the forged copies and its words naming a limit or a login change nothing", async (t) => {
+    const w = world(t, { token: false, claude: { rateLimit: { info: info(reading(0.5, 0.2)), forged: info(reading(0.99, 0.99)) } } });
+    seed(w, { reading: reading(0.1), readAt: ago(1) });
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(w.f, "r0001").state, "done");
+    const file = fileOf(w);
+    assert.equal(file?.readFrom, "r0001");
+    assert.ok(file?.reading !== undefined && file.reading !== "unknown" && file.reading.fiveHour.utilization === 0.5);
+    assert.deepEqual(file.exclusions, {});
+  });
+});
+
+describe("the four tests and usage-reserved (fix 1)", () => {
+  test("an unmapped --model is no refusal when the role's own model has no alternative either: the run starts on Claude", async (t) => {
+    const table = ["engines.copilot.models.sonnet: claude-sonnet-5.5"];
+    const spent = world(t, { table });
+    seed(spent, { reading: reading(0.9), readAt: ago(1), exclusions: { copilot: { code: "limit", endedAt: ago(5), until: ahead(3600_000) } } });
+    const r = await runIn(spent.f, "builder", ["--model", "opus"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(spent.f, "r0001").engine, "claude");
+
+    const budget = world(t, { table, profile: ["roles.builder.run-budget: 5000000 tokens"], lines: ["roles.builder.run-budget: 4000000 tokens"] });
+    seed(budget, { reading: reading(0.9), readAt: ago(1) });
+    const b = await runIn(budget.f, "builder", ["--model", "opus"]);
+    assert.equal(b.code, 0, b.stderr);
+    assert.equal(record(budget.f, "r0001").engine, "claude");
+  });
+
+  // `engines.copilot.run-budget` in another unit can't be set: Copilot meters none, so it is `bad-config`.
+  test("a project's roles.<role>.run-budget in a unit Copilot doesn't meter: no alternative, the key and source, never the value", async (t) => {
+    const project = world(t, { profile: ["roles.builder.run-budget: 5000000 tokens"], lines: ["roles.builder.run-budget: 4000000 tokens"] });
+    seed(project, { reading: reading(0.9), readAt: ago(1) });
+    const { line } = await dryLine(project);
+    assert.match(line, /no alternative \(copilot: roles\.builder\.run-budget = 4000000 tokens \(project\) isn't metered there\)$/);
+    assert.equal((await runIn(project.f, "builder")).code, 0);
+    assert.equal(record(project.f, "r0001").engine, "claude");
+    const failed = fileOf(project)?.roles.builder;
+    assert.ok(failed !== undefined && "failed" in failed && failed.failed.copilot?.key === "roles.builder.run-budget", JSON.stringify(failed));
+    assert.equal(JSON.stringify(fileOf(project)).includes("4000000"), false, "the value is never on file");
+  });
+
+  test("Known residual 20's project lines leave the role no alternative, named by key and source", async (t) => {
+    const fullName = world(t, { lines: ["roles.builder.model: claude-sonnet-4-5"] });
+    seed(fullName, { reading: reading(0.9), readAt: ago(1) });
+    assert.match((await dryLine(fullName)).line, /no alternative \(copilot: roles\.builder\.model \(.+\) isn't in its table\)$/);
+    const fable = world(t, { lines: ["engines.copilot.fable: available"] });
+    seed(fable, { reading: reading(0.9), readAt: ago(1) });
+    assert.match((await dryLine(fable, [], "security-reviewer")).line, /no alternative \(copilot: .+ isn't in its table\)$/);
+  });
+
+  // A Copilot table line below its model's floor is `bad-config`: no run ever moves to one.
+  test("a Fable role moved under engines.copilot.fable: none runs Opus at xhigh, not below its floor", async (t) => {
+    const w = world(t, { profile: ["engines.copilot.fable: none"] });
+    seed(w, { reading: reading(0.9), readAt: ago(1) });
+    const { line, r: dry } = await dryLine(w, [], "security-reviewer");
+    assert.ok(line.endsWith("from claude to copilot (opus at xhigh)"), line);
+    assert.ok(dry.stdout.includes("\nmodel: opus\neffort: xhigh\nengine: copilot\n"), dry.stdout);
+    assert.ok(dry.stderr.includes("factory-run: fable is unavailable on copilot: opus at xhigh"), dry.stderr);
+    const r = await runIn(w.f, "security-reviewer");
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(w.f, "r0001");
+    assert.deepEqual([rec.engine, rec.model, rec.effort], ["copilot", "opus", "xhigh"]);
+  });
+});
+
+describe("the reading, the record and the verdict (fix 1)", () => {
+  test("a start refused after its reading run leaves the reading on file; the next start takes none", async (t) => {
+    const w = world(t, { claude: { rateLimit: { info: info(reading(0.85, 0.2)) }, shell: MARK }, profile: ["engines.claude.account: shared"], workersDir: true, noCommit: true });
+    mkdirSync(join(w.runs, "r0009"), { recursive: true });
+    const refused = await runIn(w.f, "builder", ["--run", "r0009"]);
+    assert.notEqual(refused.code, 0);
+    assert.match(refused.stderr, /run-exists/);
+    assert.equal(readingRuns(w), 1);
+    const file = fileOf(w);
+    assert.ok(file?.reading !== undefined && file.reading !== "unknown" && file.reading.fiveHour.utilization === 0.85, JSON.stringify(file));
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readingRuns(w), 1, "the reading on file stood");
+    assert.equal(record(w.f, /^run (r\d+) /m.exec(r.stdout)?.[1] ?? "").engine, "copilot");
+  });
+
+  test("a reading run that exits with no event is unknown; a start within 10 minutes takes none and moves", async (t) => {
+    const w = world(t, { claude: { shell: MARK }, profile: ["engines.claude.account: shared"], workersDir: true, noCommit: true });
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readingRuns(w), 1);
+    assert.equal(fileOf(w)?.reading, "unknown");
+    assert.equal(record(w.f, "r0001").reserve?.reason, "unknown");
+    const again = await runIn(w.f, "builder");
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(readingRuns(w), 1, "the unknown reading stood");
+    assert.equal(record(w.f, "r0002").engine, "copilot");
+    assert.equal(record(w.f, "r0002").reserve?.reason, "unknown");
+  });
+
+  test("the reading run runs outside the runs' lock: another start claims meanwhile", async (t) => {
+    const w = world(t, {
+      claude: { rateLimit: { info: info(reading(0.85, 0.2)) }, shell: inReading(': > "$CLAUDE_CONFIG_DIR/started"; while [ ! -f "$CLAUDE_CONFIG_DIR/go" ]; do sleep 0.05; done') },
+      profile: ["engines.claude.account: shared"],
+      workersDir: true,
+      noCommit: true,
+    });
+    const lock = new URL("../src/run/lock.ts", import.meta.url).href;
+    const script = [
+      `import { withLock } from ${JSON.stringify(lock)};`,
+      `import { existsSync, writeFileSync } from "node:fs";`,
+      `const [runs, dir] = process.argv.slice(1);`,
+      `const deadline = Date.now() + 30000;`,
+      `while (!existsSync(dir + "/started") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));`,
+      `let got = "claimed";`,
+      `try { withLock(runs, () => {}, 0); } catch (e) { got = String(e.code); }`,
+      `writeFileSync(dir + "/claim", got); writeFileSync(dir + "/go", "");`,
+    ].join("\n");
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script, w.runs, w.workersDir], { stdio: "ignore" });
+    const done = new Promise((resolve) => child.on("exit", resolve));
+    const r = await runIn(w.f, "builder");
+    await done;
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(join(w.workersDir, "claim"), "utf8"), "claimed", "the runs' lock was held during the reading run");
+    assert.equal(record(w.f, "r0001").engine, "copilot");
+  });
+
+  test("a live run is untouched by a later reading over the line; back under the line, the next start runs on Claude", async (t) => {
+    const w = world(t, { workersDir: true });
+    behave(w, { waitFor: join(w.workersDir, "go") });
+    seed(w, { reading: reading(0.2), readAt: ago(1) });
+    const live = runIn(w.f, "builder");
+    await until(() => existsSync(join(w.runs, "r0001", "run.json")));
+    seed(w, { reading: reading(0.95), readAt: ago(0) });
+    writeFileSync(join(w.workersDir, "go"), "");
+    const r = await live;
+    assert.equal(r.code, 0, r.stderr);
+    const rec = record(w.f, "r0001");
+    assert.equal(rec.engine, "claude");
+    assert.equal(rec.reserve, undefined);
+    assert.equal(rec.state, "done");
+
+    const moved = await runIn(w.f, "builder");
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.equal(record(w.f, "r0002").engine, "copilot");
+    seed(w, { reading: reading(0.3), readAt: ago(0) });
+    const back = await runIn(w.f, "builder");
+    assert.equal(back.code, 0, back.stderr);
+    assert.equal(record(w.f, "r0003").engine, "claude");
+  });
+
+  test("a --continues run decides afresh and moves, its base the old run's", async (t) => {
+    const w = world(t, { copilot: { commit: { path: "more.txt", content: "m\n" } } });
+    seed(w, { reading: reading(0.2), readAt: ago(1) });
+    assert.equal((await runIn(w.f, "builder")).code, 0);
+    const old = record(w.f, "r0001");
+    assert.equal(old.engine, "claude");
+    seed(w, { reading: reading(0.9), readAt: ago(0) });
+    const out = sink();
+    const err = sink();
+    const code = await factoryRun(["builder", "--brief", w.f.brief, "--continues", "r0001"], { env: w.f.env, cwd: w.f.workspace, stdout: out.stream, stderr: err.stream });
+    const rec = record(w.f, "r0002");
+    assert.equal(code, 0, err.text() + JSON.stringify(rec));
+    assert.equal(rec.engine, "copilot");
+    assert.equal(rec.continues, "r0001");
+    assert.equal(rec.base, old.head ?? old.base);
+    assert.equal(rec.reserve?.reason, "five-hour");
+  });
+
+  test("the record's reason: weekly and rejected", async (t) => {
+    for (const [got, reason] of [[reading(0.1, 0.85), "weekly"], [reading(0.1, 0.1, { status: "rejected" }), "rejected"]] as const) {
+      const w = world(t);
+      seed(w, { reading: got, readAt: ago(1) });
+      const r = await runIn(w.f, "builder");
+      assert.equal(r.code, 0, r.stderr);
+      assert.equal(record(w.f, "r0001").reserve?.reason, reason);
+    }
+  });
+
+  test("R182's order: the compare's auth status calls, then the reading run", async (t) => {
+    const w = world(t, { claude: { rateLimit: { info: info(reading(0.9)) } }, workersDir: true, noCommit: true });
+    const log = join(w.workersDir, "calls.jsonl");
+    behave(w, {
+      accounts: { folders: { default: { account: OWNER }, [w.workersDir]: { account: OWNER } }, record: log },
+      shell: inReading(`echo '{"reading":true}' >> "$CLAUDE_CONFIG_DIR/calls.jsonl"`),
+    });
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    const kinds = readFileSync(log, "utf8").trim().split("\n").map((l) => ("reading" in (JSON.parse(l) as object) ? "reading" : "auth"));
+    assert.deepEqual(kinds, ["auth", "auth", "reading"]);
+    assert.equal(record(w.f, "r0001").engine, "copilot");
+  });
+
+  test("R189: the dry run shows the verdict on file; an account of another form compares again; separate compares nothing", async (t) => {
+    const w = world(t, { token: false, workersDir: true });
+    behave(w, { accounts: { folders: { default: { account: OWNER }, [w.workersDir]: { account: OWNER } }, record: w.calls } });
+    const count = (): number => (existsSync(w.calls) ? readFileSync(w.calls, "utf8").trim().split("\n").length : 0);
+    seed(w, { account: { verdict: "separate", at: ago(1) } });
+    const dry = await dryLine(w);
+    assert.equal(dry.line, "reserve: not shared");
+    assert.equal(count(), 0);
+    mkdirSync(w.runs, { recursive: true });
+    writeFileSync(join(w.runs, "reserve.json"), JSON.stringify({ line: 80, sharing: "shared", account: "shared", loggedIn: [], exclusions: {}, roles: {} }));
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(count(), 2, "the compare ran again");
+    assert.equal(fileOf(w)?.account?.verdict, "shared");
+    for (const text of [OWNER.email, OWNER.orgId]) {
+      for (const out of [dry.r.stdout, dry.r.stderr, r.stdout, r.stderr]) assert.equal(out.includes(text ?? ""), false, `${text} printed`);
+    }
+
+    const separate = world(t, { token: false, workersDir: true, profile: ["engines.claude.account: separate"] });
+    behave(separate, { accounts: { folders: { default: { account: OWNER } }, record: separate.calls } });
+    assert.equal((await runIn(separate.f, "builder")).code, 0);
+    assert.equal(existsSync(separate.calls), false, "separate compares nothing");
+    assert.equal(fileOf(separate)?.account, undefined);
+  });
+
+  test("a role on Copilot that ends spent, with no file, makes none: no invented line or sharing", async (t) => {
+    const w = world(t, { profile: ["roles.builder.engine: copilot", "reserve.at: off"], copilot: { events: "rate-limit" } });
+    const r = await runIn(w.f, "builder");
+    assert.equal(r.code, 3, r.stderr);
+    assert.equal(record(w.f, "r0001").state, "stopped-limit");
+    assert.equal(fileOf(w), undefined);
+  });
+});
