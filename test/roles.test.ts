@@ -126,11 +126,12 @@ test("extends: the extended role is resolved workspace first, and its body comes
   const fromPlugin = resolveRole("stand-in-builder", workspace, plugin);
   assert.equal(composePrompt("Common.", fromPlugin), "Common.\n\nPlugin builder.\n\nStand-in rules.\n");
 
-  put(workspace, "builder", roleText("builder", "Project builder."));
-  const overridden = resolveRole("stand-in-builder", workspace, plugin);
-  assert.equal(overridden.path, join(plugin, "roles/stand-in-builder.md"));
-  assert.equal(overridden.base?.path, join(workspace, "roles/builder.md"));
-  assert.equal(composePrompt("Common.", overridden), "Common.\n\nProject builder.\n\nStand-in rules.\n");
+  put(workspace, "ios-builder", roleText("ios-builder", "Project builder."));
+  put(workspace, "ios-stand-in", roleText("ios-stand-in", "iOS stand-in rules.", ["extends: ios-builder"]));
+  const custom = resolveRole("ios-stand-in", workspace, plugin);
+  assert.equal(custom.path, join(workspace, "roles/ios-stand-in.md"));
+  assert.equal(custom.base?.path, join(workspace, "roles/ios-builder.md"));
+  assert.equal(composePrompt("Common.", custom), "Common.\n\nProject builder.\n\niOS stand-in rules.\n");
 });
 
 test("extends: a missing role, a chain, itself, an open role extending a hidden one, or a bad name → 65", (t) => {

@@ -898,11 +898,11 @@ function workspaceWithControls(t: TestContext): string {
   mkdirSync(join(ws, ".claude"));
   mkdirSync(join(ws, "ledger"));
   writeFileSync(join(ws, "factory.md"), "# F\n");
-  writeFileSync(join(ws, "roles/builder.md"), "b\n");
+  writeFileSync(join(ws, "roles/ios-builder.md"), "b\n");
   writeFileSync(join(ws, "roles/sub/x.md"), "x\n");
   writeFileSync(join(ws, ".claude/settings.json"), "{}\n");
   writeFileSync(join(ws, "ledger/progress.md"), "# P\n");
-  symlinkSync("builder.md", join(ws, "roles/link.md"));
+  symlinkSync("ios-builder.md", join(ws, "roles/link.md"));
   return ws;
 }
 
@@ -920,7 +920,7 @@ describe("the integrity check", () => {
       ".claude/settings.local.json", // always: an absent one holds no security-relevant key
       "factory.md",
       "roles",
-      "roles/builder.md",
+      "roles/ios-builder.md",
       "roles/link.md",
       "roles/sub",
       "roles/sub/x.md",
@@ -1184,10 +1184,10 @@ describe("the integrity check's reach", () => {
   test("a linked role counts by what it resolves to, too", (t) => {
     const o = setUp(t);
     writeFileSync(join(o.outside, "shared.md"), "shared\n");
-    symlinkSync(join(o.outside, "shared.md"), join(o.ws, "roles/verifier.md"));
+    symlinkSync(join(o.outside, "shared.md"), join(o.ws, "roles/ios-verifier.md"));
     const before = snapshot(o.repo, o.ws, o.env);
     writeFileSync(join(o.outside, "shared.md"), "changed\n");
-    assert.deepEqual(changes(o, before), ["workspace-changed:roles/verifier.md"]);
+    assert.deepEqual(changes(o, before), ["workspace-changed:roles/ios-verifier.md"]);
   });
 
   test("a linked folder is walked: a file edited or added under it counts", (t) => {

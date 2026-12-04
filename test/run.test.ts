@@ -21,7 +21,7 @@ import { readRunTemp } from "../src/run/runtemp.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
-import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
+import { composePrompt, resolveRole } from "../src/run/roles.ts";
 import { factoryRun } from "../src/run/main.ts";
 import { parseFactoryRunArgs } from "../src/run/args.ts";
 import type { RunArgs } from "../src/run/args.ts";
@@ -29,7 +29,7 @@ import { place, prepare, sandboxFor } from "../src/run/setup.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { writeStatus } from "../src/run/status.ts";
 import { runBin } from "./helpers/cli.ts";
-import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
+import { alive, assertNothingCreated, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
 import { registerWorkspace, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
 import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
@@ -313,7 +313,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const got = fakeRecord(f, "r0001");
     const clone = f.clone("r0001");
     const common = readFileSync(join(root, "roles/_common.md"), "utf8");
-    const prompt = composePrompt(common, parseRoleFile(BUILDER_ROLE, "roles/builder.md"));
+    const prompt = composePrompt(common, resolveRole("builder", f.workspace, root));
 
     const promptFile = join(clone, ".factory-input/role.md");
     assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile }));
@@ -956,9 +956,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNoRun(f);
     chmodSync(f.brief, 0o644);
 
-    rmSync(join(f.workspace, "roles/builder.md"));
-    mkdirSync(join(f.workspace, "roles/builder.md"));
-    const role = await runIn(f, "builder");
+    mkdirSync(join(f.workspace, "roles/ios-builder.md"));
+    const role = await runIn(f, "ios-builder");
     assert.equal(role.code, 65, role.stderr);
     assert.match(role.stderr, /bad-role/);
     assert.doesNotMatch(role.stderr, TRACE);
