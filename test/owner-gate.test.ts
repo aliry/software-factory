@@ -737,6 +737,17 @@ test("(a): a fresh token is gate-unconfirmed, and spent, when the tool's own cwd
   writes(gate(ws, { cwd: join(ws, ...Array.from({ length: 64 }, () => "d")) }));
 });
 
+test("(a): a fresh token is gate-unconfirmed, and spent, when the tool's cwd holds a character JSON escapes (\", \\, a control), where the shim can't read the hook's cwd", (t) => {
+  const ws = workspaceWith(t);
+  for (const name of ['a"b', "a\\b", "a\tb", "a\u0001b"]) {
+    mkdirSync(join(ws, name));
+    const o = gate(ws, { cwd: join(ws, name) });
+    unconfirmed(o);
+    assert.ok(o.message?.includes("working folder"), o.message ?? "");
+    assert.deepEqual(readdirSync(gateDirOf(ws)), [], JSON.stringify(name));
+  }
+});
+
 test("(a): the terminal path and hookShipped false take no token", (t) => {
   const ws = workspaceWith(t);
   writes(gate(ws, { token: false, hookShipped: false }));

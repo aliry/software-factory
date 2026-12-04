@@ -489,15 +489,16 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
 
   let token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
   if (token?.fresh === true) {
-    // The hook sees a call only when its cwd walks up to a workspace: one run from elsewhere could spend a token the owner declined.
+    // The hook sees a call only when its cwd walks up to a workspace and bin/factory-gate can read
+    // that cwd (no character JSON escapes): one run from elsewhere could spend a token the owner declined.
     let at: ReturnType<typeof findWorkspace>;
     try {
-      at = findWorkspace(io.cwd);
+      at = /["\\\u0000-\u001f]/.test(io.cwd) ? { kind: "none" } : findWorkspace(io.cwd);
     } catch {
       at = { kind: "none" };
     }
     if (at.kind !== "found" || realpathLoose(at.root) !== realpathLoose(req.workspace))
-      token = { fresh: false, why: "this call's working folder isn't inside the workspace it writes to, where the hook sees it; run it from the workspace" };
+      token = { fresh: false, why: "this call's working folder isn't inside the workspace it writes to, or its path holds a double quote, a backslash or a control character, so the hook can't see it there; run it from the workspace" };
   }
   const kind = directCall(caller, leaseProcess(table, read.lease, nowS));
   if (kind === "wrapped")

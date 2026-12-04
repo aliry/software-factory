@@ -157,6 +157,25 @@ test("a cwd more than 64 folders below a workspace (the walk ends at its bound, 
   assert.deepEqual(tokens(h), []);
 });
 
+test("a gated input whose cwd the shim can't read (a \", \\ or tab in it, missing, or not absolute) is the fixed deny, with no token and no node", (t) => {
+  const h = home(t);
+  const ws = workspace(t);
+  const node = failingNode(t);
+  const path = `${node.dir}:/usr/bin:/bin`;
+  const raws = ['a"b', "a\\b", "a\tb"].map((name) => {
+    mkdirSync(join(ws, name));
+    return input(ALONE, "auto", join(ws, name));
+  });
+  raws.push(input(ALONE, "default", "ledger"), JSON.stringify({ permission_mode: "default", tool_name: "Bash", tool_input: { command: ALONE } }));
+  for (const raw of raws) {
+    const r = runGate(raw, h, path);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, FIXED_DENY, raw);
+  }
+  assert.equal(node.ran(), false);
+  assert.deepEqual(tokens(h), []);
+});
+
 test("a command naming factory-gate is deny in every mode, with no token", (t) => {
   const h = home(t);
   const ws = workspace(t);
