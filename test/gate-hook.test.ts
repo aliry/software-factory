@@ -114,7 +114,7 @@ test("the mode: deny in auto, bypassPermissions, dontAsk and an unknown mode, an
 
 test("ask in default, acceptEdits and plan wherever a gated command is; a token only for a gated command alone in plain words", (t) => {
   const ws = workspace(t);
-  const others = [`cd . && ${ALONE}`, "echo $(factory-bar show)", `env ${ALONE}`, `${ALONE}; ls`, "factory-bar show --workspace \"$PWD\""];
+  const others = [`cd . && ${ALONE}`, "echo $(factory-bar waive x)", `env ${ALONE}`, `${ALONE}; ls`, "factory-bar waive x --workspace \"$PWD\"", "echo $(factory-bar show)"];
   for (const mode of ["default", "acceptEdits", "plan"]) {
     const h = home(t);
     for (const command of others) assert.equal(decision(runGate(input(command, mode, ws), h, `${REAL_NODE}:/usr/bin:/bin`)), "ask", `${mode}: ${command}`);
@@ -128,6 +128,33 @@ test("ask in default, acceptEdits and plan wherever a gated command is; a token 
   const dollar = "factory-memory owner add --roles builder --said 'it cost $5' --body y";
   assert.equal(decision(runGate(input(dollar, "default", ws), h, `${REAL_NODE}:/usr/bin:/bin`)), "ask");
   assert.deepEqual(tokens(h), [tokenName(ws, ["factory-memory", "owner", "add", "--roles", "builder", "--said", "it cost $5", "--body", "y"])]);
+});
+
+test("an ungated subcommand alone in plain words (factory-bar show, factory-memory list) says nothing in every mode, with no token", (t) => {
+  const h = home(t);
+  const ws = workspace(t);
+  const ungated = ["factory-bar show", "factory-bar restore notesexport", "factory-memory list --role coordinator", "factory-memory due", "factory-memory add --kind owner --body 'x'"];
+  for (const mode of ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"]) {
+    for (const command of ungated) assert.equal(decision(runGate(input(command, mode, ws), h, `${REAL_NODE}:/usr/bin:/bin`)), "none", `${mode}: ${command}`);
+    for (const command of ["factory-bar", "factory-bar --workspace . waive x", "factory-memory -x owner"]) {
+      assert.notEqual(decision(runGate(input(command, mode, ws), h, `${REAL_NODE}:/usr/bin:/bin`)), "none", `${mode}: ${command}`);
+    }
+  }
+  assert.deepEqual(tokens(h), []);
+});
+
+test("a cwd more than 64 folders below a workspace (the walk ends at its bound, not at /) is the fixed deny, with no token", (t) => {
+  const h = home(t);
+  const ws = workspace(t);
+  const deep = join(ws, ...Array.from({ length: 66 }, () => "d"));
+  mkdirSync(deep, { recursive: true });
+  const node = failingNode(t);
+  const r = runGate(input(ALONE, "default", deep), h, `${node.dir}:/usr/bin:/bin`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, FIXED_DENY);
+  assert.equal(node.ran(), false);
+  assert.deepEqual(hookAnswer(input(ALONE, "default", deep), { home: h, nowMs: () => Date.now() }), { decision: "deny" });
+  assert.deepEqual(tokens(h), []);
 });
 
 test("a command naming factory-gate is deny in every mode, with no token", (t) => {
@@ -207,8 +234,10 @@ test("hookAnswer: ask with its token in a workspace; none outside one; no token 
 });
 
 test("namesGated finds a gated tool anywhere: at the start, after &&, in $( ), behind env", () => {
-  for (const c of [ALONE, `cd x && ${ALONE}`, "echo $(factory-memory list)", "env A=1 factory-bar show", "x=`factory-bar show`", "factory-gate --hook"]) assert.equal(namesGated(c), true, c);
-  for (const c of ["ls -la", "git status", "factory-run --status", "npm test"]) assert.equal(namesGated(c), false, c);
+  for (const c of [ALONE, `cd x && ${ALONE}`, "echo $(factory-memory owner add)", "env A=1 factory-bar waive", "x=`factory-bar waive`", "factory-gate --hook", "factory-bar show && factory-gate"]) {
+    assert.equal(namesGated(c), true, c);
+  }
+  for (const c of ["ls -la", "git status", "factory-run --status", "npm test", "factory-bar show", "factory-memory list --role coordinator"]) assert.equal(namesGated(c), false, c);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -226,10 +255,14 @@ const ACCEPTED = [
   "factory-bar waive w i --said a'b c'\"d e\"f",
   "factory-bar  waive\tw i --said 'line one\nline two'",
   "factory-memory owner add --roles builder,architect --said 'a=b ~x {a,b} *' --body y",
+  "factory-bar waive w i 'a'=ls",
 ];
 
 const REFUSED = [
   "factory-bar =ls",
+  "factory-bar ''=ls",
+  "factory-bar waive x ''=ls",
+  'factory-bar waive x ""=ls',
   "factory-bar waive ~/x",
   "factory-bar waive w i --said ~",
   "factory-bar waive {a,b}",

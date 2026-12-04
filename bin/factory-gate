@@ -5,7 +5,7 @@
 # on every Bash call of every session that loads the plugin, so it starts no node unless both: the
 # hook input's text names factory-bar, factory-memory or factory-gate, and its `cwd`, or one of the
 # 64 folders above it, holds a regular factory-version (a factory workspace). Otherwise it prints
-# nothing and exits 0. Only then does it run src/gate/hook.ts, which answers deny, ask (leaving the
+# nothing and exits 0; but a walk that ends at its 64-folder bound before / is the fixed deny. Only then does it run src/gate/hook.ts, which answers deny, ask (leaving the
 # token for a gated command alone) or nothing.
 #
 # It fails closed: an input over 64 KiB naming a gated tool, a node that is missing or exits
@@ -46,17 +46,23 @@ case $d in
 esac
 
 found=
+top=
 n=0
 while [ "$n" -le 64 ]; do
   if [ -f "$d/factory-version" ] && [ ! -L "$d/factory-version" ]; then
     found=yes
     break
   fi
-  [ "$d" = / ] && break
+  if [ "$d" = / ]; then
+    top=yes
+    break
+  fi
   d=${d%/*}
   [ -z "$d" ] && d=/
   n=$((n + 1))
 done
+# A walk that ends at its bound, not at /, may be below a workspace: deny rather than read it as none.
+[ -z "$found" ] && [ -z "$top" ] && deny
 [ -z "$found" ] && exit 0
 
 case $0 in

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { renameSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { lstatSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { toolRules } from "../init/permissions.ts";
 import { FactoryError } from "./errors.ts";
 import { escapeControls, escaped } from "./escape.ts";
@@ -28,6 +28,8 @@ export interface TtyIo {
 }
 
 export interface GateIo {
+  /** The tool's own working folder (`process.cwd()`): with the hook shipped, it must walk up to the workspace. */
+  cwd: string;
   ps(): string;
   selfPid: number;
   home: string;
@@ -367,6 +369,26 @@ function refuse(code: string, body: string): FactoryError {
   return new FactoryError(code, `${body}; ${GATE_TAIL}`, 65);
 }
 
+/** How many folders up from a `cwd` the workspace walk looks, as `bin/factory-gate`'s does. */
+export const WALK_MAX = 64;
+
+/**
+ * The factory workspace `cwd` is in: the folder holding a regular `factory-version`, `cwd` or one of
+ * the WALK_MAX folders above it. `none` when the walk reaches `/` (or `cwd` isn't absolute); `deep`
+ * when it ends at its bound first, which the hook and the gate both refuse rather than read as none.
+ */
+export function findWorkspace(cwd: string): { kind: "found"; root: string } | { kind: "none" } | { kind: "deep" } {
+  if (!isAbsolute(cwd)) return { kind: "none" };
+  let d = cwd;
+  for (let n = 0; n <= WALK_MAX; n++) {
+    if (lstatSync(join(d, "factory-version"), { throwIfNoEntry: false })?.isFile() === true) return { kind: "found", root: d };
+    const up = dirname(d);
+    if (up === d) return { kind: "none" };
+    d = up;
+  }
+  return { kind: "deep" };
+}
+
 /**
  * The name of the hook's token for a command (point 3 (a)): the sha256, in hex, of the workspace's
  * real path and the command's words (its tool's name first), joined by NUL.
@@ -465,7 +487,18 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
     return;
   }
 
-  const token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
+  let token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
+  if (token?.fresh === true) {
+    // The hook sees a call only when its cwd walks up to a workspace: one run from elsewhere could spend a token the owner declined.
+    let at: ReturnType<typeof findWorkspace>;
+    try {
+      at = findWorkspace(io.cwd);
+    } catch {
+      at = { kind: "none" };
+    }
+    if (at.kind !== "found" || realpathLoose(at.root) !== realpathLoose(req.workspace))
+      token = { fresh: false, why: "this call's working folder isn't inside the workspace it writes to, where the hook sees it; run it from the workspace" };
+  }
   const kind = directCall(caller, leaseProcess(table, read.lease, nowS));
   if (kind === "wrapped")
     throw refuse("gate-wrapped", "this call reaches the gate through another program, a background job or another terminal, not straight from the session's Bash tool");

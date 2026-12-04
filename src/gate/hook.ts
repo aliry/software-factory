@@ -4,18 +4,21 @@
  * `cwd` is in a factory workspace; it answers in Claude Code's `PreToolUse` output form, the one
  * docs/verified-cli.md Q33's probe hook answered with, and always exits 0.
  *
- * In any mode but `default`, `acceptEdits` and `plan` it answers `deny`; otherwise `ask`, which
- * makes the prompt over an allow rule or a grant. For a gated command alone, in plain words, it
+ * A gated tool's ungated subcommand alone in plain words (`factory-bar show`, `factory-memory list`)
+ * gets no answer, so the allow rule decides (spec 5.4 point 1). For any other command naming a gated
+ * tool: in any mode but `default`, `acceptEdits` and `plan` it answers `deny`; otherwise `ask`, which
+ * makes the prompt over an allow rule or a grant. For a gated subcommand alone, in plain words, it
  * first leaves the token `gatedWrite` takes: `<config>/gate/<tokenName>`, holding the time in ms.
+ * A `cwd` more than WALK_MAX folders below `/` with no workspace found is `deny`, not "no workspace".
  * A command naming `factory-gate` is `deny` in every mode, so a session can't run this hook to
  * forge a token. Input it can't parse is `deny` when its text names a gated tool, else nothing (R174).
  */
 
 import { randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { checkDir } from "../lib/no-link.ts";
-import { PASSING_MODES, tokenFolders, tokenName } from "../lib/owner-gate.ts";
+import { findWorkspace, PASSING_MODES, tokenFolders, tokenName } from "../lib/owner-gate.ts";
 
 export interface HookIo {
   home: string;
@@ -27,11 +30,22 @@ export type HookAnswer = { decision: "deny" | "ask" | "none"; token?: string };
 /** The most of the input either half reads; more, naming a gated tool, is the fixed deny. */
 export const INPUT_MAX = 64 * 1024;
 
-/** How many folders up from `cwd` the workspace walk looks, as `bin/factory-gate`'s does. */
-const WALK_MAX = 64;
-
 const GATED_TEXT = /factory-(?:bar|memory|gate)/;
-const GATED_TOOLS: readonly string[] = ["factory-bar", "factory-memory"];
+/** Each gated tool and its one gated subcommand (spec 5.4 point 1). */
+const GATED_SUB: Readonly<Record<string, string>> = { "factory-bar": "waive", "factory-memory": "owner" };
+
+/** Whether `words` is a gated tool run by a subcommand other than its gated one: `factory-bar show`, not `factory-bar waive` or `factory-bar --x waive`. */
+function ungatedCall(words: readonly string[]): boolean {
+  const gated = Object.hasOwn(GATED_SUB, words[0] ?? "") ? GATED_SUB[words[0] ?? ""] : undefined;
+  const sub = words[1];
+  return gated !== undefined && sub !== undefined && /^[a-z][a-z-]*$/.test(sub) && sub !== gated;
+}
+
+/** Whether `words` is a gated tool run by its gated subcommand: the only call the hook leaves a token for. */
+function gatedCall(words: readonly string[]): boolean {
+  const gated = Object.hasOwn(GATED_SUB, words[0] ?? "") ? GATED_SUB[words[0] ?? ""] : undefined;
+  return gated !== undefined && words[1] === gated;
+}
 
 function output(decision: "deny" | "ask", reason: string): string {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: decision, permissionDecisionReason: reason } });
@@ -48,9 +62,16 @@ const REASONS = {
     `the software factory owner gate: a gated command runs only when the owner is asked, and this session's mode (${/^[A-Za-z]{1,32}$/.test(mode) ? mode : "unknown"}) doesn't ask; switch to default, acceptEdits or plan, or run the command yourself in a terminal`,
 };
 
-/** Whether `command`'s text names a gated tool anywhere: at its start, after `&&`, in `$( )`, behind `env`, or `factory-gate`. */
+/**
+ * Whether `command` may run a gated command: its text names a gated tool anywhere (at its start,
+ * after `&&`, in `$( )`, behind `env`), or `factory-gate`; except a gated tool's ungated subcommand
+ * alone in plain words.
+ */
 export function namesGated(command: string): boolean {
-  return GATED_TEXT.test(command);
+  if (!GATED_TEXT.test(command)) return false;
+  if (command.includes("factory-gate")) return true;
+  const words = plainWords(command);
+  return words === undefined || !ungatedCall(words);
 }
 
 /** A character a plain word may hold outside quotes. */
@@ -60,8 +81,8 @@ const BARE = /^[A-Za-z0-9_\-./:@%+,=]$/;
  * `command`'s words as `bash -c` and `zsh -c` hand them to the program, or undefined when it holds
  * anything they could read otherwise: outside single quotes, any `$`, backquote or backslash; outside
  * quotes, any character but letters, digits and `_-./:@%+,=`, so no glob, `~`, brace, redirection,
- * `;`, `&`, `|`, `#`, newline or second command; a word starting with an unquoted `=` (zsh's `=cmd`);
- * a `!` in double quotes; two single-quoted parts back to back (zsh's `rcquotes` reads `''` as `'`);
+ * `;`, `&`, `|`, `#`, newline or second command; an unquoted `=` with nothing before it in its word
+ * (`=ls`, `''=ls`: zsh's `=cmd`); a `!` in double quotes; two single-quoted parts back to back (zsh's `rcquotes` reads `''` as `'`);
  * an unclosed quote; and a NUL anywhere.
  */
 export function plainWords(command: string): string[] | undefined {
@@ -99,25 +120,12 @@ export function plainWords(command: string): string[] | undefined {
       continue;
     }
     if (!BARE.test(c)) return undefined;
-    if (word === undefined && c === "=") return undefined;
+    if ((word ?? "") === "" && c === "=") return undefined;
     word = (word ?? "") + c;
     i++;
   }
   if (word !== undefined) out.push(word);
   return out;
-}
-
-/** The folder holding a regular `factory-version`: `cwd` or one of the WALK_MAX folders above it. */
-export function workspaceOf(cwd: string): string | undefined {
-  if (!isAbsolute(cwd)) return undefined;
-  let d = cwd;
-  for (let n = 0; n <= WALK_MAX; n++) {
-    if (lstatSync(join(d, "factory-version"), { throwIfNoEntry: false })?.isFile() === true) return d;
-    const up = dirname(d);
-    if (up === d) return undefined;
-    d = up;
-  }
-  return undefined;
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -159,13 +167,13 @@ export function hookAnswer(raw: string, io: HookIo): HookAnswer {
   if (input === undefined) return { decision: GATED_TEXT.test(raw) ? "deny" : "none" };
   const { cwd, mode, command } = input;
   if (!namesGated(command)) return { decision: "none" };
-  const workspace = workspaceOf(cwd);
-  if (workspace === undefined) return { decision: "none" };
-  if (command.includes("factory-gate")) return { decision: "deny" };
+  const at = findWorkspace(cwd);
+  if (at.kind === "none") return { decision: "none" };
+  if (at.kind === "deep" || command.includes("factory-gate")) return { decision: "deny" };
   if (typeof mode !== "string" || !PASSING_MODES.includes(mode)) return { decision: "deny" };
   const words = plainWords(command);
-  if (words === undefined || !GATED_TOOLS.includes(words[0] ?? "")) return { decision: "ask" };
-  const token = leaveToken(workspace, words, io);
+  if (words === undefined || !gatedCall(words)) return { decision: "ask" };
+  const token = leaveToken(at.root, words, io);
   return token === undefined ? { decision: "ask" } : { decision: "ask", token };
 }
 
@@ -177,6 +185,7 @@ export function hookOutput(raw: string, io: HookIo): string {
   if (answer.decision === "ask") return output("ask", REASONS.ask);
   const input = readInput(raw);
   if (input === undefined) return output("deny", REASONS.unread);
+  if (findWorkspace(input.cwd).kind === "deep") return FIXED_DENY;
   if (input.command.includes("factory-gate")) return output("deny", REASONS.self);
   return output("deny", REASONS.mode(typeof input.mode === "string" ? input.mode : ""));
 }

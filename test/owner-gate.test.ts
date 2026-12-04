@@ -136,6 +136,8 @@ interface Gate {
   self?: number;
   /** A fresh token for ARGV is left before the call unless this is false. */
   token?: boolean;
+  /** The tool's own working folder; the workspace by default. */
+  cwd?: string;
 }
 
 interface Outcome {
@@ -154,7 +156,9 @@ function gate(ws: string, g: Gate = {}): Outcome {
     const text = g.files?.[w];
     if (text !== undefined) texts.set(pathOf(ws, w), text);
   }
+  writeFileSync(join(ws, "factory-version"), "version: 0.5.0\n");
   const io: GateIo = {
+    cwd: g.cwd ?? ws,
     ps: () => {
       psReads++;
       return psText(g.table ?? DIRECT);
@@ -715,6 +719,22 @@ test("(a): a token that is a link, or a gate/ that is a link, is gate-unconfirme
   mkdirSync(join(homeOf(ws2), ".config", "software-factory"), { recursive: true });
   symlinkSync(away, gateDirOf(ws2));
   assert.equal(gate(ws2, { token: false }).code, "gate-unconfirmed");
+});
+
+test("(a): a fresh token is gate-unconfirmed, and spent, when the tool's own cwd doesn't walk up to the workspace", (t) => {
+  const ws = workspaceWith(t);
+  const outside = workspaceWith(t, null);
+  const deep = join(ws, ...Array.from({ length: 65 }, () => "d"));
+  mkdirSync(deep, { recursive: true });
+  for (const cwd of [outside, deep, "ledger"]) {
+    const o = gate(ws, { cwd });
+    unconfirmed(o);
+    assert.ok(o.message?.includes("working folder"), o.message ?? "");
+    assert.deepEqual(readdirSync(gateDirOf(ws)), [], cwd);
+  }
+  mkdirSync(join(ws, "ledger"));
+  writes(gate(ws, { cwd: join(ws, "ledger") }));
+  writes(gate(ws, { cwd: join(ws, ...Array.from({ length: 64 }, () => "d")) }));
 });
 
 test("(a): the terminal path and hookShipped false take no token", (t) => {
