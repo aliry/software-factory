@@ -10,7 +10,7 @@ import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
-import { noteLine } from "../memory/render.ts";
+import { NOTE_LINE, noteLine } from "../memory/render.ts";
 import { MEMORY_ID, readStore, sharedStore, workspaceStore } from "../memory/store.ts";
 import type { Entry } from "../memory/store.ts";
 import { RUN_ID_FORM } from "./args.ts";
@@ -105,19 +105,32 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
 }
 
 /**
- * A line in a note's form (`- [<id> · …]`), read loosely so an edit can't slip past by its shape:
- * any indent, any list marker, spaces inside the bracket, and an id of either store's prefix in any
- * case, with whatever follows it. The id is what `memoryEdited` looks up, exactly.
+ * An id of either store's prefix, in any case, anywhere in a line read as `noteForm` reads it: after
+ * a `[` (with any spaces or `\` between), or followed by a `·` (with any spaces between). So a note
+ * with no list marker, quoted, numbered, after a lone CR or U+2028 in the same line, escaped, or in
+ * parentheses is still a note.
  */
-const NOTE_FORM = /^\s*[-*+]\s*\[\s*((?:mem|shared)-[A-Za-z0-9-]*)/i;
+const NOTE_ID = /\[[\s\\]*((?:mem|shared)-[A-Za-z0-9-]*)|(?<![A-Za-z0-9-])((?:mem|shared)-[A-Za-z0-9-]*)\s*·/giu;
 
 /**
- * The note-form lines of `briefText` (`NOTE_FORM`), wherever they stand, that aren't byte for byte
- * what `noteLine` renders for the entry the line names, or that name no entry, each with its line
- * number and id (spec 5.3.6, call 10). An entry is compared whatever its state now (R169): a retired
- * entry's line, or a stale fact's, as rendered, passes. A store is read only for a line that names
- * one of its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
- * `bad-memory`.
+ * The first id `line` holds in a note's form (`NOTE_ID`), lower-cased, after NFKC, with format
+ * characters (zero-width ones among them) dropped and every Unicode hyphen or minus read as `-`;
+ * `undefined` when it holds none.
+ */
+function noteForm(line: string): string | undefined {
+  const read = line.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, "-");
+  const m = new RegExp(NOTE_ID.source, NOTE_ID.flags).exec(read);
+  if (m === null) return undefined;
+  return (m[1] ?? m[2] ?? "").toLowerCase();
+}
+
+/**
+ * The lines of `briefText` in a note's form (`noteForm`), wherever they stand, that aren't byte for
+ * byte what `noteLine` renders for the entry their `NOTE_LINE` id names, or that name no entry (any
+ * other shape names none), each with its line number and id (spec 5.3.6, call 10). An entry is
+ * compared whatever its state now (R169): a retired entry's line, or a stale fact's, as rendered,
+ * passes. A store is read only for a line in the rendered shape that names one of its ids (`mem-`
+ * the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`, `bad-memory`.
  */
 function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">): { n: number; id: string; line: string }[] {
   const stores = new Map<string, Map<string, Entry>>();
@@ -132,11 +145,13 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
   };
   const out: { n: number; id: string; line: string }[] = [];
   for (const [i, line] of briefText.split(/\r?\n/).entries()) {
-    const id = NOTE_FORM.exec(line)?.[1];
-    if (id === undefined) continue;
-    const prefix = id.startsWith("shared-") ? "shared" : "mem";
-    const entry = MEMORY_ID.test(id) ? entriesOf(prefix).get(id) : undefined;
-    if (entry === undefined || line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id, line });
+    const seen = noteForm(line);
+    if (seen === undefined) continue;
+    // Only the rendered shape, `- [<id> · `, can be a note as it stands; the id is the line's own.
+    const id = NOTE_LINE.exec(line)?.[1];
+    const prefix = id?.startsWith("shared-") ? "shared" : "mem";
+    const entry = id !== undefined && MEMORY_ID.test(id) ? entriesOf(prefix).get(id) : undefined;
+    if (entry === undefined || line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id: id ?? seen, line });
   }
   return out;
 }
