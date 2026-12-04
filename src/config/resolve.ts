@@ -154,7 +154,7 @@ const DEFINITION_KINDS = new Map<string, readonly string[]>([
   ["stages", STAGES],
   ["sizes", SIZES],
 ]);
-const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes", "engine"]);
+const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes", "stall-minutes", "engine"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
 /**
  * Keys honoured only from the owner's profile itself, never its stage lines, a project's
@@ -347,6 +347,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["fix-rounds.cap", isDigit],
   ["intake.default-size", (v) => v === "project" || member(SIZES, v)],
   ["timeout.minutes", isMinutes],
+  ["stall.minutes", isMinutes],
   ["budget.design-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
   ["budget.plan-lines", (v) => /^[1-9]\d{0,4}$/.test(v)],
   ["budget.review-rounds", isDigit],
@@ -830,7 +831,7 @@ function settingProblem(
     if (attr === "engine") return named(value) ? undefined : "unknown-engine";
     if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
     if (attr === "model") return fableImplements(role, value, builders) ? "fable-implements" : undefined;
-    if (attr === "timeout-minutes") return isMinutes(value) ? undefined : "bad-value";
+    if (attr === "timeout-minutes" || attr === "stall-minutes") return isMinutes(value) ? undefined : "bad-value";
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
   // An additions file's name (`roles.builder.add.model`) is never a role's (5.1.4).
@@ -1429,6 +1430,22 @@ export function roleTimeout(c: Effective, role: string): number {
     return Number(value);
   }
   return 120;
+}
+
+/**
+ * A role's stall limit in minutes (spec 5.6.2), and where it came from: its own
+ * `roles.<role>.stall-minutes` (`from` names that key and its source), else `stall.minutes` (`from`
+ * is its source), else 15 from the defaults. Throws (exit 65) when the line that applies isn't 1 to 999.
+ */
+export function roleStall(c: Effective, role: string): { minutes: number; from: string } {
+  const own = `roles.${role}.stall-minutes`;
+  for (const key of [own, "stall.minutes"]) {
+    const line = c.values.get(key);
+    if (line === undefined) continue;
+    if (!isMinutes(line.value)) throw new FactoryError("bad-value", `${key} is ${line.value}`, 65);
+    return { minutes: Number(line.value), from: key === own ? `${key}@${line.source}` : line.source };
+  }
+  return { minutes: 15, from: "defaults" };
 }
 
 /** Every gate's value. Throws (exit 65) when one is unset or not one of its values. */
