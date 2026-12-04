@@ -5,6 +5,7 @@ import { ROLES } from "../config/resolve.ts";
 import { ENGINE_NAME, USAGE_KEYS } from "../engines/engine.ts";
 import type { UsageKey } from "../engines/engine.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { readRegular } from "../lib/no-link.ts";
 import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, WORK_SLUG } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
@@ -283,15 +284,90 @@ function summaryLines(name: string, m: Metrics): string[] {
   ];
 }
 
+/*
+ * R164: the memory section's heading and the note-line form are copied from `src/memory/` on
+ * purpose, never imported (S47: the metrics read only what the briefs held); Task 18's test holds
+ * them equal to `SECTION_HEADING` and `NOTE_LINE`.
+ */
+const MEMORY_HEADING = "## From the factory's memory";
+const NOTE_ID = /^- \[((?:mem|shared)-[1-9][0-9]{0,5}) · /;
+
+/** The memory ids a brief's memory section holds, in the order its note lines give them. */
+export function noteIds(brief: string): string[] {
+  const ids: string[] = [];
+  let inSection = false;
+  for (const line of brief.split(/\r?\n/)) {
+    if (line === MEMORY_HEADING) inSection = true;
+    else if (/^#{1,2} /.test(line)) inSection = false;
+    else if (inSection) {
+      const id = NOTE_ID.exec(line)?.[1];
+      if (id !== undefined) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/** `mem-` ids before `shared-` ids, each in number order. */
+function byMemoryId(a: string, b: string): number {
+  const [sa = "", na = ""] = a.split("-");
+  const [sb = "", nb = ""] = b.split("-");
+  return sa === sb ? Number(na) - Number(nb) : sa === "mem" ? -1 : 1;
+}
+
+/** Lessons applied: each role's memory ids from its runs' `brief.md` copies, and the briefs that can't be read. */
+export interface Lessons {
+  byRole: [string, string[]][];
+  /** Briefs that are a link, a folder or anything but a regular file with one name. */
+  unreadable: number;
+}
+
+/**
+ * Reads `runs/<id>/brief.md` of each of `runs` (as `readRegular` does, so a link, a folder or a run
+ * folder that is a link is unreadable; a run with no brief holds no ids) and gathers the memory ids
+ * their memory sections hold, by role: roles by name, ids as `byMemoryId`, each once. Never reads a
+ * memory store: the counts are of what the briefs carried (spec 5.3.7 point 4).
+ */
+export function lessonsApplied(workspace: string, runs: RunRecord[]): Lessons {
+  const byRole = new Map<string, Set<string>>();
+  let unreadable = 0;
+  for (const r of runs) {
+    let brief: string | undefined;
+    try {
+      brief = readRegular(join(workspace, "runs", r.id, "brief.md"), workspace, "unreadable-brief");
+    } catch (e) {
+      if (!(e instanceof FactoryError)) throw e;
+      unreadable++;
+      continue;
+    }
+    const ids = noteIds(brief ?? "");
+    if (ids.length === 0) continue;
+    const set = byRole.get(r.role) ?? new Set<string>();
+    for (const id of ids) set.add(id);
+    byRole.set(r.role, set);
+  }
+  return {
+    byRole: [...byRole.entries()].sort(([a], [b]) => byName(a, b)).map(([role, ids]) => [role, [...ids].sort(byMemoryId)]),
+    unreadable,
+  };
+}
+
+/** `lessons applied: <role> <id>, <id>; <role> <id>`, or `lessons applied: —` with none (R181). */
+export function formatLessons(l: Lessons): string {
+  const text = l.byRole.map(([role, ids]) => `${role} ${ids.join(", ")}`).join("; ");
+  return `lessons applied: ${text === "" ? "—" : text}`;
+}
+
 /**
  * The lines `factory-metrics` prints: ids, counts, durations and cost only. `--milestone` gives the
  * milestone's runs by role and state. `--work` gives the same for the piece of work, then its runs
- * and worker time per milestone and for the runs with none. With a run of an engine other than Claude
+ * and worker time per milestone and for the runs with none, then the lessons applied
+ * (`lessonsApplied`, from `workspace`'s run folders; a brief it can't read is an unreadable record). With a run of an engine other than Claude
  * among those counted, each adds the runs by engine and the usage (`formatUsage`). `--all` gives each
  * piece of work's runs, worker time, cost and its usage when any, then the runs that name none (records from before 0.2.0) as `unrecorded`.
  */
-export function metricsLines(args: MetricsArgs, records: Records): string[] {
+export function metricsLines(args: MetricsArgs, records: Records, workspace: string): string[] {
   let lines: string[];
+  let unreadable = records.unreadable;
   if ("milestone" in args) {
     lines = summaryLines(args.milestone, collectMetrics(records.runs.filter((r) => r.milestone === args.milestone)));
   } else if ("work" in args) {
@@ -304,6 +380,9 @@ export function metricsLines(args: MetricsArgs, records: Records): string[] {
       }
       const none = byMilestone.find(([milestone]) => milestone === "")?.[1];
       lines.push(`no milestone: ${none?.runs ?? 0} runs, ${formatDuration(none?.durationMs ?? 0)}`);
+      const lessons = lessonsApplied(workspace, runs);
+      lines.push(formatLessons(lessons));
+      unreadable += lessons.unreadable;
     }
   } else {
     lines = tallyBy(records.runs, (r) => r.work).map(
@@ -313,7 +392,7 @@ export function metricsLines(args: MetricsArgs, records: Records): string[] {
     );
     if (lines.length === 0) lines = ["no runs"];
   }
-  if (records.unreadable > 0) lines.push(`unreadable records (all milestones): ${records.unreadable}`);
+  if (unreadable > 0) lines.push(`unreadable records (all milestones): ${unreadable}`);
   return lines;
 }
 
@@ -343,7 +422,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, cwd: 
     process.stderr.write(`factory-metrics: ${e.code}: ${e.message}\n`);
     return e.exitCode;
   }
-  process.stdout.write(metricsLines(args, records).map((line) => `${line}\n`).join(""));
+  process.stdout.write(metricsLines(args, records, workspace).map((line) => `${line}\n`).join(""));
   return 0;
 }
 
