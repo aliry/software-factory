@@ -373,14 +373,18 @@ test("due: a fact past memory.fact-days and a lesson a later run's brief carried
   ok(m, ["retire", "mem-7", "--why", "x"], at(new Date(2026, 11, 2, 12)));
   lesson("named as mem-80 only", new Date(2026, 11, 1, 12)); // mem-8
   write("r0002", "2026-12-05T12:00:00.000Z", "## From the factory's memory\n\n- [mem-4 · lesson] carried since\n- [mem-5 · lesson] x\n- [mem-7 · lesson] y\n- [mem-80 · lesson] z\n");
+  // Added in the morning, carried by a run started that afternoon: due.
+  lesson("carried the day it was added", new Date(2026, 11, 8, 9)); // mem-9
+  write("r0003", new Date(2026, 11, 8, 15).toISOString(), "- [mem-9 · lesson] carried the day it was added\n");
   const due = ok(m, ["due"], at(NOW)).trimEnd().split("\n");
   assert.deepEqual(
     due.map((l) => l.split(" · ")[0]),
-    ["mem-1", "mem-3", "mem-4"],
+    ["mem-1", "mem-3", "mem-4", "mem-9"],
     due.join("\n"),
   );
   assert.match(due[0] ?? "", /2026-11-19/);
   assert.match(due[2] ?? "", /r0002/);
+  assert.match(due[3] ?? "", /r0003 since it was added \(2026-12-08\)/);
   // With the default 30 days, mem-1 is not yet due.
   const d = mem(t);
   writeFileSync(d.store, read(m));
@@ -413,6 +417,44 @@ test("the write: a crash after the temp file leaves the old store whole; a held 
   rmSync(join(m.dir, ".lock"));
   // The temp file never stops the next write.
   ok(m, ["retire", "mem-3", "--why", "x"]);
+});
+
+test("the lock serialises writers: a write landing between a read and the lock is built on, never bad-memory", (t) => {
+  const m = seeded(t);
+  const works = (body: string): string[] => ["add", "--kind", "works", "--roles", "builder", "--inferred", "x", "--from", "r0001", "--body", body];
+  // Two adds: the id is chosen under the lock.
+  let inner = "";
+  const outer = ok(m, works("outer"), { beforeLock: () => void (inner = ok(m, works("inner"))) });
+  assert.equal(inner, "mem-6 added: works, hidden, for builder\n");
+  assert.equal(outer, "mem-7 added: works, hidden, for builder\n");
+  const { entries } = readStore(m.dir, "memory");
+  assert.equal(entries.get("mem-6")?.body, "inner");
+  assert.equal(entries.get("mem-7")?.body, "outer");
+  // --replaces of an entry retired meanwhile; a retire or verify of one: memory-retired, nothing of theirs written.
+  const raced = (args: string[], other: string[]): void => {
+    let after = "";
+    const r = call(m, args, {
+      beforeLock: () => {
+        ok(m, other);
+        after = read(m);
+      },
+    });
+    assert.match(r.stderr, /^factory-memory: memory-retired: /, `${args.join(" ")}: ${r.stderr}`);
+    assert.equal(r.status, 65);
+    assert.equal(read(m), after);
+  };
+  raced([...works("new").slice(0, -2), "--replaces", "mem-6", "--body", "new"], ["retire", "mem-6", "--why", "x"]);
+  raced(["retire", "mem-7", "--why", "y"], ["retire", "mem-7", "--why", "x"]);
+  raced(["verify", "mem-3", "--outcome", "held", "--evidence", "x"], ["retire", "mem-3", "--why", "x"]);
+  // --replaces names mem-8 under the lock too.
+  ok(m, ["add", ...LESSON, "--from", "r0001", "--body", "a"]); // mem-8
+  let added = "";
+  const out = ok(m, ["add", ...LESSON, "--from", "r0001", "--replaces", "mem-8", "--body", "b"], {
+    beforeLock: () => void (added = ok(m, works("between"))),
+  });
+  assert.equal(added, "mem-9 added: works, hidden, for builder\n");
+  assert.equal(out, "mem-10 added: lesson, hidden, for architect\n");
+  assert.equal(readStore(m.dir, "memory").entries.get("mem-8")?.retired?.why, "replaced by mem-10");
 });
 
 test("store links (R160): memory/ or memory.md as a link, memory.md as a folder or a pipe: every subcommand is memory-unreadable", (t) => {

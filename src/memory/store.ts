@@ -357,12 +357,19 @@ export interface AppendIo {
 
 /**
  * Appends `events` to the store in `dir`, all in one write, under `withLock(dir, …, label)`: reads
- * the file again, checks that the whole new text parses (`bad-memory` when the store changed under
- * the caller; nothing is written), writes it to `<dir>/.memory.md.<pid>.tmp` and renames that over
+ * the file again and, when `events` is a function, builds them from the store as read under the
+ * lock (a new id, a check that a target is still active: a refusal it throws writes nothing), so
+ * writers queue on the lock rather than fail. Checks that the whole new text parses (`bad-memory`;
+ * nothing is written), writes it to `<dir>/.memory.md.<pid>.tmp` and renames that over
  * `memory.md`. The folder must exist (`factory-init` and `factory-upgrade` make it), else
  * `memory-unreadable` (65), as for a link.
  */
-export function appendEvents(dir: string, label: string, events: MemEvent[], io: AppendIo = {}): void {
+export function appendEvents(
+  dir: string,
+  label: string,
+  events: MemEvent[] | ((entries: Map<string, Entry>) => MemEvent[]),
+  io: AppendIo = {},
+): void {
   const root = io.root ?? dirname(dir);
   if (!checkDir(dir, root, UNREADABLE)) {
     throw new FactoryError(UNREADABLE, `${dir} is missing: factory-init or factory-upgrade makes it`, 65);
@@ -372,8 +379,9 @@ export function appendEvents(dir: string, label: string, events: MemEvent[], io:
     dir,
     () => {
       const old = readStoreText(dir, root);
-      parseStore(old, file);
-      const text = `${old === "" ? `${HEADING}\n` : old}${events.map((e) => `\n${formatEvent(e)}`).join("")}`;
+      const { entries } = parseStore(old, file);
+      const added = typeof events === "function" ? events(entries) : events;
+      const text = `${old === "" ? `${HEADING}\n` : old}${added.map((e) => `\n${formatEvent(e)}`).join("")}`;
       try {
         parseStore(text, file);
       } catch (e) {

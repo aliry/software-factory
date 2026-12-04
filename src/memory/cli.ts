@@ -84,6 +84,8 @@ export type MemoryIo = {
   now?: () => Date;
   faultAt?: "temp-written";
   lockWaitMs?: number;
+  /** For the tests: run once a write is prepared, before its lock is taken (another writer's turn). */
+  beforeLock?: () => void;
 };
 
 function usage(message: string): FactoryError {
@@ -316,9 +318,9 @@ function unknown(id: string, ref: StoreRef): FactoryError {
   return new FactoryError("memory-unknown", `${id} is no entry of ${ref.file}`, 65);
 }
 
-/** The entry `id` names, active: `memory-unknown`, `memory-retired` (65). */
-function active(s: Read, id: string): Entry {
-  const e = s.entries.get(id);
+/** The entry `id` names in `s` (a store's entries, or the store read), active: `memory-unknown`, `memory-retired` (65). */
+function active(s: Read, id: string, entries = s.entries): Entry {
+  const e = entries.get(id);
   if (e === undefined) throw unknown(id, s.ref);
   if (e.retired) throw new FactoryError("memory-retired", `${id} was retired on ${e.retired.date}: ${escapeControls(e.retired.why)}`, 65);
   return e;
@@ -370,15 +372,17 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
     source = `worker ${a.source.run}`;
     if (!from.includes(a.source.run)) from.push(a.source.run);
   } else source = repoSource(c, a.source.path, a.source.sha);
+  const replaceable = (entries: Map<string, Entry>, replaces: string): void => {
+    const old = active(local, replaces, entries);
+    if (isOwnersOwn(old)) {
+      throw new FactoryError("memory-owner-entry", `${replaces} is the owner's (${old.status}): only factory-memory owner add --replaces, at the owner's prompt, replaces it`, 65);
+    }
+    if (old.kind !== a.kind) throw memoryKind(`${replaces} is a ${old.kind}, not a ${a.kind}`);
+  };
   if (a.replaces !== undefined) {
     if (a.replaces.startsWith("shared-")) throw unknown(a.replaces, c.local);
-    const old = active(local, a.replaces);
-    if (isOwnersOwn(old)) {
-      throw new FactoryError("memory-owner-entry", `${a.replaces} is the owner's (${old.status}): only factory-memory owner add --replaces, at the owner's prompt, replaces it`, 65);
-    }
-    if (old.kind !== a.kind) throw memoryKind(`${a.replaces} is a ${old.kind}, not a ${a.kind}`);
+    replaceable(local.entries, a.replaces);
   }
-  const id = nextId(local.entries, "mem");
   const date = localDate(c.now);
   const fields = new Map<string, string>([
     ["kind", a.kind],
@@ -394,18 +398,25 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
   if (a.baseline !== undefined) fields.set("baseline", a.baseline);
   if (a.kind === "fact") fields.set("verified", "no");
   fields.set("replaces", a.replaces ?? "none");
-  const events: MemEvent[] = [{ id, event: "add", date, fields, body: a.body }];
-  if (a.replaces !== undefined) {
-    events.push({ id: a.replaces, event: "retire", date, fields: new Map([["why", `replaced by ${id}`]]), body: "" });
-  }
-  write(c, c.local, events);
+  let id = "";
+  // The id and the target's check are made again under the lock, from the store as it is then.
+  write(c, c.local, (entries) => {
+    id = nextId(entries, "mem");
+    const events: MemEvent[] = [{ id, event: "add", date, fields, body: a.body }];
+    if (a.replaces !== undefined) {
+      replaceable(entries, a.replaces);
+      events.push({ id: a.replaces, event: "retire", date, fields: new Map([["why", `replaced by ${id}`]]), body: "" });
+    }
+    return events;
+  });
   out(`${id} added: ${a.kind}, hidden, for ${a.roles.join(", ")}\n`);
 }
 
-function write(c: Ctx, ref: StoreRef, events: MemEvent[]): void {
+function write(c: Ctx, ref: StoreRef, events: (entries: Map<string, Entry>) => MemEvent[]): void {
   const io: { root: string; faultAt?: "temp-written"; lockWaitMs?: number } = { root: ref.root };
   if (c.io.faultAt !== undefined) io.faultAt = c.io.faultAt;
   if (c.io.lockWaitMs !== undefined) io.lockWaitMs = c.io.lockWaitMs;
+  c.io.beforeLock?.();
   appendEvents(ref.dir, ref.label, events, io);
 }
 
@@ -424,7 +435,10 @@ function verify(a: Extract<MemoryArgs, { command: "verify" }>, c: Ctx, out: (s: 
       ["evidence", a.evidence],
     ]);
   }
-  write(c, s.ref, [{ id: a.id, event: "verify", date, fields, body: "" }]);
+  write(c, s.ref, (entries) => {
+    active(s, a.id, entries);
+    return [{ id: a.id, event: "verify", date, fields, body: "" }];
+  });
   out(`${a.id} verified: ${"how" in a ? `checked ${date}` : a.outcome}\n`);
 }
 
@@ -434,7 +448,10 @@ function retire(a: Extract<MemoryArgs, { command: "retire" }>, c: Ctx, out: (s: 
   if (isOwnersOwn(e)) {
     throw new FactoryError("memory-owner-entry", `${a.id} is the owner's (${e.status}): only factory-memory owner retire, at the owner's prompt, retires it`, 65);
   }
-  write(c, s.ref, [{ id: a.id, event: "retire", date: localDate(c.now), fields: new Map([["why", a.why]]), body: "" }]);
+  write(c, s.ref, (entries) => {
+    active(s, a.id, entries);
+    return [{ id: a.id, event: "retire", date: localDate(c.now), fields: new Map([["why", a.why]]), body: "" }];
+  });
   out(`${a.id} retired\n`);
 }
 
@@ -539,7 +556,10 @@ function due(c: Ctx, out: (s: string) => void): void {
     const since = last ?? e.added;
     const named = new RegExp(`(?<![A-Za-z0-9-])${e.id}(?![0-9])`);
     runs ??= briefs(c);
-    const run = runs.find((r) => r.day > since && named.test(r.brief));
+    // A brief can't name an id before it exists, so a never-verified lesson counts any run that
+    // names it, the add's own day included. After a verify, only a run on a later day counts:
+    // events carry dates, not times, so a run the same day as the verify may have preceded it.
+    const run = runs.find((r) => (last === undefined || r.day > last) && named.test(r.brief));
     if (run !== undefined) {
       text += `${e.id} · lesson · carried by ${run.id} since ${last === undefined ? `it was added (${since})` : `its last verify (${since})`}\n`;
     }
