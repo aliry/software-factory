@@ -294,7 +294,7 @@ const MESSAGE_USAGE_KEYS = ["input_tokens", "cache_creation_input_tokens", "cach
 const MODEL_USAGE_KEYS = ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"] as const;
 
 /** A count: a finite number, not below 0; anything else is none. */
-function countOf(v: unknown): number | undefined {
+export function countOf(v: unknown): number | undefined {
   const n = finiteNumber(v);
   return n !== undefined && n >= 0 ? n : undefined;
 }
