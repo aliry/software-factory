@@ -50,6 +50,8 @@ export type BarState = {
   /** The work's slug, which the message names. */
   slug: string;
   lane: Lane;
+  /** A survey's slug: it needs the survey review in any lane (`laneOf`). */
+  survey: boolean;
   /** What showed the lane (`laneOf`). */
   evidence: string[];
   /** Each check met, with the run that met it and how (`r0212 reviewed builder r0211 (3f4e5d6)`). */
@@ -242,17 +244,17 @@ function fileAt(g: PinnedGit, repo: string, rev: string, path: string): string |
  * `<sha7>` names a commit of `work/<slug>` whose `<promote.plan-dir>/<slug>.md` is byte for byte that
  * plan and no later line the lane reads as promoted names another version. With no line
  * `approvedPlan` parses (none, a bare one, or one with a trailing space), the copy at `work/<slug>`'s
- * tip, read through `pinnedGit`, never the working tree. A `<sha7>` naming no such commit, a later
- * version's line with no `<sha7>`, or no copy at the tip is no throw: the milestones are none and
- * `none` says why, for `barState`'s `plan` entry, which no waiver lifts, so the milestones are never
- * read as none at the landing. `readPlan`'s refusals, `approvedPlan`'s (a promoted plan file it
+ * tip (the evidence's `tip`, by sha), read through `pinnedGit`, never the working tree. A `<sha7>`
+ * naming no such commit, a later version's line with no `<sha7>`, or no copy at the tip is no throw:
+ * the milestones are none and `none` says why, for `barState`'s `plan` entry, which no waiver lifts,
+ * so the milestones are never read as none at the landing. `readPlan`'s refusals, `approvedPlan`'s (a promoted plan file it
  * can't read) and a git failure (`ancestry-unknown`) are thrown (65).
  */
 function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, repo: string, ev: LaneEvidence): { milestones: string[]; none?: string } {
   const { g } = o;
   const milestones = (text: string): string[] => readPlan(text).milestones.map((m) => `M${m.n}`);
   const path = inDir(folderOf(o.c, "promote.plan-dir"), `${ev.slug}.md`);
-  const tip = commitOf(g, repo, `refs/heads/work/${ev.slug}`, true);
+  const tip = ev.tip;
   const plan = approvedPlan(o.workspace, ev.slug);
   if (plan !== undefined) {
     let last: string | undefined;
@@ -324,16 +326,22 @@ function commitOf(g: PinnedGit, repo: string, ref: string, optional: boolean): s
 
 /**
  * The coordinator's commits no check covers (5.1.3; R192), as `BarState.uncovered` holds them: each
- * commit of `work/<slug>` not on the main branch (`rev-list --parents`, over every parent) with one
- * parent (or none) that no run claims (`ownCommitsByRun`), read by `diff-tree --raw --no-renames
- * --ignore-submodules=none -z`, listing no path or a path outside the promotion paths or not a
- * regular file's; and, in the survey and None lanes, the range's `diff --raw --no-renames
- * --ignore-submodules=none -z <merge-base> <head>` under the same rule. Every read is through
- * `pinnedGit` (replace refs off) and every sha `OID`-checked; a git failure is `ancestry-unknown`.
+ * commit of `work/<slug>` at `tip` (the evidence's, by sha) not on the main branch (`rev-list
+ * --parents`, over every parent) with one parent (or none) that no run claims (`ownCommitsByRun`),
+ * read by `diff-tree --raw --no-renames --ignore-submodules=none -z`, listing no path or a path
+ * outside the promotion paths or not a regular file's; and, in the survey and None lanes, the
+ * range's `diff --raw --no-renames --ignore-submodules=none -z <merge-base> <tip>` under the same
+ * rule. None when there is no work branch (`tip` undefined). Every read is through `pinnedGit`
+ * (replace refs off) and every sha `OID`-checked; a git failure is `ancestry-unknown`.
  */
-function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main: string }, repo: string, runsDir: string, lane: Lane): string[] {
+function coordinatorCommits(
+  o: { g: PinnedGit; c: Effective; slug: string; main: string },
+  repo: string,
+  runsDir: string,
+  lane: Lane,
+  tip: string | undefined,
+): string[] {
   const { g } = o;
-  const tip = commitOf(g, repo, `refs/heads/work/${o.slug}`, true);
   if (tip === undefined) return [];
   const below = commitOf(g, repo, `refs/heads/${o.main}`, false) ?? "";
   const allowed = promotionPath(o.c, o.slug);
@@ -383,14 +391,15 @@ const docsAndTestsWhy = (n: number): string => `docs and tests only (${n} paths)
  * a range with none keeps its review (R190). Each run's paths are `changedPaths` from its base to its
  * head; a run whose head, merge or base the repo lacks, or whose diff lists no path, changed code
  * (R192). When a run would count as docs and tests only, the trees at the range's two ends (its first
- * run's base, by id, and `work/<slug>`'s tip) give the instruction links' targets (`instructionLinks`),
- * and every run's paths are classed again, a path at or under a target (`linkedPath`, matched as a
- * literal path, never a glob) being code. With no run of code and no link unfollowed, the review
- * goes to `notRequired`; else the light review's base needs only the heads of the runs that changed
- * code (R191), or every merged head when a link is unfollowed. A failed read is `ancestry-unknown`.
+ * run's base, by id, and the evidence's tip of `work/<slug>`) give the instruction links' targets
+ * (`instructionLinks`), and every run's paths are classed again, a path at or under a target
+ * (`linkedPath`, matched as a literal path, never a glob) being code. With no run of code and no
+ * link unfollowed, the review goes to `notRequired`; else the light review's base needs only the
+ * heads of the runs that changed code (R191), or every merged head when a link is unfollowed. A
+ * failed read is `ancestry-unknown`.
  */
 function docsAndTests(
-  o: { g: PinnedGit; slug: string },
+  o: { g: PinnedGit },
   repo: string,
   ev: LaneEvidence,
   reqs: readonly Requirement[],
@@ -413,7 +422,6 @@ function docsAndTests(
     return entries.length === 0 || entries.some((e) => pathClass(e.path, e.modes, promptFiles) === "code" || linkedPath([e.path], targets));
   };
   const trees = new Map<string, ReturnType<typeof instructionLinks>>();
-  let tip: string | undefined | null = null;
 
   const notRequired: BarState["notRequired"] = [];
   const out: Requirement[] = [];
@@ -423,11 +431,10 @@ function docsAndTests(
       out.push(q);
       continue;
     }
-    if (tip === null) tip = commitOf(g, repo, `refs/heads/work/${o.slug}`, true);
     let unfollowed = false;
     const targets: string[] = [];
-    // The first run's base as `batchCheck` found it; the tip as `commitOf` read it.
-    for (const end of [has(runs[0]?.base) ? runs[0]?.base : undefined, tip]) {
+    // The first run's base as `batchCheck` found it; the tip the evidence was read at.
+    for (const end of [has(runs[0]?.base) ? runs[0]?.base : undefined, ev.tip]) {
       if (end === undefined) {
         unfollowed = true;
         continue;
@@ -468,9 +475,11 @@ function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<stri
  * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`, and for the full
  * lane's plan `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …) and `approvedPlan`'s
  * `plan-unpromoted` (a promoted plan file it can't read). A plan it can't find is no refusal: it is
- * `missing`'s `plan` entry.
+ * `missing`'s `plan` entry. Every read of `work/<slug>` is at one commit: `tip` when given (a full
+ * sha, `factory-land`'s, the one its guard scanned), never the branch by name; else the branch read
+ * once, at the start (`gatherEvidence`). The main branch is read by name.
  */
-export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout }): BarState {
+export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout; tip?: string }): BarState {
   const ev = gatherEvidence(o);
   const { lane, survey, evidence } = laneOf(ev);
   const repo = o.c.values.get("repo")?.value ?? "";
@@ -606,14 +615,19 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     if (!v.counted) setAside.push({ run: r.id, role: r.role, why: v.why });
   }
 
-  const uncovered = coordinatorCommits(o, repo, runsDir, lane);
-  return { slug: o.slug, lane, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
+  const uncovered = coordinatorCommits(o, repo, runsDir, lane, ev.tip);
+  return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
 }
 
 /** A check as the message names it: `security review`, `architecture review M2`, `task review of r0211`. */
 function label(c: Check): string {
   if (c.name === "task review" && c.forRun !== undefined) return `task review of ${c.forRun}`;
   return c.milestone === undefined ? c.name : `${c.name} ${c.milestone}`;
+}
+
+/** A check the docs-and-tests rule lifted, as a line: `security review M2: not required: docs and tests only (3 paths)`. */
+export function notRequiredLine(n: { check: Check; why: string }): string {
+  return `${label(n.check)}: not required: ${n.why}`;
 }
 
 /** Why a check is missing, in the message's words, with the runs of its role set aside. */

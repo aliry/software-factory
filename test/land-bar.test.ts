@@ -97,6 +97,7 @@ function refused(f: LandBar, code: string): string {
   assert.equal(r.stdout, "");
   assert.match(r.stderr, new RegExp(`^factory-land: ${code}: `));
   assert.equal(mainSha(f), old, "main moved");
+  // factory-land writes no ledger line on any path (src/land/ never touches it): this guards a regression.
   assert.equal(ledger(f), before, "a ledger line was written");
   return r.stderr;
 }
@@ -175,6 +176,18 @@ describe("factory-land checks the bar (S42)", () => {
     check(f, "r0018", "security-reviewer", { milestone: "M1" });
     assert.deepEqual(landed(f), ["lane: full (a promoted plan)"]);
   });
+
+  test("a survey's slug in the light lane lands with its survey review, and its lane says so", (t) => {
+    const f = landBar(t, "onboarding");
+    f.status("size: small\nchange-v1: approved\n");
+    const head = built(f, "r0001", { "src/a.ts": "export const a = 1;\n" }, { base: mainSha(f) });
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "security-reviewer");
+    check(f, "r0004", "builder", { task: "suite" });
+    assert.match(refused(f, "bar-unmet"), /^factory-land: bar-unmet: onboarding \(light lane: change-v1 approved\) is missing: survey review \(/);
+    check(f, "r0005", "design-reviewer");
+    assert.deepEqual(landed(f), ["lane: light (change-v1 approved; no plan, no milestone; and its survey review)"]);
+  });
 });
 
 /** A `running` record of run `id`, whose runner is this test process. */
@@ -245,6 +258,52 @@ test("a work branch moved while the bar reads it lands nothing (git-failed)", (t
   assert.equal(r.status, 70, r.stderr);
   assert.equal(r.stderr, `factory-land: git-failed: work/${f.slug} moved from ${sha7(judged)} to ${sha7(other)} while the bar was read\n`);
   assert.equal(mainSha(f), old);
+});
+
+test("a work branch moved A to B and back while the bar reads it can't make the bar judge B (the controller's ruling on T13)", (t) => {
+  const { f } = lightWork(t);
+  check(f, "r0005", "security-reviewer");
+  // B, off the work branch: a promotion path only, which the bar lets land.
+  const b = f.commit("elsewhere", { "docs/design/notesexport-notes.md": "notes\n" }, "a clean commit", tip(f));
+  // A, the work branch's tip: the coordinator's commit to src/, which no check covers.
+  const a = f.commit(`work/${f.slug}`, { "src/coord.ts": "export {};\n" }, "coordinator: a change");
+  // A stand-in git that logs each call, moves work/<slug> to B at the bar's first object lookup and back
+  // to A at its listing of the coordinator's commits (rev-list --parents), then runs git.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const log = join(dir, "calls.log");
+  const [toB, toA] = [join(dir, "to-b"), join(dir, "to-a")];
+  const move = (marker: string, to: string): string =>
+    `touch '${marker}'; '${real}' -C '${f.repo}' update-ref refs/heads/work/${f.slug} ${to}`;
+  const script = [
+    "#!/bin/sh",
+    `printf '%s\\n' "$*" >> '${log}'`,
+    "bc=; rl=; par=; other=",
+    'for a; do case "$a" in --batch-check) bc=1;; rev-list) rl=1;; --parents) par=1;; --first-parent|--no-walk) other=1;; esac; done',
+    `if [ -n "$bc" ] && [ ! -e '${toB}' ]; then ${move(toB, b)}; fi`,
+    `if [ -n "$rl" ] && [ -n "$par" ] && [ -z "$other" ] && [ -e '${toB}' ] && [ ! -e '${toA}' ]; then ${move(toA, a)}; fi`,
+    `exec '${real}' "$@"`,
+  ];
+  writeFileSync(join(dir, "git"), `${script.join("\n")}\n`, { mode: 0o755 });
+  const old = mainSha(f);
+  const r = runBin("factory-land", [f.slug], { env: { ...f.factory.env, PATH: `${dir}:${f.factory.env.PATH ?? ""}` }, cwd: f.workspace });
+  assert.equal(r.status, 65, r.stderr);
+  assert.equal(
+    r.stderr,
+    `factory-land: bar-unmet: notesexport (light lane: change-v1 approved) a commit no check covers: ${sha7(a)} "src/coord.ts"; ` +
+      "run it: only the owner can waive a check\n",
+  );
+  assert.equal(mainSha(f), old);
+  assert.equal(tip(f), a, "the stand-in moved work/<slug> to B and back to A");
+  const calls = readFileSync(log, "utf8").split("\n").filter((l) => l !== "");
+  const first = calls.findIndex((l) => l.includes("--batch-check"));
+  assert.ok(first >= 0, calls.join("\n"));
+  const bar = calls.slice(first);
+  assert.ok(bar.some((l) => l.includes(a)), bar.join("\n"));
+  for (const l of bar) {
+    assert.ok(!l.includes(`work/${f.slug}`), l);
+    assert.ok(!l.includes(b), l);
+  }
 });
 
 describe("records and waivers the bar can't read refuse the landing", () => {

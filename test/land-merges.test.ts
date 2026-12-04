@@ -343,7 +343,7 @@ test("a git failure in the check is git-failed (70), with nothing moved", (t) =>
   mergedRun(f, "r0001", "1", "src/one.ts");
   meetBar(f);
   // A stand-in git that fails the check's first-parent listing only (by sha; the bar's, before it,
-  // names the branches), and runs git for everything else.
+  // names the main branch by name), and runs git for everything else.
   const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
   const dir = tempDir(t);
   const fail = `fp=; byname=; for a; do [ "$a" = --first-parent ] && fp=1; case "$a" in ^refs/*) byname=1;; esac; done`;
@@ -368,7 +368,8 @@ test("the check reads the range the landing scanned, by sha, not the branch by n
   const tip = f.git("rev-parse", "work/samplework");
   const r = landBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
   assert.equal(r.status, 0, r.stderr);
-  // The bar's own listing, before the check, names the branches (`barState` reads them by name).
+  // The bar's own listing, before the check, names the main branch by name (`barState` reads
+  // work/<slug> at the landing's tip, by sha).
   const firstParent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--first-parent") && !l.includes(" ^refs/"));
   assert.equal(firstParent.length, 1, firstParent.join("\n"));
   const call = firstParent[0] ?? "";

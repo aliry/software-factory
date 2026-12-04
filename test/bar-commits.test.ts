@@ -57,8 +57,8 @@ const layoutOf = (f: BarFixture): Layout => ({
   worktreesRoot: join(f.c.home, "worktrees"),
 });
 
-const state = (f: BarFixture, g: PinnedGit = f.g): BarState =>
-  barState({ workspace: f.workspace, slug: f.slug, c: f.c, g, main: f.main, l: layoutOf(f) });
+const state = (f: BarFixture, g: PinnedGit = f.g, tip?: string): BarState =>
+  barState({ workspace: f.workspace, slug: f.slug, c: f.c, g, main: f.main, l: layoutOf(f), tip });
 
 const tip = (f: BarFixture): string => f.git("rev-parse", `work/${f.slug}`);
 const mainSha = (f: BarFixture): string => f.git("rev-parse", "main");
@@ -651,6 +651,90 @@ describe("replace refs (R192; review D, D4)", () => {
     const unpinned = run("git", ["-C", f.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", c], { env: f.env });
     assert.equal(unpinned.stdout.trim(), "docs/design/notesexport-notes.md", "without the pin, git follows the replace ref");
     assert.deepEqual(state(f).uncovered, [`${sha7(c)} "src/a.ts"`]);
+  });
+});
+
+describe("the commit the bar judges (the controller's ruling on T13)", () => {
+  /** `f.g`, each read's arguments and input logged as one line; `after` runs once each read is done. */
+  const logged = (f: BarFixture, after: (args: string[]) => void = () => undefined): { g: PinnedGit; reads: string[] } => {
+    const reads: string[] = [];
+    const g: PinnedGit = {
+      ...f.g,
+      read: (dir, args, o) => {
+        const r = f.g.read(dir, args, o);
+        reads.push([...args, o?.input ?? ""].join(" "));
+        after(args);
+        return r;
+      },
+    };
+    return { g, reads };
+  };
+
+  /**
+   * A light work of docs (builder r0001 changed `docs/a.md`, with its task review and a suite run),
+   * then off its tip a commit B of a promotion path only, which the bar lets land, and on
+   * `work/<slug>` the coordinator's commit A touching `src/coord.ts`, which no check covers.
+   */
+  function aAndB(t: TestContext): { f: BarFixture; a: string; b: string } {
+    const f = fixture(t);
+    f.status("size: small\nchange-v1: approved\n");
+    const head = built(f, "r0001", { base: mainSha(f), task: "1" }, { "docs/a.md": "a\n" });
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "builder", { task: "suite" });
+    const b = f.commit("elsewhere", { "docs/design/notesexport-notes.md": "notes\n" }, "coordinator: a clean commit", tip(f));
+    f.git("checkout", "-q", `work/${f.slug}`);
+    return { f, a: coordinator(f, { "src/coord.ts": "x\n" }), b };
+  }
+
+  /** The bar judged A: its commit uncovered, and the docs-and-tests rule read at A. */
+  const judgedA = (s: BarState, a: string): void => {
+    assert.deepEqual(s.uncovered, [`${sha7(a)} "src/coord.ts"`]);
+    assert.deepEqual(names(s.notRequired), ["security review"]);
+  };
+
+  /** No read names `work/<slug>` or B; some name A. */
+  const readAt = (f: BarFixture, reads: readonly string[], a: string, b: string): void => {
+    assert.ok(reads.some((r) => r.includes(a)), reads.join("\n"));
+    for (const r of reads) {
+      assert.ok(!r.includes(`work/${f.slug}`), r);
+      assert.ok(!r.includes(b), r);
+    }
+  };
+
+  test("given a tip, every range and file is read from it, never work/<slug> by name: the branch at B, the bar judges A", (t) => {
+    const { f, a, b } = aAndB(t);
+    f.git("reset", "-q", "--hard", b);
+    const { g, reads } = logged(f);
+    judgedA(state(f, g, a), a);
+    readAt(f, reads, a, b);
+  });
+
+  test("so are a full lane's evidence and plan copy: the plan at the tip given, the branch elsewhere", (t) => {
+    const f = fixture(t);
+    const b = f.commit("elsewhere", { "docs/design/notesexport-notes.md": "notes\n" }, "coordinator: a clean commit", mainSha(f));
+    f.git("checkout", "-q", `work/${f.slug}`);
+    const a = coordinator(f, { [planPath(f)]: ONE_MILESTONE }, "docs: notesexport plan");
+    f.git("reset", "-q", "--hard", b);
+    const { g, reads } = logged(f);
+    const s = state(f, g, a);
+    assert.equal(s.lane, "full");
+    assert.deepEqual(s.evidence, ["a plan file on work/notesexport"]);
+    assert.ok(names(s.missing).includes("architecture review M1"), names(s.missing).join(", "));
+    assert.ok(!names(s.missing).includes("plan"));
+    readAt(f, reads, a, b);
+  });
+
+  test("with no tip, work/<slug> is read by name once, at the start, and that commit is judged throughout", (t) => {
+    const { f, a, b } = aAndB(t);
+    let moved = false;
+    const { g, reads } = logged(f, (args) => {
+      if (moved || !args.some((x) => x.includes(`work/${f.slug}`))) return;
+      moved = true;
+      f.git("update-ref", `refs/heads/work/${f.slug}`, b);
+    });
+    judgedA(state(f, g), a);
+    assert.equal(reads.filter((r) => r.includes(`work/${f.slug}`)).length, 1, reads.join("\n"));
+    readAt(f, reads.filter((r) => !r.includes(`work/${f.slug}`)), a, b);
   });
 });
 
