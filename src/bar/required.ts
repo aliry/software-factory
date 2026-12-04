@@ -326,12 +326,13 @@ function commitOf(g: PinnedGit, repo: string, ref: string, optional: boolean): s
 
 /**
  * The coordinator's commits no check covers (5.1.3; R192), as `BarState.uncovered` holds them: each
- * commit of `work/<slug>` at `tip` (the evidence's, by sha) not on the main branch (`rev-list
+ * commit of `work/<slug>` at `tip` (the evidence's, by sha) not on the main branch at `below` (the
+ * evidence's, by sha) (`rev-list
  * --parents`, over every parent) with one parent (or none) that no run claims (`ownCommitsByRun`),
  * read by `diff-tree --raw --no-renames --ignore-submodules=none -z`, listing no path or a path
  * outside the promotion paths or not a regular file's; and, in the survey and None lanes, the
  * range's `diff --raw --no-renames --ignore-submodules=none -z <merge-base> <tip>` under the same
- * rule. None when there is no work branch (`tip` undefined). Every read is through `pinnedGit`
+ * rule. None when there is no work branch (`tip` or `below` undefined). Every read is through `pinnedGit`
  * (replace refs off) and every sha `OID`-checked; a git failure is `ancestry-unknown`.
  */
 function coordinatorCommits(
@@ -340,10 +341,10 @@ function coordinatorCommits(
   runsDir: string,
   lane: Lane,
   tip: string | undefined,
+  below: string | undefined,
 ): string[] {
   const { g } = o;
-  if (tip === undefined) return [];
-  const below = commitOf(g, repo, `refs/heads/${o.main}`, false) ?? "";
+  if (tip === undefined || below === undefined) return [];
   const allowed = promotionPath(o.c, o.slug);
   const own = ownCommitsByRun(g, repo, runsDir, readRecords(runsDir));
   const uncovered: string[] = [];
@@ -477,9 +478,20 @@ function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<stri
  * `plan-unpromoted` (a promoted plan file it can't read). A plan it can't find is no refusal: it is
  * `missing`'s `plan` entry. Every read of `work/<slug>` is at one commit: `tip` when given (a full
  * sha, `factory-land`'s, the one its guard scanned), never the branch by name; else the branch read
- * once, at the start (`gatherEvidence`). The main branch is read by name.
+ * once, at the start (`gatherEvidence`). Every `^<main>` bound is one commit of the main branch:
+ * `below` when given (a full sha, `factory-land`'s `old`, the one its guard scanned from), never the
+ * main branch by name; else the main branch read once, at the start (`gatherEvidence`).
  */
-export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout; tip?: string }): BarState {
+export function barState(o: {
+  workspace: string;
+  slug: string;
+  c: Effective;
+  g: PinnedGit;
+  main: string;
+  l: Layout;
+  tip?: string;
+  below?: string;
+}): BarState {
   const ev = gatherEvidence(o);
   const { lane, survey, evidence } = laneOf(ev);
   const repo = o.c.values.get("repo")?.value ?? "";
@@ -615,7 +627,7 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     if (!v.counted) setAside.push({ run: r.id, role: r.role, why: v.why });
   }
 
-  const uncovered = coordinatorCommits(o, repo, runsDir, lane, ev.tip);
+  const uncovered = coordinatorCommits(o, repo, runsDir, lane, ev.tip, ev.below);
   return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
 }
 

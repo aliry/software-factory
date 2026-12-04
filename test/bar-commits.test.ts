@@ -57,8 +57,8 @@ const layoutOf = (f: BarFixture): Layout => ({
   worktreesRoot: join(f.c.home, "worktrees"),
 });
 
-const state = (f: BarFixture, g: PinnedGit = f.g, tip?: string): BarState =>
-  barState({ workspace: f.workspace, slug: f.slug, c: f.c, g, main: f.main, l: layoutOf(f), tip });
+const state = (f: BarFixture, g: PinnedGit = f.g, tip?: string, below?: string): BarState =>
+  barState({ workspace: f.workspace, slug: f.slug, c: f.c, g, main: f.main, l: layoutOf(f), tip, below });
 
 const tip = (f: BarFixture): string => f.git("rev-parse", `work/${f.slug}`);
 const mainSha = (f: BarFixture): string => f.git("rev-parse", "main");
@@ -735,6 +735,37 @@ describe("the commit the bar judges (the controller's ruling on T13)", () => {
     judgedA(state(f, g), a);
     assert.equal(reads.filter((r) => r.includes(`work/${f.slug}`)).length, 1, reads.join("\n"));
     readAt(f, reads.filter((r) => !r.includes(`work/${f.slug}`)), a, b);
+  });
+
+  test("given below, every ^<main> bound is it, never the main branch by name: main moved to A, A is still judged", (t) => {
+    const { f, a, b } = aAndB(t);
+    const below = mainSha(f);
+    f.git("update-ref", `refs/heads/${f.main}`, a);
+    const { g, reads } = logged(f);
+    judgedA(state(f, g, a, below), a);
+    assert.ok(reads.some((r) => r.includes(`^${below}`)), reads.join("\n"));
+    for (const r of reads) assert.ok(!r.includes(`refs/heads/${f.main}`), r);
+    readAt(f, reads, a, b);
+  });
+
+  test("with no below, the main branch is read by name once, at the start, and that commit bounds every range", (t) => {
+    const { f, a } = aAndB(t);
+    let moved = false;
+    const { g, reads } = logged(f, (args) => {
+      if (moved || !args.some((x) => x.includes(`refs/heads/${f.main}`))) return;
+      moved = true;
+      f.git("update-ref", `refs/heads/${f.main}`, a);
+    });
+    judgedA(state(f, g), a);
+    assert.ok(moved);
+    assert.equal(reads.filter((r) => r.includes(`refs/heads/${f.main}`)).length, 1, reads.join("\n"));
+  });
+
+  test("a below that isn't a commit's full sha is ancestry-unknown (65), before any git read", (t) => {
+    const { f, a } = aAndB(t);
+    const { g, reads } = logged(f);
+    assert.throws(() => state(f, g, a, f.main), refusal("ancestry-unknown"));
+    assert.deepEqual(reads, []);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendWaiver } from "../src/bar/waivers.ts";
@@ -304,6 +304,52 @@ test("a work branch moved A to B and back while the bar reads it can't make the 
   for (const l of bar) {
     assert.ok(!l.includes(`work/${f.slug}`), l);
     assert.ok(!l.includes(b), l);
+  }
+});
+
+test("the main branch moved to C and back while the bar reads can't hide C (the controller's ruling on T13)", (t) => {
+  const { f } = lightWork(t);
+  check(f, "r0005", "security-reviewer");
+  const old = mainSha(f);
+  // C, on the work branch: the coordinator's commit to src/, which no check covers; then a clean
+  // commit above it, so the tip is not C.
+  const c = f.commit(`work/${f.slug}`, { "src/coord.ts": "export {};\n" }, "coordinator: a change");
+  f.commit(`work/${f.slug}`, { "docs/design/notesexport-notes.md": "notes\n" }, "a clean commit");
+  // A stand-in git that logs each call, moves main to C at land's own ancestry check (after land read
+  // `old`, before the bar runs) and back to `old` at the bar's listing of the coordinator's commits
+  // (rev-list --parents), then runs git. A bar that read main by name would judge `<tip> ^C` and let C land.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const log = join(dir, "calls.log");
+  const [toC, toOld] = [join(dir, "to-c"), join(dir, "to-old")];
+  const move = (marker: string, to: string): string => `touch '${marker}'; '${real}' -C '${f.repo}' update-ref refs/heads/main ${to}`;
+  const script = [
+    "#!/bin/sh",
+    `printf '%s\\n' "$*" >> '${log}'`,
+    "anc=; rl=; par=; other=",
+    'for a; do case "$a" in --is-ancestor) anc=1;; rev-list) rl=1;; --parents) par=1;; --first-parent|--no-walk) other=1;; esac; done',
+    `if [ -n "$anc" ] && [ ! -e '${toC}' ]; then ${move(toC, c)}; fi`,
+    `if [ -n "$rl" ] && [ -n "$par" ] && [ -z "$other" ] && [ -e '${toC}' ] && [ ! -e '${toOld}' ]; then ${move(toOld, old)}; fi`,
+    `exec '${real}' "$@"`,
+  ];
+  writeFileSync(join(dir, "git"), `${script.join("\n")}\n`, { mode: 0o755 });
+  const r = runBin("factory-land", [f.slug], { env: { ...f.factory.env, PATH: `${dir}:${f.factory.env.PATH ?? ""}` }, cwd: f.workspace });
+  assert.equal(r.status, 65, r.stderr);
+  assert.equal(
+    r.stderr,
+    `factory-land: bar-unmet: notesexport (light lane: change-v1 approved) a commit no check covers: ${sha7(c)} "src/coord.ts"; ` +
+      "run it: only the owner can waive a check\n",
+  );
+  assert.equal(mainSha(f), old);
+  const calls = readFileSync(log, "utf8").split("\n").filter((l) => l !== "");
+  const first = calls.findIndex((l) => l.includes("merge-base --is-ancestor"));
+  assert.ok(first >= 0, calls.join("\n"));
+  assert.ok(existsSync(toOld), "the stand-in moved main to C and back");
+  const bar = calls.slice(first + 1);
+  assert.ok(bar.some((l) => l.includes(`^${old}`)), bar.join("\n"));
+  for (const l of bar) {
+    assert.ok(!l.includes("refs/heads/main"), l);
+    assert.ok(!l.includes(`^${c}`), l);
   }
 });
 

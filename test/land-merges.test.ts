@@ -342,14 +342,15 @@ test("a git failure in the check is git-failed (70), with nothing moved", (t) =>
   const f = mergesFactory(t);
   mergedRun(f, "r0001", "1", "src/one.ts");
   meetBar(f);
-  // A stand-in git that fails the check's first-parent listing only (by sha; the bar's, before it,
-  // names the main branch by name), and runs git for everything else.
+  // A stand-in git that fails the check's first-parent listing only (the second one; the bar's, before
+  // it, lists the same range by sha), and runs git for everything else.
   const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
   const dir = tempDir(t);
-  const fail = `fp=; byname=; for a; do [ "$a" = --first-parent ] && fp=1; case "$a" in ^refs/*) byname=1;; esac; done`;
+  const seen = join(dir, "first-parent-seen");
+  const fail = `fp=; for a; do [ "$a" = --first-parent ] && fp=1; done`;
   writeFileSync(
     join(dir, "git"),
-    `#!/bin/sh\n${fail}\nif [ -n "$fp" ] && [ -z "$byname" ]; then echo 'fatal: synthetic' >&2; exit 128; fi\nexec '${real}' "$@"\n`,
+    `#!/bin/sh\n${fail}\nif [ -n "$fp" ]; then if [ -e '${seen}' ]; then echo 'fatal: synthetic' >&2; exit 128; fi; touch '${seen}'; fi\nexec '${real}' "$@"\n`,
     { mode: 0o755 },
   );
   const why = /^factory-land: git-failed: git rev-list of the work branch's first-parent line failed \(exit 128\)\n$/;
@@ -368,12 +369,11 @@ test("the check reads the range the landing scanned, by sha, not the branch by n
   const tip = f.git("rev-parse", "work/samplework");
   const r = landBin(f, ["samplework"], { ...f.env, PATH: `${dir}:${f.env.PATH ?? ""}` });
   assert.equal(r.status, 0, r.stderr);
-  // The bar's own listing, before the check, names the main branch by name (`barState` reads
-  // work/<slug> at the landing's tip, by sha).
-  const firstParent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--first-parent") && !l.includes(" ^refs/"));
-  assert.equal(firstParent.length, 1, firstParent.join("\n"));
-  const call = firstParent[0] ?? "";
-  assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
+  // The bar's own listing, before the check's, reads the same range by sha (`barState` is given the
+  // landing's tip and old).
+  const firstParent = readFileSync(log, "utf8").split("\n").filter((l) => l.includes("--first-parent"));
+  assert.equal(firstParent.length, 2, firstParent.join("\n"));
+  for (const call of firstParent) assert.ok(call.endsWith(`--end-of-options ${tip} ^${old}`), call);
 });
 
 test("factory-land's unrecorded-merge refusal is factory-merge's, word for word", (t) => {

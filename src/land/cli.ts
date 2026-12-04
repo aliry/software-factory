@@ -121,8 +121,8 @@ export interface LandOptions {
  * `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty` when it has
  * anything uncommitted, untracked files included; `no-branch` when `work/<slug>` is missing;
  * `not-fast-forward` when the main branch isn't an ancestor of it; `nothing-to-land` when they are
- * the same commit; `bar-unmet` when the work, at the commit scanned and landed (`<tip>`, which
- * `barState` reads by sha, never `work/<slug>` by name), doesn't meet its lane's bar (`barState`,
+ * the same commit; `bar-unmet` when the work, over the range scanned and landed (`<tip> ^<old>`,
+ * which `barState` reads by sha, never `work/<slug>` or the main branch by name), doesn't meet its lane's bar (`barState`,
  * `barUnmet`; spec 5.1.3, S42), naming what is missing (a full lane's plan it can't find is its
  * `plan` entry), and the bar's own refusals as `barState` throws them (65: `record-unreadable`,
  * `bad-waiver`, `waiver-unreadable`, `bad-run-record`, `ancestry-unknown`, `bad-config`,
@@ -204,8 +204,8 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
       if (old === tip) throw refuse("nothing-to-land", `${branch} is at ${main}'s head, ${old.slice(0, 7)}`);
 
       // The bar (5.1.3, S42), in the same lock and before the guard's scan, through the same pinned git,
-      // judging `tip` by sha: the commit scanned and landed, whatever the coordinator's git does to the branch.
-      const bar = barState({ workspace: c.workspace, slug: args.slug, c, g, main, l, tip });
+      // judging `tip ^old` by sha: the range scanned and landed, whatever git does to either branch meanwhile.
+      const bar = barState({ workspace: c.workspace, slug: args.slug, c, g, main, l, tip, below: old });
       const unmet = barUnmet(bar);
       if (unmet !== undefined) throw refuse("bar-unmet", unmet);
       // A defence: work/<slug> at another commit after the bar than before it lands nothing. The bar read
