@@ -194,18 +194,33 @@ test("role defaults match the owner's model rule", (t) => {
   assert.deepEqual(problems(c), []);
 });
 
-test("shape prototype disables the milestone reviewers", (t) => {
+test("shape prototype turns no check off; a defaults shape line that would is reported", (t) => {
   const c = load(t, ["project: demo", "repo: /tmp/demo", "shape: prototype"]);
-  assert.deepEqual(entry(c, "roles.security-reviewer.enabled"), { value: "false", source: "shape:prototype" });
+  assert.deepEqual(entry(c, "roles.security-reviewer.enabled"), { value: "true", source: "defaults" });
   for (const role of ["design-reviewer", "architecture-reviewer", "scenario-writer", "verifier", "final-reviewer"]) {
-    assert.equal(roleConfig(c, role).enabled, false, role);
+    assert.equal(roleConfig(c, role).enabled, true, role);
   }
-  assert.equal(roleConfig(c, "builder").enabled, true);
-  assert.equal(roleConfig(c, "task-reviewer").enabled, true);
-  assert.deepEqual(entry(c, "scenarios.depth"), { value: "none", source: "shape:prototype" });
+  assert.deepEqual(entry(c, "scenarios.depth"), { value: "standard", source: "defaults" });
+  assert.deepEqual(problems(c), []);
 
-  const explicit = load(t, ["project: demo", "shape: prototype", "roles.security-reviewer.enabled: true"]);
-  assert.deepEqual(entry(explicit, "roles.security-reviewer.enabled"), { value: "true", source: "project" });
+  // 0.4.0's prototype and exploring lines, in a test defaults layer: each is reported, latent or not.
+  const text = readFileSync(join(root, "defaults/factory.md"), "utf8").replace(
+    "```factory\n",
+    "```factory\nshapes.prototype.roles.security-reviewer.enabled: false\nshapes.prototype.scenarios.depth: none\n" +
+      "stages.exploring.roles.architecture-reviewer.enabled: false\n",
+  );
+  const defaults = parseFactoryBlock(text, "defaults");
+  const project = parseFactoryBlock(block(["project: demo", "repo: /tmp/demo", "shape: prototype"]), "project");
+  const old = resolveLayers({ defaults, profile: undefined, project }, c.workspace, layout({ HOME: c.workspace }));
+  assert.deepEqual(entry(old, "roles.security-reviewer.enabled"), { value: "false", source: "shape:prototype" });
+  assert.deepEqual(
+    codes(problems(old)).filter((code) => code === "standing-compromise"),
+    ["standing-compromise", "standing-compromise", "standing-compromise"],
+  );
+  const off = problems(old).filter((p) => p.startsWith("standing-compromise:"));
+  assert.ok(off.some((p) => p.startsWith("standing-compromise: roles.security-reviewer.enabled = false  (shape:prototype): ")));
+  assert.ok(off.some((p) => p.startsWith("standing-compromise: scenarios.depth = none  (shape:prototype): ")));
+  assert.ok(off.some((p) => p.startsWith("standing-compromise: roles.architecture-reviewer.enabled = false  (stage:exploring@defaults): ")));
 });
 
 test("a layer's stage lines apply right after it", (t) => {
@@ -582,9 +597,15 @@ test("floor", (t) => {
       (e: unknown) => e instanceof FactoryError && e.code === "model-below-floor" && e.exitCode === 65,
     );
   }
-  for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1", "sonnet", "claude-sonnet-5-5"]) {
+  for (const model of ["claude-opus-5-5", "fable", "opus", "claude-fable-1"]) {
     const c = load(t, [...VALID, `roles.task-reviewer.model: ${model}`]);
     assert.deepEqual(problems(c), [], model);
+    assert.equal(roleConfig(c, "task-reviewer").model, model);
+  }
+  // Sonnet passes the model floor, but ranks below the task reviewer's own default (opus).
+  for (const model of ["sonnet", "claude-sonnet-5-5"]) {
+    const c = load(t, [...VALID, `roles.task-reviewer.model: ${model}`]);
+    assert.deepEqual(codes(problems(c)), ["standing-compromise"], model);
     assert.equal(roleConfig(c, "task-reviewer").model, model);
   }
   for (const model of ["sonnet", "claude-sonnet-5-5"]) {
@@ -973,7 +994,7 @@ test("CLI", (t) => {
 
   const show = run(["show"], s.home, s.workspace);
   assert.equal(show.status, 0, show.stderr);
-  assert.ok(show.stdout.split("\n").includes("roles.builder.model = sonnet  (defaults)"));
+  assert.ok(show.stdout.split("\n").includes("roles.builder.model = sonnet  (defaults; floor sonnet)"));
   assert.ok(show.stdout.split("\n").includes("project = demo  (project)"));
 
   const get = run(["get", "roles.builder.model", "--workspace", s.workspace], s.home, elsewhere);
@@ -1229,9 +1250,12 @@ test("model-unmapped names the line to add", (t) => {
     problems(load(t, VALID, twoMapped)),
     fableRoles.map((role) => `model-unmapped: roles.${role}.model = fable  (defaults)${fableHint}`),
   );
+  // A shape turns no role off, so prototype's roles are asked for their lines too; a disabled role isn't.
   const prototype = problems(load(t, ["project: demo", "repo: ~/code/demo", "shape: prototype"], twoMapped));
-  assert.ok(!prototype.some((p) => p.includes("roles.design-reviewer.")), prototype.join("\n"));
-  assert.ok(prototype.some((p) => p.includes("roles.design-checker.")), prototype.join("\n"));
+  assert.deepEqual(prototype, fableRoles.map((role) => `model-unmapped: roles.${role}.model = fable  (defaults)${fableHint}`));
+  const off = problems(load(t, VALID, [...twoMapped, "roles.board-risk.enabled: false"]));
+  assert.ok(!off.some((p) => p.includes("roles.board-risk.")), off.join("\n"));
+  assert.ok(off.some((p) => p.includes("roles.design-checker.")), off.join("\n"));
 
   // Review Focus 3: a full name maps by its exact spelling, never by its family's alias.
   const fullName = load(
@@ -1261,8 +1285,9 @@ test("effort-unsupported and effort-unverified, by the mapped id", (t) => {
     "note effort-unverified: engines.copilot.models.opus = claude-opus-0.test",
   ]);
 
+  // A check role turned off is a standing compromise, and its engine isn't asked about its effort.
   const off = load(t, VALID, [...profile, "roles.task-reviewer.enabled: false"]);
-  assert.deepEqual(problems(off, [claudeEngine, verified]), []);
+  assert.deepEqual(codes(problems(off, [claudeEngine, verified])), ["standing-compromise"]);
   assert.deepEqual(configNotes(off, [claudeEngine, unverified]), []);
 
   const s = setup(t, VALID, profile);

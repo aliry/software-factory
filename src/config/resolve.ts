@@ -23,8 +23,13 @@ export type Effective = {
   renamedKeys: { from: string; to: string; source: string }[];
   /** Each cap's ceiling under `parallel.mode: auto` (spec 6.1), filled by `resolveLayers`. */
   ceilings: Map<CapKey, Ceiling>;
+  /**
+   * Each layer as parsed, its old key names renamed (R151): `resolveLayers` keeps only each key's
+   * winner in `values`, and the floor reads every line of every layer, the losers included (S40).
+   */
+  layers: { defaults: Layer; profile: Layer | undefined; project: Layer };
   workspace: string;
-} & Pick<Layout, "home" | "factoriesRoot" | "worktreesRoot">;
+} & Pick<Layout, "home" | "factoriesRoot" | "worktreesRoot" | "pluginRoot">;
 
 /** `parallel.mode`'s values (spec 6.1): `off` from any layer, `auto` from the owner's profile itself only. */
 export const PARALLEL_MODES = ["off", "auto"] as const;
@@ -578,8 +583,19 @@ export function resolveLayers(
     const expanded = pathList(entry.value).map((p) => expandHome(p, l.home));
     values.set(key, { ...entry, value: expanded.join(",") });
   }
-  const { home, factoriesRoot, worktreesRoot } = l;
-  return { values, renamed, renamedKeys, ceilings, workspace, home, factoriesRoot, worktreesRoot };
+  const { home, factoriesRoot, worktreesRoot, pluginRoot } = l;
+  return {
+    values,
+    renamed,
+    renamedKeys,
+    ceilings,
+    layers: { defaults, profile, project },
+    workspace,
+    home,
+    factoriesRoot,
+    worktreesRoot,
+    pluginRoot,
+  };
 }
 
 /** The defaults' own caps, should their lines be missing: builders 1, checks 3 (spec 6.1). */
@@ -823,7 +839,152 @@ export function validate(
   const required = ["project", "repo", ...GATES.map((g) => `gates.${g}`)];
   for (const role of rolesNamed(c)) required.push(`roles.${role}.model`, `roles.${role}.effort`);
   for (const key of required) if (!c.values.has(key)) problems.push(`missing-key: ${key}`);
+  problems.push(...standingCompromises(c));
   return problems;
+}
+
+/** The check roles (spec 5.1.1): the floor keeps every one on (5.1.2's rule 1). */
+export const CHECK_ROLES: readonly string[] = [
+  "design-checker",
+  "design-reviewer",
+  "task-reviewer",
+  "architecture-reviewer",
+  "security-reviewer",
+  "scenario-writer",
+  "verifier",
+  "stand-in-builder",
+  "final-reviewer",
+];
+/** The model families from the lowest rank up (spec 5.1.2). */
+const MODEL_RANKS: readonly string[] = ["sonnet", "opus", "fable"];
+const OPUS_RANK = MODEL_RANKS.indexOf("opus");
+const FABLE_RANK = MODEL_RANKS.indexOf("fable");
+
+/**
+ * A model's rank: `sonnet` 0, `opus` 1, `fable` 2, a full `claude-<family>-…` name by its family;
+ * undefined for a model `ALLOWED_MODEL` refuses.
+ */
+export function modelRank(model: string): number | undefined {
+  if (!ALLOWED_MODEL.test(model)) return undefined;
+  const family = /^(?:claude-)?(sonnet|opus|fable)/.exec(model)?.[1] ?? "";
+  return MODEL_RANKS.indexOf(family);
+}
+
+const effortRank = (effort: Effort): number => EFFORTS.indexOf(effort);
+
+/** A library role's floor: the model and effort of its base lines in the plugin's defaults. */
+export type Floor = { model: string; effort: Effort };
+
+/**
+ * A role's floor (spec 5.1.2): the defaults' base lines `roles.<role>.model` and `.effort`, never a
+ * shape, stage or size line, and never a layer above the defaults. Undefined for a custom role,
+ * which has no base line, and so no floor.
+ */
+export function floorOf(defaults: Layer, role: string): Floor | undefined {
+  const model = defaults.entries.get(`roles.${role}.model`);
+  const effort = defaults.entries.get(`roles.${role}.effort`);
+  if (model === undefined || effort === undefined) return undefined;
+  if (modelRank(model) === undefined || !member(EFFORTS, effort)) return undefined;
+  return { model, effort };
+}
+
+/**
+ * Whether a model and effort meet a floor: the model ranks at least as high and the effort is at
+ * least as high, both; or, the Fable rule's own exception, Opus at `xhigh` or `max` on a Fable floor.
+ */
+export function meetsFloor(model: string, effort: Effort, floor: Floor): boolean {
+  const rank = modelRank(model);
+  const floorRank = modelRank(floor.model);
+  if (rank === undefined || floorRank === undefined) return false;
+  if (floorRank === FABLE_RANK && rank === OPUS_RANK && effortRank(effort) >= effortRank("xhigh")) return true;
+  return rank >= floorRank && effortRank(effort) >= effortRank(floor.effort);
+}
+
+const CHECK_OFF = "the bar keeps every check on; a lighter piece of work is the owner's waiver, for that work alone";
+
+/** Why one line, read on its own, lowers the bar (6.2's rows), or undefined when it doesn't. */
+function compromiseOf(key: string, value: string, defaults: Layer): string | undefined {
+  if (key === "scenarios.depth") return value === "none" ? CHECK_OFF : undefined;
+  if (key === "security.review-designs") return value === "false" ? CHECK_OFF : undefined;
+  const [, role = "", attr] = /^roles\.([^.]+)\.(enabled|model|effort)$/.exec(key) ?? [];
+  if (attr === "enabled") return value === "false" && CHECK_ROLES.includes(role) ? CHECK_OFF : undefined;
+  const floor = attr === undefined ? undefined : floorOf(defaults, role);
+  if (floor === undefined) return undefined;
+  if (attr === "effort") {
+    return member(EFFORTS, value) && effortRank(value) < effortRank(floor.effort)
+      ? `below the plugin's ${floor.effort}`
+      : undefined;
+  }
+  const rank = modelRank(value);
+  const floorRank = modelRank(floor.model) ?? 0;
+  // Opus on a Fable role passes this row: the effective pair judges it (`effectivePairs`).
+  if (rank === undefined || rank >= floorRank || (floorRank === FABLE_RANK && rank === OPUS_RANK)) return undefined;
+  return `below the plugin's ${floor.model}`;
+}
+
+/**
+ * The size whose row the defaults' sizes table filled, with where that size came from (`--size`, or
+ * the project's `size`); undefined with neither.
+ */
+function sizeOf(c: Effective): { name: string; source: string } | undefined {
+  for (const { source } of c.values.values()) {
+    const m = /^size:([^@]+)@(.+)$/.exec(source);
+    if (m) return { name: m[1] ?? "", source: m[2] ?? "" };
+  }
+  const size = c.layers.project.entries.get("size");
+  return size === undefined ? undefined : { name: size, source: "project" };
+}
+
+/**
+ * Every Fable-floor role whose effective model is Opus at an effort below `xhigh` (6.2's effective
+ * pair, after the Fable rule), named with the source of each value.
+ */
+function effectivePairs(c: Effective): string[] {
+  const out: string[] = [];
+  for (const key of c.layers.defaults.entries.keys()) {
+    const role = /^roles\.([^.]+)\.model$/.exec(key)?.[1];
+    const floor = role === undefined ? undefined : floorOf(c.layers.defaults, role);
+    if (role === undefined || floor === undefined || modelRank(floor.model) !== FABLE_RANK) continue;
+    const model = c.values.get(`roles.${role}.model`);
+    const effort = c.values.get(`roles.${role}.effort`);
+    if (model === undefined || effort === undefined || modelRank(model.value) !== OPUS_RANK) continue;
+    if (!member(EFFORTS, effort.value) || meetsFloor(model.value, effort.value, floor)) continue;
+    out.push(
+      `standing-compromise: roles.${role} = ${model.value} at ${effort.value}  ` +
+        `(model: ${model.source}; effort: ${effort.source}): Opus meets a Fable role only at xhigh or max`,
+    );
+  }
+  return out;
+}
+
+/**
+ * The standing compromises (spec 6.2, S40), read layer by layer, since `values` keeps only each key's
+ * winner: every line of the defaults, the profile and the project, plain or a stage line of any stage
+ * (latent or not), the defaults' shape lines of any shape, and the current size's line (R152), that
+ * turns a check role off, sets `scenarios.depth: none` or `security.review-designs: false`, or puts
+ * a library role's model or effort below its floor (`floorOf`); then each Fable-floor role whose
+ * effective pair, after the Fable rule, is Opus below `xhigh`. Each as
+ * `standing-compromise: <key> = <value>  (<source>): <why>`.
+ */
+export function standingCompromises(c: Effective): string[] {
+  const { defaults, profile, project } = c.layers;
+  const size = sizeOf(c);
+  const out: string[] = [];
+  for (const layer of [defaults, profile, project]) {
+    if (layer === undefined) continue;
+    for (const [line, value] of layer.entries) {
+      const def = definition(line);
+      let source = layer.source;
+      if (def?.kind === "stages") source = `stage:${def.name}@${layer.source}`;
+      else if (def?.kind === "shapes") source = `shape:${def.name}`;
+      else if (def?.kind === "sizes" && def.name === size?.name) source = `size:${def.name}@${size.source}`;
+      else if (def) continue;
+      const key = def ? def.inner : line;
+      const why = compromiseOf(key, value, defaults);
+      if (why !== undefined) out.push(`standing-compromise: ${key} = ${value}  (${source}): ${why}`);
+    }
+  }
+  return [...out, ...effectivePairs(c)];
 }
 
 /**
@@ -861,6 +1022,10 @@ export function configNotes(c: Effective, engines: readonly Engine[]): string[] 
     ...c.renamed.map((r) => `note renamed-level: ${r.key} = ${r.from} → ${r.to}  (${r.source})`),
     ...c.renamedKeys.map((r) => `note renamed-key: ${r.from} → ${r.to}  (${r.source})`),
   ];
+  const shape = c.values.get("shape");
+  if (shape !== undefined && (shape.value === "prototype" || shape.value === "tool")) {
+    notes.push(`note shape-unbarred: shape = ${shape.value}  (${shape.source}): since 0.5.0 a shape turns no check off`);
+  }
   const unverified = new Map<string, string>();
   for (const { engine, model, id } of enginesOfRoles(c, engines)) {
     if (!engine.modelTable || id === undefined || engine.effortsFor(id) !== undefined) continue;

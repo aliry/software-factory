@@ -187,7 +187,7 @@ intake.default-size: project
 timeout.minutes: 120
 deploy.timeout-minutes: 10
 scenarios.depth: standard
-security.review-designs: false
+security.review-designs: true
 sandbox.code-root: ~/repos
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans
@@ -215,20 +215,8 @@ presets.autonomous.gates.milestone-summary: inform
 presets.autonomous.gates.merge: coordinator
 presets.autonomous.gates.new-feature: coordinator
 
-# Shapes (design §8a). product turns nothing off.
-shapes.prototype.roles.design-reviewer.enabled: false
-shapes.prototype.roles.architecture-reviewer.enabled: false
-shapes.prototype.roles.security-reviewer.enabled: false
-shapes.prototype.roles.scenario-writer.enabled: false
-shapes.prototype.roles.verifier.enabled: false
-shapes.prototype.roles.final-reviewer.enabled: false
-shapes.prototype.roles.stand-in-builder.enabled: false
-shapes.prototype.scenarios.depth: none
-shapes.tool.roles.security-reviewer.enabled: false
-shapes.tool.roles.scenario-writer.enabled: false
-shapes.tool.roles.verifier.enabled: false
-shapes.tool.roles.stand-in-builder.enabled: false
-shapes.tool.scenarios.depth: none
+# Shapes (design §8a): prototype, tool, product and critical. Since 0.5.0 no shape turns a check
+# off, so prototype, tool and product set nothing here; critical raises.
 shapes.critical.security.review-designs: true
 shapes.critical.scenarios.depth: deep
 shapes.critical.board.size: 5
@@ -247,9 +235,8 @@ sizes.small.fix-rounds.cap: 3
 sizes.medium.fix-rounds.cap: 5
 sizes.large.fix-rounds.cap: 5
 
-# Stages (design §8a)
-stages.exploring.scenarios.depth: none
-stages.exploring.roles.architecture-reviewer.enabled: false
+# Stages (design §8a): exploring, building, hardening and maintaining. Since 0.5.0 no stage turns a
+# check off, so exploring and building set nothing here.
 stages.hardening.roles.security-reviewer.effort: xhigh
 stages.hardening.scenarios.depth: deep
 stages.hardening.gates.new-feature: owner

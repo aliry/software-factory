@@ -2030,6 +2030,9 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
 const SETTING_SPAN =
   /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|auto-resume|scope|size|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages|budget)\.[a-z0-9.-]+): /;
 
+/** A settings span that turns a check off: a standing compromise wherever it stands (spec 6.2). */
+const TURNS_CHECK_OFF = /^(?:security\.review-designs: false|scenarios\.depth: none)$/;
+
 /**
  * A temp workspace (and HOME, and repo folder) holding learning.md's sample role files in `roles/`,
  * with `lines` as its factory.md, over `project: sample-app` and `repo: <repo>` unless `lines` sets
@@ -2082,7 +2085,13 @@ test("learning.md's settings lines and sample role files pass factory-config che
   for (const span of spans) {
     if (span.includes("<")) continue;
     const { problems } = sampleWorkspace(t, [span], roleFiles);
-    assert.deepEqual(problems, [], `learning.md's \`${span}\` fails the check`);
+    // A span that turns a check off is the one standing compromise, for its own key (spec 6.2).
+    const key = span.slice(0, span.indexOf(": "));
+    const expected = TURNS_CHECK_OFF.test(span)
+      ? [`standing-compromise: ${key} = ${span.slice(key.length + 2)}  (project)`]
+      : [];
+    const got = problems.map((p) => p.replace(/\): .*$/, ")"));
+    assert.deepEqual(got, expected, `learning.md's \`${span}\` fails the check`);
   }
 
   // The open samples are checked under the first block's settings, its guard.extra-phrases included.

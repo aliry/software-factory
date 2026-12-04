@@ -508,8 +508,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(existsSync(join(noCommits.workspace, "runs")), false);
     assert.equal(existsSync(noCommits.worktreesRoot), false);
 
-    const disabled = factory(t, {}, { lines: ["roles.verifier.enabled: false"] });
-    const off = await runIn(disabled, "verifier");
+    // A check role can't be turned off (standing-compromise); a custom role can, and is refused.
+    const disabled = factory(t, {}, {
+      lines: ["roles.porter.enabled: false", "roles.porter.model: sonnet", "roles.porter.effort: high"],
+    });
+    const porter = "---\nname: porter\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou port one module.\n";
+    writeFileSync(join(disabled.workspace, "roles/porter.md"), porter);
+    const off = await runIn(disabled, "porter");
     assert.equal(off.code, 65);
     assert.match(off.stderr, /role-disabled/);
     assertNothingCreated(disabled);
