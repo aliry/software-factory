@@ -15,6 +15,7 @@ import {
   knownRoles,
   loadConfig,
   paceLines,
+  profileBudgetNote,
   shownValue,
   validate,
 } from "./resolve.ts";
@@ -82,9 +83,11 @@ function shown(c: Effective, key: string): { value: string; source: string } | u
 /**
  * `show`'s annotation of a key: its source; for a library role's model or effort, `; floor <value>`
  * (spec 6.3); for a pace key with a strict value whose lines differ, `; the strictest of <source> <value>, …`,
- * each line highest first (R184).
+ * each line highest first (R184); for a project's `run-budget` line, `; the profile's <n>` (spec 6.3).
  */
 function annotation(c: Effective, key: string, source: string): string {
+  const budget = profileBudgetNote(c, key);
+  if (budget !== undefined) return `${source}; ${budget}`;
   if (PACE_KEYS.some((k) => k === key) && key !== "security.prompt-files") {
     const lines = paceLines(c, key);
     if (new Set(lines.map((l) => l.value)).size < 2) return source;
@@ -105,7 +108,8 @@ function annotation(c: Effective, key: string, source: string): string {
  * verified efforts (`note effort-unverified: …`), a shape that no longer turns a check off (`note
  * shape-unbarred: …`) and the parallel notes, all from `configNotes`; a note alone exits 0. `show` and
  * `get` print a cap the runner clamps as it honours it (R123); `show` adds a library role's floor to its
- * model and effort (spec 6.3), and each pace key's lines where they differ (R184).
+ * model and effort (spec 6.3), each pace key's lines where they differ (R184), and the profile's figure
+ * beside a project's budget (spec 6.3).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
