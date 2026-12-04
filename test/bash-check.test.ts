@@ -214,7 +214,7 @@ test("hooks.json registers the Bash check as a PreToolUse hook, beside the sessi
     hooks: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
   };
   assert.equal(hooks.hooks["SessionStart"]?.length, 1);
-  const pre = hooks.hooks["PreToolUse"];
+  const pre = hooks.hooks["PreToolUse"]?.filter((e) => e.hooks.some((h) => h.command.includes("factory-bash-check")));
   assert.equal(pre?.length, 1);
   assert.equal(pre?.[0]?.matcher, "Bash");
   assert.deepEqual(pre?.[0]?.hooks, [{ type: "command", command: '/bin/sh "${CLAUDE_PLUGIN_ROOT}/bin/factory-bash-check"' }]);

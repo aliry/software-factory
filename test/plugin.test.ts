@@ -6,6 +6,7 @@ import {
   chmodSync,
   constants,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -185,6 +186,15 @@ test("the SessionStart hook runs factory-briefing --hook at startup, resume, cle
   ]);
 });
 
+test("PreToolUse holds the gate's hook beside factory-bash-check's, each on Bash", () => {
+  const hooks = readJson("hooks/hooks.json");
+  assert.ok(isRecord(hooks) && isRecord(hooks.hooks));
+  assert.deepEqual(hooks.hooks.PreToolUse, [
+    { matcher: "Bash", hooks: [{ type: "command", command: '/bin/sh "${CLAUDE_PLUGIN_ROOT}/bin/factory-bash-check"' }] },
+    { matcher: "Bash", hooks: [{ type: "command", command: '/bin/bash "${CLAUDE_PLUGIN_ROOT}/bin/factory-gate" --hook' }] },
+  ]);
+});
+
 test("every references/*.md a SKILL.md links to exists", () => {
   for (const skill of subfolders("skills")) {
     const file = join(skill, "SKILL.md");
@@ -213,7 +223,7 @@ function runShim(name: string, path: string): { status: number | null; stdout: s
 test("a shim without a new enough node says so, exit 69", (t) => {
   // macOS has no node in /usr/bin or /bin, so the fake is the only one on these PATHs.
   for (const dir of ["/usr/bin", "/bin"]) assert.equal(existsSync(join(dir, "node")), false, `${dir}/node exists`);
-  const shims = readdirSync(join(root, "bin")).filter((name) => name !== "factory-briefing" && name !== "factory-bash-check");
+  const shims = readdirSync(join(root, "bin")).filter((name) => !["factory-briefing", "factory-bash-check", "factory-gate"].includes(name));
   assert.ok(shims.includes("factory-config") && shims.length >= 7, shims.join(" "));
   const old = fakeNode(t, "echo 20.0.0");
   for (const name of shims) {
@@ -242,4 +252,50 @@ test("a shim without a new enough node says so, exit 69", (t) => {
     const found = version.replace(/^v/, "");
     assert.equal(r.stderr, `factory-config: needs Node 26.3 or newer on the PATH (found ${found})\n`);
   }
+});
+
+/** A Bash hook input, as Q33 recorded the hook's (docs/verified-cli.md Q33). */
+function bashInput(command: string, cwd: string): string {
+  return JSON.stringify({ session_id: "s", cwd, permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+}
+
+test("factory-gate --hook needs no node to say nothing, and fails closed in a workspace when node fails", (t) => {
+  const marker = join(tempDir(t), "ran");
+  const failing = fakeNode(t, `: > '${marker}'\nexit 1`);
+  const ws = tempDir(t);
+  writeFileSync(join(ws, "factory-version"), "version: 0.5.0\n");
+  const run = (raw: string): { status: number | null; stdout: string } => {
+    const r = spawnSync("/bin/bash", [join(root, "bin", "factory-gate"), "--hook"], { input: raw, env: { PATH: `${failing}:/usr/bin:/bin`, HOME: tempDir(t) }, encoding: "utf8" });
+    return { status: r.status, stdout: r.stdout };
+  };
+  assert.deepEqual(run(bashInput("ls -la", ws)), { status: 0, stdout: "" });
+  assert.equal(existsSync(marker), false, "it started node for a command naming no gated tool");
+  const gated = run(bashInput("factory-bar waive w i --said ok", ws));
+  assert.equal(gated.status, 0);
+  const out = JSON.parse(gated.stdout) as { hookSpecificOutput?: { permissionDecision?: string } };
+  assert.equal(out.hookSpecificOutput?.permissionDecision, "deny");
+});
+
+test("every PreToolUse hook, on a Bash input from outside a workspace, says nothing and starts no node (R166)", (t) => {
+  const hooks = readJson("hooks/hooks.json");
+  assert.ok(isRecord(hooks) && isRecord(hooks.hooks) && Array.isArray(hooks.hooks.PreToolUse));
+  const commands = hookCommands(hooks.hooks.PreToolUse);
+  assert.ok(commands.length >= 2, commands.join(" | "));
+  const marker = join(tempDir(t), "ran");
+  const failing = fakeNode(t, `: > '${marker}'\nexit 1`);
+  const outside = tempDir(t);
+  mkdirSync(join(outside, "sub"));
+  for (const command of commands) {
+    for (const text of ["factory-bar waive w i --said ok", "nohup make &", "ls"]) {
+      const r = spawnSync("/bin/sh", ["-c", command], {
+        input: bashInput(text, join(outside, "sub")),
+        cwd: join(outside, "sub"),
+        env: { PATH: `${failing}:/usr/bin:/bin`, HOME: outside, CLAUDE_PLUGIN_ROOT: root },
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+      assert.equal(r.stdout, "", command);
+    }
+  }
+  assert.equal(existsSync(marker), false, "a PreToolUse hook started node outside a workspace");
 });

@@ -1,8 +1,11 @@
-import { basename, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { toolRules } from "../init/permissions.ts";
 import { FactoryError } from "./errors.ts";
 import { escapeControls, escaped } from "./escape.ts";
-import { readRegular } from "./no-link.ts";
+import { checkDir, readRegular } from "./no-link.ts";
+import { gateDir } from "./owner-paths.ts";
 import { realpathLoose } from "./paths.ts";
 
 /**
@@ -25,6 +28,8 @@ export interface TtyIo {
 }
 
 export interface GateIo {
+  /** The tool's own working folder (`process.cwd()`): with the hook shipped, it must walk up to the workspace. */
+  cwd: string;
   ps(): string;
   selfPid: number;
   home: string;
@@ -35,8 +40,14 @@ export interface GateIo {
   approversHeld?: readonly Approver[];
 }
 
-/** Whether the gate's PreToolUse hook ships; Task 8 turns it on. */
-export const HOOK_SHIPPED: boolean = false;
+/**
+ * Whether the gate's PreToolUse hook ships (`bin/factory-gate`, `src/gate/hook.ts`): docs/verified-cli.md
+ * Q33 records `hook: PASS` (Claude Code 2.1.336), so it does, and a call from a session needs its token.
+ */
+export const HOOK_SHIPPED: boolean = true;
+
+/** How long the hook's token stands after the prompt that wrote it (point 3 (a)). */
+export const TOKEN_MAX_AGE_MS = 600_000;
 
 export const GATE_TAIL = "or run this command yourself, in a terminal with no Claude Code session; it will ask you there";
 export const PASSING_MODES: readonly string[] = ["default", "acceptEdits", "plan"];
@@ -358,6 +369,80 @@ function refuse(code: string, body: string): FactoryError {
   return new FactoryError(code, `${body}; ${GATE_TAIL}`, 65);
 }
 
+/** How many folders up from a `cwd` the workspace walk looks, as `bin/factory-gate`'s does. */
+export const WALK_MAX = 64;
+
+/**
+ * The factory workspace `cwd` is in: the folder holding a regular `factory-version`, `cwd` or one of
+ * the WALK_MAX folders above it. `none` when the walk reaches `/` (or `cwd` isn't absolute); `deep`
+ * when it ends at its bound first, which the hook and the gate both refuse rather than read as none.
+ */
+export function findWorkspace(cwd: string): { kind: "found"; root: string } | { kind: "none" } | { kind: "deep" } {
+  if (!isAbsolute(cwd)) return { kind: "none" };
+  let d = cwd;
+  for (let n = 0; n <= WALK_MAX; n++) {
+    if (lstatSync(join(d, "factory-version"), { throwIfNoEntry: false })?.isFile() === true) return { kind: "found", root: d };
+    const up = dirname(d);
+    if (up === d) return { kind: "none" };
+    d = up;
+  }
+  return { kind: "deep" };
+}
+
+/**
+ * The name of the hook's token for a command (point 3 (a)): the sha256, in hex, of the workspace's
+ * real path and the command's words (its tool's name first), joined by NUL.
+ */
+export function tokenName(workspace: string, words: readonly string[]): string {
+  return createHash("sha256").update([realpathLoose(workspace), ...words].join("\0")).digest("hex");
+}
+
+/** The owner's config folder, realpathed, and its `gate/`, for `home`. */
+export function tokenFolders(home: string): { configRoot: string; dir: string } {
+  const configRoot = realpathLoose(join(home, ".config", "software-factory"));
+  return { configRoot, dir: gateDir({ configRoot }) };
+}
+
+/**
+ * Takes the hook's token for `words` (point 3 (a)): moves it aside under a name of its own, so no
+ * other call takes it too, reads it there as a regular file with one name, and deletes it. Fresh
+ * when its time is no later than now and no more than TOKEN_MAX_AGE_MS before it. A `gate/` or a
+ * token that is a link is no token, and is said why.
+ */
+function takeToken(workspace: string, words: readonly string[], io: GateIo): { fresh: boolean; why?: string } {
+  const { configRoot, dir } = tokenFolders(io.home);
+  try {
+    if (!checkDir(dir, configRoot, "gate-unconfirmed")) return { fresh: false };
+    const taken = join(dir, `.taken.${process.pid}.${randomBytes(8).toString("hex")}`);
+    try {
+      renameSync(join(dir, tokenName(workspace, words)), taken);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { fresh: false };
+      throw e;
+    }
+    try {
+      const text = readRegular(taken, configRoot, "gate-unconfirmed");
+      const m = /^(0|[1-9][0-9]{0,15})\n?$/.exec(text ?? "");
+      if (m === null) return { fresh: false };
+      const age = io.nowMs() - Number(m[1]);
+      return { fresh: age >= 0 && age <= TOKEN_MAX_AGE_MS };
+    } finally {
+      rmSync(taken, { force: true });
+    }
+  } catch (e) {
+    return { fresh: false, why: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+function unconfirmed(why: string | undefined): FactoryError {
+  const also = why === undefined ? "" : ` (${escapeControls(why)})`;
+  return new FactoryError(
+    "gate-unconfirmed",
+    `no fresh token for this command (a yes given more than 10 minutes after the prompt counts as none)${also}: ask again, ${GATE_TAIL}`,
+    65,
+  );
+}
+
 function readLease(workspace: string): { lease?: Lease; session?: string; error?: string } {
   const root = realpathLoose(workspace);
   let text: string | undefined;
@@ -372,7 +457,12 @@ function readLease(workspace: string): { lease?: Lease; session?: string; error?
   return { lease: { pid: Number(m[2]), start: Number(m[3]) }, session: m[1] };
 }
 
-/** Writes through `req.write` when the owner's gate lets it, else throws a `gate-*` FactoryError (65). */
+/**
+ * Writes through `req.write` when the owner's gate lets it, else throws a `gate-*` FactoryError (65).
+ * `req.argv` is the command's words as the hook splits them, the tool's name first
+ * (`["factory-bar", "waive", …]`): a call from a session, once the hook ships, takes the token for
+ * exactly those words before anything else can refuse, so every such call spends it.
+ */
 export function gatedWrite(req: { workspace: string; argv: readonly string[]; block: string; write: () => void }, io: GateIo): void {
   const table = parsePs(io.ps());
   const nowS = Math.floor(io.nowMs() / 1000);
@@ -397,6 +487,21 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
     return;
   }
 
+  let token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
+  if (token?.fresh === true) {
+    // A backstop: the hook judged this call by its input's cwd (walked physically; one the shim can't
+    // read is denied). The token counts only from a working folder inside the workspace it writes to,
+    // whose path holds no character JSON escapes; `cd <ws> && …` from outside every workspace still
+    // passes here (Known residual 2).
+    let at: ReturnType<typeof findWorkspace>;
+    try {
+      at = /["\\\u0000-\u001f]/.test(io.cwd) ? { kind: "none" } : findWorkspace(io.cwd);
+    } catch {
+      at = { kind: "none" };
+    }
+    if (at.kind !== "found" || realpathLoose(at.root) !== realpathLoose(req.workspace))
+      token = { fresh: false, why: "this call's working folder isn't inside the workspace it writes to, or its path holds a double quote, a backslash or a control character, so the hook can't see it there; run it from the workspace" };
+  }
   const kind = directCall(caller, leaseProcess(table, read.lease, nowS));
   if (kind === "wrapped")
     throw refuse("gate-wrapped", "this call reaches the gate through another program, a background job or another terminal, not straight from the session's Bash tool");
@@ -425,6 +530,7 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
     ...sessionFlagProblems(chain, { hookShipped, approversHeld }),
   ];
   if (problems.length > 0) throw refuse("gate-preapproved", `this session could approve the write without the owner: ${problems.join("; ")}`);
+  if (token !== undefined && !token.fresh) throw unconfirmed(token.why);
   req.write();
 }
 
