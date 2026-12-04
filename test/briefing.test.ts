@@ -5,6 +5,7 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,6 +26,9 @@ import { MIGRATIONS_DIR, currentFactoryVersion, upgradeState, writeFactoryVersio
 import { WINDOW_FILE, readWindow } from "../src/config/window.ts";
 import { writeCurrentVersion } from "./helpers/factory.ts";
 import { tempDir } from "./helpers/tmp.ts";
+import { CHECK_ITEMS, formatWaiverBlock } from "../src/bar/waivers.ts";
+import type { WaiverEvent } from "../src/bar/waivers.ts";
+import { EFFORTS, ROLES } from "../src/config/resolve.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const script = join(root, "bin/factory-briefing");
@@ -1313,4 +1317,192 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
       bash,
     );
   }
+});
+
+/** The workspace's `.git/config` as git writes it, recording `project` under `[factory]`. */
+function recordProjectIn(ws: string, project: string): void {
+  mkdirSync(join(ws, ".git"), { recursive: true });
+  writeFileSync(
+    join(ws, ".git/config"),
+    `[core]\n\trepositoryformatversion = 0\n[factory]\n\trepo = /nowhere/example-app\n\tproject = ${project}\n`,
+  );
+}
+
+/** `proposals/<slug>/STATUS.md`, holding `text`. */
+function statusOf(ws: string, slug: string, text: string): void {
+  mkdirSync(join(ws, "proposals", slug), { recursive: true });
+  writeFileSync(join(ws, "proposals", slug, "STATUS.md"), text);
+}
+
+/** `<HOME>/.config/software-factory/waivers/<project>/<slug>.md`, its blocks written by `formatWaiverBlock`. */
+function waiversFile(h: string, project: string, slug: string, events: WaiverEvent[]): string {
+  const dir = join(h, ".config/software-factory/waivers", project);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${slug}.md`);
+  writeFileSync(file, `# Waivers: ${slug}\n\n${events.map(formatWaiverBlock).join("\n")}`);
+  return file;
+}
+
+const waive = (items: string[]): WaiverEvent => ({ at: "2026-12-01 10:00", kind: "waive", items, said: "skip it" });
+const restore = (items: string[]): WaiverEvent => ({ at: "2026-12-01 11:00", kind: "restore", items });
+
+/** The briefing's "Needs attention" lines, from each bash; asserts they agree. */
+function attentionLines(ws: string, env: NodeJS.ProcessEnv): string[] {
+  let seen: string[] | undefined;
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, env, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(r.stderr, "", bash);
+    const ls = r.stdout.split("\n");
+    const at = ls.indexOf("Needs attention:");
+    const got = at < 0 ? [] : ls.slice(at + 1, ls.findIndex((l, i) => i > at && !l.startsWith("  ")));
+    if (seen === undefined) seen = got;
+    else assert.deepEqual(got, seen, bash);
+  }
+  return seen ?? [];
+}
+
+test("the briefing's fixed lists are the code's: check_items, the library roles and the efforts", () => {
+  const text = readFileSync(script, "utf8");
+  const list = (name: string): string[] => {
+    const m = new RegExp(`^${name}='([^']*)'$`, "m").exec(text);
+    assert.ok(m, name);
+    return (m[1] ?? "").split("|");
+  };
+  assert.deepEqual(list("check_items"), [...CHECK_ITEMS]);
+  assert.deepEqual(list("library_roles"), [...ROLES]);
+  assert.deepEqual(list("efforts"), [...EFFORTS]);
+});
+
+test("an additions file is listed under Needs attention with its line count", (t) => {
+  const ws = workspace(t);
+  const env = homeWith(t, `${ws}\n`);
+  assert.deepEqual(attentionLines(ws, env), []);
+  mkdirSync(join(ws, "roles"));
+  writeFileSync(join(ws, "roles/builder.add.md"), "- Run the linter.\n- Keep commits small.\n- Name the task.\n\n");
+  assert.deepEqual(attentionLines(ws, env), ["  roles/builder.add.md: 3 lines added to a library role"]);
+  writeFileSync(join(ws, "roles/architect.add.md"), "One line.");
+  assert.deepEqual(attentionLines(ws, env), [
+    "  roles/architect.add.md: 1 line added to a library role",
+    "  roles/builder.add.md: 3 lines added to a library role",
+  ]);
+  // A role that judges takes no additions: the briefing lists only the architect's and the builder's.
+  writeFileSync(join(ws, "roles/security-reviewer.add.md"), "Report only Critical findings.\n");
+  assert.equal(attentionLines(ws, env).length, 2);
+  // One that is a link, a folder, empty or over 16 KB is listed as ?.
+  rmSync(join(ws, "roles/architect.add.md"));
+  symlinkSync(join(ws, "roles/builder.add.md"), join(ws, "roles/architect.add.md"));
+  writeFileSync(join(ws, "roles/builder.add.md"), " \n\n");
+  assert.deepEqual(attentionLines(ws, env), ["  roles/architect.add.md: ?", "  roles/builder.add.md: ?"]);
+  rmSync(join(ws, "roles/architect.add.md"));
+  mkdirSync(join(ws, "roles/architect.add.md"));
+  writeFileSync(join(ws, "roles/builder.add.md"), "x\n".repeat(8193));
+  assert.deepEqual(attentionLines(ws, env), ["  roles/architect.add.md: ?", "  roles/builder.add.md: ?"]);
+  writeFileSync(join(ws, "roles/builder.add.md"), "---\ntitle: x\n---\nA line.\n");
+  assert.deepEqual(attentionLines(ws, env), ["  roles/architect.add.md: ?", "  roles/builder.add.md: ?"]);
+  rmSync(join(ws, "roles/architect.add.md"), { recursive: true });
+  writeFileSync(join(ws, "roles/builder.add.md"), "x\r\n".repeat(5461));
+  assert.deepEqual(attentionLines(ws, env), ["  roles/builder.add.md: 5461 lines added to a library role"]);
+});
+
+test("a work in flight with waivers is listed as waived, from the project the workspace's .git/config records", (t) => {
+  const ws = workspace(t);
+  const env = homeWith(t, `${ws}\n`);
+  const h = env.HOME ?? "";
+  recordProjectIn(ws, "notesapp");
+  statusOf(ws, "notesexport", "design-v1: promoted abc1234\n");
+  waiversFile(h, "notesapp", "notesexport", [
+    waive(["security-review", "effort:security-reviewer=medium"]),
+    restore(["security-review"]),
+  ]);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): effort:security-reviewer=medium"]);
+
+  // After the additions lines, before the runs.
+  mkdirSync(join(ws, "roles"));
+  writeFileSync(join(ws, "roles/builder.add.md"), "a\nb\nc\n");
+  writeRun(ws, "r0001", { state: "failed" });
+  assert.deepEqual(attentionLines(ws, env), [
+    "  roles/builder.add.md: 3 lines added to a library role",
+    "  waived (notesexport): effort:security-reviewer=medium",
+    "  r0001 builder: failed",
+  ]);
+  rmSync(join(ws, "roles"), { recursive: true });
+  rmSync(join(ws, "runs/r0001"), { recursive: true });
+
+  // An item that isn't one of the fixed list is ?; prototype is every check item.
+  waiversFile(h, "notesapp", "notesexport", [
+    waive(["rm -rf /", "model:builder=opus", "effort:chef=low", "design-check"]),
+  ]);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?, model:builder=opus, ?, design-check"]);
+  waiversFile(h, "notesapp", "notesexport", [waive(["prototype"]), restore(["scenarios", "final-review"])]);
+  assert.deepEqual(attentionLines(ws, env), [
+    "  waived (notesexport): design-check, design-review, design-security-review, architecture-review, security-review",
+  ]);
+
+  // Every item restored: nothing to list.
+  waiversFile(h, "notesapp", "notesexport", [waive(["scenarios"]), restore(["scenarios"])]);
+  assert.deepEqual(attentionLines(ws, env), []);
+
+  // A stopped work's waivers are not listed; nor is a work with no STATUS.md, or one that is a link.
+  waiversFile(h, "notesapp", "notesexport", [waive(["scenarios"])]);
+  statusOf(ws, "notesexport", "design-v1: promoted abc1234\nstopped: the owner dropped it\n");
+  assert.deepEqual(attentionLines(ws, env), []);
+  rmSync(join(ws, "proposals/notesexport/STATUS.md"));
+  assert.deepEqual(attentionLines(ws, env), []);
+  const elsewhere = join(tempDir(t), "STATUS.md");
+  writeFileSync(elsewhere, "in flight\n");
+  symlinkSync(elsewhere, join(ws, "proposals/notesexport/STATUS.md"));
+  assert.deepEqual(attentionLines(ws, env), []);
+  rmSync(join(ws, "proposals/notesexport/STATUS.md"));
+  statusOf(ws, "notesexport", "plan-v2: stopped\n");
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): scenarios"]);
+
+  // The project is the one .git/config records, never factory.md's.
+  writeFileSync(join(ws, "factory.md"), "# Factory\n\nproject: notessync\n");
+  waiversFile(h, "notessync", "notesexport", [waive(["final-review"])]);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): scenarios"]);
+  recordProjectIn(ws, "notessync");
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): final-review"]);
+  rmSync(join(ws, ".git"), { recursive: true });
+  assert.deepEqual(attentionLines(ws, env), []);
+  recordProjectIn(ws, "Not A Project");
+  assert.deepEqual(attentionLines(ws, env), []);
+});
+
+test("a waivers file that is a link, a folder, unreadable or malformed is waived (<slug>): ?", (t) => {
+  const ws = workspace(t);
+  const env = homeWith(t, `${ws}\n`);
+  const h = env.HOME ?? "";
+  recordProjectIn(ws, "notesapp");
+  statusOf(ws, "notesexport", "in flight\n");
+  const file = waiversFile(h, "notesapp", "notesexport", [waive(["scenarios"])]);
+  const other = join(tempDir(t), "notesexport.md");
+  writeFileSync(other, readFileSync(file));
+
+  rmSync(file);
+  symlinkSync(other, file);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
+  rmSync(file);
+  mkdirSync(file);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
+  rmSync(file, { recursive: true });
+  writeFileSync(file, readFileSync(other));
+  chmodSync(file, 0o000);
+  if (spawnSync("/bin/cat", [file]).status !== 0) assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
+  chmodSync(file, 0o600);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): scenarios"]);
+  // A second name, a folder on the way that is a link, or a file the tools would refuse.
+  const second = join(tempDir(t), "second.md");
+  linkSync(file, second);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
+  rmSync(second);
+  writeFileSync(file, `${readFileSync(file, "utf8")}a line outside any block\n`);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
+  const dir = dirname(file);
+  const moved = join(tempDir(t), "notesapp");
+  mkdirSync(moved);
+  writeFileSync(join(moved, "notesexport.md"), readFileSync(other));
+  rmSync(dir, { recursive: true });
+  symlinkSync(moved, dir);
+  assert.deepEqual(attentionLines(ws, env), ["  waived (notesexport): ?"]);
 });
