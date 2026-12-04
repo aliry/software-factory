@@ -171,12 +171,14 @@ const settings = (v: unknown): string => `${JSON.stringify(v, null, 2)}\n`;
 // ---------------------------------------------------------------------------------------------
 // Usage, the table and the constants
 
-test("requireGatedFirst: a gated subcommand anywhere but first is usage (64); first, or none, passes", () => {
+test("requireGatedFirst: a gated subcommand after an option is usage (64); first, as an option's value, or none, passes", () => {
   assert.throws(
     () => requireGatedFirst(["--workspace", "w", "waive", "--said", "ok"], ["waive"]),
     (e: unknown) => e instanceof FactoryError && e.code === "usage" && e.exitCode === 64,
   );
-  assert.throws(() => requireGatedFirst(["add", "owner"], ["owner"]), (e: unknown) => e instanceof FactoryError && e.exitCode === 64);
+  assert.throws(() => requireGatedFirst(["--workspace", "w", "owner", "add"], ["owner"]), (e: unknown) => e instanceof FactoryError && e.exitCode === 64);
+  requireGatedFirst(["add", "--kind", "owner", "--owner-inferred"], ["owner"]);
+  requireGatedFirst(["show", "--work", "waive"], ["waive"]);
   requireGatedFirst(["waive", "--workspace", "w", "--said", "ok"], ["waive"]);
   requireGatedFirst(["show", "--workspace", "w"], ["waive"]);
 });
@@ -439,7 +441,7 @@ test("(c): --settings on the session's process and on a Claude Code grandparent,
 // ---------------------------------------------------------------------------------------------
 // (c), another approver
 
-const COVERING: (string | undefined)[] = ["Bash", "bash", "Edit|Bash", "Edit, Bash", "*", "", undefined, "Ba.*", "("];
+const COVERING: (string | undefined)[] = ["Bash", "bash", "Edit|Bash", "Edit, Bash", "*", "", undefined, "Ba.*", "(", "^(?!mcp__)"];
 const NOT_COVERING = ["Edit|Write", "Bashful", "mcp__.*"];
 
 test("matcherCoversBash: 5.4's reading, erring towards refusing", () => {
@@ -448,6 +450,7 @@ test("matcherCoversBash: 5.4's reading, erring towards refusing", () => {
   assert.equal(matcherCoversBash("Bas"), false);
   assert.equal(matcherCoversBash(" Write | BASH "), true);
   assert.equal(matcherCoversBash("^Bash$"), true);
+  for (const m of ["B.s", "^Ba", "^B", "Ba.", ".", "[A-Z]", "^(Ba|Ed)", "^(?!mcp__)"]) assert.equal(matcherCoversBash(m), true, m);
 });
 
 function hookEntry(event: "PermissionRequest" | "PreToolUse", matcher: string | undefined): string {
@@ -540,7 +543,7 @@ test("(c), until the hook ships: dontAsk, broad rules, runners, shells and inter
 
 test("(c), until the hook ships: each session flag on the session's process and on a grandparent that isn't Claude Code is refused", (t) => {
   const ws = workspaceWith(t);
-  const flags = ["--dangerously-skip-permissions", "--dangerously-load-anything", "--allowedTools Bash", "--allowed-tools Bash", "--permission-mode auto", "--permission-mode=bypassPermissions"];
+  const flags = ["--dangerously-skip-permissions", "--dangerously-load-anything", "--allow-dangerously-skip-permissions", "--allowedTools Bash", "--allowed-tools Bash", "--permission-mode auto", "--permission-mode=bypassPermissions"];
   for (const flag of flags) {
     for (const table of [with_(DIRECT, { ...CLAUDE, command: `claude ${flag}` }), with_(DIRECT, { ...ZSH, command: `/opt/host/app ${flag}` })]) {
       preapproved(gate(ws, { table, hookShipped: false }), flag.split(/[ =]/)[0] ?? flag);

@@ -73,10 +73,12 @@ function exeName(word: string | undefined): string {
 }
 
 /**
- * Claude Code's own process, by the rule docs/verified-cli.md Q33's `chain: PASS` was judged by
- * (Claude Code 2.1.336): the executable `claude`, a `claude/versions/<version>` build, or node or
- * bun running the `@anthropic-ai/claude-code` package; never the name alone, so one whose first
- * argument is a subcommand that isn't a session (`claude mcp serve`) isn't it.
+ * Claude Code's own process (R158). docs/verified-cli.md Q33 records `chain: PASS` only; the rule
+ * that verdict was judged by is `isClaude` in test/probes/claude-probes.ts: the executable `claude`,
+ * a `claude/versions/` build, or any word naming `@anthropic-ai/claude-code`. This keeps the first
+ * two and narrows on its own reading, not on a record: the package only as node's or bun's first
+ * argument, and never a `claude` whose first argument is a subcommand in NOT_A_SESSION
+ * (`claude mcp serve`).
  */
 export const CLAUDE_CODE_PROCESS: ((p: Proc) => boolean) | undefined = (p) => {
   const w = words(p.command);
@@ -89,8 +91,10 @@ export const CLAUDE_CODE_PROCESS: ((p: Proc) => boolean) | undefined = (p) => {
 };
 
 /**
- * The Bash tool's shell, as docs/verified-cli.md Q33's chain records it (Q19's form,
- * `/bin/zsh -c -l …`): sh, bash, zsh or dash with `-c` among its leading options.
+ * The Bash tool's shell (R158). docs/verified-cli.md records no shell form: Q33 holds `chain: PASS`
+ * only and Q19 the program (`/bin/zsh`) only. The probe's `shell-form` answer (`shellFormOf` and
+ * `q33ChainAnswers` in test/probes/claude-probes.ts) asked for a shell run with `-c`; this reads
+ * that the same way: sh, bash, zsh or dash with `-c` among its leading options.
  */
 export const BASH_TOOL_SHELL: (p: Proc) => boolean = (p) => {
   const w = words(p.command);
@@ -105,22 +109,26 @@ export const BASH_TOOL_SHELL: (p: Proc) => boolean = (p) => {
 /**
  * Whether a hook matcher covers the Bash tool (5.4 (c)), erring towards yes: none, `""` and `*`
  * cover; a list of names covers when one is `bash` in any case; anything else is read as a regular
- * expression, anchored (Q33: `anchored yes`), and covers when it matches `Bash` or doesn't compile.
- * Q33's `lowercase doesn't cover` doesn't narrow it.
+ * expression that covers when it matches `Bash` anywhere or doesn't compile. Q33's `matcher` record
+ * (`lowercase doesn't cover`, `anchored yes`) would only narrow this, so it changes nothing (R178).
  */
 export function matcherCoversBash(matcher: string | undefined): boolean {
   if (matcher === undefined || matcher === "" || matcher === "*") return true;
   if (/^[A-Za-z0-9_\- ,|]+$/.test(matcher)) return matcher.split(/[|,]/).some((n) => n.trim().toLowerCase() === "bash");
   try {
-    return new RegExp(`^(?:${matcher})$`).test("Bash");
+    return new RegExp(matcher).test("Bash");
   } catch {
     return true;
   }
 }
 
-/** A usage error (64) when a gated subcommand appears in argv anywhere but first. */
+/**
+ * A usage error (64) when an option comes before a gated subcommand (5.4 point 1). Only an argv
+ * that starts with an option is read further: one that starts with a subcommand has it first, and a
+ * gated name later is an option's value (`add --kind owner`).
+ */
 export function requireGatedFirst(argv: readonly string[], gated: readonly string[]): void {
-  if (gated.includes(argv[0] ?? "")) return;
+  if (!(argv[0] ?? "").startsWith("-")) return;
   const at = argv.find((w) => gated.includes(w));
   if (at !== undefined) throw new FactoryError("usage", `${escaped(at)} must come first, before any option`, 64);
 }
@@ -335,7 +343,7 @@ export function sessionFlagProblems(ancestors: Proc[], o: { hookShipped: boolean
       if (flag === "--settings" && isCc) out.push(`${who}: --settings loads settings the gate doesn't read`);
       if (flag === "--permission-prompt-tool" && !held("permission-prompt-tool", o)) out.push(`${who}: --permission-prompt-tool could answer for the owner`);
       if (o.hookShipped) return;
-      if (flag.startsWith("--dangerously")) out.push(`${who}: ${escapeControls(flag)} skips the owner's ask`);
+      if (flag.startsWith("--") && flag.includes("dangerously")) out.push(`${who}: ${escapeControls(flag)} skips the owner's ask`);
       if (flag === "--allowedTools" || flag === "--allowed-tools") out.push(`${who}: ${flag} could allow the tool without asking`);
       if (flag === "--permission-mode") {
         const mode = value ?? w[i + 1] ?? "";
