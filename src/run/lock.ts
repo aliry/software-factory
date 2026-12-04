@@ -45,16 +45,17 @@ function takeOver(lock: string, seen: { pid: number; ino: number }): boolean {
 }
 
 /**
- * Runs `fn` holding `<runsDir>/.lock`, and returns what it returns. The lock is made exclusively,
+ * Runs `fn` holding `<dir>/.lock`, and returns what it returns. The lock is made exclusively,
  * already holding this process's pid: a temp file with the pid is hard-linked to `.lock`, which
  * fails when it exists, just as an `O_EXCL` open would, and no reader ever sees it empty. A lock
  * whose pid is dead is taken over (`takeOver`); a live one is waited for, at most `waitMs`, then
- * refused (`lock-busy`, 75). `fn` is synchronous, so a signal handler can't run while it holds the
+ * refused (`lock-busy`, 75), the message naming the folder by `label` (`waivers/<project>`, `memory`;
+ * the runs' by default). `fn` is synchronous, so a signal handler can't run while it holds the
  * lock: the signal waits for it.
  */
-export function withLock<T>(runsDir: string, fn: () => T, waitMs = LOCK_WAIT_MS): T {
-  mkdirSync(runsDir, { recursive: true });
-  const lock = join(runsDir, ".lock");
+export function withLock<T>(dir: string, fn: () => T, waitMs = LOCK_WAIT_MS, label = "runs"): T {
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, ".lock");
   const mine = `${lock}.${process.pid}.tmp`;
   writeFileSync(mine, `${process.pid}\n`);
   let ino: number;
@@ -72,9 +73,11 @@ export function withLock<T>(runsDir: string, fn: () => T, waitMs = LOCK_WAIT_MS)
       if (seen === undefined) continue;
       if (!pidAlive(seen.pid) && takeOver(lock, seen)) continue;
       if (Date.now() >= deadline) {
-        const held = `runs/.lock is held by pid ${String(seen.pid)} for over ${waitMs / 1000} s`;
+        const held = `${label}/.lock is held by pid ${String(seen.pid)} for over ${waitMs / 1000} s`;
         const fix =
-          "a factory-run may be starting, or a --close may be scrubbing: if neither is, remove it (and any runs/.lock.*.takeover folder)";
+          label === "runs"
+            ? "a factory-run may be starting, or a --close may be scrubbing: if neither is, remove it (and any runs/.lock.*.takeover folder)"
+            : `another factory tool may be writing there: if none is, remove it (and any ${label}/.lock.*.takeover folder)`;
         throw new FactoryError("lock-busy", `${held}; ${fix}`, 75);
       }
       pause(20);
