@@ -202,7 +202,7 @@ The coordinator runs these as bare commands from the workspace: the plugin's `bi
 
 ```text
 usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]
-            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]
+            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--continues <run-id>] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-run --stop <run-id> [--workspace <dir>]
 usage: factory-run --peek <run-id> [--workspace <dir>]
