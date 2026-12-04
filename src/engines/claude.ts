@@ -8,8 +8,10 @@ import type { Layout } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { passedEnv } from "../run/env.ts";
 import { BRIEF_PROMPT } from "./engine.ts";
-import type { BudgetUnit, Engine, Meter, Outcome } from "./engine.ts";
+import type { BudgetUnit, ClaudeAccountIo, Engine, Meter, Outcome } from "./engine.ts";
 import { isoInZone, localZone, parseReset } from "./reset.ts";
+
+export type { ClaudeAccountIo } from "./engine.ts";
 
 /**
  * The `claude` arguments for a worker. The role prompt goes in by file (verified Q5), and R5's
@@ -111,7 +113,7 @@ export function classify(exit: number | null, logLines: string[], stderr: string
     const e = parseLine(line.trim());
     if (e?.type === "system" && e.subtype === "init") init = e;
     else if (e?.type === "result") result = e;
-    else if (e?.type === "rate_limit_event") rateLimit = isObject(e.rate_limit_info) ? e.rate_limit_info : undefined;
+    else if (e?.type === "rate_limit_event") rateLimit = rateLimitInfo(e);
   }
   const details: Pick<Outcome, "sessionId" | "numTurns" | "costUsd"> = {};
   const sessionId = sessionOf(result) ?? sessionOf(init);
@@ -286,6 +288,146 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The reserve's account and reading (spec 5.6.7; Q34)
+
+/**
+ * Whether a config folder's account fields can't be written by its owner, so that two folders
+ * naming different accounts are two accounts. Q34's `account` FAIL (2026-12-03,
+ * docs/verified-cli.md): a folder's `.claude.json` names what `auth status` prints, so a difference
+ * proves nothing and `auto` never decides `separate` on it.
+ */
+export const ACCOUNT_FIELDS_UNWRITABLE = false;
+
+/**
+ * The `authMethod` values of an API key's login, which never draws on the subscription. Q34's
+ * `method` FAIL (2026-12-03, docs/verified-cli.md, `api-auth-methods: none`): none is known.
+ */
+export const API_AUTH_METHODS: readonly string[] = [];
+
+/**
+ * The `rate_limit_event` statuses the strict reading takes: the three the spec names and those
+ * Q34's `statuses` line recorded (2026-12-03, docs/verified-cli.md: `allowed`).
+ */
+export const RATE_LIMIT_STATUSES: readonly string[] = ["allowed", "allowed_warning", "rejected"];
+
+/** The `auth status` fields `auto` compares between the two folders (Q34). */
+const ACCOUNT_FIELDS = ["email", "orgId"] as const;
+
+/** How long one `auth status` call may take. */
+const AUTH_STATUS_CAP_MS = 60_000;
+
+/** The account check's real reach: `claude auth status`, and Q34's constants. */
+export const claudeAccountIo: ClaudeAccountIo = {
+  authStatus(env, capMs) {
+    const r = spawnSync("claude", ["auth", "status"], {
+      env,
+      stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8",
+      timeout: capMs,
+      killSignal: "SIGKILL",
+    });
+    const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ETIMEDOUT") return "timeout";
+    return { exit: r.error ? null : r.status, stdout: typeof r.stdout === "string" ? r.stdout : "" };
+  },
+  fieldsUnwritable: ACCOUNT_FIELDS_UNWRITABLE,
+  apiAuthMethods: API_AUTH_METHODS,
+};
+
+/** One side's `auth status` as an object, when it exited 0 with one; anything else is none. */
+function statusObject(io: ClaudeAccountIo, env: NodeJS.ProcessEnv): Json | undefined {
+  const r = io.authStatus(env, AUTH_STATUS_CAP_MS);
+  if (r === "timeout" || r.exit !== 0) return undefined;
+  try {
+    const data: unknown = JSON.parse(r.stdout);
+    return isObject(data) ? data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the workers' login is the coordinator's account (spec 5.6.7's `auto`). The coordinator's
+ * side runs in `ownerEnv` as it is; an `authMethod` of an API key's (`io.apiAuthMethods`) is
+ * `separate`, and anything but `claude.ai` is `unknown`. The workers' side runs in
+ * `loginCheckEnv`. Both must name each compared field; the same values are `shared`, and different
+ * ones `separate` only when the fields can't be written (`io.fieldsUnwritable`), else `shared`.
+ * Neither side's output is kept, logged or thrown: it names the account.
+ */
+export function claudeSharesCoordinator(
+  l: Layout,
+  ownerEnv: NodeJS.ProcessEnv,
+  io: ClaudeAccountIo = claudeAccountIo,
+): "shared" | "separate" | "unknown" {
+  if (!existsSync(l.workerClaudeDir)) return "unknown";
+  const owner = statusObject(io, ownerEnv);
+  const method = owner?.authMethod;
+  if (owner === undefined || typeof method !== "string") return "unknown";
+  if (method !== "none" && method !== "claude.ai" && io.apiAuthMethods.includes(method)) return "separate";
+  if (method !== "claude.ai") return "unknown";
+  const workers = statusObject(io, loginCheckEnv(l, ownerEnv));
+  if (workers === undefined) return "unknown";
+  let same = true;
+  for (const field of ACCOUNT_FIELDS) {
+    const a = owner[field];
+    const b = workers[field];
+    if (typeof a !== "string" || a === "" || typeof b !== "string" || b === "") return "unknown";
+    if (a !== b) same = false;
+  }
+  if (same) return "shared";
+  return io.fieldsUnwritable ? "separate" : "shared";
+}
+
+/** A top-level `rate_limit_event`'s `rate_limit_info`, when it is an object. */
+export function rateLimitInfo(e: Json): Json | undefined {
+  return e.type === "rate_limit_event" && isObject(e.rate_limit_info) ? e.rate_limit_info : undefined;
+}
+
+/** One window of the strict reading: its share used (0 to 1), its reset (Unix seconds) and status. */
+export interface Window {
+  utilization: number;
+  resetsAt: number;
+  status: string;
+}
+
+/** The strict reading of one `rate_limit_event` (spec 5.6.7): its status and both windows. */
+export interface RateLimitReading {
+  status: string;
+  fiveHour: Window;
+  sevenDay: Window;
+}
+
+const knownStatus = (v: unknown): v is string => typeof v === "string" && RATE_LIMIT_STATUSES.includes(v);
+
+function windowOf(v: unknown): Window | undefined {
+  if (!isObject(v)) return undefined;
+  const { utilization, resetsAt, status } = v;
+  if (typeof utilization !== "number" || !(utilization >= 0 && utilization <= 1)) return undefined;
+  if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt) || resetsAt < 0 || resetsAt * 1000 > MAX_DATE_MS) return undefined;
+  if (!knownStatus(status)) return undefined;
+  return { utilization, resetsAt, status };
+}
+
+/**
+ * The strict reading of one log line (spec 5.6.7): undefined unless the line is itself a
+ * `rate_limit_event` (the same JSON inside another event, a tool result say, is none); `unknown`
+ * unless its info has a known top-level status and both unified windows, each well formed. It
+ * gives those fields alone.
+ */
+export function readRateLimit(line: string): RateLimitReading | "unknown" | undefined {
+  const e = parseLine(line.trim());
+  if (e?.type !== "rate_limit_event") return undefined;
+  const info = rateLimitInfo(e);
+  if (info === undefined || !knownStatus(info.status)) return "unknown";
+  const windows = info.unifiedWindows;
+  if (!isObject(windows)) return "unknown";
+  const fiveHour = windowOf(windows.five_hour);
+  const sevenDay = windowOf(windows.seven_day);
+  if (fiveHour === undefined || sevenDay === undefined) return "unknown";
+  return { status: info.status, fiveHour, sevenDay };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The meter (spec 5.6.3, call 38; Q30)
 
 /** Q30's per-message usage keys: input, cache writes, cache reads, output. */
@@ -389,6 +531,7 @@ export const claudeEngine: Engine = {
   checkEnv: loginCheckEnv,
   setupLines: (l, env) => loginLines(l, env),
   scrub: () => [],
+  sharesCoordinator: claudeSharesCoordinator,
   // Q30: meter and silence PASS (2026-12-03, docs/verified-cli.md).
   stallMeaningful: true,
   metered: ["tokens"],

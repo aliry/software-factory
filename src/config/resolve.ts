@@ -5,7 +5,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
 import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import { BUDGET_UNITS } from "../engines/engine.ts";
+import { BUDGET_UNITS, ENGINE_NAME } from "../engines/engine.ts";
 import type { BudgetUnit, Engine } from "../engines/engine.ts";
 import { parseFactoryBlock } from "./parse.ts";
 import type { Layer } from "./parse.ts";
@@ -164,12 +164,25 @@ const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
  * grant (S14), and so is a remote the factory may push to without asking (Task 35), and a block of
  * local deploy commands it may run without asking (Task 36). An engine's model table
  * (`engines.<name>.models.<model>`, matched by prefix in `profileOnlyProblem`) is the owner's too (S27).
+ * So is the reserve (spec 5.6.7, 6.1): its keys come from the profile's own lines or the defaults'
+ * alone (`RESERVE_KEYS`, `reserveLines`).
  */
 export const PROFILE_ONLY: ReadonlyMap<string, string> = new Map([
   ["sandbox.writable", "writable-outside-profile"],
   ["push.private-remotes", "remotes-outside-profile"],
   ["deploy.local.approved", "approval-outside-profile"],
+  ["reserve.at", "reserve-outside-profile"],
+  ["reserve.engines", "reserve-outside-profile"],
+  ["engines.claude.account", "reserve-outside-profile"],
 ]);
+
+/** The reserve's keys (spec 5.6.7): honoured from the profile's top level and the defaults' alone. */
+export const RESERVE_KEYS: readonly string[] = ["reserve.at", "reserve.engines", "engines.claude.account"];
+/** `engines.<engine>.account`'s values, for an engine with `sharesCoordinator` (spec 5.6.7). */
+export const ACCOUNT_VALUES = ["auto", "shared", "separate"] as const;
+export type AccountSetting = (typeof ACCOUNT_VALUES)[number];
+/** `reserve.at`: a whole percent from 50 to 95, then `%`. */
+const RESERVE_AT = /^(5\d|[6-8]\d|9[0-5])%$/;
 
 function member<T extends string>(list: readonly T[], s: string): s is T {
   return list.some((x) => x === s);
@@ -342,6 +355,7 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["auto-resume", (v) => v === "off" || v === "on"],
   ["board.size", (v) => v === "3" || v === "5"],
   ["parallel.mode", (v) => member(PARALLEL_MODES, v)],
+  ["reserve.at", (v) => v === "off" || RESERVE_AT.test(v)],
   ["parallel.builders", isDigit],
   ["parallel.checks", isDigit],
   ["parallel.shared-files", isSharedFiles],
@@ -806,6 +820,7 @@ function settingProblem(
   if (check) return check(value) ? undefined : "bad-value";
   const named = (name: string): Engine | undefined => engines.find((e) => e.name === name);
   if (key === "engine") return named(value) ? undefined : "unknown-engine";
+  if (key === "reserve.engines") return reserveEnginesProblem(value, engines);
   const parts = key.split(".");
   if (parts[0] === "engines" && parts.length >= 3) {
     const engine = named(parts[1] ?? "");
@@ -813,6 +828,10 @@ function settingProblem(
     if (parts.length === 3 && parts[2] === "run-budget") return isBudget(value) ? undefined : "bad-value";
     if (parts.length === 3 && parts[2] === "fable") {
       return value === "available" || value === "none" ? undefined : "bad-value";
+    }
+    if (parts.length === 3 && parts[2] === "account") {
+      if (engine.sharesCoordinator === undefined) return "unknown-key";
+      return member(ACCOUNT_VALUES, value) ? undefined : "bad-value";
     }
     if (parts[2] !== "models" || parts.length < 4 || !engine.modelTable) return "unknown-key";
     const model = parts.slice(3).join(".");
@@ -842,6 +861,18 @@ function settingProblem(
     return "unknown-role";
   }
   return "unknown-key";
+}
+
+/**
+ * `reserve.engines`' problem: `all`, or registered engines' names separated by `,` (spaces around
+ * each ignored), none twice; an empty name, `all` among others, a name not of an engine's form or
+ * one twice is `bad-value`, and a name no registered engine has `unknown-engine`.
+ */
+function reserveEnginesProblem(value: string, engines: readonly Engine[]): string | undefined {
+  if (value === "all") return undefined;
+  const names = value.split(",").map((n) => n.trim());
+  if (names.some((n, i) => !ENGINE_NAME.test(n) || n === "all" || names.indexOf(n) !== i)) return "bad-value";
+  return names.every((n) => engines.some((e) => e.name === n)) ? undefined : "unknown-engine";
 }
 
 /** A builder (`kind: builder`) whose model is of Fable's form: `fable-implements`. */
@@ -969,8 +1000,11 @@ export function validate(
     return fine ? [key] : [];
   });
   for (const key of [...PROFILE_ONLY.keys(), ...tableKeys, "parallel.mode"]) {
-    const problem = profileOnlyProblem(c, key);
-    if (problem !== undefined) problems.push(problem);
+    if (RESERVE_KEYS.includes(key)) problems.push(...reserveOutsideProfile(c.layers, key));
+    else {
+      const problem = profileOnlyProblem(c, key);
+      if (problem !== undefined) problems.push(problem);
+    }
   }
   // A profile cap line a project line overrides is still the ceiling under `auto`: report it here
   // when it isn't 1 to 9, since the loop above sees only the effective line. Under `off` the
@@ -1143,13 +1177,15 @@ export function standingCompromises(c: Effective): string[] {
 }
 
 /**
- * For a `PROFILE_ONLY` key, or a line of an engine's model table (`model-table-outside-profile`), set
+ * For a reserve key (`RESERVE_KEYS`), the first of `reserveOutsideProfile`'s problems.
+ * For any other `PROFILE_ONLY` key, or a line of an engine's model table (`model-table-outside-profile`), set
  * anywhere but the profile itself, to a value that isn't empty, the problem line `validate` reports, as
  * `<code>: <key> = <value>  (<source>) — <why>`; else undefined. `parallel.mode`'s rule is on the
  * value (S30): `auto` from anywhere but the profile itself is `parallel-outside-profile`, and `off`
  * may come from any layer, since it only narrows.
  */
 export function profileOnlyProblem(c: Effective, key: string): string | undefined {
+  if (RESERVE_KEYS.includes(key)) return reserveOutsideProfile(c.layers, key)[0];
   const entry = c.values.get(key);
   const code =
     key === "parallel.mode"
@@ -1164,6 +1200,72 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
     `${code}: ${key} = ${shownValue(key, entry.value)}  (${entry.source}) — it is honoured only from the owner's profile, ` +
     "~/.config/software-factory/profile.md, never a stage line: the owner adds it there"
   );
+}
+
+/** Where a layer's lines are written, for a problem to name. */
+const LAYER_FILE: Readonly<Record<string, string>> = {
+  defaults: "the plugin's defaults/factory.md",
+  profile: "~/.config/software-factory/profile.md",
+  project: "the project's factory.md",
+};
+
+/**
+ * `reserve-outside-profile` (spec 5.6.7, 6.1, 6.2): each line of a reserve key outside the profile's
+ * top level and the defaults' — a project line, plain or a stage line, and a stage line of any stage
+ * at the profile or the defaults, a latent one included — as `<code>: <key> = <value>  (<source>) —
+ * <why>`, the source naming the layer and stage. An empty value counts too.
+ */
+function reserveOutsideProfile(layers: Effective["layers"], key: string): string[] {
+  const out: string[] = [];
+  for (const layer of [layers.defaults, layers.profile, layers.project]) {
+    if (layer === undefined) continue;
+    for (const [line, value] of layer.entries) {
+      const def = definition(line);
+      const stage = def?.kind === "stages" && def.inner === key ? def.name : undefined;
+      const own = line === key && layer.source === "project";
+      if (stage === undefined && !own) continue;
+      const source = stage === undefined ? layer.source : `stage:${stage}@${layer.source}`;
+      out.push(
+        `reserve-outside-profile: ${key} = ${value}  (${source}) — a line of ${LAYER_FILE[layer.source] ?? layer.source}; ` +
+          "the reserve is honoured only from the owner's profile's own lines, ~/.config/software-factory/profile.md, " +
+          "never a project's or a stage line: the owner moves it there",
+      );
+    }
+  }
+  return out;
+}
+
+/** The reserve's settings (spec 5.6.7): its threshold, its engines and Claude's account. */
+export type ReserveSettings = { at: number | "off"; engines: readonly string[]; account: AccountSetting };
+
+/**
+ * The reserve's settings, from the profile's top level or the defaults' (80%, every registered
+ * engine, `auto`, when neither has a line). `all` is every engine of `engines`, in its order. A
+ * reserve line anywhere else throws `reserve-outside-profile`, and a bad value `bad-value`, as
+ * `validate` reports them; the runner stops on either.
+ */
+export function reserveSettings(c: Effective, engines: readonly Engine[]): ReserveSettings {
+  for (const key of RESERVE_KEYS) {
+    const outside = reserveOutsideProfile(c.layers, key)[0];
+    if (outside !== undefined) throw new FactoryError("reserve-outside-profile", outside, 65);
+  }
+  const line = (key: string, fallback: string): string => {
+    const entry = c.values.get(key);
+    const value = entry?.value ?? fallback;
+    const code = settingProblem(key, value, [], [], engines);
+    if (code !== undefined) {
+      throw new FactoryError(code === "unknown-engine" ? code : "bad-value", `${code}: ${key} = ${value}  (${entry?.source ?? "defaults"})`, 65);
+    }
+    return value;
+  };
+  const at = line("reserve.at", "80%");
+  const named = line("reserve.engines", "all");
+  const account = line("engines.claude.account", "auto");
+  return {
+    at: at === "off" ? "off" : Number(at.slice(0, -1)),
+    engines: named === "all" ? engines.map((e) => e.name) : named.split(",").map((n) => n.trim()),
+    account: member(ACCOUNT_VALUES, account) ? account : "auto",
+  };
 }
 
 /**

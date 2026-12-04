@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { claudeEngine } from "../src/engines/claude.ts";
+import { ACCOUNT_FIELDS_UNWRITABLE, API_AUTH_METHODS, RATE_LIMIT_STATUSES, claudeEngine } from "../src/engines/claude.ts";
 import { copilotEngine } from "../src/engines/copilot.ts";
 import { BUDGET_UNITS } from "../src/engines/engine.ts";
 import type { BudgetUnit, Engine } from "../src/engines/engine.ts";
@@ -112,4 +112,51 @@ test("the shipped constants are what the records allow (milestone 0's gate)", ()
   assert.deepEqual(copilotEngine.metered, c21.get("meter")?.pass === true ? c21.get("meter")?.units : []);
   // As recorded on 2026-12-03.
   assert.deepEqual([claudeEngine.stallMeaningful, claudeEngine.metered, copilotEngine.stallMeaningful, copilotEngine.metered], [true, ["tokens"], true, []]);
+});
+
+/** The text after `- <part>: ` for each line of `probe`'s verdict block, by part (R148's record lines among them). */
+function verdictLines(doc: string, probe: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const section = doc.split(/^(?=## )/m).find((s) => s.startsWith(`## ${probe}. `));
+  const lines = section?.split("\n") ?? [];
+  const start = lines.findIndex((l) => /^\*\*Verdict\b/.test(l));
+  if (start < 0) return out;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.startsWith("- ")) break;
+    const m = /^- ([^:]+): (.*)$/.exec(line);
+    if (m !== null) out.set(m[1] ?? "", (m[2] ?? "").trim());
+  }
+  return out;
+}
+
+/** A record line's list: its names separated by `,`, `none` for none. */
+const listOf = (v: string | undefined): string[] =>
+  (v ?? "").split(",").map((x) => x.trim()).filter((x) => x !== "" && x !== "none");
+
+/** A cloud provider's `authMethod`, which `API_AUTH_METHODS` never lists (spec 5.6.7, review 6, p2). */
+const CLOUD = /bedrock|vertex|foundry|cloud/i;
+
+test("the reserve's constants say no more than Q34's verdict (R149)", () => {
+  const q34 = verdictParts(DOC, "Q34");
+  const lines = verdictLines(DOC, "Q34");
+  assert.ok(q34.has("account") && q34.has("method") && lines.has("statuses") && lines.has("api-auth-methods"), "Q34's verdict block");
+  if (ACCOUNT_FIELDS_UNWRITABLE) assert.equal(q34.get("account")?.pass, true, "ACCOUNT_FIELDS_UNWRITABLE without Q34's account PASS");
+  if (q34.get("method")?.pass === true) assert.deepEqual([...API_AUTH_METHODS], listOf(lines.get("api-auth-methods")));
+  else assert.deepEqual(API_AUTH_METHODS, []);
+  for (const m of API_AUTH_METHODS) {
+    assert.ok(m !== "none" && m !== "claude.ai" && !CLOUD.test(m), `API_AUTH_METHODS lists ${m}`);
+  }
+  const statuses = new Set(["allowed", "allowed_warning", "rejected", ...listOf(lines.get("statuses"))]);
+  assert.deepEqual(new Set(RATE_LIMIT_STATUSES), statuses);
+  assert.equal(RATE_LIMIT_STATUSES.length, statuses.size);
+  // As recorded on 2026-12-03 (milestone 0's gate): account FAIL, method FAIL, statuses: allowed.
+  assert.deepEqual([ACCOUNT_FIELDS_UNWRITABLE, API_AUTH_METHODS, [...RATE_LIMIT_STATUSES].sort()], [false, [], ["allowed", "allowed_warning", "rejected"]]);
+});
+
+test("the record-line reader takes each line's text", () => {
+  const doc = ["## Q99. X?", "**Verdict (2026-12-03, Claude Code 9.9.9):**", "- account: FAIL", "- statuses: allowed, allowed_soon", "- api-auth-methods: none", "", "- late: x"].join("\n");
+  const lines = verdictLines(doc, "Q99");
+  assert.deepEqual([...lines.keys()], ["account", "statuses", "api-auth-methods"]);
+  assert.deepEqual(listOf(lines.get("statuses")), ["allowed", "allowed_soon"]);
+  assert.deepEqual(listOf(lines.get("api-auth-methods")), []);
 });

@@ -11,12 +11,89 @@
  *   and `modelUsage` (the run so far); without it, the one `result` line as before;
  * - `STAND_IN_SLEEPS`: a JSON list `[before, between, beforeExit]` of seconds: before its first
  *   line, between two of its lines, and after its last line before it exits.
+ *
+ * `StandInClaude` adds the reserve's shapes (Q34): `auth status` per config folder, a
+ * `rate_limit_event` line, and a silent `-p` run.
  */
-import { writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FakeBehavior } from "./fake-claude.ts";
 import type { CliOutput } from "./stand-in.ts";
 
 const SESSION = "fake-session-0001";
+
+/** An account `auth status` names (Q34's `email` and `orgId`); `token` is a secret it never prints. */
+export interface StandInAccount {
+  email?: string;
+  orgId?: string;
+  token?: string;
+}
+
+/** One config folder's `auth status`: logged out (exit 1, `authMethod: none`) without `account`. */
+export interface StandInAuth {
+  account?: StandInAccount;
+  /** The `authMethod` a signed-in folder prints (`claude.ai`); null prints none. */
+  authMethod?: string | null;
+  /** Its exit code, over the logged-in 0 and logged-out 1. */
+  exit?: number;
+  /** It sleeps until killed, printing nothing. */
+  hang?: boolean;
+}
+
+/** The stand-in `claude` with the reserve's shapes. Each field is optional. */
+export interface StandInClaude extends FakeBehavior {
+  /**
+   * `auth status` per config folder: keyed by `CLAUDE_CONFIG_DIR`, `default` when it is unset;
+   * over `authStatus`. A folder's `.claude.json` (`$HOME/.claude.json` for the default one) with
+   * `oauthAccount: {emailAddress, organizationUuid}` names the account printed instead, as Q34 found
+   * (the account FAIL). With `record`, each call appends `{folder, keys}` (its environment's names) there.
+   */
+  accounts?: { folders: Record<string, StandInAuth>; record?: string };
+  /** A `rate_limit_event` line with this `rate_limit_info` after `init`; with `toolResult`, a tool result holding the same line too. */
+  rateLimit?: { info: object; toolResult?: boolean };
+  /** A `-p` run prints nothing and never ends. */
+  silent?: boolean;
+}
+
+function sleepForever(): never {
+  for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3_600_000);
+}
+
+/** `auth status` as `accounts` says, for this process's config folder. */
+function accountStatus(accounts: NonNullable<StandInClaude["accounts"]>): never {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const folder = dir === undefined || dir === "" ? "default" : dir;
+  if (accounts.record !== undefined) {
+    const keys = Object.keys(process.env).sort();
+    appendFileSync(accounts.record, `${JSON.stringify({ folder: folder === "default" ? null : folder, keys })}\n`);
+  }
+  const auth = accounts.folders[folder] ?? {};
+  if (auth.hang === true) sleepForever();
+  if (auth.account === undefined) {
+    process.stdout.write('{"loggedIn": false, "authMethod": "none"}\n');
+    process.exit(auth.exit ?? 1);
+  }
+  const shown: { email?: string; orgId?: string } = { email: auth.account.email, orgId: auth.account.orgId };
+  const file = folder === "default" ? join(process.env.HOME ?? "", ".claude.json") : join(folder, ".claude.json");
+  if (existsSync(file)) {
+    const o = (JSON.parse(readFileSync(file, "utf8")) as { oauthAccount?: { emailAddress?: string; organizationUuid?: string } }).oauthAccount;
+    if (o !== undefined) {
+      shown.email = o.emailAddress;
+      shown.orgId = o.organizationUuid;
+    }
+  }
+  const method = auth.authMethod === undefined ? "claude.ai" : auth.authMethod;
+  const out = {
+    loggedIn: true,
+    ...(method === null ? {} : { authMethod: method }),
+    apiProvider: "firstParty",
+    ...shown,
+    orgName: "Stand-in Org",
+    subscriptionType: "max",
+  };
+  process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+  process.exit(auth.exit ?? 0);
+}
 
 /** Q30's per-message keys, and the same in a result's per-model objects. */
 const KEYS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] as const;
@@ -68,8 +145,10 @@ function modelPart(list: { usage: Record<string, number> }[]): Record<string, nu
 
 const modelOf = (argv: string[]): string => argv[argv.indexOf("--model") + 1] ?? "";
 
-const claude: CliOutput<FakeBehavior> = {
+const claude: CliOutput<StandInClaude> = {
   command(argv, b) {
+    if (argv[0] === "auth" && argv[1] === "status" && b.accounts !== undefined) accountStatus(b.accounts);
+    if (b.silent === true && argv.includes("-p")) sleepForever();
     if (argv[0] === "auth" && argv[1] === "status") {
       const loggedOut = { exit: 1, out: '{"loggedIn": false, "authMethod": "none"}\n' };
       const given = b.authStatus;
@@ -87,11 +166,19 @@ const claude: CliOutput<FakeBehavior> = {
     }
     return false;
   },
-  start(argv) {
+  start(argv, b) {
     const model = modelOf(argv);
     // Claude Code's init line names its permission mode: here the one `--permission-mode` gave, if any.
     const mode = argv.indexOf("--permission-mode");
     line({ type: "system", subtype: "init", session_id: SESSION, model, cwd: process.cwd(), ...(mode < 0 ? {} : { permissionMode: argv[mode + 1] }) });
+    if (b.rateLimit !== undefined) {
+      const event = { type: "rate_limit_event", rate_limit_info: b.rateLimit.info, uuid: "rl-0001", session_id: SESSION };
+      line(event);
+      if (b.rateLimit.toolResult === true) {
+        const content = [{ type: "tool_result", tool_use_id: "toolu-0001", content: JSON.stringify(event) }];
+        line({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: SESSION });
+      }
+    }
     for (const e of entries()) {
       line({
         type: "assistant",
