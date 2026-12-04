@@ -5,7 +5,8 @@ import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
 import { expandHome, isWithin, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import type { Engine } from "../engines/engine.ts";
+import { BUDGET_UNITS } from "../engines/engine.ts";
+import type { BudgetUnit, Engine } from "../engines/engine.ts";
 import { parseFactoryBlock } from "./parse.ts";
 import type { Layer } from "./parse.ts";
 import { readWindow } from "./window.ts";
@@ -154,7 +155,7 @@ const DEFINITION_KINDS = new Map<string, readonly string[]>([
   ["stages", STAGES],
   ["sizes", SIZES],
 ]);
-const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes", "stall-minutes", "engine"]);
+const ROLE_ATTRS = new Set(["enabled", "model", "effort", "timeout-minutes", "stall-minutes", "run-budget", "engine"]);
 const PATH_LIST_KEYS = ["sandbox.writable", "sandbox.deny-read"];
 /**
  * Keys honoured only from the owner's profile itself, never its stage lines, a project's
@@ -809,6 +810,7 @@ function settingProblem(
   if (parts[0] === "engines" && parts.length >= 3) {
     const engine = named(parts[1] ?? "");
     if (!engine) return "unknown-engine";
+    if (parts.length === 3 && parts[2] === "run-budget") return isBudget(value) ? undefined : "bad-value";
     if (parts.length === 3 && parts[2] === "fable") {
       return value === "available" || value === "none" ? undefined : "bad-value";
     }
@@ -832,6 +834,7 @@ function settingProblem(
     if (attr === "model" && !ALLOWED_MODEL.test(value)) return "model-below-floor";
     if (attr === "model") return fableImplements(role, value, builders) ? "fable-implements" : undefined;
     if (attr === "timeout-minutes" || attr === "stall-minutes") return isMinutes(value) ? undefined : "bad-value";
+    if (attr === "run-budget") return isBudget(value) ? undefined : "bad-value";
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
   // An additions file's name (`roles.builder.add.model`) is never a role's (5.1.4).
@@ -874,7 +877,7 @@ function rolesNamed(c: Effective): Set<string> {
 }
 
 /** A role's engine name: its `roles.<role>.engine` line, else `engine`, else `claude`. */
-function engineOf(values: Values, role: string): string {
+export function engineOf(values: Values, role: string): string {
   return values.get(`roles.${role}.engine`)?.value ?? values.get("engine")?.value ?? "claude";
 }
 
@@ -990,6 +993,7 @@ export function validate(
   const required = ["project", "repo", ...GATES.map((g) => `gates.${g}`)];
   for (const role of rolesNamed(c)) required.push(`roles.${role}.model`, `roles.${role}.effort`);
   for (const key of required) if (!c.values.has(key)) problems.push(`missing-key: ${key}`);
+  problems.push(...budgetOutsideProfile(c), ...budgetUnmetered(c, engines));
   problems.push(...standingCompromises(c), ...roleFileProblems(c.workspace, c.pluginRoot));
   return problems;
 }
@@ -1446,6 +1450,167 @@ export function roleStall(c: Effective, role: string): { minutes: number; from: 
     return { minutes: Number(line.value), from: key === own ? `${key}@${line.source}` : line.source };
   }
   return { minutes: 15, from: "defaults" };
+}
+
+/** A run's budget (spec 5.6.3): its cap, its unit, and the key and source it came from (`roles.builder.run-budget@profile`). */
+export type Budget = { cap: number; unit: BudgetUnit; from: string };
+
+/** A `run-budget` line's key, plain (a stage line's prefix taken off): `roles.<role>.` or `engines.<engine>.`. */
+const RUN_BUDGET_KEY = /^(roles|engines)\.([^.]+)\.run-budget$/;
+const BUDGET_OWNER = "a run's budget is the owner's, set in the profile, and a project line may only lower it";
+
+/** A `run-budget` value: `none`, or `<n> <unit>` with `n` 1 to 9999999999 written plainly; undefined when it is neither. */
+function parseBudget(v: string): { cap: number; unit: BudgetUnit } | "none" | undefined {
+  if (v === "none") return "none";
+  const m = /^([1-9]\d{0,9}) ([a-z-]+)$/.exec(v);
+  const unit = BUDGET_UNITS.find((u) => u === m?.[2]);
+  return m === null || unit === undefined ? undefined : { cap: Number(m[1]), unit };
+}
+const isBudget = (v: string): boolean => parseBudget(v) !== undefined;
+
+/** `line`'s value as a budget, with `from` its key and source; undefined for no line, `none` or a bad value. */
+function budgetOf(key: string, line: { value: string; source: string } | undefined): Budget | undefined {
+  if (line === undefined) return undefined;
+  const b = parseBudget(line.value);
+  return b === undefined || b === "none" ? undefined : { ...b, from: `${key}@${line.source}` };
+}
+
+/**
+ * A role's budget (spec 5.6.3): its `roles.<role>.run-budget` line, else its effective engine's
+ * `engines.<engine>.run-budget`; `none`, or no line, is no budget. A bad value throws `bad-value` (65).
+ */
+export function roleBudget(c: Effective, role: string): Budget | undefined {
+  const own = `roles.${role}.run-budget`;
+  const key = c.values.has(own) ? own : `engines.${engineOf(c.values, role)}.run-budget`;
+  const line = c.values.get(key);
+  if (line === undefined) return undefined;
+  if (!isBudget(line.value)) throw new FactoryError("bad-value", `${key} is ${line.value}`, 65);
+  return budgetOf(key, line);
+}
+
+/** The profile's own line for `key` under `stage`: its stage line, else its plain line. */
+function profileLine(profile: Layer | undefined, key: string, stage: string | undefined): { value: string; source: string } | undefined {
+  if (profile === undefined) return undefined;
+  const staged = stage === undefined ? undefined : profile.entries.get(`stages.${stage}.${key}`);
+  if (staged !== undefined) return { value: staged, source: `stage:${stage ?? ""}@${profile.source}` };
+  const own = profile.entries.get(key);
+  return own === undefined ? undefined : { value: own, source: profile.source };
+}
+
+/**
+ * The budget the owner's profile alone gives `role` on `engine` (spec 5.6.3, S57): the profile's role
+ * line over its engine line, each a stage line of `stage` (the project's, by default) over the plain
+ * one; `none`, a bad value or no line is none. The defaults and the project count for nothing here.
+ */
+export function profileBudget(
+  layers: Effective["layers"],
+  role: string,
+  engine: string,
+  stage: string | undefined = layers.project.entries.get("stage"),
+): Budget | undefined {
+  for (const key of [`roles.${role}.run-budget`, `engines.${engine}.run-budget`]) {
+    const line = profileLine(layers.profile, key, stage);
+    if (line !== undefined) return budgetOf(key, line);
+  }
+  return undefined;
+}
+
+/** `show`'s note on a project's budget line (spec 6.3): `the profile's <n>` (its unit added when it differs), or `the profile's none`. */
+export function profileBudgetNote(c: Effective, key: string): string | undefined {
+  const m = RUN_BUDGET_KEY.exec(key);
+  const entry = c.values.get(key);
+  if (m === null || entry === undefined || !(entry.source === "project" || entry.source.endsWith("@project"))) {
+    return undefined;
+  }
+  const name = m[2] ?? "";
+  const stage = c.layers.project.entries.get("stage");
+  const p =
+    m[1] === "roles"
+      ? profileBudget(c.layers, name, engineOf(c.values, name), stage)
+      : budgetOf(key, profileLine(c.layers.profile, key, stage));
+  if (p === undefined) return "the profile's none";
+  const own = parseBudget(entry.value);
+  return `the profile's ${p.cap}${own !== undefined && own !== "none" && own.unit === p.unit ? "" : ` ${p.unit}`}`;
+}
+
+/** Each `run-budget` line of `layer`, plain or a stage line of any stage, with its plain key and source. */
+function budgetLines(layer: Layer): { key: string; value: string; source: string; stage?: string; target: [string, string] }[] {
+  const out: { key: string; value: string; source: string; stage?: string; target: [string, string] }[] = [];
+  for (const [line, value] of layer.entries) {
+    const def = definition(line);
+    if (def !== undefined && def.kind !== "stages") continue;
+    const key = def ? def.inner : line;
+    const m = RUN_BUDGET_KEY.exec(key);
+    if (m === null) continue;
+    const target: [string, string] = [m[1] ?? "", m[2] ?? ""];
+    if (def) out.push({ key, value, source: `stage:${def.name}@${layer.source}`, stage: def.name, target });
+    else out.push({ key, value, source: layer.source, target });
+  }
+  return out;
+}
+
+/**
+ * `budget-outside-profile` (spec 5.6.3, 6.2, S57): each project line, plain or a stage line of any
+ * stage, that says `none`, or that gives a role it reaches (a role's line, that role; an engine's,
+ * every role whose effective engine it is) a budget above the one the profile alone gives it, in
+ * another unit, or where the profile alone gives none. A stage line is held to the profile under its
+ * stage; a plain line to the profile under every stage, since the project may move to any. A line
+ * whose value is bad is left to its `bad-value`.
+ */
+function budgetOutsideProfile(c: Effective): string[] {
+  const out: string[] = [];
+  const current = c.layers.project.entries.get("stage");
+  for (const { key, value, source, stage, target } of budgetLines(c.layers.project)) {
+    const budget = parseBudget(value);
+    if (budget === undefined) continue;
+    const head = `budget-outside-profile: ${key} = ${value}  (${source}) — `;
+    if (budget === "none") {
+      out.push(`${head}a project line can't remove a budget: ${BUDGET_OWNER}`);
+      continue;
+    }
+    const [kind, name] = target;
+    const roles = kind === "roles" ? [name] : [...rolesNamed(c)].filter((r) => engineOf(c.values, r) === name).sort(byKey);
+    const stages = stage !== undefined ? [stage] : [...new Set([current, ...STAGES])];
+    const refused: string[] = [];
+    for (const role of roles) {
+      const engine = kind === "roles" ? engineOf(c.values, role) : name;
+      for (const s of stages) {
+        const p = profileBudget(c.layers, role, engine, s);
+        if (p !== undefined && p.unit === budget.unit && budget.cap <= p.cap) continue;
+        refused.push(`${role} (the profile's ${p === undefined ? "none" : `${p.cap} ${p.unit}, ${p.from}`})`);
+        break;
+      }
+    }
+    if (refused.length === 0) continue;
+    out.push(
+      `${head}above the budget the profile alone gives, in another unit, or where it gives none, for ` +
+        `${refused.join(", ")}: ${BUDGET_OWNER}`,
+    );
+  }
+  return out;
+}
+
+/**
+ * `budget-unmetered` (spec 5.6.3, 6.2): each `run-budget` line, at any layer, plain or a stage line of
+ * any stage, in a unit its engine's `metered` lacks (a role's line, the role's effective engine), named
+ * with the units it meters, or that it meters none yet. A budget is never set and silently not held.
+ */
+function budgetUnmetered(c: Effective, engines: readonly Engine[]): string[] {
+  const out: string[] = [];
+  const { defaults, profile, project } = c.layers;
+  for (const layer of [defaults, profile, project]) {
+    if (layer === undefined) continue;
+    for (const { key, value, source, target } of budgetLines(layer)) {
+      const budget = parseBudget(value);
+      if (budget === undefined || budget === "none") continue;
+      const [kind, name] = target;
+      const engine = engines.find((e) => e.name === (kind === "roles" ? engineOf(c.values, name) : name));
+      if (engine === undefined || engine.metered.includes(budget.unit)) continue;
+      const meters = engine.metered.length === 0 ? "none yet" : engine.metered.join(", ");
+      out.push(`budget-unmetered: ${key} = ${value}  (${source}) — ${engine.name} meters ${meters}`);
+    }
+  }
+  return out;
 }
 
 /** Every gate's value. Throws (exit 65) when one is unset or not one of its values. */
