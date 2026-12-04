@@ -1,24 +1,26 @@
-import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkSaid } from "../bar/waivers.ts";
 import { knownRoles } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
-import { gatedWrite } from "../lib/owner-gate.ts";
-import type { GateIo, TtyIo } from "../lib/owner-gate.ts";
-import { layout } from "../lib/paths.ts";
-import { runOk } from "../lib/proc.ts";
+import { realGateIo } from "../lib/gate-io.ts";
+import { gatedWrite, spendToken } from "../lib/owner-gate.ts";
+import type { GateIo, SpentToken } from "../lib/owner-gate.ts";
 import { clearanceOf, leakCheck } from "./clearance.ts";
 import { active, bodyOf, idOf, isOwnersOwn, load, memoryKind, rolesOf, tagsOf, unknown, usage, write } from "./cli.ts";
-import type { Ctx, MemoryArgs } from "./cli.ts";
+import type { Ctx, MemoryArgs, MemoryIo } from "./cli.ts";
 import { VALUE_CONTROL, formatEvent, localDate, nextId } from "./store.ts";
 import type { Entry, MemEvent, StoreRef } from "./store.ts";
 
 /*
  * `factory-memory owner add` and `owner retire` (spec 5.3.4, 5.3.5 point 5, 5.3.8, 5.4): the owner's
- * own entries, written only through the owner gate (`gatedWrite`). Everything that can be refused is
- * refused before the gate asks; the id and the target's check are made again under the store's lock.
+ * own entries, written only through the owner gate (`gatedWrite`). The hook's token for the words is
+ * spent first (`ownerGate`); then what the words and the store as read can refuse is refused before
+ * the gate asks. What only the write finds comes after the owner's yes: a store folder that isn't
+ * there (memory-unreadable), its lock held (lock-busy), and the store changed under the lock, where
+ * the id is chosen again and the target checked again (memory-retired; bad-memory when it no longer
+ * parses).
  */
 
 export type OwnerArgs = Extract<MemoryArgs, { command: "owner-add" | "owner-retire" }>;
@@ -51,9 +53,16 @@ function saidOf(v: string | undefined, sub: string): string {
 export function parseOwnerArgs(argv: string[], cwd: string): OwnerArgs {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv.slice(1), options: OPTIONS, strict: true, allowPositionals: true });
+    parsed = parseArgs({ args: argv.slice(1), options: OPTIONS, strict: true, allowPositionals: true, tokens: true });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
+  }
+  // parseArgs keeps an option's last value; the owner may have read only its first.
+  const seen = new Set<string>();
+  for (const t of parsed.tokens) {
+    if (t.kind !== "option") continue;
+    if (seen.has(t.name)) throw usage(`--${t.name} is given twice: give each option once`);
+    seen.add(t.name);
   }
   const v = parsed.values;
   const [sub, id, ...extra] = parsed.positionals;
@@ -81,77 +90,40 @@ export function parseOwnerArgs(argv: string[], cwd: string): OwnerArgs {
   return a;
 }
 
-/** The owner's real gate reads: `ps`, the process, HOME, the clock, the settings files and `/dev/tty`. */
-function realGateIo(env: NodeJS.ProcessEnv, cwd: string): GateIo {
-  return {
-    cwd,
-    ps: () =>
-      runOk("/bin/ps", ["-ww", "-ax", "-o", "pid=,ppid=,tty=,etime=,command="], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).stdout,
-    selfPid: process.pid,
-    home: layout(env).home,
-    nowMs: () => Date.now(),
-    readText: (path) => {
-      try {
-        return readFileSync(path, "utf8");
-      } catch {
-        return undefined;
-      }
-    },
-    openTty: (): TtyIo | undefined => {
-      let fd: number;
-      try {
-        fd = openSync("/dev/tty", "r+");
-      } catch {
-        return undefined;
-      }
-      return {
-        write: (s) => {
-          writeSync(fd, s);
-        },
-        readLine: () => {
-          const bytes: number[] = [];
-          const one = Buffer.alloc(1);
-          for (;;) {
-            let n: number;
-            try {
-              n = readSync(fd, one, 0, 1, null);
-            } catch {
-              return undefined;
-            }
-            if (n === 0) return bytes.length === 0 ? undefined : Buffer.from(bytes).toString("utf8");
-            if (one[0] === 0x0a) return Buffer.from(bytes).toString("utf8");
-            bytes.push(one[0] ?? 0);
-          }
-        },
-        close: () => closeSync(fd),
-      };
-    },
-  };
+/** The gate's reads for an owner command, and what `spendToken` took for its words. */
+export type OwnerGate = { io: GateIo; spent: SpentToken };
+
+/**
+ * The gate's reads (the real ones, but for those the caller, a test, stands in for), and the hook's
+ * token for `factory-memory <argv>` spent with them: `main` calls it for `owner` before the words
+ * are read, so a call refused for any reason has spent its token (spec 5.4).
+ */
+export function ownerGate(argv: string[], env: NodeJS.ProcessEnv, io: MemoryIo, cwd: string): OwnerGate {
+  const { stdout: _o, stderr: _e, now: _n, faultAt: _f, lockWaitMs: _l, beforeLock: _b, ...gate } = io;
+  const g: GateIo = { ...realGateIo(env, cwd), ...gate };
+  return { io: g, spent: spendToken(["factory-memory", ...argv], g) };
 }
 
 /** Asks the owner (`gatedWrite`) to write `events(entries)` to `ref`, shown first as they stand now. */
-function gated(c: Ctx, sub: "add" | "retire", argv: string[], ref: StoreRef, entries: Map<string, Entry>, events: (entries: Map<string, Entry>) => MemEvent[]): void {
-  const { stdout: _o, stderr: _e, now: _n, faultAt: _f, lockWaitMs: _l, beforeLock: _b, ...gate } = c.io;
-  const io: GateIo = { ...realGateIo(c.env, c.io.cwd ?? process.cwd()), ...gate };
+function gated(c: Ctx, g: OwnerGate, sub: "add" | "retire", argv: string[], ref: StoreRef, entries: Map<string, Entry>, events: (entries: Map<string, Entry>) => MemEvent[]): void {
   const block = `factory-memory owner ${sub}, into ${ref.file}:\n\n${events(entries).map(formatEvent).join("\n")}`;
-  gatedWrite({ workspace: c.ctx.workspace, argv: ["factory-memory", ...argv], block, write: () => write(c, ref, events) }, io);
+  gatedWrite({ workspace: c.ctx.workspace, argv: ["factory-memory", ...argv], block, spent: g.spent, write: () => write(c, ref, events) }, g.io);
 }
 
-export function ownerAdd(a: Extract<OwnerArgs, { command: "owner-add" }>, argv: string[], c: Ctx, out: (s: string) => void): void {
+export function ownerAdd(a: Extract<OwnerArgs, { command: "owner-add" }>, argv: string[], c: Ctx, g: OwnerGate, out: (s: string) => void): void {
   const known = new Set([...knownRoles(c.ctx.workspace, c.l), "all", "coordinator"]);
   for (const r of a.roles) if (!known.has(r)) throw usage(`${r} is no role the config knows (nor all, nor coordinator)`);
   const ref = a.shared ? c.shared : c.local;
   const prefix = a.shared ? "shared" : "mem";
+  // The other store's ids are never this one's: refused before the store is read.
+  if (a.replaces !== undefined && !a.replaces.startsWith(`${prefix}-`)) throw unknown(a.replaces, ref);
   const s = load(ref);
   // An owner entry of this store, imported or tentative (confirmed by replacing it) or confirmed (revised; spec 6.4).
   const replaceable = (entries: Map<string, Entry>, replaces: string): void => {
     const old = active(s, replaces, entries);
     if (old.kind !== "owner") throw memoryKind(`${replaces} is a ${old.kind}: owner add --replaces replaces an owner entry`);
   };
-  if (a.replaces !== undefined) {
-    if (!a.replaces.startsWith(`${prefix}-`)) throw unknown(a.replaces, ref);
-    replaceable(s.entries, a.replaces);
-  }
+  if (a.replaces !== undefined) replaceable(s.entries, a.replaces);
   const clearance = clearanceOf({ from: [], body: a.body, workspace: c.ctx.workspace, entries: s.entries });
   if (a.shared && clearance === "hidden") {
     throw new FactoryError("memory-hidden-shared", "the body names hidden material, and the shared store holds open entries only", 65);
@@ -171,7 +143,7 @@ export function ownerAdd(a: Extract<OwnerArgs, { command: "owner-add" }>, argv: 
     ["replaces", a.replaces ?? "none"],
   ]);
   let id = "";
-  gated(c, "add", argv, ref, s.entries, (entries) => {
+  gated(c, g, "add", argv, ref, s.entries, (entries) => {
     id = nextId(entries, prefix);
     const events: MemEvent[] = [{ id, event: "add", date, fields, body: a.body }];
     if (a.replaces !== undefined) {
@@ -183,7 +155,7 @@ export function ownerAdd(a: Extract<OwnerArgs, { command: "owner-add" }>, argv: 
   out(`${id} added: owner, confirmed, for ${a.roles.join(", ")}\n`);
 }
 
-export function ownerRetire(a: Extract<OwnerArgs, { command: "owner-retire" }>, argv: string[], c: Ctx, out: (s: string) => void): void {
+export function ownerRetire(a: Extract<OwnerArgs, { command: "owner-retire" }>, argv: string[], c: Ctx, g: OwnerGate, out: (s: string) => void): void {
   const shared = a.id.startsWith("shared-");
   const s = load(shared ? c.shared : c.local);
   const e = active(s, a.id);
@@ -192,7 +164,7 @@ export function ownerRetire(a: Extract<OwnerArgs, { command: "owner-retire" }>, 
   }
   const fields = new Map([["why", `the owner said ${JSON.stringify(a.said)}`]]);
   const date = localDate(c.now);
-  gated(c, "retire", argv, s.ref, s.entries, (entries) => {
+  gated(c, g, "retire", argv, s.ref, s.entries, (entries) => {
     active(s, a.id, entries);
     return [{ id: a.id, event: "retire", date, fields, body: "" }];
   });

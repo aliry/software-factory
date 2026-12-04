@@ -19,7 +19,7 @@ import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
 import { clearanceOf, leakCheck, parseFrom, relPath } from "./clearance.ts";
 import type { FromItem } from "./clearance.ts";
-import { ownerAdd, ownerRetire, parseOwnerArgs } from "./owner.ts";
+import { ownerAdd, ownerGate, ownerRetire, parseOwnerArgs } from "./owner.ts";
 import { appendSection, candidates, ordered, renderSection } from "./render.ts";
 import {
   BODY_CONTROL,
@@ -637,6 +637,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: M
   const err = io.stderr ?? ((s: string) => void process.stderr.write(s));
   const cwd = io.cwd ?? process.cwd();
   try {
+    // An owner command spends the hook's token for its words before anything can refuse it (spec 5.4).
+    const gate = argv[0] === "owner" ? ownerGate(argv, env, io, cwd) : undefined;
     const a = parseMemoryArgs(argv, cwd);
     const l = layout(env);
     const ctx = workContext(a.workspace, env);
@@ -647,8 +649,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: M
     else if (a.command === "list") list(a, c, out);
     else if (a.command === "show") show(a, c, out);
     else if (a.command === "brief") brief(a, c, out);
-    else if (a.command === "owner-add") ownerAdd(a, argv, c, out);
-    else if (a.command === "owner-retire") ownerRetire(a, argv, c, out);
+    else if (a.command === "owner-add") ownerAdd(a, argv, c, gate ?? ownerGate(argv, env, io, cwd), out);
+    else if (a.command === "owner-retire") ownerRetire(a, argv, c, gate ?? ownerGate(argv, env, io, cwd), out);
     else due(c, out);
     return 0;
   } catch (e) {

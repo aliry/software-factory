@@ -410,8 +410,8 @@ export function tokenFolders(home: string): { configRoot: string; dir: string } 
  * token that is a link is no token, and is said why.
  */
 function takeToken(workspace: string, words: readonly string[], io: GateIo): { fresh: boolean; why?: string } {
-  const { configRoot, dir } = tokenFolders(io.home);
   try {
+    const { configRoot, dir } = tokenFolders(io.home);
     if (!checkDir(dir, configRoot, "gate-unconfirmed")) return { fresh: false };
     const taken = join(dir, `.taken.${process.pid}.${randomBytes(8).toString("hex")}`);
     try {
@@ -458,12 +458,50 @@ function readLease(workspace: string): { lease?: Lease; session?: string; error?
 }
 
 /**
+ * The workspace the hook keyed this call's token to: the one `cwd` walks up to, as the hook walks
+ * its input's cwd. None when the walk finds none, or `cwd` holds a character JSON escapes (a double
+ * quote, a backslash, a control), whose hook input the shim can't read.
+ */
+function hookWorkspace(cwd: string): string | undefined {
+  if (/["\\\u0000-\u001f]/.test(cwd)) return undefined;
+  try {
+    const at = findWorkspace(cwd);
+    return at.kind === "found" ? at.root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What `spendToken` took: the hook's token for `argv` in `root`, and whether it was fresh. */
+export type SpentToken = { readonly root?: string; readonly argv: readonly string[]; readonly token?: { fresh: boolean; why?: string } };
+
+/**
+ * Takes the hook's token for `argv` (the tool's name first) from the workspace the tool's cwd walks
+ * up to, once the hook ships. Every owner-gated command calls it first, before any refusal of its
+ * own, terminal and session calls alike, so a yes given for a call that is then refused can't be
+ * used again by the same words; `gatedWrite` is handed what it took. It never throws.
+ */
+export function spendToken(argv: readonly string[], io: GateIo): SpentToken {
+  if (!(io.hookShipped ?? HOOK_SHIPPED)) return { argv };
+  const root = hookWorkspace(io.cwd);
+  return root === undefined ? { argv } : { root, argv, token: takeToken(root, argv, io) };
+}
+
+/** The token `spent` took, when it is the one for `workspace` and `argv`. */
+function spentFor(spent: SpentToken | undefined, workspace: string, argv: readonly string[]): { fresh: boolean; why?: string } | undefined {
+  if (spent?.token === undefined || spent.root === undefined || realpathLoose(spent.root) !== realpathLoose(workspace)) return undefined;
+  if (spent.argv.length !== argv.length || spent.argv.some((w, i) => w !== argv[i])) return undefined;
+  return spent.token;
+}
+
+/**
  * Writes through `req.write` when the owner's gate lets it, else throws a `gate-*` FactoryError (65).
  * `req.argv` is the command's words as the hook splits them, the tool's name first
- * (`["factory-bar", "waive", …]`): a call from a session, once the hook ships, takes the token for
- * exactly those words before anything else can refuse, so every such call spends it.
+ * (`["factory-bar", "waive", …]`): a call from a session, once the hook ships, has its token for
+ * exactly those words taken before anything else can refuse, so every such call spends it. The
+ * command took it first with `spendToken` when it hands over `req.spent`; else it is taken here.
  */
-export function gatedWrite(req: { workspace: string; argv: readonly string[]; block: string; write: () => void }, io: GateIo): void {
+export function gatedWrite(req: { workspace: string; argv: readonly string[]; block: string; write: () => void; spent?: SpentToken }, io: GateIo): void {
   const table = parsePs(io.ps());
   const nowS = Math.floor(io.nowMs() / 1000);
   const hookShipped = io.hookShipped ?? HOOK_SHIPPED;
@@ -487,19 +525,14 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
     return;
   }
 
-  let token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
+  let token = hookShipped ? (spentFor(req.spent, req.workspace, req.argv) ?? takeToken(req.workspace, req.argv, io)) : undefined;
   if (token?.fresh === true) {
     // A backstop: the hook judged this call by its input's cwd (walked physically; one the shim can't
     // read is denied). The token counts only from a working folder inside the workspace it writes to,
     // whose path holds no character JSON escapes; `cd <ws> && …` from outside every workspace still
     // passes here (Known residual 2).
-    let at: ReturnType<typeof findWorkspace>;
-    try {
-      at = /["\\\u0000-\u001f]/.test(io.cwd) ? { kind: "none" } : findWorkspace(io.cwd);
-    } catch {
-      at = { kind: "none" };
-    }
-    if (at.kind !== "found" || realpathLoose(at.root) !== realpathLoose(req.workspace))
+    const at = hookWorkspace(io.cwd);
+    if (at === undefined || realpathLoose(at) !== realpathLoose(req.workspace))
       token = { fresh: false, why: "this call's working folder isn't inside the workspace it writes to, or its path holds a double quote, a backslash or a control character, so the hook can't see it there; run it from the workspace" };
   }
   const kind = directCall(caller, leaseProcess(table, read.lease, nowS));

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { FactoryError } from "../src/lib/errors.ts";
-import { GATE_TAIL, HOOK_SHIPPED } from "../src/lib/owner-gate.ts";
+import { GATE_TAIL, HOOK_SHIPPED, tokenName } from "../src/lib/owner-gate.ts";
 import type { Proc, TtyIo } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import { USAGE, main, parseMemoryArgs } from "../src/memory/cli.ts";
@@ -1005,7 +1005,7 @@ class FakeTty implements TtyIo {
   close(): void {}
 }
 
-type Gate = { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number; faultAt?: "temp-written" };
+type Gate = { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number; faultAt?: "temp-written"; beforeLock?: () => void };
 
 /** `main` in this process from the workspace, the lease naming G_CLAUDE, the dates at NOW. */
 function gated(m: M, argv: string[], g: Gate = {}): Out {
@@ -1024,6 +1024,7 @@ function gated(m: M, argv: string[], g: Gate = {}): Out {
   if (g.hookShipped !== undefined) io.hookShipped = g.hookShipped;
   if (g.lockWaitMs !== undefined) io.lockWaitMs = g.lockWaitMs;
   if (g.faultAt !== undefined) io.faultAt = g.faultAt;
+  if (g.beforeLock !== undefined) io.beforeLock = g.beforeLock;
   return call(m, argv, io);
 }
 
@@ -1057,7 +1058,7 @@ const ownerAdd = (extra: string[] = [], body = "Keep the build under a minute.")
 const CONFIRMED_BLOCK = (id: string, replaces = "none"): string =>
   `\n## ${id} · add · 2026-12-10\n- kind: owner\n- roles: all\n- tags: none\n- source: owner (said "${SAID}")\n- from: none\n- clearance: open\n- status: confirmed\n- said: "${SAID}"\n- replaces: ${replaces}\n\nKeep the build under a minute.\n`;
 
-test("owner: refused before the gate as a child (64), nothing written: the gated subcommand not first, owner alone, --said's length", (t) => {
+test("owner: refused before the gate as a child (64), nothing written: the gated subcommand not first, owner alone, --said's length, an option given twice", (t) => {
   const m = seeded(t);
   sharedDir(m);
   const cases: [string[], RegExp][] = [
@@ -1073,6 +1074,12 @@ test("owner: refused before the gate as a child (64), nothing written: the gated
     [["owner", "retire", "mem-4"], /^factory-memory: usage: /],
     [["owner", "add", "--roles", "all", "--said", "x", "--body", "y", "--kind", "owner"], /^factory-memory: usage: /],
     [["owner", "retire", "mem-4", "--said", "x", "--shared"], /^factory-memory: usage: /],
+    // A second value would be the one written, whatever the owner read first.
+    [ownerAdd(["--replaces", "mem-1", "--replaces", "mem-4"]), /^factory-memory: usage: --replaces is given twice/],
+    [["owner", "add", "--roles", "all", "--said", "x", "--body", "a", "--body", "b"], /^factory-memory: usage: --body is given twice/],
+    [["owner", "add", "--roles=builder", "--roles", "all", "--said", "x", "--body", "a"], /^factory-memory: usage: --roles is given twice/],
+    [["owner", "retire", "mem-4", "--said", "x", "--said", "y"], /^factory-memory: usage: --said is given twice/],
+    [ownerAdd(["--shared", "--shared"]), /^factory-memory: usage: --shared is given twice/],
   ];
   for (const [args, stderr] of cases) {
     const before = read(m);
@@ -1129,6 +1136,79 @@ test("owner add: what is refused is refused before the owner is asked", (t) => {
   gateRefused(m, ownerAdd([], "Ask for a security review before the design is final."), "memory-leak", 65, g);
   assert.equal(tty.asked, 0);
   assert.equal(tty.out, "");
+});
+
+test("owner add and owner retire spend the hook's token first: one left for a call refused before the gate is gone after", (t) => {
+  const m = seeded(t);
+  const gate = join(layout(m.env).configRoot, "gate");
+  mkdirSync(gate, { recursive: true, mode: 0o700 });
+  const cases: [string[], string, number][] = [
+    [ownerAdd(["--replaces", "mem-3"]), "memory-kind", 64],
+    [ownerAdd(["--replaces", "mem-99"]), "memory-unknown", 65],
+    [["owner", "add", "--roles", "nobody", "--said", SAID, "--body", "x"], "usage", 64],
+    [ownerAdd(["--replaces", "mem-1", "--replaces", "mem-4"]), "usage", 64],
+    [["owner", "retire", "mem-3", "--said", SAID], "memory-kind", 64],
+  ];
+  for (const [argv, code, exit] of cases) {
+    writeFileSync(join(gate, tokenName(m.workspace, ["factory-memory", ...argv])), "1800000000400");
+    gateRefused(m, argv, code, exit);
+    assert.deepEqual(readdirSync(gate), [], argv.join(" "));
+  }
+});
+
+test("owner add and owner retire as a child with no controlling terminal reach the gate: gate-no-terminal or gate-wrapped (65), nothing written", (t) => {
+  const m = seeded(t);
+  sharedDir(m);
+  // spawnSync honours `detached` (a new session: no controlling terminal), though @types/node doesn't list it.
+  const options = { cwd: m.workspace, env: m.env, encoding: "utf8" as const, detached: true };
+  for (const argv of [ownerAdd(), ownerAdd(["--shared"]), ["owner", "retire", "mem-4", "--said", SAID]]) {
+    const before = read(m);
+    const r = spawnSync(join(ROOT, "bin", "factory-memory"), argv, options);
+    assert.equal(r.status, 65, `${argv.join(" ")}: ${r.stderr}`);
+    assert.match(r.stderr, /^factory-memory: gate-(no-terminal|wrapped): /, argv.join(" "));
+    assert.equal(read(m), before, argv.join(" "));
+    assert.equal(readShared(m), "", argv.join(" "));
+  }
+});
+
+test("owner add --replaces and owner retire check their target again under the lock: one retired meanwhile is memory-retired, nothing of theirs written", (t) => {
+  const m = seeded(t);
+  sharedDir(m);
+  assert.equal(gated(m, ownerAdd(["--shared"]), { hookShipped: false }).status, 0); // shared-1
+  const raced = (argv: string[], other: string[]): void => {
+    let after: string[] = [];
+    const r = gated(m, argv, {
+      hookShipped: false,
+      beforeLock: () => {
+        const o = gated(m, other, { hookShipped: false });
+        assert.equal(o.status, 0, `${other.join(" ")}: ${o.stderr}`);
+        after = [read(m), readShared(m)];
+      },
+    });
+    assert.match(r.stderr, /^factory-memory: memory-retired: /, `${argv.join(" ")}: ${r.stderr}`);
+    assert.equal(r.status, 65);
+    assert.deepEqual([read(m), readShared(m)], after);
+  };
+  raced(ownerAdd(["--replaces", "mem-4"]), ["owner", "retire", "mem-4", "--said", SAID]);
+  raced(ownerAdd(["--shared", "--replaces", "shared-1"]), ["owner", "retire", "shared-1", "--said", SAID]);
+  raced(["owner", "retire", "mem-1", "--said", SAID], ["owner", "retire", "mem-1", "--said", "other words"]);
+});
+
+test("owner add --replaces naming the other store's id is memory-unknown before either store is read", (t) => {
+  const m = seeded(t);
+  const dir = sharedDir(m);
+  writeFileSync(m.store, "not a store\n");
+  writeFileSync(join(dir, "memory.md"), "not a store\n");
+  const tty = new FakeTty("y");
+  const g: Gate = { table: G_OWN_TERMINAL, tty, hookShipped: false };
+  const local = gateRefused(m, ownerAdd(["--replaces", "shared-1"]), "memory-unknown", 65, g);
+  assert.match(local.stderr, /^factory-memory: memory-unknown: shared-1 is no entry of \S*\/memory\/memory\.md\n/);
+  const shared = gateRefused(m, ownerAdd(["--shared", "--replaces", "mem-1"]), "memory-unknown", 65, g);
+  assert.match(shared.stderr, /^factory-memory: memory-unknown: mem-1 is no entry of \S*\/software-factory\/memory\/memory\.md\n/);
+  // Its own store's id is looked up there, which is read.
+  gateRefused(m, ownerAdd(["--replaces", "mem-1"]), "bad-memory", 65, g);
+  gateRefused(m, ownerAdd(["--shared", "--replaces", "shared-1"]), "bad-memory", 65, g);
+  assert.equal(tty.asked, 0);
 });
 
 test("owner add --replaces a confirmed owner entry revises it (spec 6.4): the add and the retire in one write", (t) => {

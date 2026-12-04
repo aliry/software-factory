@@ -9,7 +9,7 @@ import { USAGE, main, parseBarArgs } from "../src/bar/cli.ts";
 import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
-import { GATE_TAIL } from "../src/lib/owner-gate.ts";
+import { GATE_TAIL, tokenName } from "../src/lib/owner-gate.ts";
 import type { GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import type { RunRecord } from "../src/run/status.ts";
@@ -566,6 +566,24 @@ describe("waive through the gate, in this process", () => {
     const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
     assert.equal(r.code, 65);
     assert.match(r.stderr, /^factory-bar: project-unrecorded: /);
+    nothingWritten(w);
+  });
+
+  test("the hook's token is spent first: one left for a waive refused before the gate is gone after", (t) => {
+    const w = work(t);
+    const gate = join(w.configRoot, "gate");
+    const cases: [string[], string][] = [
+      [waiveArgv(WORDS, "model:builder=fable"), "bad-waiver-item"],
+      [waiveArgv(WORDS, "security-reviews"), "bad-waiver-item"],
+      [waiveArgv("   "), "usage"],
+    ];
+    for (const [argv, code] of cases) {
+      writeFileSync(join(gate, tokenName(w.workspace, ["factory-bar", ...argv])), "1800000000400");
+      const r = inProcess(w, argv);
+      assert.equal(r.code, 64, `${argv.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`^factory-bar: ${code}: `), argv.join(" "));
+      assert.deepEqual(readdirSync(gate), [], argv.join(" "));
+    }
     nothingWritten(w);
   });
 });
