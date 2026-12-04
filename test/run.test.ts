@@ -28,6 +28,8 @@ import type { RunArgs } from "../src/run/args.ts";
 import { place, prepare, sandboxFor } from "../src/run/setup.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { writeStatus } from "../src/run/status.ts";
+import { noteLine } from "../src/memory/render.ts";
+import { parseStore } from "../src/memory/store.ts";
 import { runBin } from "./helpers/cli.ts";
 import { alive, assertNothingCreated, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
 import { registerWorkspace, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
@@ -231,6 +233,27 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(bin.status, 0, bin.stderr);
     assert.equal(bin.stdout.split("\n")[0], "would run r0001 builder");
     assertNothingCreated(f);
+  });
+
+  test("a brief's note lines are held to the stores under the run's own HOME, never the process's", async (t) => {
+    const f = factory(t);
+    const shared = join(layout({ HOME: f.home }).configRoot, "memory");
+    mkdirSync(shared, { recursive: true, mode: 0o700 });
+    const fields = ["kind: owner", "roles: all", "tags: none", 'source: owner (said "x")', "from: none", "clearance: open", "status: confirmed", "replaces: none"];
+    const store = `# Memory\n\n## shared-1 · add · 2026-12-01\n${fields.map((x) => `- ${x}\n`).join("")}\nEvery web front end uses React.\n`;
+    writeFileSync(join(shared, "memory.md"), store);
+    const entry = parseStore(store, "memory.md").entries.get("shared-1");
+    assert.ok(entry);
+    writeFileSync(f.brief, `# Task 1\n\nAdd a synthetic greeting.\n\n${noteLine(entry, "shared")}\n`);
+    // The process's own HOME holds no store: a run that read it would find no shared-1.
+    const home = process.env.HOME;
+    process.env.HOME = tempHome(t);
+    t.after(() => {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    });
+    const r = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(r.code, 0, r.stderr);
   });
 
   test("the worker's sandbox takes its profile by file, kept in the run folder", async (t) => {

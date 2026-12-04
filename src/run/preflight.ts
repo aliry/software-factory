@@ -10,7 +10,7 @@ import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
-import { NOTE_LINE, noteLine } from "../memory/render.ts";
+import { noteLine } from "../memory/render.ts";
 import { MEMORY_ID, readStore, sharedStore, workspaceStore } from "../memory/store.ts";
 import type { Entry } from "../memory/store.ts";
 import { RUN_ID_FORM } from "./args.ts";
@@ -105,76 +105,40 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
 }
 
 /**
- * A store's id in a line read as `noteForm` reads it, in any case: a store's prefix, `-` and digits,
- * as a word of its own, anywhere (so `[shared-2fa flow](…)` or `[shared-utils](…)` holds none); or
- * a store's prefix and `-` with any word after it, followed by a `·` (with any spaces between).
+ * What may stand before a note's `[` (spec 5.3.6, "wherever it stands"; the T18 ruling): leading
+ * spaces; any run of list and quote markers (`-`, `*`, `+`, `>`, `<digits>.`, `<digits>)`), each
+ * with or without spaces after it; then any emphasis or code characters (`*`, `_`, `` ` ``, `~`).
  */
-const NOTE_ID = /(?<![\p{L}\p{N}_-])((?:mem|shared)-[0-9]+)(?![\p{L}\p{N}_])|(?<![A-Za-z0-9-])((?:mem|shared)-[A-Za-z0-9-]*)\s*·/giu;
-
-/**
- * The tokens of a note's structure, whatever its id: an opening or closing bracket of any kind, a
- * `·`, and an owner's label (`the owner said`, `not confirmed`).
- */
-const NOTE_PART = /[\p{Ps}\p{Pe}·]|the\s+owner\s+said|not\s+confirmed/giu;
-/**
- * What may stand before a line's opening bracket: spaces, list, quote and table markers, emphasis,
- * an escape, a heading's `#`, quote marks, an ordered list's number and a task box (`[ ]`, `[x]`).
- */
-const LEAD = /^(?:[\s\-*+>·_~`\\|#"'\p{Pi}\p{Pf}]|[0-9]+[.)]|\[[ xX]?\])*/u;
-/** The breaks a `\r?\n` split leaves inside a line, after which a reader may see a line of its own. */
+const LEAD = /^\s*(?:(?:[-*+>]|\p{Nd}+[.)])\s*)*[*_`~]*/u;
+/** A store's id, in any case, also joined to other characters (`x-mem-3`, `_mem-3_`). */
+const STORE_ID = /(mem|shared)-(\p{Nd}+)/iu;
+/** The owner's label, in any case, with any spaces between its words. */
+const OWNER_SAID = /the\s+owner\s+said/iu;
+/** The breaks a `\r?\n` split leaves inside a line, after which a reader sees a line of its own. */
 const BREAKS = /[\r\v\f\u0085\u2028\u2029]/u;
-/** Format characters, default-ignorable code points and combining marks: dropped. */
-const IGNORED = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}]/gu;
-/** Every dash (`\p{Dash}`, with the minus signs and the hyphen bullet NFKC leaves), read as `-`. */
-const DASHES = /[\p{Dash}\u02d7\u2043\u2796]/gu;
-/** Every dot a note's `·` could be drawn with, read as `·`. */
-const DOTS = /[\u0387\u16eb\u2022\u2027\u2219\u22c5\u2e31\u30fb\ua78f\uff65]/gu;
+/** Default-ignorable code points (zero-width spaces and joiners, variation selectors, fillers). */
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 
 /**
- * Whether `read`, or any part of it after a break (`BREAKS`), holds a note's bracket with no id: a
- * bracket of any kind that opens it (after `LEAD`) and holds a `·` or an owner's label, as
- * `- [<id> · <label>]` does; or a bracket anywhere that holds both. A bracket within a sentence
- * holding only one of them (`(not confirmed)`, `[Notes · Export]`) is prose, not a note's form.
- */
-function bracketedNote(read: string): boolean {
-  for (const part of read.split(BREAKS)) {
-    const lead = LEAD.exec(part)?.[0].length ?? 0;
-    let depth = 0;
-    let opens = false;
-    let dot = false;
-    let said = false;
-    for (const m of part.matchAll(NOTE_PART)) {
-      const token = m[0];
-      if (/^\p{Ps}$/u.test(token)) {
-        if (depth === 0) {
-          opens = m.index === lead;
-          dot = false;
-          said = false;
-        }
-        depth += 1;
-      } else if (/^\p{Pe}$/u.test(token)) depth = Math.max(0, depth - 1);
-      else if (depth > 0) {
-        if (token === "·") dot = true;
-        else said = true;
-        if (opens || (dot && said)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * Whether `line` is in a note's form, read after NFKD, with format characters, default-ignorable
- * code points and combining marks dropped, then NFKC, every dash read as `-` and every dot `DOTS`
- * lists as `·`: the first id it holds (`NOTE_ID`), lower-cased; `""` for a note's bracket with no
- * such id (`bracketedNote`); `undefined` when it is in neither. Lookalike letters in an id, with no
- * `·` and no note's bracket, are not read as one.
+ * The id a line in a note's form names, lower-cased, `""` for one that names none, `undefined`
+ * for a line in no note's form (spec 5.3.6; the T18 ruling). The line is read after NFKC folding,
+ * default-ignorable code points dropped as NFKC_Casefold drops them. It is in a note's form when,
+ * after `LEAD`, it begins with `[` and either the text from that `[` up to the first `·` or `]`
+ * holds a store's id (`STORE_ID`), or the bracket's text, up to its `]`, holds `the owner said`
+ * (`OWNER_SAID`). With no `]`, the rest of the line is the bracket's. A store's id anywhere else,
+ * as in prose (`see mem-3`, `(mem-3)`), is no note's form.
  */
 function noteForm(line: string): string | undefined {
-  const read = line.normalize("NFKD").replace(IGNORED, "").normalize("NFKC").replace(DASHES, "-").replace(DOTS, "·");
-  const m = new RegExp(NOTE_ID.source, NOTE_ID.flags).exec(read);
-  if (m !== null) return (m[1] ?? m[2] ?? "").toLowerCase();
-  return bracketedNote(read) ? "" : undefined;
+  const read = line.replace(IGNORABLE, "").normalize("NFKC");
+  const at = LEAD.exec(read)?.[0].length ?? 0;
+  if (read[at] !== "[") return undefined;
+  const rest = read.slice(at + 1);
+  const close = rest.indexOf("]");
+  const bracket = close < 0 ? rest : rest.slice(0, close);
+  const dot = bracket.indexOf("·");
+  const m = STORE_ID.exec(dot < 0 ? bracket : bracket.slice(0, dot));
+  if (m !== null) return `${(m[1] ?? "").toLowerCase()}-${m[2] ?? ""}`;
+  return OWNER_SAID.test(bracket) ? "" : undefined;
 }
 
 /** A line of the brief in a note's form that `editedLines` refuses. */
@@ -188,11 +152,12 @@ interface EditedLine {
 
 /**
  * The lines of `briefText` in a note's form (`noteForm`), wherever they stand, that aren't byte for
- * byte what `noteLine` renders for the entry their `NOTE_LINE` id names (`edited`), or that name no
- * entry, as any other shape names none (`made`), each with its line number and id (spec 5.3.6,
- * call 10). An entry is compared whatever its state now (R169): a retired entry's line, or a stale
- * fact's, as rendered, passes. A store is read only for a line in the rendered shape that names one
- * of its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
+ * byte what `noteLine` renders for the entry their id names (`edited`), or whose id names no entry,
+ * or that name none (`made`), each with its line number and id (spec 5.3.6, call 10; the T18
+ * ruling). A line is what a `\r?\n` split gives, split again at `BREAKS`; its number is its `\n`
+ * line's. An entry is compared whatever its state now (R169): a retired entry's line, or a stale
+ * fact's, as rendered, passes. A store is read only for a line in a note's form that names one of
+ * its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
  * `bad-memory`.
  */
 function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">): EditedLine[] {
@@ -207,23 +172,27 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
     return entries;
   };
   const out: EditedLine[] = [];
-  for (const [i, line] of briefText.split(/\r?\n/).entries()) {
-    const seen = noteForm(line);
-    if (seen === undefined) continue;
-    // Only the rendered shape, `- [<id> · `, can be a note as it stands; the id is the line's own.
-    const id = NOTE_LINE.exec(line)?.[1];
-    const prefix = id?.startsWith("shared-") ? "shared" : "mem";
-    const entry = id !== undefined && MEMORY_ID.test(id) ? entriesOf(prefix).get(id) : undefined;
-    const named = id ?? (MEMORY_ID.test(seen) ? seen : "no entry's id");
-    if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
-    else if (line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id: named, line, kind: "edited" });
+  for (const [i, whole] of briefText.split(/\r?\n/).entries()) {
+    for (const line of whole.split(BREAKS)) {
+      const id = noteForm(line);
+      if (id === undefined) continue;
+      const shared = id.startsWith("shared-");
+      const entry = MEMORY_ID.test(id) ? entriesOf(shared ? "shared" : "mem").get(id) : undefined;
+      const named = MEMORY_ID.test(id) ? id : "no entry's id";
+      if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
+      else if (line !== noteLine(entry, shared ? "shared" : "local")) out.push({ n: i + 1, id: named, line, kind: "edited" });
+    }
   }
   return out;
 }
 
+/** How many of the lines it refuses `memory-edited` names. */
+const SHOWN = 10;
+
 /**
- * Each note-form line of `briefText` that isn't its entry's `noteLine`, or names no entry (R169):
- * the coordinator may drop a note line, never edit or write one (`editedLines`).
+ * Each line of `briefText` in a note's form that isn't its entry's `noteLine`, or names no entry,
+ * as it stands (R169): the coordinator may drop a note line, never edit or write one
+ * (`editedLines`). A line a break in `BREAKS` starts is returned on its own.
  */
 export function memoryEdited(briefText: string, workspace: string, l: Pick<Layout, "configRoot">): string[] {
   return editedLines(briefText, workspace, () => l).map((e) => e.line);
@@ -392,9 +361,10 @@ export function openInputs(o: { inputs: string[]; workspace: string; repo: strin
  * and returns each input's real path, which staging copies from:
  * - `memory-edited`, for every role, first: a line of the brief in a note's form that isn't what
  *   `factory-memory` renders for the entry it names, or that names no entry (`memoryEdited`, read
- *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names each
- *   line's number and id, never its text, and its remedy: an edited rendering is removed or rendered
- *   again (`factory-memory brief --append`), any other line is removed or reworded
+ *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names the
+ *   first `SHOWN` lines' numbers and ids, then how many more, never their text, and the remedy: an
+ *   edited rendering is removed or rendered again (`factory-memory brief --append`), any other line
+ *   is removed or reworded
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
  *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
  *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
@@ -427,8 +397,9 @@ export function preflight(o: {
   const edited = editedLines(o.briefText, o.workspace, () => o.l ?? layout());
   if (edited.length > 0) {
     const where = (es: EditedLine[]): string => es.map((e) => `line ${e.n} (${e.id})`).join(", ");
-    const changed = edited.filter((e) => e.kind === "edited");
-    const made = edited.filter((e) => e.kind === "made");
+    const shown = edited.slice(0, SHOWN);
+    const changed = shown.filter((e) => e.kind === "edited");
+    const made = shown.filter((e) => e.kind === "made");
     const says: string[] = [];
     if (changed.length > 0) {
       const what = changed.length === 1 ? "note line at" : "note lines at";
@@ -440,6 +411,7 @@ export function preflight(o: {
       const why = made.length === 1 ? "holds a note's form but is no rendered note: remove or reword it" : "hold a note's form but are no rendered notes: remove or reword them";
       says.push(`the brief's ${where(made)} ${why}`);
     }
+    if (edited.length > shown.length) says.push(`and ${edited.length - shown.length} more`);
     throw refuse("memory-edited", says.join("; "));
   }
   const open = o.role.clearance === "open";
