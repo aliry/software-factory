@@ -105,23 +105,49 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
 }
 
 /**
- * An id of either store's prefix, in any case, anywhere in a line read as `noteForm` reads it: after
- * a `[` (with any spaces or `\` between), or followed by a `·` (with any spaces between). So a note
- * with no list marker, quoted, numbered, after a lone CR or U+2028 in the same line, escaped, or in
- * parentheses is still a note.
+ * A store's prefix, in any case, anywhere in a line read as `noteForm` reads it: followed by `-` and
+ * a digit after a `[` (with any spaces or `\` between), so a link such as `[shared-utils](…)` is no
+ * note; or, with any word after its `-`, followed by a `·` (with any spaces between).
  */
-const NOTE_ID = /\[[\s\\]*((?:mem|shared)-[A-Za-z0-9-]*)|(?<![A-Za-z0-9-])((?:mem|shared)-[A-Za-z0-9-]*)\s*·/giu;
+const NOTE_ID = /\[[\s\\]*((?:mem|shared)-[0-9][A-Za-z0-9-]*)|(?<![A-Za-z0-9-])((?:mem|shared)-[A-Za-z0-9-]*)\s*·/giu;
 
 /**
- * The first id `line` holds in a note's form (`NOTE_ID`), lower-cased, after NFKC, with format
- * characters (zero-width ones among them) dropped and every Unicode hyphen or minus read as `-`;
- * `undefined` when it holds none.
+ * The tokens of a note's structure, whatever its id: an opening or closing bracket of any kind, a
+ * `·`, and an owner's label (`the owner said`, `not confirmed`) that a closing bracket or a `·`
+ * follows.
+ */
+const NOTE_PART = /[\p{Ps}\p{Pe}·]|(?:the owner said|not confirmed)\s*(?=[\p{Pe}·])/giu;
+/** Format characters, default-ignorable code points and combining marks: dropped. */
+const IGNORED = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}]/gu;
+/** Every dash (`\p{Dash}`, with the minus signs and the hyphen bullet NFKC leaves), read as `-`. */
+const DASHES = /[\p{Dash}\u02d7\u2043\u2796]/gu;
+/** Every dot a note's `·` could be drawn with, read as `·`. */
+const DOTS = /[\u0387\u16eb\u2022\u2027\u2219\u22c5\u2e31\u30fb\ua78f\uff65]/gu;
+
+/** Whether `read` holds a `·`, or an owner's label (`NOTE_PART`), inside a bracket of any kind. */
+function bracketedNote(read: string): boolean {
+  let depth = 0;
+  for (const m of read.matchAll(NOTE_PART)) {
+    const part = m[0];
+    if (/^\p{Ps}$/u.test(part)) depth += 1;
+    else if (/^\p{Pe}$/u.test(part)) depth = Math.max(0, depth - 1);
+    else if (depth > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `line` is in a note's form, read after NFKC, with format characters, default-ignorable
+ * code points and combining marks dropped, every dash read as `-` and every middle dot as `·`: the
+ * first id it holds in that form (`NOTE_ID`), lower-cased; `""` for a `·` or an owner's label
+ * inside a bracket of any kind with no such id (`bracketedNote`), whatever stands for the id;
+ * `undefined` when it is in neither.
  */
 function noteForm(line: string): string | undefined {
-  const read = line.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, "-");
+  const read = line.normalize("NFKC").replace(IGNORED, "").replace(DASHES, "-").replace(DOTS, "·");
   const m = new RegExp(NOTE_ID.source, NOTE_ID.flags).exec(read);
-  if (m === null) return undefined;
-  return (m[1] ?? m[2] ?? "").toLowerCase();
+  if (m !== null) return (m[1] ?? m[2] ?? "").toLowerCase();
+  return bracketedNote(read) ? "" : undefined;
 }
 
 /**
@@ -151,7 +177,8 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
     const id = NOTE_LINE.exec(line)?.[1];
     const prefix = id?.startsWith("shared-") ? "shared" : "mem";
     const entry = id !== undefined && MEMORY_ID.test(id) ? entriesOf(prefix).get(id) : undefined;
-    if (entry === undefined || line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id: id ?? seen, line });
+    const named = id ?? (MEMORY_ID.test(seen) ? seen : "no entry's id");
+    if (entry === undefined || line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id: named, line });
   }
   return out;
 }
