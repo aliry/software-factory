@@ -9,6 +9,7 @@ export const USAGE = [
   "            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
+  "usage: factory-run --peek <run-id> [--workspace <dir>]",
   "usage: factory-run --leftovers [--workspace <dir>]",
   "usage: factory-run --tasks <slug> [--workspace <dir>]",
   "usage: factory-run --drop <run-id> [--workspace <dir>]",
@@ -54,6 +55,14 @@ export interface CloseArgs {
 export interface StopArgs {
   /** The run to stop. */
   stop: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --peek`: a live run's last events, without their text (spec 5.6.2). */
+export interface PeekArgs {
+  /** The run to look at. */
+  peek: string;
   /** Absolute; the current folder when not given. */
   workspace: string;
 }
@@ -252,6 +261,28 @@ export function parseStopArgs(argv: string[], cwd: string): StopArgs {
 }
 
 /**
+ * Parses `factory-run --peek <run-id> [--workspace <dir>]`, with the workspace made absolute
+ * against `cwd`. Throws `usage` (exit 64).
+ */
+export function parsePeekArgs(argv: string[], cwd: string): PeekArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { peek: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.peek === undefined || !RUN_ID_FORM.test(v.peek)) throw usage(`--peek must name a run, as r0001: ${v.peek}`);
+  return { peek: v.peek, workspace: resolve(cwd, v.workspace ?? ".") };
+}
+
+/**
  * Parses `factory-run --leftovers [--workspace <dir>]`, with the workspace made absolute against
  * `cwd`. Throws `usage` (exit 64).
  */
@@ -321,16 +352,17 @@ const hasOption = (argv: string[], name: string): boolean =>
   argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
 
 /**
- * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), the leftovers
- * (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`) or a run. Each of the first five
+ * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), a peek (`--peek`), the
+ * leftovers (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`) or a run. Each of the first six
  * stands alone, with only `--workspace`. Throws `usage` (exit 64).
  */
 export function parseFactoryRunArgs(
   argv: string[],
   cwd: string,
-): RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs | DropArgs {
+): RunArgs | CloseArgs | StopArgs | PeekArgs | LeftoversArgs | TasksArgs | DropArgs {
   if (hasOption(argv, "close")) return parseCloseArgs(argv, cwd);
   if (hasOption(argv, "stop")) return parseStopArgs(argv, cwd);
+  if (hasOption(argv, "peek")) return parsePeekArgs(argv, cwd);
   if (hasOption(argv, "leftovers")) return parseLeftoversArgs(argv, cwd);
   if (hasOption(argv, "tasks")) return parseTasksArgs(argv, cwd);
   if (hasOption(argv, "drop")) return parseDropArgs(argv, cwd);
