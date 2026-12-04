@@ -123,7 +123,11 @@ export async function runWorker(
     /** Told the worker's pid (its group's id) once it has started, and when it has exited. */
     onStart?: (pgid: number) => void;
     onExit?: () => void;
-    /** Given each whole line of `log.jsonl` up to `LINE_MAX` bytes, in order, as it is copied, with its arrival in ms since the epoch. */
+    /**
+     * Given each whole line of `log.jsonl` up to `LINE_MAX` bytes, in order, as it is copied, with its
+     * arrival in ms since the epoch. It runs in the pipe's data handler: it must neither throw nor
+     * wait, and a stop it wants goes through the `Stopper` (the budget's, spec 5.6.3).
+     */
     onLine?: (line: string, atMs: number) => void;
   },
 ): Promise<Worker> {

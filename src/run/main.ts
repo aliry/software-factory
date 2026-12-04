@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
@@ -8,7 +8,7 @@ import { closeRun, dropRun } from "./close.ts";
 import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
-import type { LoginStep } from "../engines/engine.ts";
+import type { BudgetUnit, Engine, LoginStep, Meter } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import type { Collected } from "./collect.ts";
 import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
@@ -47,6 +47,7 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     ...(plan.fableFallback ? { fableFallback: true as const } : {}),
     timeoutMinutes: plan.timeoutMinutes,
     ...(plan.engine.stallMeaningful ? { stallMinutes: plan.stall.minutes } : {}),
+    ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
     ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
     ...(args.work !== undefined ? { work: args.work } : {}),
     ...(args.task !== undefined ? { task: args.task } : {}),
@@ -60,6 +61,57 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     fetched: false,
     integrity: [],
   };
+}
+
+/**
+ * The run's meter, fed each line of the worker's log as it comes (`onLine`), and its budget's check
+ * after each line (spec 5.6.3, call 39): once the total reaches the budget, the run asks the
+ * `Stopper` for `budget` (the time cap's path), and says so on stderr when that stop is the one
+ * that stands. Never throws: a line reader's callback can't fail the run.
+ */
+function metered(plan: Plan, stopper: Stopper, r: RunRecorder): { meter: Meter; onLine: (line: string) => void } {
+  const meter = plan.engine.meter();
+  const { budget } = plan;
+  let checked = false;
+  let broken = false;
+  const onLine = (line: string): void => {
+    if (broken) return;
+    try {
+      meter.line(line);
+      if (budget === undefined || checked) return;
+      const total = meter.total()[budget.unit] ?? 0;
+      if (total < budget.cap) return;
+      checked = true;
+      stopper.budgetSpent();
+      if (stopper.stop?.state === "stopped" && stopper.stop.reason === "budget") {
+        r.note(`budget spent: ${total} of ${budget.cap} ${budget.unit}`);
+      }
+    } catch {
+      broken = true;
+      r.note("the meter failed on a line of the log: the budget is no longer checked");
+    }
+  };
+  return { meter, onLine };
+}
+
+/**
+ * What the run spent (spec 5.6.3): for every unit `engine` meters, the larger of the meter's total
+ * and the engine's final account (from the log and its usage file), so a line the meter missed
+ * still counts. Undefined when the engine meters nothing.
+ */
+function spentOf(engine: Engine, meter: Meter, runDir: string, usage: string | undefined): Partial<Record<BudgetUnit, number>> | undefined {
+  if (engine.metered.length === 0) return undefined;
+  const total = meter.total();
+  let account: Partial<Record<BudgetUnit, number>> = {};
+  try {
+    const log = readFileSync(join(runDir, "log.jsonl"), "utf8").split("\n");
+    account = engine.finalAccount({ log, ...(usage !== undefined ? { usage } : {}) });
+  } catch {
+    // No log to read: the meter's total stands.
+  }
+  const spent: Partial<Record<BudgetUnit, number>> = {};
+  for (const unit of engine.metered) spent[unit] = Math.max(total[unit] ?? 0, account[unit] ?? 0);
+  return spent;
 }
 
 /** What a second signal cut short, said as it was. */
@@ -103,6 +155,12 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     return { p, r };
   });
   io.stdout.write(`run ${p.id} ${r.rec.role}\n`);
+  const { meter, onLine } = metered(plan, stopper, r);
+  /** The final record's `spent`, once the worker ran. */
+  const spent = (usage: string | undefined): { spent?: Partial<Record<BudgetUnit, number>> } => {
+    const s = spentOf(plan.engine, meter, p.runDir, usage);
+    return s === undefined ? {} : { spent: s };
+  };
 
   /** True once the run holds its places in the worktrees: what is there is the run's. */
   let owned = false;
@@ -251,7 +309,8 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const early = stopper.stop;
     if (early) return endStopped(early, setupGone);
 
-    // 8. The worker, in the sandbox, then the proof that nothing of it is left.
+    // 8. The worker, in the sandbox, then the proof that nothing of it is left. Its log's lines feed
+    // the meter as they come, and its budget stops it through the Stopper.
     let argv: string[];
     try {
       argv = workerArgv(plan, p, sandbox.env);
@@ -265,6 +324,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         runDir: p.runDir,
         onStart: (pgid) => stopper.started(pgid),
         onExit: () => stopper.exited(),
+        onLine,
       });
     } catch (e) {
       return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), setupGone);
@@ -306,7 +366,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     if (details.otherModels !== undefined) r.note(`other models: ${details.otherModels.join(", ")}`);
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
-    // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.
+    // stop (a signal, the time cap, the budget, or the trial's simulated limit) is one whatever the worker's log says.
     // A stop that ended the wait for the runs' lock keeps the clone: its branch never came back.
     if (gone && !failure && !args.keep && !got.stopped) cleanUp(gone);
     const { integrity, mainCheckout } = integrityAfter(plan, io, r);
@@ -338,6 +398,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         ...(pipesCut > 0 ? { pipesCut } : {}),
         ...(outputErrors.length > 0 ? { outputErrors } : {}),
         longestSilenceS: worker.longestSilenceS,
+        ...spent(usage),
         integrity,
         ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
@@ -348,11 +409,12 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     // Anything unforeseen: the worker's processes are still ended, the run temp emptied with the
     // proof (the worker's reap's, or, before a worker, the login's), and the clone is kept.
     const err = toFactoryError(e);
+    let usage: string | undefined;
     if (!tempRead) {
       try {
         if (worker?.pid !== undefined && !gone) gone = reapRun(worker.pid, p.marker, REAP_MS);
         const proof = worker?.pid !== undefined ? gone : loginGone;
-        if (proof) readTemp(proof);
+        if (proof) usage = readTemp(proof);
       } catch (reaping) {
         r.warn(toFactoryError(reaping));
       }
@@ -364,7 +426,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         state: "failed",
         reason: err.code,
         failure: err.code,
-        ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS } : {}),
+        ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS, ...spent(usage) } : {}),
         ...kept(),
       },
       1,
@@ -403,7 +465,7 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
  * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 2 finished but something
  * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal,
- * or the time cap), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
+ * the time cap, or the budget), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
  * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
  * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--peek`, it prints
