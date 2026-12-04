@@ -1,7 +1,8 @@
 /**
  * `factory-gate --hook`'s node half (spec 5.4 points 3 (a) and 4): the owner gate's `PreToolUse`
  * hook on the Bash tool. `bin/factory-gate` starts it only for an input naming a gated tool whose
- * `cwd` is in a factory workspace; it answers in Claude Code's `PreToolUse` output form, the one
+ * `cwd`, walked as its physical path (links resolved, as the tool's own working folder is), is in a
+ * factory workspace; it answers in Claude Code's `PreToolUse` output form, the one
  * docs/verified-cli.md Q33's probe hook answered with, and always exits 0.
  *
  * A gated tool's ungated subcommand alone in plain words (`factory-bar show`, `factory-memory list`)
@@ -9,13 +10,15 @@
  * tool: in any mode but `default`, `acceptEdits` and `plan` it answers `deny`; otherwise `ask`, which
  * makes the prompt over an allow rule or a grant. For a gated subcommand alone, in plain words, it
  * first leaves the token `gatedWrite` takes: `<config>/gate/<tokenName>`, holding the time in ms.
- * A `cwd` more than WALK_MAX folders below `/` with no workspace found is `deny`, not "no workspace".
- * A command naming `factory-gate` is `deny` in every mode, so a session can't run this hook to
- * forge a token. Input it can't parse is `deny` when its text names a gated tool, else nothing (R174).
+ * A `cwd` that isn't absolute or doesn't resolve, or is more than WALK_MAX folders below `/` with no
+ * workspace found, is `deny`, not "no workspace".
+ * A command whose text holds `factory-gate` is `deny` in every mode. That is a text match only: a
+ * spelling that doesn't hold it (`factory-ga''te`, `node <plugin>/src/gate/hook.ts`) gets past it.
+ * Input it can't parse is `deny` when its text names a gated tool, else nothing (R174).
  */
 
 import { randomBytes } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { checkDir } from "../lib/no-link.ts";
 import { findWorkspace, PASSING_MODES, tokenFolders, tokenName } from "../lib/owner-gate.ts";
@@ -161,15 +164,25 @@ function leaveToken(workspace: string, words: readonly string[], io: HookIo): st
   }
 }
 
+/** The workspace `cwd` is in, walked from its physical path as the tool's own `process.cwd()` is; `unread` when `cwd` isn't absolute or doesn't resolve. */
+function workspaceAt(cwd: string): ReturnType<typeof findWorkspace> | { kind: "unread" } {
+  if (!isAbsolute(cwd)) return { kind: "unread" };
+  try {
+    return findWorkspace(realpathSync.native(cwd));
+  } catch {
+    return { kind: "unread" };
+  }
+}
+
 /** The hook's answer to the raw input `raw`, the token left first when it asks about a gated command alone. */
 export function hookAnswer(raw: string, io: HookIo): HookAnswer {
   const input = readInput(raw);
   if (input === undefined) return { decision: GATED_TEXT.test(raw) ? "deny" : "none" };
   const { cwd, mode, command } = input;
   if (!namesGated(command)) return { decision: "none" };
-  const at = findWorkspace(cwd);
+  const at = workspaceAt(cwd);
   if (at.kind === "none") return { decision: "none" };
-  if (at.kind === "deep" || command.includes("factory-gate")) return { decision: "deny" };
+  if (at.kind !== "found" || command.includes("factory-gate")) return { decision: "deny" };
   if (typeof mode !== "string" || !PASSING_MODES.includes(mode)) return { decision: "deny" };
   const words = plainWords(command);
   if (words === undefined || !gatedCall(words)) return { decision: "ask" };
@@ -185,7 +198,7 @@ export function hookOutput(raw: string, io: HookIo): string {
   if (answer.decision === "ask") return output("ask", REASONS.ask);
   const input = readInput(raw);
   if (input === undefined) return output("deny", REASONS.unread);
-  if (findWorkspace(input.cwd).kind === "deep") return FIXED_DENY;
+  if (workspaceAt(input.cwd).kind !== "found") return FIXED_DENY;
   if (input.command.includes("factory-gate")) return output("deny", REASONS.self);
   return output("deny", REASONS.mode(typeof input.mode === "string" ? input.mode : ""));
 }

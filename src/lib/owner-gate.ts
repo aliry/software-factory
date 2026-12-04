@@ -489,8 +489,10 @@ export function gatedWrite(req: { workspace: string; argv: readonly string[]; bl
 
   let token = hookShipped ? takeToken(req.workspace, req.argv, io) : undefined;
   if (token?.fresh === true) {
-    // The hook sees a call only when its cwd walks up to a workspace and bin/factory-gate can read
-    // that cwd (no character JSON escapes): one run from elsewhere could spend a token the owner declined.
+    // A backstop: the hook judged this call by its input's cwd (walked physically; one the shim can't
+    // read is denied). The token counts only from a working folder inside the workspace it writes to,
+    // whose path holds no character JSON escapes; `cd <ws> && …` from outside every workspace still
+    // passes here (Known residual 2).
     let at: ReturnType<typeof findWorkspace>;
     try {
       at = /["\\\u0000-\u001f]/.test(io.cwd) ? { kind: "none" } : findWorkspace(io.cwd);

@@ -3,12 +3,13 @@
 #
 # The owner gate's PreToolUse hook on the Bash tool (spec 5.4 point 4; hooks/hooks.json). It runs
 # on every Bash call of every session that loads the plugin, so it starts no node unless both: the
-# hook input's text names factory-bar, factory-memory or factory-gate, and its `cwd`, or one of the
-# 64 folders above it, holds a regular factory-version (a factory workspace). Otherwise it prints
-# nothing and exits 0; but a walk that ends at its 64-folder bound before /, or a `cwd` it can't
-# read (missing, holding a character JSON escapes, not absolute), is the fixed deny. Only then does
-# it run src/gate/hook.ts, which answers deny, ask (leaving the token for a gated command alone) or
-# nothing.
+# hook input's text names factory-bar, factory-memory or factory-gate, and its `cwd`'s physical path
+# (links resolved, as the tool's own working folder is), or one of the 64 folders above it, holds a
+# regular factory-version (a factory workspace). Otherwise it prints nothing and exits 0; but a walk
+# that ends at its 64-folder bound before /, a `cwd` it can't read (missing, holding a character
+# JSON escapes, not absolute, not resolving to a folder), or a second "cwd" key, is the fixed deny.
+# Only then does it run src/gate/hook.ts, which answers deny, ask (leaving the token for a gated
+# command alone) or nothing.
 #
 # It fails closed: an input over 64 KiB naming a gated tool, a node that is missing or exits
 # non-zero, is answered with the fixed deny (FIXED_DENY in src/gate/hook.ts, byte for byte). It
@@ -44,10 +45,19 @@ re='"cwd"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
 # workspace: deny, as R174 answers input it can't read.
 [[ $input =~ $re ]] || deny
 d=${BASH_REMATCH[1]}
+# A second "cwd" key (nested in tool_input, before or after the top-level one) may be the one read
+# here while node reads the other: deny. JSON escapes a quote inside a string, so only a key matches
+# `"cwd"` then `:`. One regex, not a strip to the first "cwd" (`${input#*\"cwd\"}`), which bash 3.2
+# does in quadratic time (1.5 s on 64 KiB).
+two='"cwd".*"cwd"[[:space:]]*:'
+[[ $input =~ $two ]] && deny
 case $d in
 /*) ;;
 *) deny ;;
 esac
+# Walk the physical path, as the tool's own working folder is: a link, or a `..` after one, would
+# otherwise walk other folders than the ones the command runs in.
+d=$(cd -P -- "$d" 2>/dev/null && pwd -P) || deny
 
 found=
 top=

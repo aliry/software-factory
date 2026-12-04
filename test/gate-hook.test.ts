@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSyn
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
-import { FIXED_DENY, hookAnswer, namesGated, plainWords } from "../src/gate/hook.ts";
+import { FIXED_DENY, hookAnswer, hookOutput, namesGated, plainWords } from "../src/gate/hook.ts";
 import type { HookIo } from "../src/gate/hook.ts";
 import { tokenName } from "../src/lib/owner-gate.ts";
 import { tempDir } from "./helpers/tmp.ts";
@@ -174,6 +174,65 @@ test("a gated input whose cwd the shim can't read (a \", \\ or tab in it, missin
   }
   assert.equal(node.ran(), false);
   assert.deepEqual(tokens(h), []);
+});
+
+test("both halves walk the cwd's physical path: a cwd through a link into a workspace, and <link>/.., start node and are judged as the physical workspace", (t) => {
+  const ws = workspace(t);
+  const out = tempDir(t);
+  symlinkSync(join(ws, "ledger"), join(out, "l"));
+  for (const cwd of [join(out, "l"), `${out}/l/..`]) {
+    const node = failingNode(t);
+    assert.equal(runGate(input(ALONE, "default", cwd), home(t), `${node.dir}:/usr/bin:/bin`).stdout, FIXED_DENY, cwd);
+    assert.equal(node.ran(), true, `${cwd}: the hook didn't start node`);
+    const h = home(t);
+    assert.equal(decision(runGate(input(ALONE, "default", cwd), h, `${REAL_NODE}:/usr/bin:/bin`)), "ask", cwd);
+    assert.deepEqual(tokens(h), [tokenName(ws, ALONE_WORDS)], cwd);
+    const direct = home(t);
+    assert.deepEqual(hookAnswer(input(ALONE, "plan", cwd), { home: direct, nowMs: () => Date.now() }), { decision: "ask", token: tokenName(ws, ALONE_WORDS) }, cwd);
+  }
+});
+
+test("a gated input whose cwd doesn't resolve (a missing folder; a relative path, in the node half) is the fixed deny, with no token and no node", (t) => {
+  const h = home(t);
+  const missing = join(tempDir(t), "gone");
+  const node = failingNode(t);
+  const r = runGate(input(ALONE, "default", missing), h, `${node.dir}:/usr/bin:/bin`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, FIXED_DENY);
+  assert.equal(node.ran(), false);
+  const io: HookIo = { home: h, nowMs: () => Date.now() };
+  for (const cwd of [missing, "ledger"]) {
+    assert.deepEqual(hookAnswer(input(ALONE, "default", cwd), io), { decision: "deny" }, cwd);
+    assert.equal(hookOutput(input(ALONE, "default", cwd), io), FIXED_DENY, cwd);
+  }
+  assert.deepEqual(tokens(h), []);
+});
+
+test('a gated input with a second "cwd" key, nested before or after the top-level one, is the fixed deny with no token and no node; "cwd" inside a string passes', (t) => {
+  const ws = workspace(t);
+  const outside = tempDir(t);
+  mkdirSync(join(ws, 'q"x'));
+  const top = { session_id: "0b6f1c2e-0000-4000-8000-000000000001", permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash" };
+  const raws = [
+    JSON.stringify({ tool_input: { cwd: outside, command: ALONE }, cwd: join(ws, "ledger"), ...top }),
+    JSON.stringify({ cwd: join(ws, "ledger"), ...top, tool_input: { command: ALONE, cwd: outside } }),
+    JSON.stringify({ cwd: join(ws, "ledger"), ...top, tool_input: { command: "factory-bar waive w i --said 'café ✓'", cwd: outside } }),
+    JSON.stringify({ cwd: join(ws, 'q"x'), ...top, tool_input: { command: ALONE, cwd: outside } }),
+  ];
+  for (const raw of raws) {
+    const h = home(t);
+    const node = failingNode(t);
+    const r = runGate(raw, h, `${node.dir}:/usr/bin:/bin`);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, FIXED_DENY, raw);
+    assert.equal(node.ran(), false, raw);
+    assert.deepEqual(tokens(h), [], raw);
+  }
+  const h = home(t);
+  const command = `factory-bar waive w i --said 'the "cwd": key'`;
+  const raw = JSON.stringify({ cwd: join(ws, "ledger"), ...top, tool_input: { command, description: "cwd" } });
+  assert.equal(decision(runGate(raw, h, `${REAL_NODE}:/usr/bin:/bin`)), "ask");
+  assert.deepEqual(tokens(h), [tokenName(ws, ["factory-bar", "waive", "w", "i", "--said", 'the "cwd": key'])]);
 });
 
 test("a command naming factory-gate is deny in every mode, with no token", (t) => {
