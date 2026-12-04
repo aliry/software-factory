@@ -68,10 +68,12 @@ test("the Claude engine gives 0.2.0's values", () => {
     renamed: [],
     renamedKeys: [],
     ceilings: new Map(),
+    layers: { defaults: { source: "defaults", entries: new Map() }, profile: undefined, project: { source: "project", entries: new Map() } },
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,
     worktreesRoot: l.worktreesRoot,
+    pluginRoot: l.pluginRoot,
   };
   const r: EngineRun = {
     modelId: "opus",
@@ -412,10 +414,12 @@ function effective(l: Layout, values: [string, { value: string; source: string }
     renamed: [],
     renamedKeys: [],
     ceilings: new Map(),
+    layers: { defaults: { source: "defaults", entries: new Map() }, profile: undefined, project: { source: "project", entries: new Map() } },
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,
     worktreesRoot: l.worktreesRoot,
+    pluginRoot: l.pluginRoot,
   };
 }
 

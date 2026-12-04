@@ -41,7 +41,7 @@ Any layer may set these:
 - `autonomy`: `all-decisions`, `major-decisions` or `autonomous`, the level whose preset fills the gates below. The old names `guided` (now `all-decisions`) and `balanced` (now `major-decisions`) still work until 1.0: `factory-config show` prints the new name, and `factory-config check` notes the rename.
 - `auto-resume`: `off` or `on`. With `off`, nothing restarts or continues the work without them: the check-in while a run is live only notifies, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and a check-in runs while work is in flight.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
-- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The defaults follow the owner's rule: Sonnet on `high` for the builders, Opus on `xhigh` for the architect and the code reviewers (the task and final reviewers), Fable on `high` for the design checker and the design, architecture and security reviewers, and Opus on `medium` for the verifier and the scenario writer; the decision board's seats are set below. Any layer may change a role's model within the floor: the model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and Haiku or anything else is refused. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. Wherever Fable isn't available, on the role's engine (`engines.<engine>.fable: none`), a role whose model would be Fable runs on Opus at `xhigh` instead, whatever effort it had: no effort line, of any layer, counts for it. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The defaults follow the owner's rule: Sonnet on `high` for the builders, Opus on `xhigh` for the architect and the code reviewers (the task and final reviewers), Fable on `high` for the design checker and the design, architecture and security reviewers, and Opus on `medium` for the verifier and the scenario writer; the decision board's seats are set below. Any layer may change a role's model within the floor: the model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and Haiku or anything else is refused. For a library role, the model and the effort must each be at least these defaults' own (`roles.<role>.model` and `.effort` below), except that Opus at `xhigh` or `max` meets a Fable role's floor (an Opus line on a Fable role is judged by the role's effective model and effort, after the Fable rule, and the problem names both their sources), and no check role (the design checker, the design, architecture, task, final and security reviewers, the verifier, the scenario writer and the stand-in builder) can be turned off; a line of any layer, a stage line included, that does either is `standing-compromise`, and every run is refused while it stands. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. Wherever Fable isn't available, on the role's engine (`engines.<engine>.fable: none`), a role whose model would be Fable runs on Opus at `xhigh` instead, whatever effort it had: no effort line, of any layer, counts for it. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
 - `engine`: the worker CLI every role runs on unless its own line says otherwise, a registered engine: `claude` (Claude Code, the default) or `copilot` (GitHub Copilot CLI). Any other name is `unknown-engine`.
 - `roles.<role>.engine`: the engine one role runs on, over `engine`. A role with a model line and no engine line gets `engine`'s, and `factory-config show` names the layer of that line (`engine@defaults`). A project may set it, as it may a role's model, but it can only send a role to the owner's own login on that engine, and to a model id the owner mapped in their profile; choosing a role's engine is still the owner's: the coordinator proposes it, and the owner says yes.
 - `engines.copilot.models.<model>`: the owner's table of Copilot's model ids, one line per model a Copilot role uses, by its exact spelling here (`sonnet`, `opus`, `fable` or a full `claude-*` name), each mapped to a Copilot id of the same family (`claude-sonnet-…`, `claude-opus-…` or `claude-fable-…`). It is honoured only from the owner's profile, never from a project's `factory.md` or a stage line (`factory-config check` reports one there as `model-table-outside-profile`), so these defaults hold none. A Copilot role whose model has no line is `model-unmapped`, an id outside its model's family is `model-below-floor`, and a role's effort that the mapped id doesn't take is `effort-unsupported`; an id with no verified list of efforts passes, with a note. Claude Code has no table: `engines.claude.models.*` is `unknown-key`.
@@ -99,8 +99,8 @@ A project starts from the nearest shape, and its own lines adjust from there.
 
 | Shape | For | Starts with |
 |---|---|---|
-| `prototype` | learning or throwaway | builders and task reviews; no scenarios or milestone reviewers |
-| `tool` | small, for the owner | plus an architecture reviewer and a final review |
+| `prototype` | learning or throwaway | every role, scenarios, stand-ins, as `product`: since 0.5.0 a shape turns no check off |
+| `tool` | small, for the owner | every role, scenarios, stand-ins, as `product` |
 | `product` | for others, or long-lived | every role, scenarios, stand-ins |
 | `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
 
@@ -117,7 +117,7 @@ The project's `size`, or a piece of work's, fills each budget that no line sets,
 
 ## The stages
 
-- `exploring`: no scenarios and no architecture reviews, for spikes.
+- `exploring`: for spikes; since 0.5.0 it turns no check off.
 - `building`: the defaults as they are.
 - `hardening`: deeper security and scenario checks, and no new features without the owner.
 - `maintaining`: small changes with a lighter process: the coordinator proposes `small` for each new piece of work (`intake.default-size: small`), which sends it through small work's light lane.
@@ -187,7 +187,7 @@ intake.default-size: project
 timeout.minutes: 120
 deploy.timeout-minutes: 10
 scenarios.depth: standard
-security.review-designs: false
+security.review-designs: true
 sandbox.code-root: ~/repos
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans
@@ -215,20 +215,8 @@ presets.autonomous.gates.milestone-summary: inform
 presets.autonomous.gates.merge: coordinator
 presets.autonomous.gates.new-feature: coordinator
 
-# Shapes (design §8a). product turns nothing off.
-shapes.prototype.roles.design-reviewer.enabled: false
-shapes.prototype.roles.architecture-reviewer.enabled: false
-shapes.prototype.roles.security-reviewer.enabled: false
-shapes.prototype.roles.scenario-writer.enabled: false
-shapes.prototype.roles.verifier.enabled: false
-shapes.prototype.roles.final-reviewer.enabled: false
-shapes.prototype.roles.stand-in-builder.enabled: false
-shapes.prototype.scenarios.depth: none
-shapes.tool.roles.security-reviewer.enabled: false
-shapes.tool.roles.scenario-writer.enabled: false
-shapes.tool.roles.verifier.enabled: false
-shapes.tool.roles.stand-in-builder.enabled: false
-shapes.tool.scenarios.depth: none
+# Shapes (design §8a): prototype, tool, product and critical. Since 0.5.0 no shape turns a check
+# off, so prototype, tool and product set nothing here; critical raises.
 shapes.critical.security.review-designs: true
 shapes.critical.scenarios.depth: deep
 shapes.critical.board.size: 5
@@ -247,9 +235,8 @@ sizes.small.fix-rounds.cap: 3
 sizes.medium.fix-rounds.cap: 5
 sizes.large.fix-rounds.cap: 5
 
-# Stages (design §8a)
-stages.exploring.scenarios.depth: none
-stages.exploring.roles.architecture-reviewer.enabled: false
+# Stages (design §8a): exploring, building, hardening and maintaining. Since 0.5.0 no stage turns a
+# check off, so exploring and building set nothing here.
 stages.hardening.roles.security-reviewer.effort: xhigh
 stages.hardening.scenarios.depth: deep
 stages.hardening.gates.new-feature: owner
