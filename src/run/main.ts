@@ -359,7 +359,16 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     }
     r.warn(err);
     if (r.ended) return r.end({ state: "failed" });
-    return r.end({ state: "failed", reason: err.code, failure: err.code, ...kept() }, 1);
+    return r.end(
+      {
+        state: "failed",
+        reason: err.code,
+        failure: err.code,
+        ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS } : {}),
+        ...kept(),
+      },
+      1,
+    );
   }
 }
 

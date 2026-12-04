@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import type { WriteStream } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { SANDBOX_EXEC } from "./setup.ts";
@@ -134,14 +135,16 @@ export async function runWorker(
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const startMs = Date.now();
+  // Gaps are measured on the monotonic clock, so a step of the wall clock can't skew them.
+  const startMs = performance.now();
   const outputErrors: string[] = [];
   // The longest gap between two lines so far, and the last line's time (the start's before one).
   let longestMs = 0;
   let lastMs = startMs;
   readLines(child.stdout, (line, atMs) => {
-    longestMs = Math.max(longestMs, atMs - lastMs);
-    lastMs = atMs;
+    const nowMs = performance.now();
+    longestMs = Math.max(longestMs, nowMs - lastMs);
+    lastMs = nowMs;
     if (line !== undefined) o.onLine?.(line, atMs);
   });
   const open = new Set(["log.jsonl", "stderr.log"]);
@@ -162,7 +165,7 @@ export async function runWorker(
   let exitMs = startMs;
   const code = new Promise<number | null>((resolve) => {
     const ended = (exit: number | null): void => {
-      exitMs = Date.now();
+      exitMs = performance.now();
       o.onExit?.();
       resolve(exit);
     };
