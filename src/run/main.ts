@@ -15,7 +15,7 @@ import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { committing } from "./roles.ts";
-import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
+import { checkCap, checkContinue, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
 import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
@@ -33,7 +33,7 @@ export interface RunIo extends SetupRunIo {
   lockWaitMs?: number;
 }
 
-function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunRecord {
+function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
   return {
     id: p.id,
     role: plan.role.name,
@@ -48,9 +48,10 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     timeoutMinutes: plan.timeoutMinutes,
     ...(plan.engine.stallMeaningful ? { stallMinutes: plan.stall.minutes } : {}),
     ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
-    ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
-    ...(args.work !== undefined ? { work: args.work } : {}),
-    ...(args.task !== undefined ? { task: args.task } : {}),
+    ...(plan.milestone !== undefined ? { milestone: plan.milestone } : {}),
+    ...(plan.work !== undefined ? { work: plan.work } : {}),
+    ...(plan.task !== undefined ? { task: plan.task } : {}),
+    ...(plan.continues !== undefined ? { continues: plan.continues.from } : {}),
     plugin,
     base: plan.base,
     branch: p.branch,
@@ -146,11 +147,13 @@ function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): { integrity: str
  * left in the worktrees (`kept`): no run stays `running`, and nothing is left unrecorded.
  */
 async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plugin: string): Promise<number> {
-  // 6. Under the runs' lock: the cap, the id, then at once its status, so no run folder is without one.
+  // 6. Under the runs' lock: a continue's run not continued already, the cap, the id, then at once
+  // its status, so no run folder is without one.
   const { p, r } = withLock(plan.runsDir, () => {
+    checkContinue(plan);
     checkCap(plan);
     const p = place(plan, args, claimRunId(plan.runsDir, args.run));
-    const r = new RunRecorder(p.runDir, firstRecord(plan, args, p, plugin), io);
+    const r = new RunRecorder(p.runDir, firstRecord(plan, p, plugin), io);
     r.write();
     return { p, r };
   });

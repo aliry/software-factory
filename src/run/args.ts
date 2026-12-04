@@ -5,7 +5,7 @@ import { EFFORTS } from "../config/resolve.ts";
 import type { Effort } from "../config/resolve.ts";
 
 export const USAGE = [
-  "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
+  "usage: factory-run <role> --brief <file> (--base <commit-ish> | --continues <run-id>) [--run rNNNN] [--input <path>]… [--model M --effort E]",
   "            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
@@ -19,6 +19,7 @@ export interface RunArgs {
   role: string;
   /** Absolute. */
   brief: string;
+  /** As given; empty with `--continues`, whose base `prepare` takes from the old run's record. */
   base: string;
   /** A neutral id the coordinator asks for (R8); otherwise the runner allocates one. */
   run?: string;
@@ -33,6 +34,8 @@ export interface RunArgs {
   work?: string;
   /** The run's task (`TASK_FORM`), recorded in `run.json`; given only with `--work` and `--milestone`. */
   task?: string;
+  /** The stopped run this run continues (spec 5.6.5): its base, work, milestone and task come from that run's record. */
+  continues?: string;
   keep: boolean;
   spike: boolean;
   dryRun: boolean;
@@ -144,6 +147,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
         milestone: { type: "string" },
         work: { type: "string" },
         task: { type: "string" },
+        continues: { type: "string" },
         workspace: { type: "string" },
         keep: { type: "boolean" },
         spike: { type: "boolean" },
@@ -162,12 +166,17 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   if (rest.length > 0) throw usage(`unexpected argument: ${rest[0]}`);
   if (!ROLE_NAME.test(role)) throw usage(`not a role name: ${role}`);
   if (!v.brief) throw usage("--brief is required");
-  if (!v.base) throw usage("--base is required");
+  if (v.continues !== undefined) {
+    if (!RUN_ID_FORM.test(v.continues)) throw usage(`--continues must name a run, as r0001: ${v.continues}`);
+    if (v.base !== undefined) throw usage("--base can't be given with --continues: the base is the old run's");
+    if (v.spike) throw usage("--spike can't be given with --continues");
+  } else if (!v.base) throw usage("--base is required");
   if (v.run !== undefined && !RUN_ID_FORM.test(v.run)) throw usage(`--run must look like r0001: ${v.run}`);
   if (v.milestone !== undefined && !MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
   if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${v.work}`);
   if (v.task !== undefined && !TASK_FORM.test(v.task)) throw usage(`--task must be <n>, F<n> or suite: ${v.task}`);
-  if (v.task !== undefined && (v.work === undefined || v.milestone === undefined)) {
+  // A continue's work and milestone come from the old run's record (`continueFrom`).
+  if (v.task !== undefined && v.continues === undefined && (v.work === undefined || v.milestone === undefined)) {
     throw usage("--task needs --work and --milestone");
   }
   const effort = v.effort;
@@ -183,7 +192,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   return {
     role,
     brief: resolve(cwd, v.brief),
-    base: v.base,
+    base: v.base ?? "",
     run: v.run,
     inputs: (v.input ?? []).map((p) => resolve(cwd, p)),
     model: v.model,
@@ -192,6 +201,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
     milestone: v.milestone,
     work: v.work,
     task: v.task,
+    ...(v.continues !== undefined ? { continues: v.continues } : {}),
     keep: v.keep ?? false,
     spike: v.spike ?? false,
     dryRun: v["dry-run"] ?? false,

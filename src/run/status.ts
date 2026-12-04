@@ -59,6 +59,8 @@ export interface RunRecord {
   work?: string;
   /** The run's task (`--task`, `TASK_FORM`), when given. */
   task?: string;
+  /** The stopped run this one continues (`--continues`, spec 5.6.5), whose record gave its base, work, milestone and task. */
+  continues?: string;
   /** The version of the plugin whose runner wrote the record (older records lack it: "unrecorded"). */
   plugin?: string;
   /** The base commit's sha. */

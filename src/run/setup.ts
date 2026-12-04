@@ -30,7 +30,7 @@ import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
-import { FactoryError } from "../lib/errors.ts";
+import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { pinnedGit } from "../lib/pinned-git.ts";
@@ -49,6 +49,7 @@ import {
   stageInputs,
 } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
+import { whyRunMayLive } from "./control.ts";
 import { workerPathOf, workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
 import type { SandboxPaths } from "./profile.ts";
@@ -140,6 +141,12 @@ export interface Plan {
   budget: Budget | undefined;
   /** The base commit's full id. */
   base: string;
+  /** The run's milestone, work and task: as given, or, for a continue, the old run's (`continueFrom`). */
+  milestone?: string;
+  work?: string;
+  task?: string;
+  /** For a continue (`--continues`): the old run, and whether the base is its head or its base. */
+  continues?: { from: string; took: "head" | "base" };
   brief: string;
   prompt: string;
   /** As given (absolute): staged under their basenames. */
@@ -368,6 +375,92 @@ function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort
   return id;
 }
 
+/** What a continue takes from the old run's record (spec 5.6.5). */
+export interface Continued {
+  base: string;
+  work?: string;
+  milestone?: string;
+  task?: string;
+}
+
+/**
+ * Refuses `already-continued` (65) when a run in `records` already `continues` run `id`, so a chain
+ * is continued from its newest run and no run's work is left behind.
+ */
+function notContinued(id: string, records: readonly RunRecord[]): void {
+  const by = records.find((r) => r.continues === id);
+  if (by !== undefined) {
+    throw refuse("already-continued", `${by.id} already continues ${id}: continue the newest run of the chain`);
+  }
+}
+
+/**
+ * True when a continue of `old` starts from its head: its branch was brought back with a head, and
+ * its record doesn't say it doesn't commit (a record before 0.4.0 has no `commits`; R124). Only a
+ * committing run's branch is ever fetched, so `fetched` with a `head` already means it committed.
+ */
+const takesHead = (old: RunRecord): old is RunRecord & { head: string } =>
+  old.commits !== false && old.fetched === true && old.head !== undefined;
+
+/**
+ * What a continue of `old` takes from its record (spec 5.6.5, S60): the base is `old`'s brought-back
+ * head when its role commits and its branch came back (`fetched`), else `old`'s own base (it saved
+ * nothing); the work, milestone and task are `old`'s. Refuses (65) `continue-mismatch`, naming the
+ * field, for another role than `old`'s, or a `--work`, `--milestone` or `--task` given that isn't
+ * `old`'s; and `already-continued` when a run in `records` continues `old` already.
+ */
+export function continueFrom(old: RunRecord, args: RunArgs, records: readonly RunRecord[]): Continued {
+  if (args.role !== old.role) {
+    throw refuse("continue-mismatch", `role: ${old.id} is a run of ${old.role}, not of ${args.role}`);
+  }
+  for (const field of ["work", "milestone", "task"] as const) {
+    const given = args[field];
+    if (given !== undefined && given !== old[field]) {
+      throw refuse("continue-mismatch", `${field}: ${old.id}'s ${field} is ${old[field] ?? "none"}, not ${given}`);
+    }
+  }
+  notContinued(old.id, records);
+  return {
+    base: takesHead(old) ? old.head : old.base,
+    ...(old.work !== undefined ? { work: old.work } : {}),
+    ...(old.milestone !== undefined ? { milestone: old.milestone } : {}),
+    ...(old.task !== undefined ? { task: old.task } : {}),
+  };
+}
+
+/**
+ * `given` with what its continue takes from run `id`'s record (`continueFrom`), before the base is
+ * resolved. Refuses (65) `unknown-run` (no such run folder), `bad-run-record` (its record, or any
+ * run's, can't be read for any reason, a link's `record-unreadable` included, as `--close` maps
+ * them: `readRecords`, since any of them may be one that continues it), `run-live`
+ * (it may still live, so its branch could move after this read: `whyRunMayLive`), and
+ * `continueFrom`'s refusals.
+ */
+function continuing(given: RunArgs, id: string, runsDir: string, project: string): { args: RunArgs; continues: NonNullable<Plan["continues"]> } {
+  if (!existsSync(join(runsDir, id))) throw refuse("unknown-run", `no run ${id} in runs/`);
+  let records: RunRecord[];
+  try {
+    records = readRecords(runsDir);
+  } catch (e) {
+    throw refuse("bad-run-record", toFactoryError(e).message);
+  }
+  const old = records.find((r) => r.id === id);
+  if (old === undefined) throw refuse("bad-run-record", `runs/${id} holds no record`);
+  const taken = continueFrom(old, given, records);
+  const live = whyRunMayLive(old, project);
+  if (live !== undefined) throw refuse("run-live", `${live}: stop it first (factory-run --stop)`);
+  return { args: { ...given, ...taken }, continues: { from: id, took: takesHead(old) ? "head" : "base" } };
+}
+
+/**
+ * Refuses `already-continued` (65) when a run already continues the one `plan` continues: called
+ * under the runs' lock, with the id's claim and first record, so of two continues of one run started
+ * together, one is refused.
+ */
+export function checkContinue(plan: Plan): void {
+  if (plan.continues !== undefined) notContinued(plan.continues.from, readRecords(plan.runsDir));
+}
+
 /**
  * Steps 1-5: a workspace `factory-init` made (`checkRegistered`, S13), at the plugin's migrations
  * (`checkUpgradeState`, R57), the settings, the repo the workspace recorded (`useRecordedRepo`,
@@ -375,9 +468,9 @@ function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort
  * base, the folders above the clones, the brief and the inputs, and what an open role never gets
  * (`preflight`). Every refusal here comes before anything is made.
  */
-export function prepare(args: RunArgs, io: RunIo): Plan {
+export function prepare(given: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
-  const loaded = loadConfig(args.workspace, l);
+  const loaded = loadConfig(given.workspace, l);
   checkRegistered(loaded.workspace, l);
   // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
   checkUpgradeState(loaded.workspace, l.pluginRoot);
@@ -392,6 +485,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   // Before any git runs in it: the repo the workspace recorded, never another, and from here on its
   // recorded path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);
+  const runsDir = join(c.workspace, "runs");
+  // A continue's base, work, milestone and task, from the old run's record, before any of them is used.
+  const continued = given.continues === undefined ? undefined : continuing(given, given.continues, runsDir, project);
+  const args = continued?.args ?? given;
 
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
   // Before an id is claimed: a forgotten `--task` can never pass for a fix task (spec 6.4).
@@ -418,7 +515,6 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   const verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${args.base}^{commit}`];
   const base = run("git", ["-C", repo, ...verify], { env });
   if (base.status !== 0) throw refuse("bad-base", `not a commit in the repo: ${args.base}`);
-  const runsDir = join(c.workspace, "runs");
   if (args.task !== undefined) checkSiblingBase(args, args.task, runsDir, repo, io.env, base.stdout.trim());
 
   const stray = ancestorClaudeMd(join(l.worktreesRoot, project));
@@ -479,6 +575,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     stall,
     budget,
     base: base.stdout.trim(),
+    ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
+    ...(args.work !== undefined ? { work: args.work } : {}),
+    ...(args.task !== undefined ? { task: args.task } : {}),
+    ...(continued !== undefined ? { continues: continued.continues } : {}),
     brief,
     prompt,
     inputs: args.inputs,
@@ -620,7 +720,13 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `engine model: ${plan.engineModel}`,
     ...(plan.fableFallback ? ["fable fallback: true"] : []),
     ...plan.engine.stage(engineRun(plan, p), plan.prompt).map((f) => `staged: ${f.path}${f.readOnly ? " (read-only)" : ""}`),
-    `base: ${plan.base}`,
+    ...(plan.continues === undefined
+      ? [`base: ${plan.base}`]
+      : [
+          `continues: ${plan.continues.from}`,
+          `base: ${plan.base}  (${plan.continues.from}'s ${plan.continues.took})`,
+          ...(["work", "milestone", "task"] as const).map((k) => `${k}: ${plan[k] ?? "none"}  (from ${plan.continues?.from ?? ""})`),
+        ]),
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,
     `branch: ${plan.role.commits ? p.branch : `${p.branch} (made, never brought back: the role doesn't commit)`}`,
