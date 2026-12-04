@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { recordedProject } from "../config/repo-record.ts";
-import { EFFORTS, floorOf, meetsFloor, ROLES } from "../config/resolve.ts";
+import { EFFORTS, floorOf, meetsFloor, paceSettings, ROLES } from "../config/resolve.ts";
 import type { Effective, Effort, Floor } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
@@ -15,6 +15,7 @@ import { approvedPlan } from "../work/approved.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
 import { gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
 import type { Lane, LaneEvidence } from "./lane.ts";
+import { changedPaths, instructionLinks, pathClass, rawEntries } from "./paths.ts";
 import { readWaivers, waivedSet, waiverFloor } from "./waivers.ts";
 import type { WaiverEvent } from "./waivers.ts";
 
@@ -36,7 +37,10 @@ import type { WaiverEvent } from "./waivers.ts";
  * waiver lifts, never the milestones read as none; and any a merged builder run names. The
  * coordinator's commits, the one-parent commits of the range no run claims (`ownCommitsByRun`), and
  * in the survey and None lanes the range's diff from the merge base, may touch only the promotion
- * paths, as regular files (`uncovered`; R192).
+ * paths, as regular files (`uncovered`; R192). Unless `security.review-docs-and-tests` is `true`, a
+ * range's security review (the light work's, each milestone's) is lifted (`notRequired`) when its
+ * merged builder runs changed only docs and tests (5.7 item 5; R185 to R192, R196), and the light
+ * one's base needs only the heads of its runs that changed code (R191).
  */
 
 /** A required check: its name, its milestone for a milestone's check, and the run a task review is of. */
@@ -69,6 +73,11 @@ export type BarState = {
   earlyRuns: string[];
   /** The work's waived items, each with the owner's words from the block that waived it. */
   waived: { item: string; said: string }[];
+  /**
+   * Each security review the docs-and-tests rule lifted (spec 5.7 item 5; R190): `docs and tests only
+   * (<n> paths)`, `n` the distinct paths over the range's merged builder runs.
+   */
+  notRequired: { check: Check; why: string }[];
 };
 
 /** Each check's library role, and the waiver item that lifts it (none for the task review and the suite run). */
@@ -267,23 +276,6 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
 
 /** A side's mode a promotion path may have: a regular file's, or none (absent). */
 const REGULAR = new Set(["100644", "100755", "000000"]);
-/** A `--raw` line with `--no-renames`: `:<mode> <mode> <oid> <oid> <status>`. */
-const RAW_META = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+(?:\.\.\.)? [0-9a-f]+(?:\.\.\.)? [A-Z]\d*$/;
-
-/** `--raw --no-renames -z` output's entries, each a path and its two modes; anything else is `ancestry-unknown`. */
-function rawEntries(z: string, what: string): { path: string; modes: [string, string] }[] {
-  const fields = z.split("\0");
-  if (fields.at(-1) === "") fields.pop();
-  if (fields.length % 2 !== 0) throw unknownAncestry(`${what} printed an odd count of fields`);
-  const out: { path: string; modes: [string, string] }[] = [];
-  for (let i = 0; i < fields.length; i += 2) {
-    const m = RAW_META.exec(fields[i] ?? "");
-    const path = fields[i + 1] ?? "";
-    if (m === null || path === "") throw unknownAncestry(`${what} printed a line it doesn't know`);
-    out.push({ path, modes: [m[1] ?? "", m[2] ?? ""] });
-  }
-  return out;
-}
 
 /** A repo-relative folder setting in a tree path's form (`docs/plans`, or `""` for the top); `gatherEvidence` checked it. */
 function folderOf(c: Effective, key: string): string {
@@ -382,6 +374,82 @@ function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main:
   return uncovered;
 }
 
+/** `docs and tests only (<n> paths)`. */
+const docsAndTestsWhy = (n: number): string => `docs and tests only (${n} ${n === 1 ? "path" : "paths"})`;
+
+/**
+ * The docs-and-tests rule (spec 5.7 item 5; R185 to R192, R196; amendment T42 e1) over `reqs`, for
+ * each security review of a range (the light work's, each milestone's) holding a merged builder run;
+ * a range with none keeps its review (R190). Each run's paths are `changedPaths` from its base to its
+ * head; a run whose head, merge or base the repo lacks, or whose diff lists no path, changed code
+ * (R192). When a run would count as docs and tests only, the trees at the range's two ends (its first
+ * run's base, by id, and `work/<slug>`'s tip) give the instruction links' targets (`instructionLinks`),
+ * each passed with `<t>/**` beside `promptFiles`, and every run's paths are classed again. With no
+ * run of code and no link unfollowed, the review goes to `notRequired`; else the light review's base
+ * needs only the heads of the runs that changed code (R191), or every merged head when a link is
+ * unfollowed. A failed read is `ancestry-unknown`.
+ */
+function docsAndTests(
+  o: { g: PinnedGit; slug: string },
+  repo: string,
+  ev: LaneEvidence,
+  reqs: readonly Requirement[],
+  promptFiles: readonly string[],
+): { reqs: Requirement[]; notRequired: BarState["notRequired"] } {
+  const { g } = o;
+  const merged = mergedBuilders(ev).sort((a, b) => idNumber(a.id) - idNumber(b.id));
+  const runsOf = (q: Requirement): RunRecord[] =>
+    q.check.name !== "security review" ? [] : merged.filter((r) => q.check.milestone === undefined || r.milestone === q.check.milestone);
+  if (!reqs.some((q) => runsOf(q).length > 0)) return { reqs: [...reqs], notRequired: [] };
+
+  const looked = batchCheck(g, repo, [...new Set(merged.flatMap((r) => [r.base, r.head ?? ""]))]);
+  const has = (sha: string | undefined): sha is string => sha !== undefined && looked.get(sha) === "commit";
+  const paths = new Map<string, { path: string; modes: string[] }[]>();
+  for (const r of merged) {
+    if (ev.merged.get(r.id) === "merged" && has(r.base) && has(r.head)) paths.set(r.id, changedPaths(g, repo, r.base, r.head));
+  }
+  const codeRun = (r: RunRecord, globs: readonly string[]): boolean => {
+    const entries = paths.get(r.id) ?? [];
+    return entries.length === 0 || entries.some((e) => pathClass(e.path, e.modes, globs) === "code");
+  };
+  const trees = new Map<string, ReturnType<typeof instructionLinks>>();
+  let tip: string | undefined | null = null;
+
+  const notRequired: BarState["notRequired"] = [];
+  const out: Requirement[] = [];
+  for (const q of reqs) {
+    const runs = runsOf(q);
+    if (runs.length === 0 || runs.every((r) => codeRun(r, promptFiles))) {
+      out.push(q);
+      continue;
+    }
+    if (tip === null) tip = commitOf(g, repo, `refs/heads/work/${o.slug}`, true);
+    let unfollowed = false;
+    const targets: string[] = [];
+    // The first run's base as `batchCheck` found it; the tip as `commitOf` read it.
+    for (const end of [has(runs[0]?.base) ? runs[0]?.base : undefined, tip]) {
+      if (end === undefined) {
+        unfollowed = true;
+        continue;
+      }
+      let links = trees.get(end);
+      if (links === undefined) {
+        links = instructionLinks(g, repo, end, promptFiles);
+        trees.set(end, links);
+      }
+      if (links.unfollowed.length > 0) unfollowed = true;
+      targets.push(...links.targets);
+    }
+    const globs = [...promptFiles, ...targets.flatMap((t) => [t, `${t}/**`])];
+    const code = new Set(runs.filter((r) => codeRun(r, globs)).map((r) => r.id));
+    if (unfollowed) out.push(q);
+    else if (code.size === 0) {
+      notRequired.push({ check: q.check, why: docsAndTestsWhy(new Set(runs.flatMap((r) => (paths.get(r.id) ?? []).map((e) => e.path))).size) });
+    } else out.push(q.heads === undefined ? q : { ...q, heads: q.heads.filter((h) => code.has(h.run)) });
+  }
+  return { reqs: out, notRequired };
+}
+
 /** The waived items, each with the words of the last `waive` block that waived it. */
 function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<string>): { item: string; said: string }[] {
   return [...items].map((item) => {
@@ -435,10 +503,15 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
   };
 
   const plan = lane === "full" ? planMilestones(o, repo, ev) : { milestones: [] };
-  const reqs = requirements(lane, survey, ev, o.c, runsDir, plan.milestones).filter((q) => {
+  const pace = paceSettings(o.c);
+  const required = requirements(lane, survey, ev, o.c, runsDir, plan.milestones).filter((q) => {
     const item = CHECKS[q.check.name]?.item;
     return item === undefined || !items.has(item);
   });
+  // At `security.review-docs-and-tests: true` nothing is lifted and every merged head counts (S43).
+  const { reqs, notRequired } = pace.reviewDocsAndTests
+    ? { reqs: required, notRequired: [] }
+    : docsAndTests(o, repo, ev, required, pace.promptFiles);
 
   // Every sha an ancestry check reads is looked up first, so git is never asked about one it lacks.
   const ancestral = reqs.filter((q) => q.heads !== undefined);
@@ -535,7 +608,7 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
   }
 
   const uncovered = coordinatorCommits(o, repo, runsDir, lane);
-  return { slug: o.slug, lane, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items) };
+  return { slug: o.slug, lane, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
 }
 
 /** A check as the message names it: `security review`, `architecture review M2`, `task review of r0211`. */

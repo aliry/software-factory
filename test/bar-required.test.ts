@@ -8,6 +8,7 @@ import { barState, barUnmet, countedRun } from "../src/bar/required.ts";
 import type { BarState, Check } from "../src/bar/required.ts";
 import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
+import { resolveLayers } from "../src/config/resolve.ts";
 import type { Effort } from "../src/config/resolve.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import type { PinnedGit } from "../src/lib/pinned-git.ts";
@@ -581,6 +582,345 @@ describe("the suite run", () => {
     assert.equal(s.missing[0]?.why, `none at or after ${sha7(head)}`);
     check(f, "r0010", "builder", { task: "suite" });
     assertClean(state(f));
+  });
+});
+
+/** A builder run of the work changing `files`, made at the work's tip (or `r.base`) and merged; its head. */
+function builtWith(f: BarFixture, id: string, files: Record<string, string | null>, r: Partial<RunRecord> = {}): string {
+  check(f, id, "builder", { task: id.slice(-1), ...r });
+  return mergeRun(f, id, files).head ?? "";
+}
+
+/** A commit on `branch` making `path` a link to `target`; the new sha. */
+function linkOn(f: BarFixture, branch: string, path: string, target: string): string {
+  f.git("checkout", "-q", branch);
+  mkdirSync(dirname(join(f.repo, path)), { recursive: true });
+  symlinkSync(target, join(f.repo, path));
+  f.git("add", "--", path);
+  f.git("commit", "-q", "-m", `link ${path}`);
+  return f.git("rev-parse", "HEAD");
+}
+
+/** `main` and `work/<slug>` moved to a commit holding `make`'s change, before any run. */
+function atStart(f: BarFixture, make: () => void): void {
+  make();
+  f.git("checkout", "-q", "main");
+  f.git("branch", "-f", `work/${f.slug}`, "main");
+}
+
+/** Pace lines at `layer` (a stage line included), folded as `resolveLayers` folds them into `c.values` (Task 41). */
+function paceLine(f: BarFixture, layer: "defaults" | "profile" | "project", lines: Record<string, string>): void {
+  const profile = f.c.layers.profile ?? { source: "profile", entries: new Map<string, string>() };
+  f.c.layers = { ...f.c.layers, profile };
+  for (const [k, v] of Object.entries(lines)) f.c.layers[layer]?.entries.set(k, v);
+  const folded = resolveLayers(f.c.layers, f.workspace, layoutOf(f));
+  for (const key of ["security.review-docs-and-tests", "security.prompt-files"]) {
+    const v = folded.values.get(key);
+    if (v === undefined) f.c.values.delete(key);
+    else f.c.values.set(key, v);
+  }
+}
+
+/** A light work whose builders r0001 (`docs/a.md`) and r0002 (`test/a.test.ts`) merged, each with its task review, and a suite run. */
+function docsWork(t: TestContext, before?: (f: BarFixture) => void): BarFixture {
+  const f = fixture(t);
+  if (before !== undefined) atStart(f, () => before(f));
+  f.status("size: small\nchange-v1: approved\n");
+  const a = builtWith(f, "r0001", { "docs/a.md": "a\n" });
+  const b = builtWith(f, "r0002", { "test/a.test.ts": "x\n" });
+  check(f, "r0003", "task-reviewer", { base: a });
+  check(f, "r0004", "task-reviewer", { base: b });
+  check(f, "r0005", "builder", { task: "suite" });
+  return f;
+}
+
+describe("docs and tests only (spec 5.7 item 5; S43, S68; R185 to R192, R196)", () => {
+  test("a light work whose every merged builder run changed only docs and tests needs no security review", (t) => {
+    const f = docsWork(t);
+    const s = state(f);
+    assertClean(s);
+    assert.deepEqual(s.notRequired, [{ check: { name: "security review" }, why: "docs and tests only (2 paths)" }]);
+    assert.ok(!names(s.met).includes("security review"));
+  });
+
+  test("one more run touching src/a.ts makes it required, met only at a base holding that run's head, not a later docs run's (R191)", (t) => {
+    const f = docsWork(t);
+    const before = tip(f);
+    const code = builtWith(f, "r0006", { "src/a.ts": "export {};\n" });
+    check(f, "r0007", "task-reviewer", { base: code });
+    const holding = tip(f);
+    const later = builtWith(f, "r0008", { "docs/b.md": "b\n" });
+    check(f, "r0009", "task-reviewer", { base: later });
+    check(f, "r0010", "builder", { task: "suite" });
+    let s = state(f);
+    assert.deepEqual(s.notRequired, []);
+    assert.deepEqual(names(s.missing), ["security review r0006"]);
+    assert.equal(s.missing[0]?.why, `none at or after ${sha7(code)}`);
+    check(f, "r0011", "security-reviewer", { base: before });
+    assert.deepEqual(names(state(f).missing), ["security review r0006"]);
+    check(f, "r0012", "security-reviewer", { base: holding });
+    s = state(f);
+    assertClean(s);
+    assert.equal(s.met.find((m) => m.check.name === "security review")?.run, "r0012");
+
+    paceLine(f, "project", { "security.review-docs-and-tests": "true" });
+    s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0008"], "S43's full ancestry");
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  for (const layer of ["defaults", "profile", "project", "stage"] as const) {
+    test(`security.review-docs-and-tests: true at the ${layer} layer requires every review`, (t) => {
+      const f = docsWork(t);
+      if (layer === "stage") paceLine(f, "project", { stage: "building", "stages.building.security.review-docs-and-tests": "true" });
+      else paceLine(f, layer, { "security.review-docs-and-tests": "true" });
+      const s = state(f);
+      assert.deepEqual(names(s.missing), ["security review r0002"]);
+      assert.deepEqual(s.notRequired, []);
+    });
+  }
+
+  test("a security.prompt-files glob naming a run's doc keeps the review", (t) => {
+    const f = docsWork(t);
+    paceLine(f, "profile", { "security.prompt-files": "docs/*.md" });
+    assert.deepEqual(names(state(f).missing), ["security review r0001"]);
+  });
+
+  test("a merged builder run whose diff lists no path keeps the review required (R192)", (t) => {
+    const f = docsWork(t);
+    const empty = builtWith(f, "r0006", {});
+    check(f, "r0007", "task-reviewer", { base: empty });
+    check(f, "r0008", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0006"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("a run bumping a gitlink a .gitmodules ignore = all hides, with docs/a.md, keeps it required (R192)", (t) => {
+    const f = fixture(t);
+    const gitmodules = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n';
+    atStart(f, () => {
+      f.git("checkout", "-q", "main");
+      writeFileSync(join(f.repo, ".gitmodules"), gitmodules);
+      f.git("add", ".gitmodules");
+      f.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+      f.git("commit", "-q", "-m", "a submodule");
+    });
+    f.status("size: small\nchange-v1: approved\n");
+    f.git("checkout", "-q", "-B", "factory/r0001", "main");
+    f.git("update-index", "--cacheinfo", `160000,${"2".repeat(40)},sub`);
+    const head = builtWith(f, "r0001", { "docs/a.md": "a\n" });
+    const shown = run("git", ["-C", f.repo, "diff", "--name-only", `${head}^`, head], { env: f.env }).stdout;
+    assert.equal(shown.trim(), "docs/a.md", "without the override, git hides the gitlink");
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("a run whose head changes src/x.ts, replaced by a docs-only fake, keeps it required (R192; review D, D4)", (t) => {
+    const f = fixture(t);
+    f.status("size: small\nchange-v1: approved\n");
+    const r = check(f, "r0001", "builder", { task: "1" });
+    const head = mergeRun(f, "r0001", { "src/x.ts": "export {};\n" }).head ?? "";
+    const fake = f.commit("fake", { "docs/a.md": "a\n" }, "a fake", r.base);
+    f.git("replace", head, fake);
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("a failed git diff is ancestry-unknown, never a pass", (t) => {
+    const f = docsWork(t);
+    const g: PinnedGit = {
+      ...f.g,
+      read: (dir, args, o) => (args.includes("--no-ext-diff") ? { status: 128, stdout: "", stderr: "fatal: broken\n" } : f.g.read(dir, args, o)),
+    };
+    assert.throws(() => state(f, g), refusal("ancestry-unknown"));
+  });
+
+  test("a range of code runs only reads no tree", (t) => {
+    const { f } = lightWork(t);
+    const reads: string[][] = [];
+    const g: PinnedGit = { ...f.g, read: (dir, args, o) => (reads.push(args), f.g.read(dir, args, o)) };
+    assertClean(state(f, g));
+    assert.ok(!reads.some((a) => a.includes("ls-tree")));
+  });
+});
+
+describe("instruction links (R196; review D, d3; amendment T42 e1)", () => {
+  const guide = (f: BarFixture): void => {
+    f.commit("main", { "docs/agent-guide.md": "the guide\n" }, "a guide");
+    linkOn(f, "main", "CLAUDE.md", "docs/agent-guide.md");
+  };
+
+  /** A light work whose one builder r0001 changed only `files`, with its task review and a suite run. */
+  function onlyRun(f: BarFixture, files: Record<string, string>): void {
+    f.status("size: small\nchange-v1: approved\n");
+    const head = builtWith(f, "r0001", files);
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "builder", { task: "suite" });
+  }
+
+  test("with CLAUDE.md a link to docs/agent-guide.md at the range's base, a run changing only the guide keeps the review", (t) => {
+    const f = fixture(t);
+    atStart(f, () => guide(f));
+    onlyRun(f, { "docs/agent-guide.md": "changed\n" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("so does the link at the range's head alone", (t) => {
+    const f = fixture(t);
+    atStart(f, () => f.commit("main", { "docs/agent-guide.md": "the guide\n" }, "a guide"));
+    onlyRun(f, { "docs/agent-guide.md": "changed\n" });
+    assert.deepEqual(state(f).notRequired.length, 1);
+    linkOn(f, `work/${f.slug}`, "CLAUDE.md", "docs/agent-guide.md");
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("with .claude/agents a link to ../handbook, a run changing only handbook/a.md keeps it", (t) => {
+    const f = fixture(t);
+    atStart(f, () => {
+      f.commit("main", { "handbook/b.md": "b\n" }, "a handbook");
+      linkOn(f, "main", ".claude/agents", "../handbook");
+    });
+    onlyRun(f, { "handbook/a.md": "a\n" });
+    assert.deepEqual(names(state(f).missing), ["security review r0001"]);
+  });
+
+  for (const [what, target] of [
+    ["absolute", "/etc/x"],
+    ["above the top", "../x"],
+    ["outside ASCII", "docs/naïve.md"],
+    ["through another link", "docs/l/x.md"],
+  ] as const) {
+    test(`with an instruction link the bar can't follow (${what}), a docs-only range keeps it`, (t) => {
+      const f = fixture(t);
+      atStart(f, () => {
+        if (what === "through another link") linkOn(f, "main", "docs/l", "../src");
+        linkOn(f, "main", "CLAUDE.md", target);
+      });
+      onlyRun(f, { "docs/a.md": "a\n" });
+      const s = state(f);
+      assert.deepEqual(names(s.missing), ["security review r0001"]);
+      assert.deepEqual(s.notRequired, []);
+    });
+  }
+
+  test("an unfollowed link at the range's head alone keeps it too", (t) => {
+    const f = fixture(t);
+    onlyRun(f, { "docs/a.md": "a\n" });
+    linkOn(f, `work/${f.slug}`, "CLAUDE.md", "/etc/x");
+    assert.deepEqual(names(state(f).missing), ["security review r0001"]);
+  });
+
+  test("with CLAUDE.md a link to AGENTS.md only, a run changing only docs/a.md is lifted as before", (t) => {
+    const f = fixture(t);
+    atStart(f, () => {
+      f.commit("main", { "AGENTS.md": "rules\n" }, "agents");
+      linkOn(f, "main", "CLAUDE.md", "AGENTS.md");
+    });
+    onlyRun(f, { "docs/a.md": "a\n" });
+    const s = state(f);
+    assertClean(s);
+    assert.deepEqual(s.notRequired, [{ check: { name: "security review" }, why: "docs and tests only (1 path)" }]);
+  });
+
+  /** A code run A, then a docs run B merged after a security review at A's merge; true when the review is met. */
+  function reviewBeforeB(t: TestContext, before: (f: BarFixture) => void, bFiles: Record<string, string>): BarState {
+    const f = fixture(t);
+    atStart(f, () => before(f));
+    f.status("size: small\nchange-v1: approved\n");
+    const a = builtWith(f, "r0001", { "src/a.ts": "export {};\n" });
+    check(f, "r0002", "task-reviewer", { base: a });
+    check(f, "r0003", "security-reviewer");
+    const b = builtWith(f, "r0004", bFiles);
+    check(f, "r0005", "task-reviewer", { base: b });
+    check(f, "r0006", "builder", { task: "suite" });
+    return state(f);
+  }
+
+  test("with the link, a review at a base lacking run B's head (B changing the guide) is missing (e1)", (t) => {
+    const s = reviewBeforeB(t, (f) => guide(f), { "docs/agent-guide.md": "changed\n" });
+    assert.deepEqual(names(s.missing), ["security review r0004"]);
+    const plain = reviewBeforeB(t, (f) => f.commit("main", { "docs/agent-guide.md": "the guide\n" }, "a guide"), {
+      "docs/agent-guide.md": "changed\n",
+    });
+    assertClean(plain);
+  });
+
+  test("with an unfollowed link, a review at a base lacking any merged head is missing (e1)", (t) => {
+    const s = reviewBeforeB(t, (f) => linkOn(f, "main", "CLAUDE.md", "/etc/x"), { "docs/a.md": "a\n" });
+    assert.deepEqual(names(s.missing), ["security review r0004"]);
+  });
+});
+
+describe("docs and tests only, per milestone (full lane)", () => {
+  const PLAN2 = "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n\n## Milestone 2: docs\n\n### Task 2: two\n\nText.\n";
+  const M_CHECKS: [string, string][] = [
+    ["architecture review", "architecture-reviewer"],
+    ["security review", "security-reviewer"],
+    ["scenario writer", "scenario-writer"],
+    ["verifier", "verifier"],
+  ];
+
+  /** A full work of two milestones: M1's builder changed code; M2's, when `m2Docs`, only a doc. Every check but `omit`'s and M2's security review. */
+  function twoMilestones(t: TestContext, o: { m2Docs: boolean; omit?: string }): BarFixture {
+    const f = fixture(t);
+    const promoted = f.commit(`work/${f.slug}`, { "docs/plans/notesexport.md": PLAN2 }, "docs: notesexport plan");
+    f.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
+    writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), PLAN2);
+    const h1 = builtWith(f, "r0001", { "src/a.ts": "export {};\n" }, { base: mainSha(f), milestone: "M1" });
+    check(f, "r0002", "task-reviewer", { base: h1, milestone: "M1" });
+    if (o.m2Docs) {
+      const h2 = builtWith(f, "r0003", { "docs/a.md": "a\n", "docs/b.md": "b\n" }, { milestone: "M2", task: "2" });
+      check(f, "r0004", "task-reviewer", { base: h2, milestone: "M2" });
+    }
+    let n = 10;
+    for (const [name, role] of [
+      ["design check", "design-checker"],
+      ["design review", "design-reviewer"],
+      ["design security review", "security-reviewer"],
+      ["final review", "final-reviewer"],
+    ]) {
+      n += 1;
+      if (name !== o.omit) check(f, `r00${n}`, role ?? "");
+    }
+    for (const m of ["M1", "M2"]) {
+      for (const [name, role] of M_CHECKS) {
+        n += 1;
+        if (!(m === "M2" && name === "security review") && `${name} ${m}` !== o.omit) check(f, `r00${n}`, role, { milestone: m });
+      }
+    }
+    return f;
+  }
+
+  test("a milestone of docs and tests only is in notRequired as security review M2; its neighbour with a code run needs its own", (t) => {
+    let s = state(twoMilestones(t, { m2Docs: true }));
+    assertClean(s);
+    assert.deepEqual(s.notRequired, [{ check: { name: "security review", milestone: "M2" }, why: "docs and tests only (2 paths)" }]);
+    s = state(twoMilestones(t, { m2Docs: true, omit: "security review M1" }));
+    assert.deepEqual(names(s.missing), ["security review M1"]);
+    assert.deepEqual(names(s.notRequired), ["security review M2"]);
+  });
+
+  test("a milestone with no merged builder run keeps its review (R190)", (t) => {
+    const s = state(twoMilestones(t, { m2Docs: false }));
+    assert.deepEqual(names(s.missing), ["security review M2"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("the design security review is never lifted", (t) => {
+    const s = state(twoMilestones(t, { m2Docs: true, omit: "design security review" }));
+    assert.deepEqual(names(s.missing), ["design security review"]);
+    assert.deepEqual(names(s.notRequired), ["security review M2"]);
   });
 });
 
