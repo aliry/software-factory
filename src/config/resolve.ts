@@ -1183,7 +1183,8 @@ export function additionsOf(workspace: string, role: string): { text: string; li
 
 /**
  * The standing compromises of the workspace's `roles/` folder (spec 5.1.4, 6.2), listed with `lstat`
- * (names compared lowercase, as the file system finds them), each as
+ * (a file counts as a library role's when the file system's own lookup of that role's name finds it,
+ * so a case or `ſ` fold is caught, or when its name lowercased is that role's), each as
  * `standing-compromise: roles/<file>  (workspace): <why>`: a workspace file named for a library role
  * (`ROLES`, and every `roles/<name>.md` of the plugin), whatever it is or holds; an additions file,
  * `<name>.add.md`, for a role that judges or a name that is no library role's; and one for the
@@ -1203,24 +1204,42 @@ export function roleFileProblems(workspace: string, pluginRoot: string): string[
   if (existsSync(plugin)) {
     for (const file of readdirSync(plugin)) if (isRoleFile(file)) library.add(file.slice(0, -".md".length));
   }
+  // The file system's own lookup finds a file for a library role's name (APFS folds `ſ` to `s`,
+  // which `toLowerCase` doesn't); each listed file it finds is matched by its device and inode.
+  const dir = join(workspace, "roles");
+  const idOf = (st: Stats): string => `${st.dev}:${st.ino}`;
+  const found = (file: string): string | undefined => {
+    const st = lstatSync(join(dir, file), { throwIfNoEntry: false });
+    return st === undefined ? undefined : idOf(st);
+  };
+  const copies = new Set<string>();
+  const added = new Map<string, string>();
+  for (const role of library) {
+    const own = found(`${role}.md`);
+    if (own !== undefined) copies.add(own);
+    const add = found(`${role}.add.md`);
+    if (add !== undefined) added.set(add, role);
+  }
   const out: string[] = [];
   for (const file of files.sort()) {
+    const id = found(file);
     const name = file.toLowerCase();
-    if (!name.endsWith(".md") || name.startsWith("_")) continue;
-    const stem = name.slice(0, -".md".length);
+    const stem = name.endsWith(".md") ? name.slice(0, -".md".length) : name;
     let why: string | undefined;
-    if (stem.endsWith(".add")) {
-      const role = stem.slice(0, -".add".length);
-      if (!library.has(role)) {
-        why = `${role} is no library role; a custom role is edited in its own file, roles/${role}.md`;
-      } else if (!ADDS_TO.includes(role)) {
+    const addsTo = id === undefined ? undefined : added.get(id);
+    if ((id !== undefined && copies.has(id)) || (name.endsWith(".md") && library.has(stem))) {
+      why = "a workspace can't replace a library role; remove it, and put a lesson for the role in memory";
+    } else if (addsTo !== undefined || (name.endsWith(".add.md") && library.has(stem.slice(0, -".add".length)))) {
+      const role = addsTo ?? stem.slice(0, -".add".length);
+      if (!ADDS_TO.includes(role)) {
         why = "only the architect and the builder take additions; remove it, and put a lesson for the role in memory";
       } else {
         const read = readAdditions(workspace, role);
         if (typeof read === "string") why = read;
       }
-    } else if (library.has(stem)) {
-      why = "a workspace can't replace a library role; remove it, and put a lesson for the role in memory";
+    } else if (name.endsWith(".add.md") && !name.startsWith("_")) {
+      const role = stem.slice(0, -".add".length);
+      why = `${role} is no library role; a custom role is edited in its own file, roles/${role}.md`;
     }
     if (why !== undefined) out.push(`standing-compromise: roles/${escapeControls(file)}  (workspace): ${why}`);
   }
