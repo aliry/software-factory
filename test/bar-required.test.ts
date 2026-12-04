@@ -190,6 +190,29 @@ describe("the light lane's checks", () => {
     assert.ok(s.waived.some((w) => w.item === "security-review"));
   });
 
+  test("a task review at the work's tip, not at the builder's head, doesn't meet the task review", (t) => {
+    const { f, head } = lightWork(t, "task review");
+    assert.notEqual(tip(f), head);
+    check(f, "r0005", "task-reviewer", { base: tip(f) });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["task review r0001"]);
+    assert.ok(!s.met.some((m) => m.run === "r0005"));
+  });
+
+  test("one task review at the later builder's head doesn't meet the earlier builder's task review", (t) => {
+    const { f } = lightWork(t, "task review");
+    const later = built(f, "r0005").head ?? "";
+    check(f, "r0006", "task-reviewer", { base: later });
+    check(f, "r0007", "security-reviewer");
+    check(f, "r0008", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["task review r0001"]);
+    assert.deepEqual(
+      s.met.filter((m) => m.check.name === "task review").map((m) => [m.check.forRun, m.run]),
+      [["r0005", "r0006"]],
+    );
+  });
+
   test("no waiver meets the suite run", (t) => {
     const { f } = lightWork(t, "suite run");
     waive(f, ["prototype"]);
