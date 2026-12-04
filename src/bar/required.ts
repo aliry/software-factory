@@ -30,8 +30,10 @@ import type { WaiverEvent } from "./waivers.ts";
  * builder run with no milestone counts only after a counted final review (else `earlyRuns`), and is
  * then covered by its own task review or a final review holding its head (only the task review under
  * a `final-review` waiver). The full lane's milestones are the plan's (`readPlan`): the promoted
- * plan (`approvedPlan`) when its `<sha7>` names the commit of `work/<slug>` holding it, else the copy
- * at `work/<slug>`'s tip, never none (`plan-unpromoted`), and any a merged builder run names. The
+ * plan (`approvedPlan`) when its `<sha7>` names a commit of `work/<slug>` holding it, else, with no
+ * line `approvedPlan` parses, the copy at `work/<slug>`'s tip; a `<sha7>` naming no such commit, a
+ * later version's line with no `<sha7>`, or no copy at all, is the `missing` entry `plan`, which no
+ * waiver lifts, never the milestones read as none; and any a merged builder run names. The
  * coordinator's commits, the one-parent commits of the range no run claims (`ownCommitsByRun`), and
  * in the survey and None lanes the range's diff from the merge base, may touch only the promotion
  * paths, as regular files (`uncovered`; R192).
@@ -50,7 +52,9 @@ export type BarState = {
   met: { check: Check; run: string; note: string }[];
   /**
    * Each check with no counted run (`none`, `none at 3f4e5d6`, `none at or after 9a8b7c6`). For an
-   * ancestry check, `forRun` names the run whose head no counted run's base holds.
+   * ancestry check, `forRun` names the run whose head no counted run's base holds. A full lane whose
+   * plan can't be read has the entry `plan` first (`none: no plan copy at work/<slug>'s tip`, `none:
+   * plan-v<n>'s <sha7> is not a commit of work/<slug> holding it`), which no waiver lifts.
    */
   missing: { check: Check; why: string }[];
   /** The work's runs of a required check's role (or of a custom role) that don't count, with why. */
@@ -224,18 +228,19 @@ function fileAt(g: PinnedGit, repo: string, rev: string, path: string): string |
 }
 
 /**
- * The full lane's plan milestones (`M<n>`), `readPlan`'s refusals kept (S42, R192; the controller's
- * ruling on T11b). With a `plan-v<n>: promoted <sha7>` line in `STATUS.md`, the promoted plan
- * (`approvedPlan`), when its `<sha7>` names the promotion commit (a commit of `work/<slug>` whose
- * `<promote.plan-dir>/<slug>.md` is byte for byte that plan) and no later line the lane reads as
- * promoted names another version. With none, or a bare one, the copy at `work/<slug>`'s tip, read
- * through `pinnedGit`, never the working tree. Anything else, and a full lane with no plan copy at
- * all, is `plan-unpromoted` (65): the milestones are never read as none.
+ * The full lane's plan milestones (`M<n>`) (S42, R192; the controller's rulings on T11b). With a
+ * `plan-v<n>: promoted <sha7>` line in `STATUS.md` (`approvedPlan`'s), the promoted plan, when its
+ * `<sha7>` names a commit of `work/<slug>` whose `<promote.plan-dir>/<slug>.md` is byte for byte that
+ * plan and no later line the lane reads as promoted names another version. With no line
+ * `approvedPlan` parses (none, a bare one, or one with a trailing space), the copy at `work/<slug>`'s
+ * tip, read through `pinnedGit`, never the working tree. A `<sha7>` naming no such commit, a later
+ * version's line with no `<sha7>`, or no copy at the tip is no throw: the milestones are none and
+ * `none` says why, for `barState`'s `plan` entry, which no waiver lifts, so the milestones are never
+ * read as none at the landing. `readPlan`'s refusals, `approvedPlan`'s (a promoted plan file it
+ * can't read) and a git failure (`ancestry-unknown`) are thrown (65).
  */
-function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, repo: string, ev: LaneEvidence): string[] {
+function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, repo: string, ev: LaneEvidence): { milestones: string[]; none?: string } {
   const { g } = o;
-  const where = `proposals/${ev.slug}/STATUS.md`;
-  const unpromoted = (why: string): FactoryError => new FactoryError("plan-unpromoted", why, 65);
   const milestones = (text: string): string[] => readPlan(text).milestones.map((m) => `M${m.n}`);
   const path = inDir(folderOf(o.c, "promote.plan-dir"), `${ev.slug}.md`);
   const tip = commitOf(g, repo, `refs/heads/work/${ev.slug}`, true);
@@ -244,22 +249,20 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
     let last: string | undefined;
     for (const l of ev.statusLines) last = LANE_PROMOTED.exec(l)?.[1] ?? last;
     if (last !== String(plan.version)) {
-      throw unpromoted(`${where}'s last promoted line is plan-v${last ?? "?"}, not a plan-v<n>: promoted <sha7> line (plan-v${plan.version})`);
+      return { milestones: [], none: `none: plan-v${last ?? "?"}'s promoted line, after plan-v${plan.version}'s, names no <sha7>` };
     }
     const promoted = commitOf(g, repo, plan.promoted, true);
     const blob = promoted === undefined || tip === undefined || !isAncestor(g, repo, promoted, tip) ? undefined : fileAt(g, repo, promoted, path);
     if (blob === undefined || blobIdOf(plan.text, blob) !== blob) {
-      throw unpromoted(`${where}'s plan-v${plan.version}: promoted ${plan.promoted} names no commit of work/${ev.slug} whose ${path} is ${plan.path}`);
+      return { milestones: [], none: `none: plan-v${plan.version}'s ${plan.promoted} is not a commit of work/${ev.slug} holding it` };
     }
-    return milestones(plan.text.toString("utf8"));
+    return { milestones: milestones(plan.text.toString("utf8")) };
   }
   const blob = tip === undefined ? undefined : fileAt(g, repo, tip, path);
-  if (blob === undefined) {
-    throw unpromoted(`the full lane shows no plan to read: no plan-v<n>: promoted <sha7> line in ${where}, and no ${path} at work/${ev.slug}'s tip`);
-  }
+  if (blob === undefined) return { milestones: [], none: `none: no plan copy at work/${ev.slug}'s tip` };
   const r = g.read(repo, ["cat-file", "blob", blob]);
   if (r.status !== 0) throw unknownAncestry(`git cat-file of work/${ev.slug}:${path} failed (exit ${r.status ?? "signal"})`);
-  return milestones(r.stdout);
+  return { milestones: milestones(r.stdout) };
 }
 
 /** A side's mode a promotion path may have: a regular file's, or none (absent). */
@@ -396,7 +399,9 @@ function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<stri
  * workspace records (`recordedProject`; none recorded, none read). Refusals are 65: `bad-config`
  * (a library role with no floor in the plugin's defaults, and `gatherEvidence`'s), `bad-run-record`,
  * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`, and for the full
- * lane's plan `plan-unpromoted` and `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …).
+ * lane's plan `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …) and `approvedPlan`'s
+ * `plan-unpromoted` (a promoted plan file it can't read). A plan it can't find is no refusal: it is
+ * `missing`'s `plan` entry.
  */
 export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout }): BarState {
   const ev = gatherEvidence(o);
@@ -429,7 +434,8 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     return v;
   };
 
-  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o, repo, ev) : []).filter((q) => {
+  const plan = lane === "full" ? planMilestones(o, repo, ev) : { milestones: [] };
+  const reqs = requirements(lane, survey, ev, o.c, runsDir, plan.milestones).filter((q) => {
     const item = CHECKS[q.check.name]?.item;
     return item === undefined || !items.has(item);
   });
@@ -448,7 +454,8 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
   ]);
 
   const met: BarState["met"] = [];
-  const missing: BarState["missing"] = [];
+  // Not a requirement: no waiver filters it out (it is no 5.2 item).
+  const missing: BarState["missing"] = plan.none === undefined ? [] : [{ check: { name: "plan" }, why: plan.none }];
   for (const q of reqs) {
     const can = candidates(q);
     if (q.at !== undefined) {
@@ -539,6 +546,7 @@ function label(c: Check): string {
 
 /** Why a check is missing, in the message's words, with the runs of its role set aside. */
 function detail(s: BarState, m: { check: Check; why: string }): string {
+  if (m.check.name === "plan") return `plan (${m.why})`;
   const role = CHECKS[m.check.name]?.role ?? "";
   const parts: string[] = [];
   if (/ is not in the repo$/.test(m.why)) {

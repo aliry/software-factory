@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { barState, barUnmet } from "../src/bar/required.ts";
 import type { BarState, Check } from "../src/bar/required.ts";
-import { appendWaiver } from "../src/bar/waivers.ts";
+import { appendWaiver, CHECK_ITEMS } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { escaped } from "../src/lib/escape.ts";
@@ -264,6 +264,10 @@ function promote(f: BarFixture, text = PLAN): string {
   return c;
 }
 
+/** The `missing` entry of a full lane whose plan can't be read (the controller's revised ruling on T11b). */
+const planEntry = (why: string): { check: Check; why: string } => ({ check: { name: "plan" }, why: `none: ${why}` });
+const NO_COPY_ENTRY = planEntry(`no plan copy at work/${SLUG}'s tip`);
+
 describe("plan milestones", () => {
   test("each milestone of the promoted plan needs its four checks, one no run named included", (t) => {
     const f = fullWork(t);
@@ -351,46 +355,94 @@ describe("the plan's source (the controller's ruling on T11b)", () => {
     ],
   ];
   for (const [what, shaOf] of MISMATCHED) {
-    test(`a promoted line whose sha7 ${what} is plan-unpromoted (65), fail closed`, (t) => {
+    test(`a promoted line whose sha7 ${what} gives its plan entry, never a throw and never the plan's milestones read as none`, (t) => {
       const f = fullWork(t);
       promote(f);
-      f.status(`size: large\nplan-v1: promoted ${sha7(shaOf(f))}\n`);
-      assert.throws(() => state(f), refusal("plan-unpromoted"));
+      const bad = sha7(shaOf(f));
+      f.status(`size: large\nplan-v1: promoted ${bad}\n`);
+      const s = state(f);
+      const entry = planEntry(`plan-v1's ${bad} is not a commit of work/notesexport holding it`);
+      assert.deepEqual(s.missing, [entry]);
+      assert.equal(barUnmet(s), `notesexport (full lane: a promoted plan) is missing: plan (${entry.why}); run it: only the owner can waive a check`);
     });
   }
 
-  test("plan-v1.md edited after its promotion (M2 dropped): its sha7's copy differs, plan-unpromoted, never read as M1 alone", (t) => {
+  test("plan-v1.md edited after its promotion (M2 dropped): its sha7's copy differs, the plan entry, never read as M1 alone", (t) => {
     const f = fullWork(t);
-    promote(f);
+    const c = promote(f);
     writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), ONE_MILESTONE);
-    assert.throws(() => state(f), refusal("plan-unpromoted"));
+    assert.deepEqual(state(f).missing, [planEntry(`plan-v1's ${sha7(c)} is not a commit of work/notesexport holding it`)]);
   });
 
-  test("a later bare promoted line after a promoted <sha7> line is plan-unpromoted, as built", (t) => {
+  test("a later bare promoted line after a promoted <sha7> line gives the plan entry, as built", (t) => {
     const f = fullWork(t);
     const c = promote(f);
     f.status(`size: large\nplan-v1: promoted ${sha7(c)}\nplan-v2: promoted\n`);
-    assert.throws(() => state(f), refusal("plan-unpromoted"));
+    assert.deepEqual(state(f).missing, [planEntry("plan-v2's promoted line, after plan-v1's, names no <sha7>")]);
   });
 
-  const NO_COPY: [string, (f: BarFixture) => void][] = [
-    ["no STATUS.md line and no plan file, full by a run with a milestone", (f) => void built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" })],
-    ["a bare promoted line and no plan file", (f) => f.status("plan-v1: promoted\n")],
+  test("during the design (a design file and its check, no plan yet) the lane, its evidence and the plan entry, never a throw (factory-bar show exits 0, spec 6.4)", (t) => {
+    const f = fixture(t);
+    f.status("size: large\n");
+    coordinator(f, { "docs/design/notesexport.md": "# notesexport design\n" }, "docs: notesexport design");
+    check(f, "r0011", "design-checker");
+    const s = state(f);
+    assert.equal(s.lane, "full");
+    assert.deepEqual(s.evidence, ["a design file on work/notesexport", "design-checker run r0011"]);
+    assert.deepEqual(s.missing[0], NO_COPY_ENTRY);
+    assert.deepEqual(names(s.missing), ["plan", "design review", "design security review", "final review"]);
+    assert.ok(s.met.some((m) => m.check.name === "design check" && m.run === "r0011"));
+    assert.deepEqual(s.uncovered, []);
+  });
+
+  const NO_COPY: [string, string, (f: BarFixture) => void][] = [
+    ["STATUS.md says light, a design file in the range", "a design file on work/notesexport", (f) => void coordinator(f, { "docs/design/notesexport.md": "# design\n" })],
+    ["STATUS.md says light, a design-reviewer run", "design-reviewer run r0012", (f) => void check(f, "r0012", "design-reviewer")],
+    [
+      "STATUS.md says light, a run with a milestone",
+      "r0001 has milestone M1",
+      (f) => void built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" }),
+    ],
+    ["STATUS.md says light, a verifier run", "verifier run r0017", (f) => void check(f, "r0017", "verifier")],
+    ["a bare promoted line and no plan file", "a promoted plan", (f) => f.status("plan-v1: promoted\n")],
     [
       "a plan file added and then removed in the range",
+      "a plan file on work/notesexport",
       (f) => {
         coordinator(f, { [planPath(f)]: PLAN });
         coordinator(f, { [planPath(f)]: null });
       },
     ],
   ];
-  for (const [what, make] of NO_COPY) {
-    test(`a full lane with no plan copy to read (${what}) is plan-unpromoted (65), never read as no milestones`, (t) => {
+  for (const [what, evidence, make] of NO_COPY) {
+    test(`a full lane with no plan copy to read (${what}) gives the plan entry, and bar-unmet names the lane and its evidence (spec test 7)`, (t) => {
       const f = fixture(t);
+      f.status("size: small\nchange-v1: approved\n");
       make(f);
-      assert.throws(() => state(f), refusal("plan-unpromoted"));
+      const s = state(f);
+      assert.equal(s.lane, "full");
+      assert.equal(s.evidence[0], evidence);
+      assert.deepEqual(s.missing[0], NO_COPY_ENTRY);
+      const m = barUnmet(s) ?? "";
+      assert.ok(m.startsWith(`notesexport (full lane: ${evidence}) is missing: plan (none: no plan copy at work/notesexport's tip), `), m);
     });
   }
+
+  test("a waiver of every check still leaves the plan entry: it is no 5.2 item, and the work can't land", (t) => {
+    const f = fixture(t);
+    f.status("size: large\n");
+    coordinator(f, { "docs/design/notesexport.md": "# notesexport design\n" });
+    const head = built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" });
+    check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
+    waive(f, [...CHECK_ITEMS]);
+    const s = state(f);
+    assert.deepEqual(new Set(s.waived.map((w) => w.item)), new Set(CHECK_ITEMS));
+    assert.deepEqual(s.missing, [NO_COPY_ENTRY]);
+    assert.equal(
+      barUnmet(s),
+      "notesexport (full lane: a design file on work/notesexport) is missing: plan (none: no plan copy at work/notesexport's tip); run it: only the owner can waive a check",
+    );
+  });
 });
 
 describe("the coordinator's commits", () => {
