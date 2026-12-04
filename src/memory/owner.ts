@@ -143,13 +143,10 @@ export function ownerAdd(a: Extract<OwnerArgs, { command: "owner-add" }>, argv: 
   const ref = a.shared ? c.shared : c.local;
   const prefix = a.shared ? "shared" : "mem";
   const s = load(ref);
-  // Only an imported or a tentative owner entry is confirmed by replacing it; the shared store holds confirmed ones only.
+  // An owner entry of this store, imported or tentative (confirmed by replacing it) or confirmed (revised; spec 6.4).
   const replaceable = (entries: Map<string, Entry>, replaces: string): void => {
     const old = active(s, replaces, entries);
-    if (old.kind !== "owner") throw memoryKind(`${replaces} is a ${old.kind}: owner add --replaces confirms an imported or a tentative owner entry`);
-    if (old.status !== "imported" && old.status !== "tentative") {
-      throw memoryKind(`${replaces} is ${old.status ?? "not tentative"}: owner add --replaces confirms an imported or a tentative owner entry; owner retire retires it`);
-    }
+    if (old.kind !== "owner") throw memoryKind(`${replaces} is a ${old.kind}: owner add --replaces replaces an owner entry`);
   };
   if (a.replaces !== undefined) {
     if (!a.replaces.startsWith(`${prefix}-`)) throw unknown(a.replaces, ref);

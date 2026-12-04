@@ -1122,7 +1122,6 @@ test("owner add: what is refused is refused before the owner is asked", (t) => {
   gateRefused(m, ["owner", "add", "--roles", "nobody", "--said", SAID, "--body", "x"], "usage", 64, g);
   gateRefused(m, ownerAdd(["--tags", "stage-building"]), "bad-tag", 64, g);
   gateRefused(m, ownerAdd(["--replaces", "mem-3"]), "memory-kind", 64, g);
-  gateRefused(m, ownerAdd(["--replaces", "mem-4"]), "memory-kind", 64, g);
   gateRefused(m, ownerAdd(["--replaces", "mem-5"]), "memory-kind", 64, g);
   gateRefused(m, ownerAdd(["--replaces", "mem-2"]), "memory-retired", 65, g);
   gateRefused(m, ownerAdd(["--replaces", "mem-99"]), "memory-unknown", 65, g);
@@ -1130,6 +1129,15 @@ test("owner add: what is refused is refused before the owner is asked", (t) => {
   gateRefused(m, ownerAdd([], "Ask for a security review before the design is final."), "memory-leak", 65, g);
   assert.equal(tty.asked, 0);
   assert.equal(tty.out, "");
+});
+
+test("owner add --replaces a confirmed owner entry revises it (spec 6.4): the add and the retire in one write", (t) => {
+  const m = seeded(t);
+  const before = read(m);
+  const r = gated(m, ownerAdd(["--replaces", "mem-4"]), { hookShipped: false });
+  assert.equal(r.stderr, "");
+  assert.equal(r.stdout, "mem-6 added: owner, confirmed, for all\n");
+  assert.equal(read(m), `${before}${CONFIRMED_BLOCK("mem-6", "mem-4")}\n## mem-4 · retire · 2026-12-10\n- why: replaced by mem-6\n`);
 });
 
 test("owner add --replaces an imported or a tentative entry confirms it: the add and the retire in one write", (t) => {
@@ -1171,9 +1179,14 @@ test("owner add --shared: shared-1 in the owner's store under its lock; open onl
   assert.equal(tty.asked, 0);
   // --replaces names an entry of the store written: a local one isn't the shared store's.
   gateRefused(m, ownerAdd(["--shared", "--replaces", "mem-1"]), "memory-unknown", 65, { hookShipped: false });
-  gateRefused(m, ownerAdd(["--shared", "--replaces", "shared-1"]), "memory-kind", 64, { hookShipped: false });
+  // A confirmed shared entry is revised by replacing it: shared-2, and shared-1 retired, in one write.
+  const sharedFile = join(m.home, ".config", "software-factory", "memory", "memory.md");
+  const sharedBefore = readFileSync(sharedFile, "utf8");
+  assert.equal(gated(m, ownerAdd(["--shared", "--replaces", "shared-1"]), { hookShipped: false }).stdout, "shared-2 added: owner, confirmed, for all\n");
+  assert.equal(readFileSync(sharedFile, "utf8"), `${sharedBefore}${CONFIRMED_BLOCK("shared-2", "shared-1")}\n## shared-1 · retire · 2026-12-10\n- why: replaced by shared-2\n`);
+  gateRefused(m, ownerAdd(["--shared", "--replaces", "shared-1"]), "memory-retired", 65, { hookShipped: false });
   // The next shared id.
-  assert.equal(gated(m, ownerAdd(["--shared"]), { hookShipped: false }).stdout, "shared-2 added: owner, confirmed, for all\n");
+  assert.equal(gated(m, ownerAdd(["--shared"]), { hookShipped: false }).stdout, "shared-3 added: owner, confirmed, for all\n");
 });
 
 test("owner retire: a confirmed, imported or shared entry, through the gate; a lesson, a fact or a tentative entry is memory-kind", (t) => {
