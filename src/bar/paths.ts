@@ -204,16 +204,16 @@ export function changedPaths(g: PinnedGit, dir: string, base: string, head: stri
 const TREE_ENTRY = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t(.+)$/s;
 
 /**
- * The links among `sha`'s instruction files (R196; amendment T42 e2, e3), by one `ls-tree -r -z
- * --full-tree` and one `cat-file --batch` through `g`: each `120000` entry whose path is an instruction
- * path (`instructionPath`), or would be with one more part after it (a `security.prompt-files` glob
- * with its last part dropped matching it included), or whose own path holds a character outside
- * printable ASCII, resolved from the link's folder (empty and `.` parts dropped, `..` popping a part).
- * A link is `unfollowed` (its path) when its own path or its target holds a character outside
- * printable ASCII, or its target is empty, absolute, climbs to the top or above, or walks through (on
- * the way, before any later `..`) or ends at a `120000` or `160000` entry of the tree (matched
- * lowercased); else its resolved target is in `targets`. A sha that isn't an `OID`,
- * or a failed read, is `ancestry-unknown` (65).
+ * The links among `sha`'s instruction files (R196; amendment T42 e2, e3 and the controller's rulings
+ * after round 1), by one `ls-tree -r -z --full-tree` and one `cat-file --batch` through `g`: each
+ * `120000` entry whose path is an instruction path (`instructionPath`), or matches a proper prefix of
+ * one at any depth (`instructionPrefix`), or whose own path holds a character outside printable
+ * ASCII, resolved from the link's folder (empty and `.` parts dropped, `..` popping a part). A link
+ * is `unfollowed` (its path) when its own path or its target holds a character outside printable
+ * ASCII, or its target is empty, absolute, at or above the top, walks through (on the way, before
+ * any later `..`) a `120000` or `160000` entry of the tree, or holds one at or under it (matched
+ * lowercased); else its resolved target is in `targets`. A sha that isn't an `OID`, or a failed
+ * read, is `ancestry-unknown` (65).
  */
 export function instructionLinks(
   g: PinnedGit,
@@ -235,13 +235,7 @@ export function instructionLinks(
     if (mode === "120000" || mode === "160000") opaque.add(path.toLowerCase());
     if (mode === "120000") links.push({ path, oid });
   }
-  const taken = links.filter(
-    (l) =>
-      !printable(l.path) ||
-      instructionPath(l.path, promptFiles) ||
-      instructionPath(`${l.path}/x`, promptFiles) ||
-      promptFiles.some((g) => globFolderMatch(g, l.path)),
-  );
+  const taken = links.filter((l) => !printable(l.path) || instructionPath(l.path, promptFiles) || instructionPrefix(l.path, promptFiles));
   const targets: string[] = [];
   const unfollowed: string[] = [];
   if (taken.length === 0) return { targets, unfollowed };
@@ -272,10 +266,22 @@ export function instructionLinks(
   for (const l of taken) {
     const target = text.get(l.oid);
     const resolved = target === undefined || !printable(l.path) ? undefined : resolve(l.path, target, opaque);
-    if (resolved === undefined) unfollowed.push(l.path);
+    if (resolved === undefined || linkedPath([...opaque], [resolved])) unfollowed.push(l.path);
     else if (!targets.includes(resolved)) targets.push(resolved);
   }
   return { targets, unfollowed };
+}
+
+/**
+ * Whether any of `paths` is at or under any of `targets` (R196's link targets), each matched as a
+ * literal path, never a glob: equal, or below it after a `/`, both sides lowercased.
+ */
+export function linkedPath(paths: readonly string[], targets: readonly string[]): boolean {
+  const lower = targets.map((t) => t.toLowerCase());
+  return paths.some((p) => {
+    const lp = p.toLowerCase();
+    return lower.some((t) => lp === t || lp.startsWith(`${t}/`));
+  });
 }
 
 /**
@@ -299,8 +305,17 @@ function resolve(linkPath: string, target: string, opaque: ReadonlySet<string>):
   return parts.length === 0 ? undefined : parts.join("/");
 }
 
-/** Whether `path` matches `glob` with its last part dropped (amendment T42 e2: a folder one more part above it). */
-function globFolderMatch(glob: string, path: string): boolean {
-  const parts = glob.split("/").filter((p) => p !== "" && p !== ".");
-  return parts.length > 1 && globMatch(parts.slice(0, -1).join("/"), path);
+/**
+ * Whether a link at `path` matches a proper prefix of an instruction path, at any depth (the
+ * controller's rulings on T42 after round 1, replacing e2's one more part): a part of it starts `.`
+ * or is named for instructions (its last part included), or it matches a `security.prompt-files`
+ * glob cut to any shorter count of its parts.
+ */
+function instructionPrefix(path: string, promptFiles: readonly string[]): boolean {
+  if (path.toLowerCase().split("/").some((p) => p.startsWith(".") || INSTRUCTION_FOLDERS.has(p))) return true;
+  return promptFiles.some((glob) => {
+    const parts = glob.split("/").filter((p) => p !== "" && p !== ".");
+    for (let n = 1; n < parts.length; n += 1) if (globMatch(parts.slice(0, n).join("/"), path)) return true;
+    return false;
+  });
 }

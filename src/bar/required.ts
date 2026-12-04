@@ -15,7 +15,7 @@ import { approvedPlan } from "../work/approved.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
 import { gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
 import type { Lane, LaneEvidence } from "./lane.ts";
-import { changedPaths, instructionLinks, pathClass, rawEntries } from "./paths.ts";
+import { changedPaths, instructionLinks, linkedPath, pathClass, rawEntries } from "./paths.ts";
 import { readWaivers, waivedSet, waiverFloor } from "./waivers.ts";
 import type { WaiverEvent } from "./waivers.ts";
 
@@ -375,7 +375,7 @@ function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main:
 }
 
 /** `docs and tests only (<n> paths)`. */
-const docsAndTestsWhy = (n: number): string => `docs and tests only (${n} ${n === 1 ? "path" : "paths"})`;
+const docsAndTestsWhy = (n: number): string => `docs and tests only (${n} paths)`;
 
 /**
  * The docs-and-tests rule (spec 5.7 item 5; R185 to R192, R196; amendment T42 e1) over `reqs`, for
@@ -384,10 +384,10 @@ const docsAndTestsWhy = (n: number): string => `docs and tests only (${n} ${n ==
  * head; a run whose head, merge or base the repo lacks, or whose diff lists no path, changed code
  * (R192). When a run would count as docs and tests only, the trees at the range's two ends (its first
  * run's base, by id, and `work/<slug>`'s tip) give the instruction links' targets (`instructionLinks`),
- * each passed with `<t>/**` beside `promptFiles`, and every run's paths are classed again. With no
- * run of code and no link unfollowed, the review goes to `notRequired`; else the light review's base
- * needs only the heads of the runs that changed code (R191), or every merged head when a link is
- * unfollowed. A failed read is `ancestry-unknown`.
+ * and every run's paths are classed again, a path at or under a target (`linkedPath`, matched as a
+ * literal path, never a glob) being code. With no run of code and no link unfollowed, the review
+ * goes to `notRequired`; else the light review's base needs only the heads of the runs that changed
+ * code (R191), or every merged head when a link is unfollowed. A failed read is `ancestry-unknown`.
  */
 function docsAndTests(
   o: { g: PinnedGit; slug: string },
@@ -408,9 +408,9 @@ function docsAndTests(
   for (const r of merged) {
     if (ev.merged.get(r.id) === "merged" && has(r.base) && has(r.head)) paths.set(r.id, changedPaths(g, repo, r.base, r.head));
   }
-  const codeRun = (r: RunRecord, globs: readonly string[]): boolean => {
+  const codeRun = (r: RunRecord, targets: readonly string[]): boolean => {
     const entries = paths.get(r.id) ?? [];
-    return entries.length === 0 || entries.some((e) => pathClass(e.path, e.modes, globs) === "code");
+    return entries.length === 0 || entries.some((e) => pathClass(e.path, e.modes, promptFiles) === "code" || linkedPath([e.path], targets));
   };
   const trees = new Map<string, ReturnType<typeof instructionLinks>>();
   let tip: string | undefined | null = null;
@@ -419,7 +419,7 @@ function docsAndTests(
   const out: Requirement[] = [];
   for (const q of reqs) {
     const runs = runsOf(q);
-    if (runs.length === 0 || runs.every((r) => codeRun(r, promptFiles))) {
+    if (runs.length === 0 || runs.every((r) => codeRun(r, []))) {
       out.push(q);
       continue;
     }
@@ -440,8 +440,7 @@ function docsAndTests(
       if (links.unfollowed.length > 0) unfollowed = true;
       targets.push(...links.targets);
     }
-    const globs = [...promptFiles, ...targets.flatMap((t) => [t, `${t}/**`])];
-    const code = new Set(runs.filter((r) => codeRun(r, globs)).map((r) => r.id));
+    const code = new Set(runs.filter((r) => codeRun(r, targets)).map((r) => r.id));
     if (unfollowed) out.push(q);
     else if (code.size === 0) {
       notRequired.push({ check: q.check, why: docsAndTestsWhy(new Set(runs.flatMap((r) => (paths.get(r.id) ?? []).map((e) => e.path))).size) });
