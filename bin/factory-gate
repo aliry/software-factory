@@ -1,0 +1,69 @@
+#!/bin/bash
+# factory-gate --hook
+#
+# The owner gate's PreToolUse hook on the Bash tool (spec 5.4 point 4; hooks/hooks.json). It runs
+# on every Bash call of every session that loads the plugin, so it starts no node unless both: the
+# hook input's text names factory-bar, factory-memory or factory-gate, and its `cwd`, or one of the
+# 64 folders above it, holds a regular factory-version (a factory workspace). Otherwise it prints
+# nothing and exits 0. Only then does it run src/gate/hook.ts, which answers deny, ask (leaving the
+# token for a gated command alone) or nothing.
+#
+# It fails closed: an input over 64 KiB naming a gated tool, a node that is missing or exits
+# non-zero, is answered with the fixed deny (FIXED_DENY in src/gate/hook.ts, byte for byte). It
+# exits 0 for every answer.
+#
+# bash 3.2 (macOS's /bin/bash, which the hook names), builtins and /usr/bin/head only until node,
+# and no need-node.sh: it must not print a node error on every Bash call of every session.
+
+fixed_deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"the software factory owner gate could not check this command, so it is refused; run it yourself in a terminal"}}'
+
+deny() {
+  printf '%s' "$fixed_deny"
+  exit 0
+}
+
+if [ "$#" -ne 1 ] || [ "$1" != --hook ]; then
+  printf 'usage: factory-gate --hook\n' >&2
+  exit 64
+fi
+
+LC_ALL=C
+input=$(/usr/bin/head -c 65537 2>/dev/null; printf x)
+input=${input%x}
+
+case $input in
+*factory-bar* | *factory-memory* | *factory-gate*) ;;
+*) exit 0 ;;
+esac
+[ "${#input}" -gt 65536 ] && deny
+
+re='"cwd"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
+[[ $input =~ $re ]] || exit 0
+d=${BASH_REMATCH[1]}
+case $d in
+/*) ;;
+*) exit 0 ;;
+esac
+
+found=
+n=0
+while [ "$n" -le 64 ]; do
+  if [ -f "$d/factory-version" ] && [ ! -L "$d/factory-version" ]; then
+    found=yes
+    break
+  fi
+  [ "$d" = / ] && break
+  d=${d%/*}
+  [ -z "$d" ] && d=/
+  n=$((n + 1))
+done
+[ -z "$found" ] && exit 0
+
+case $0 in
+*/*) here=${0%/*} ;;
+*) here=. ;;
+esac
+here=$(cd "$here" && pwd -P) || deny
+out=$(printf '%s' "$input" | node "$here/../src/gate/hook.ts") || deny
+printf '%s' "$out"
+exit 0

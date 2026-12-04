@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
 import { toolRules } from "../src/init/permissions.ts";
@@ -16,6 +16,7 @@ import {
   RUNNERS,
   SESSION_FLAGS,
   SHELLS,
+  TOKEN_MAX_AGE_MS,
   directCall,
   gatedWrite,
   matcherCoversBash,
@@ -23,6 +24,7 @@ import {
   requireGatedFirst,
   sessionFlagProblems,
   settingsProblems,
+  tokenName,
   whoCalls,
 } from "../src/lib/owner-gate.ts";
 import type { Approver, GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
@@ -81,8 +83,28 @@ function workspaceWith(t: Parameters<typeof tempDir>[0], lease: string | null = 
 type Where = "ws" | "local" | "user";
 const WHERE: Where[] = ["ws", "local", "user"];
 
+/** The owner's home for a gate call in `ws`: its `~/.config/software-factory/gate/` holds the hook's tokens. */
+function homeOf(ws: string): string {
+  return join(ws, ".owner-home");
+}
+
+function gateDirOf(ws: string): string {
+  return join(homeOf(ws), ".config", "software-factory", "gate");
+}
+
 function pathOf(ws: string, w: Where): string {
-  return w === "ws" ? join(ws, ".claude", "settings.json") : w === "local" ? join(ws, ".claude", "settings.local.json") : join(HOME, ".claude", "settings.json");
+  return w === "ws" ? join(ws, ".claude", "settings.json") : w === "local" ? join(ws, ".claude", "settings.local.json") : join(homeOf(ws), ".claude", "settings.json");
+}
+
+/** The words of the gated command every gate() call makes, its tool's name first, as the hook splits them. */
+const ARGV = ["factory-bar", "waive", "--said", "ok"];
+
+/** Leaves the hook's token for `words` in `ws`'s gate folder, dated `atMs`. */
+function leaveToken(ws: string, atMs: number, words: readonly string[] = ARGV): string {
+  mkdirSync(gateDirOf(ws), { recursive: true, mode: 0o700 });
+  const file = join(gateDirOf(ws), tokenName(ws, words));
+  writeFileSync(file, String(atMs));
+  return file;
 }
 
 class FakeTty implements TtyIo {
@@ -112,6 +134,8 @@ interface Gate {
   approversHeld?: readonly Approver[];
   tty?: FakeTty | "none";
   self?: number;
+  /** A fresh token for ARGV is left before the call unless this is false. */
+  token?: boolean;
 }
 
 interface Outcome {
@@ -136,15 +160,16 @@ function gate(ws: string, g: Gate = {}): Outcome {
       return psText(g.table ?? DIRECT);
     },
     selfPid: g.self ?? 950,
-    home: HOME,
+    home: homeOf(ws),
     nowMs: () => NOW * 1000 + 400,
     readText: (path) => texts.get(path),
     openTty: () => (g.tty === "none" ? undefined : (g.tty ?? new FakeTty("n"))),
   };
   if (g.hookShipped !== undefined) io.hookShipped = g.hookShipped;
   if (g.approversHeld !== undefined) io.approversHeld = g.approversHeld;
+  if (g.token !== false) leaveToken(ws, NOW * 1000 + 400);
   try {
-    gatedWrite({ workspace: ws, argv: ["waive", "--said", "ok"], block: "# Waivers: x\n- items: scenarios\n", write: () => void written++ }, io);
+    gatedWrite({ workspace: ws, argv: ARGV, block: "# Waivers: x\n- items: scenarios\n", write: () => void written++ }, io);
   } catch (e) {
     assert.ok(e instanceof FactoryError, String(e));
     assert.match(e.code, /^gate-/);
@@ -200,8 +225,9 @@ test("parsePs reads ps's pid, ppid, tty, elapsed time and command, and skips wha
   ]);
 });
 
-test("the constants: no hook yet, the lists of the spec, and the approvers Q33 recorded held", () => {
-  assert.equal(HOOK_SHIPPED, false);
+test("the constants: the hook shipped, the lists of the spec, and the approvers Q33 recorded held", () => {
+  assert.equal(HOOK_SHIPPED, true);
+  assert.equal(TOKEN_MAX_AGE_MS, 600_000);
   assert.equal(GATE_TAIL, "or run this command yourself, in a terminal with no Claude Code session; it will ask you there");
   assert.deepEqual([...PASSING_MODES], ["default", "acceptEdits", "plan"]);
   assert.deepEqual([...RUNNERS], ["env", "command", "builtin", "exec", "eval", "nice", "nohup", "time", "timeout", "xargs", "find", "script", "sudo", "watch"]);
@@ -623,4 +649,76 @@ test("every gate-* message ends with the terminal path", (t) => {
     outcomes.map((o) => o.code),
     ["gate-wrapped", "gate-wrapped", "gate-preapproved", "gate-no-terminal", "gate-declined"],
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// (a) The hook's token
+
+const STALE = "a yes given more than 10 minutes after the prompt counts as none";
+
+function unconfirmed(o: Outcome): void {
+  assert.equal(o.code, "gate-unconfirmed", o.message ?? "");
+  assert.ok(o.message?.includes(STALE), o.message ?? "");
+  assert.ok(o.message?.includes(`: ask again, ${GATE_TAIL}`), o.message ?? "");
+}
+
+test("(a), with the hook shipped: no token, one for other words, one 11 minutes old, one a minute ahead and one used are gate-unconfirmed", (t) => {
+  const ws = workspaceWith(t);
+  const now = NOW * 1000 + 400;
+  unconfirmed(gate(ws, { token: false }));
+  leaveToken(ws, now, ["factory-bar", "waive", "--said", "other"]);
+  unconfirmed(gate(ws, { token: false }));
+  leaveToken(ws, now - 11 * 60_000);
+  unconfirmed(gate(ws, { token: false }));
+  leaveToken(ws, now + 60_000);
+  unconfirmed(gate(ws, { token: false }));
+  leaveToken(ws, now);
+  writes(gate(ws, { token: false }));
+  unconfirmed(gate(ws, { token: false }));
+  for (const words of [["waive", "--said", "ok"], ["factory-bar", "waive", "--said", "ok "]]) {
+    leaveToken(ws, now, words);
+    unconfirmed(gate(ws, { token: false }));
+  }
+});
+
+test("(a): a fresh token for the exact words writes once and is gone after; one exactly 10 minutes old still counts", (t) => {
+  const ws = workspaceWith(t);
+  const now = NOW * 1000 + 400;
+  const file = leaveToken(ws, now - TOKEN_MAX_AGE_MS);
+  writes(gate(ws, { token: false }));
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(readdirSync(gateDirOf(ws)), []);
+});
+
+test("(a): the token is taken before anything else refuses, so a refused call spends it", (t) => {
+  const ws = workspaceWith(t);
+  const file = leaveToken(ws, NOW * 1000 + 400);
+  assert.equal(gate(ws, { token: false, table: wrapped("sh x.sh") }).code, "gate-wrapped");
+  assert.equal(existsSync(file), false);
+  assert.deepEqual(readdirSync(gateDirOf(ws)), []);
+});
+
+test("(a): a token that is a link, or a gate/ that is a link, is gate-unconfirmed", (t) => {
+  const ws = workspaceWith(t);
+  const elsewhere = workspaceWith(t, null);
+  const real = join(elsewhere, "token");
+  writeFileSync(real, String(NOW * 1000 + 400));
+  mkdirSync(gateDirOf(ws), { recursive: true, mode: 0o700 });
+  symlinkSync(real, join(gateDirOf(ws), tokenName(ws, ARGV)));
+  assert.equal(gate(ws, { token: false }).code, "gate-unconfirmed");
+  assert.equal(readFileSync(real, "utf8"), String(NOW * 1000 + 400));
+
+  const ws2 = workspaceWith(t);
+  const away = join(elsewhere, "gate");
+  mkdirSync(away);
+  writeFileSync(join(away, tokenName(ws2, ARGV)), String(NOW * 1000 + 400));
+  mkdirSync(join(homeOf(ws2), ".config", "software-factory"), { recursive: true });
+  symlinkSync(away, gateDirOf(ws2));
+  assert.equal(gate(ws2, { token: false }).code, "gate-unconfirmed");
+});
+
+test("(a): the terminal path and hookShipped false take no token", (t) => {
+  const ws = workspaceWith(t);
+  writes(gate(ws, { token: false, hookShipped: false }));
+  writes(gate(ws, { token: false, table: OWN, tty: new FakeTty("y") }));
 });
