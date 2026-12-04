@@ -104,41 +104,48 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
   return new Set([...hidden].filter((x) => !given.has(x)));
 }
 
-/**
- * What may stand before a note's `[` (spec 5.3.6, "wherever it stands"; the T18 ruling): leading
- * spaces; any run of list and quote markers (`-`, `*`, `+`, `>`, `<digits>.`, `<digits>)`), each
- * with or without spaces after it; then any emphasis or code characters (`*`, `_`, `` ` ``, `~`).
- */
-const LEAD = /^\s*(?:(?:[-*+>]|\p{Nd}+[.)])\s*)*[*_`~]*/u;
-/** A store's id, in any case, also joined to other characters (`x-mem-3`, `_mem-3_`). */
+/** A store's id, in any case, also joined to other characters (`x-mem-3`, `_mem-3_`, `shared-2fa`). */
 const STORE_ID = /(mem|shared)-(\p{Nd}+)/iu;
-/** The owner's label, in any case, with any spaces between its words. */
-const OWNER_SAID = /the\s+owner\s+said/iu;
+/** The owner's label, in any case, with any spaces between its words, or none (as when zero-width spaces between them are dropped). */
+const OWNER_SAID = /the\s*owner\s*said/iu;
 /** The breaks a `\r?\n` split leaves inside a line, after which a reader sees a line of its own. */
 const BREAKS = /[\r\v\f\u0085\u2028\u2029]/u;
-/** Default-ignorable code points (zero-width spaces and joiners, variation selectors, fillers). */
-const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
+/** Every dash (`\p{Pd}`) and the minus sign, which a reader takes for an id's `-`. */
+const DASHES = /[\p{Pd}\u2212]/gu;
+/**
+ * Format characters (`\p{Cf}`: zero-width spaces and joiners, the soft hyphen, bidi controls) and
+ * the other default-ignorable code points (variation selectors, fillers), which a reader doesn't see.
+ */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 /**
  * The id a line in a note's form names, lower-cased, `""` for one that names none, `undefined`
- * for a line in no note's form (spec 5.3.6; the T18 ruling). The line is read after NFKC folding,
- * default-ignorable code points dropped as NFKC_Casefold drops them. It is in a note's form when,
- * after `LEAD`, it begins with `[` and either the text from that `[` up to the first `·` or `]`
- * holds a store's id (`STORE_ID`), or the bracket's text, up to its `]`, holds `the owner said`
- * (`OWNER_SAID`). With no `]`, the rest of the line is the bracket's. A store's id anywhere else,
- * as in prose (`see mem-3`, `(mem-3)`), is no note's form.
+ * for a line in no note's form (spec 5.3.6; the T18 ruling, revised). The line is read after NFKC
+ * folding, every dash and the minus sign mapped to `-` (`DASHES`), and invisible characters dropped
+ * (`INVISIBLE`). It is in a note's form when any `[` on it, wherever it stands, opens a head (the
+ * text up to the first `·` or `]` after it, or the line's end) that holds a store's id
+ * (`STORE_ID`), or a bracket (up to its `]`, or the line's end) that holds `the owner said`
+ * (`OWNER_SAID`); the first such `[` names the line's id. A store's id outside brackets (`see
+ * mem-3`, `(mem-3)`) is no note's form; one in brackets in prose (`the bug in [mem-3]`) is, and is
+ * refused unless the line is that entry's rendering. A `[` inside a head, or a bracket, already
+ * read opens only a part of it and is skipped, so each character is read once.
  */
 function noteForm(line: string): string | undefined {
-  const read = line.replace(IGNORABLE, "").normalize("NFKC");
-  const at = LEAD.exec(read)?.[0].length ?? 0;
-  if (read[at] !== "[") return undefined;
-  const rest = read.slice(at + 1);
-  const close = rest.indexOf("]");
-  const bracket = close < 0 ? rest : rest.slice(0, close);
-  const dot = bracket.indexOf("·");
-  const m = STORE_ID.exec(dot < 0 ? bracket : bracket.slice(0, dot));
-  if (m !== null) return `${(m[1] ?? "").toLowerCase()}-${m[2] ?? ""}`;
-  return OWNER_SAID.test(bracket) ? "" : undefined;
+  const read = line.normalize("NFKC").replace(DASHES, "-").replace(INVISIBLE, "");
+  let headEnd = -1;
+  let bracketEnd = -1;
+  for (let at = read.indexOf("["); at >= 0; at = read.indexOf("[", at + 1)) {
+    if (at < headEnd) continue;
+    headEnd = at + 1;
+    while (headEnd < read.length && read[headEnd] !== "·" && read[headEnd] !== "]") headEnd++;
+    const m = STORE_ID.exec(read.slice(at + 1, headEnd));
+    if (m !== null) return `${(m[1] ?? "").toLowerCase()}-${m[2] ?? ""}`;
+    if (at < bracketEnd) continue;
+    const close = read.indexOf("]", at + 1);
+    bracketEnd = close < 0 ? read.length : close;
+    if (OWNER_SAID.test(read.slice(at + 1, bracketEnd))) return "";
+  }
+  return undefined;
 }
 
 /** A line of the brief in a note's form that `editedLines` refuses. */
@@ -364,7 +371,8 @@ export function openInputs(o: { inputs: string[]; workspace: string; repo: strin
  *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names the
  *   first `SHOWN` lines' numbers and ids, then how many more, never their text, and the remedy: an
  *   edited rendering is removed or rendered again (`factory-memory brief --append`), any other line
- *   is removed or reworded
+ *   is removed or reworded; and last, that a bracketed note id must be a whole rendered note, an id
+ *   in prose written without brackets
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
  *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
  *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
@@ -412,6 +420,7 @@ export function preflight(o: {
       says.push(`the brief's ${where(made)} ${why}`);
     }
     if (edited.length > shown.length) says.push(`and ${edited.length - shown.length} more`);
+    says.push("a bracketed note id must be a whole rendered note: to name an entry in prose, write its id without brackets");
     throw refuse("memory-edited", says.join("; "));
   }
   const open = o.role.clearance === "open";
