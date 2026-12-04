@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { FactoryError } from "../src/lib/errors.ts";
@@ -576,6 +576,23 @@ test("--work lists the memory ids its runs' briefs held, by role, with or withou
   assert.match(metrics(t, ["--work", "beta", "--workspace", ws]).stdout, /^unreadable records \(all milestones\): 1$/m);
   // Other works' briefs aren't read.
   assert.doesNotMatch(metrics(t, ["--work", "alpha", "--workspace", ws]).stdout, /unreadable/);
+
+  // A record whose id is not its folder's name: its brief is unreadable, the id it names not read.
+  const odd = workspace(t);
+  addRun(odd, "r0001", { role: "architect", state: "done", work: "delta" });
+  writeFileSync(join(odd, "runs/r0001/brief.md"), briefWith(["mem-1"]));
+  mkdirSync(join(odd, "briefs/x"), { recursive: true });
+  writeFileSync(join(odd, "briefs/x/brief.md"), briefWith(["mem-5"]));
+  addRun(odd, "r0007", { role: "builder", state: "done", work: "delta" });
+  writeFileSync(join(odd, "runs/r0007/brief.md"), briefWith(["mem-7"]));
+  const recordPath = join(odd, "runs/r0007/run.json");
+  const record = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
+  for (const id of ["../briefs/x", "r0001"]) {
+    writeFileSync(recordPath, JSON.stringify({ ...record, id }));
+    const d = metrics(t, ["--work", "delta", "--workspace", odd]);
+    assert.equal(d.status, 0);
+    assert.ok(d.stdout.endsWith("lessons applied: architect mem-1\nunreadable records (all milestones): 1\n"), `${id}: ${d.stdout}`);
+  }
 
   // A work whose briefs hold no note line.
   const plain = workspace(t);

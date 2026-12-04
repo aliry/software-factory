@@ -6,7 +6,7 @@ import { ENGINE_NAME, USAGE_KEYS } from "../engines/engine.ts";
 import type { UsageKey } from "../engines/engine.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { readRegular } from "../lib/no-link.ts";
-import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, WORK_SLUG } from "../run/args.ts";
+import { MILESTONE_FORM, MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, WORK_SLUG } from "../run/args.ts";
 import { readRun, runFolders } from "../run/status.ts";
 import type { RunRecord } from "../run/status.ts";
 
@@ -64,6 +64,8 @@ export function workspaceOf(args: MetricsArgs, env: NodeJS.ProcessEnv, cwd: stri
 /** The workspace's run records that can be read, in run order, and a count of those that can't. */
 export interface Records {
   runs: RunRecord[];
+  /** The `runs/` folder each record was read from. */
+  folders: Map<RunRecord, string>;
   /** Run folders whose record can't be read. */
   unreadable: number;
 }
@@ -152,7 +154,7 @@ export function readRecords(workspace: string): Records {
     if (code !== "ENOENT") throw new FactoryError("unreadable-runs", `can't list ${runsDir} (${code ?? "error"})`);
     folders = [];
   }
-  const records: Records = { runs: [], unreadable: 0 };
+  const records: Records = { runs: [], folders: new Map(), unreadable: 0 };
   for (const name of folders) {
     let r: RunRecord;
     try {
@@ -173,6 +175,7 @@ export function readRecords(workspace: string): Records {
       continue;
     }
     records.runs.push(r);
+    records.folders.set(r, name);
   }
   return records;
 }
@@ -317,20 +320,25 @@ function byMemoryId(a: string, b: string): number {
 /** Lessons applied: each role's memory ids from its runs' `brief.md` copies, and the briefs that can't be read. */
 export interface Lessons {
   byRole: [string, string[]][];
-  /** Briefs that are a link, a folder or anything but a regular file with one name. */
+  /** Briefs that are a link, a folder or anything but a regular file with one name, or of a run whose id isn't its folder's. */
   unreadable: number;
 }
 
 /**
  * Reads `runs/<id>/brief.md` of each of `runs` (as `readRegular` does, so a link, a folder or a run
- * folder that is a link is unreadable; a run with no brief holds no ids) and gathers the memory ids
- * their memory sections hold, by role: roles by name, ids as `byMemoryId`, each once. Never reads a
+ * folder that is a link is unreadable; a run with no brief holds no ids; a run whose `id` is not of
+ * `RUN_ID_FORM` or not the name of the folder `folders` gives it is unreadable, its brief not read)
+ * and gathers the memory ids their memory sections hold, by role: roles by name, ids as `byMemoryId`, each once. Never reads a
  * memory store: the counts are of what the briefs carried (spec 5.3.7 point 4).
  */
-export function lessonsApplied(workspace: string, runs: RunRecord[]): Lessons {
+export function lessonsApplied(workspace: string, runs: RunRecord[], folders: Map<RunRecord, string>): Lessons {
   const byRole = new Map<string, Set<string>>();
   let unreadable = 0;
   for (const r of runs) {
+    if (!RUN_ID_FORM.test(r.id) || folders.get(r) !== r.id) {
+      unreadable++;
+      continue;
+    }
     let brief: string | undefined;
     try {
       brief = readRegular(join(workspace, "runs", r.id, "brief.md"), workspace, "unreadable-brief");
@@ -380,7 +388,7 @@ export function metricsLines(args: MetricsArgs, records: Records, workspace: str
       }
       const none = byMilestone.find(([milestone]) => milestone === "")?.[1];
       lines.push(`no milestone: ${none?.runs ?? 0} runs, ${formatDuration(none?.durationMs ?? 0)}`);
-      const lessons = lessonsApplied(workspace, runs);
+      const lessons = lessonsApplied(workspace, runs, records.folders);
       lines.push(formatLessons(lessons));
       unreadable += lessons.unreadable;
     }
