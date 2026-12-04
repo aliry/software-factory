@@ -8,6 +8,8 @@ import { confinedOut } from "../lib/confined-out.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
 import { checkDir, readRegular } from "../lib/no-link.ts";
+import { requireGatedFirst } from "../lib/owner-gate.ts";
+import type { GateIo } from "../lib/owner-gate.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { ROLE_NAME, RUN_ID_FORM, WORK_SLUG } from "../run/args.ts";
@@ -17,6 +19,7 @@ import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
 import { clearanceOf, leakCheck, parseFrom, relPath } from "./clearance.ts";
 import type { FromItem } from "./clearance.ts";
+import { ownerAdd, ownerRetire, parseOwnerArgs } from "./owner.ts";
 import { appendSection, candidates, ordered, renderSection } from "./render.ts";
 import {
   BODY_CONTROL,
@@ -40,20 +43,23 @@ import type { Entry, Kind, MemEvent, StoreRef } from "./store.ts";
 
 /*
  * factory-memory (spec 5.3, 6.4): the coordinator's subcommands, each under an allow rule: `add`,
- * `verify`, `retire`, `list`, `show`, `brief` and `due`. Every refusal comes before the store's lock; the
+ * `verify`, `retire`, `list`, `show`, `brief` and `due`; and the owner's, behind the owner gate:
+ * `owner add` and `owner retire` (`owner.ts`). Every refusal comes before the store's lock; the
  * write is `appendEvents`'. An entry's clearance follows the sources it names (`clearanceOf`, 5.3.5),
  * and an open body is leak-checked (`leakCheck`).
  */
 
 export const USAGE = [
   'usage: factory-memory add --kind lesson|works|fact|owner --roles <r>[,<r>] [--tags <t>[,<t>]] [--from <ref>[,<ref>]|none] --owner-inferred "<what>"|--inferred "<what>"|--worker <run-id>|--repo <path>@<sha7> [--measure "<m>" --baseline "<b>"] [--replaces <id>] [--open-rewrite-of <id>] --body "<text>"',
-  '       factory-memory verify <id> --how "<how>" | --outcome held|no-effect|worse --evidence "<counts, run ids>"',
-  '       factory-memory retire <id> --why "<why>"',
-  "       factory-memory list [--role <r>] [--kind <k>] [--all] [--raw]",
-  "       factory-memory show <id>",
-  "       factory-memory brief --role <r> [--work <slug>] [--tags <t>[,<t>]] [--append <file>]",
-  "       factory-memory due",
-  "       (each takes [--workspace <dir>])",
+  'usage: factory-memory verify <id> --how "<how>" | --outcome held|no-effect|worse --evidence "<counts, run ids>"',
+  'usage: factory-memory retire <id> --why "<why>"',
+  'usage: factory-memory owner add [--shared] --roles <r>[,<r>] [--tags <t>[,<t>]] --said "<words>" [--replaces <id>] --body "<text>"',
+  'usage: factory-memory owner retire <id> --said "<words>"',
+  "usage: factory-memory list [--role <r>] [--kind <k>] [--all] [--raw]",
+  "usage: factory-memory show <id>",
+  "usage: factory-memory brief --role <r> [--work <slug>] [--tags <t>[,<t>]] [--append <file>]",
+  "usage: factory-memory due",
+  "       (each takes [--workspace <dir>]; owner add and owner retire ask the owner, through the owner gate)",
 ].join("\n");
 
 export type Source =
@@ -84,10 +90,15 @@ export type MemoryArgs =
   | { command: "list"; workspace: string; role?: string; kind?: Kind; all: boolean; raw: boolean }
   | { command: "show"; workspace: string; id: string }
   | { command: "brief"; workspace: string; role: string; work?: string; tags: string[]; append?: string }
-  | { command: "due"; workspace: string };
+  | { command: "due"; workspace: string }
+  | { command: "owner-add"; workspace: string; shared: boolean; roles: string[]; tags: string[]; said: string; replaces?: string; body: string }
+  | { command: "owner-retire"; workspace: string; id: string; said: string };
 
-/** In-process callers (the tests) may set the clock, a crash in the write and the lock's wait, and catch the output. */
-export type MemoryIo = {
+/**
+ * In-process callers (the tests) may set the clock, a crash in the write and the lock's wait, catch
+ * the output, and stand in for the owner gate's reads (`GateIo`).
+ */
+export type MemoryIo = Partial<GateIo> & {
   stdout?: (s: string) => void;
   stderr?: (s: string) => void;
   cwd?: string;
@@ -98,7 +109,7 @@ export type MemoryIo = {
   beforeLock?: () => void;
 };
 
-function usage(message: string): FactoryError {
+export function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
 }
 
@@ -152,20 +163,20 @@ function text(name: string, v: string): string {
   return t;
 }
 
-function idOf(what: string, v: string): string {
+export function idOf(what: string, v: string): string {
   if (!MEMORY_ID.test(v)) throw usage(`${what} is not an entry id (mem-<n> or shared-<n>): ${escapeControls(v)}`);
   return v;
 }
 
 const items = (v: string): string[] => v.split(",").map((s) => s.trim());
 
-function rolesOf(v: string): string[] {
+export function rolesOf(v: string): string[] {
   const roles = items(v);
   for (const r of roles) if (!ROLE_NAME.test(r)) throw usage(`not a role name: ${escapeControls(r)}`);
   return [...new Set(roles)];
 }
 
-function tagsOf(v: string | undefined): string[] {
+export function tagsOf(v: string | undefined): string[] {
   if (v === undefined) return [];
   const tags = [...new Set(items(v))];
   for (const t of tags) {
@@ -176,7 +187,7 @@ function tagsOf(v: string | undefined): string[] {
   return tags;
 }
 
-function bodyOf(v: string): string {
+export function bodyOf(v: string): string {
   const body = v.replace(/^\n+|\n+$/g, "");
   if (body.trim() === "") throw usage("--body is empty");
   if (BODY_CONTROL.test(body)) throw usage("--body holds a control character");
@@ -189,7 +200,7 @@ function bodyOf(v: string): string {
   return body;
 }
 
-function memoryKind(message: string): FactoryError {
+export function memoryKind(message: string): FactoryError {
   return new FactoryError("memory-kind", message, 64);
 }
 
@@ -258,6 +269,8 @@ function parseBrief(v: Values, workspace: string): MemoryArgs {
  * `memory-from-required`, `bad-tag` or `memory-too-long`, each 64).
  */
 export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
+  requireGatedFirst(argv, ["owner"]);
+  if (argv[0] === "owner") return parseOwnerArgs(argv, cwd);
   let parsed;
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: true });
@@ -266,7 +279,7 @@ export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
   }
   const v: Values = parsed.values;
   const [command, id, ...extra] = parsed.positionals;
-  if (command === undefined) throw usage("give add, verify, retire, list, show, brief or due");
+  if (command === undefined) throw usage("give add, verify, retire, owner, list, show, brief or due");
   const takes = TAKES[command];
   if (takes === undefined) throw usage(`unknown subcommand: ${escapeControls(command)}`);
   for (const key of Object.keys(v)) {
@@ -307,11 +320,11 @@ export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
 
 // ---------------------------------------------------------------------------------------------
 
-type Ctx = { ctx: WorkContext; l: Layout; local: StoreRef; shared: StoreRef; now: Date; io: MemoryIo; env: NodeJS.ProcessEnv };
+export type Ctx = { ctx: WorkContext; l: Layout; local: StoreRef; shared: StoreRef; now: Date; io: MemoryIo; env: NodeJS.ProcessEnv };
 
 type Read = { ref: StoreRef; events: MemEvent[]; entries: Map<string, Entry> };
 
-function load(ref: StoreRef): Read {
+export function load(ref: StoreRef): Read {
   const s = readStore(ref.dir, ref.label, ref.root);
   return { ref, events: s.events, entries: s.entries };
 }
@@ -321,19 +334,19 @@ function storeOf(c: Ctx, id: string): Read {
   return load(id.startsWith("shared-") ? c.shared : c.local);
 }
 
-function unknown(id: string, ref: StoreRef): FactoryError {
+export function unknown(id: string, ref: StoreRef): FactoryError {
   return new FactoryError("memory-unknown", `${id} is no entry of ${ref.file}`, 65);
 }
 
 /** The entry `id` names in `s` (a store's entries, or the store read), active: `memory-unknown`, `memory-retired` (65). */
-function active(s: Read, id: string, entries = s.entries): Entry {
+export function active(s: Read, id: string, entries = s.entries): Entry {
   const e = entries.get(id);
   if (e === undefined) throw unknown(id, s.ref);
   if (e.retired) throw new FactoryError("memory-retired", `${id} was retired on ${e.retired.date}: ${escapeControls(e.retired.why)}`, 65);
   return e;
 }
 
-const isOwnersOwn = (e: Entry): boolean => e.kind === "owner" && (e.status === "confirmed" || e.status === "imported");
+export const isOwnersOwn = (e: Entry): boolean => e.kind === "owner" && (e.status === "confirmed" || e.status === "imported");
 
 /** The run `id`'s record, read as the bar reads one; `memory-unknown` when there is none. */
 function runExists(c: Ctx, id: string): void {
@@ -424,7 +437,7 @@ function add(a: Extract<MemoryArgs, { command: "add" }>, c: Ctx, out: (s: string
   out(`${id} added: ${a.kind}, ${clearance}, for ${a.roles.join(", ")}\n`);
 }
 
-function write(c: Ctx, ref: StoreRef, events: (entries: Map<string, Entry>) => MemEvent[]): void {
+export function write(c: Ctx, ref: StoreRef, events: (entries: Map<string, Entry>) => MemEvent[]): void {
   const io: { root: string; faultAt?: "temp-written"; lockWaitMs?: number } = { root: ref.root };
   if (c.io.faultAt !== undefined) io.faultAt = c.io.faultAt;
   if (c.io.lockWaitMs !== undefined) io.lockWaitMs = c.io.lockWaitMs;
@@ -634,6 +647,8 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: M
     else if (a.command === "list") list(a, c, out);
     else if (a.command === "show") show(a, c, out);
     else if (a.command === "brief") brief(a, c, out);
+    else if (a.command === "owner-add") ownerAdd(a, argv, c, out);
+    else if (a.command === "owner-retire") ownerRetire(a, argv, c, out);
     else due(c, out);
     return 0;
   } catch (e) {
