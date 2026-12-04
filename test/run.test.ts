@@ -1417,7 +1417,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // An id of Opus's family that COPILOT_EFFORTS doesn't list: the run's own effort check passes it.
     const table = ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-0.test"];
     const f = onCopilot(t, { events: "effort-refused" }, { lines: ["roles.task-reviewer.engine: copilot"], table });
-    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "high"]);
+    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "xhigh"]);
     assert.equal(r.code, 1, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.engine, rec.engineModel, rec.state, rec.reason], ["copilot", "claude-opus-0.test", "failed", "effort-unsupported"]);

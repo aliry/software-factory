@@ -50,7 +50,7 @@ test("S38: two live Copilot runs each read their own home and cache, and are den
   installStandIn(t, "copilot", { shell: probeScript(ready), waitFor: go }, f.bin);
 
   // Under the default parallel.checks of 3, no key set: both task reviewers run at once.
-  const args = ["--model", "opus", "--effort", "high"];
+  const args = ["--model", "opus", "--effort", "xhigh"];
   const runs = [runIn(f, "task-reviewer", args), runIn(f, "task-reviewer", args)];
   try {
     await isolation(f, runs, ready, go);
