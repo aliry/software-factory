@@ -250,13 +250,15 @@ function stamp(d: Date): string {
  * forbids it (`checkEvent`, 64); then the whole new text is parsed as `readWaivers` parses it
  * before the temp file is made, and that round-trip parse is what keeps the reader's invariant: one
  * bad call never leaves a file no reader takes again (`bad-waiver`, 65, nothing written). `faultAt` is the tests' seam between the two steps.
+ * `after`, when given, runs under the same lock once the block is written (`withLock` isn't
+ * reentrant): `factory-bar waive` appends its ledger line there, so the lines keep the blocks' order.
  */
 export function appendWaiver(
   l: Pick<Layout, "configRoot">,
   project: string,
   slug: string,
   ev: WaiverEvent,
-  io: { now?: () => Date; faultAt?: (at: "temp-written") => void; lockWaitMs?: number } = {},
+  io: { now?: () => Date; faultAt?: (at: "temp-written") => void; lockWaitMs?: number; after?: () => void } = {},
 ): void {
   const { root, dir, file } = where(l, project, slug);
   checkEvent(ev);
@@ -280,6 +282,7 @@ export function appendWaiver(
     } finally {
       rmSync(tmp, { force: true });
     }
+    io.after?.();
   };
   withLock(dir, write, io.lockWaitMs, `waivers/${project}`);
 }

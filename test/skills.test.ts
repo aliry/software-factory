@@ -13,6 +13,7 @@ import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { coordinatorRules, ruleCovers } from "../src/init/permissions.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { USAGE as BAR_USAGE, parseBarArgs } from "../src/bar/cli.ts";
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
@@ -99,6 +100,7 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-guard": parseGuardArgs,
   "factory-config": parseConfigArgs,
   "factory-metrics": parseMetricsArgs,
+  "factory-bar": (argv) => parseBarArgs(argv, "/samples/workspace"),
   "factory-plan": parsePlanArgs,
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
@@ -322,7 +324,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, BAR_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
