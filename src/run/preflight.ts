@@ -108,8 +108,6 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
 const STORE_ID = /(mem|shared)-(\p{Nd}+)/iu;
 /** The owner's label, in any case, with any spaces between its words, or none (as when zero-width spaces between them are dropped). */
 const OWNER_SAID = /the\s*owner\s*said/iu;
-/** The breaks a `\r?\n` split leaves inside a line, after which a reader sees a line of its own. */
-const BREAKS = /[\r\v\f\u0085\u2028\u2029]/u;
 /** Every dash (`\p{Pd}`) and the minus sign, which a reader takes for an id's `-`. */
 const DASHES = /[\p{Pd}\u2212]/gu;
 /**
@@ -161,9 +159,10 @@ interface EditedLine {
  * The lines of `briefText` in a note's form (`noteForm`), wherever they stand, that aren't byte for
  * byte what `noteLine` renders for the entry their id names (`edited`), or whose id names no entry,
  * or that name none (`made`), each with its line number and id (spec 5.3.6, call 10; the T18
- * ruling). A line is what a `\r?\n` split gives, split again at `BREAKS`; its number is its `\n`
- * line's. An entry is compared whatever its state now (R169): a retired entry's line, or a stale
- * fact's, as rendered, passes. A store is read only for a line in a note's form that names one of
+ * ruling). A line is what a `\r?\n` split gives, read whole: a lone `\r`, `\v`, `\f`, U+0085,
+ * U+2028 or U+2029 in it neither ends a head nor starts a line (no note's body holds one). An
+ * entry is compared whatever its state now (R169): a retired entry's line, or a stale fact's, as
+ * rendered, passes. A store is read only for a line in a note's form that names one of
  * its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
  * `bad-memory`.
  */
@@ -179,16 +178,14 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
     return entries;
   };
   const out: EditedLine[] = [];
-  for (const [i, whole] of briefText.split(/\r?\n/).entries()) {
-    for (const line of whole.split(BREAKS)) {
-      const id = noteForm(line);
-      if (id === undefined) continue;
-      const shared = id.startsWith("shared-");
-      const entry = MEMORY_ID.test(id) ? entriesOf(shared ? "shared" : "mem").get(id) : undefined;
-      const named = MEMORY_ID.test(id) ? id : "no entry's id";
-      if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
-      else if (line !== noteLine(entry, shared ? "shared" : "local")) out.push({ n: i + 1, id: named, line, kind: "edited" });
-    }
+  for (const [i, line] of briefText.split(/\r?\n/).entries()) {
+    const id = noteForm(line);
+    if (id === undefined) continue;
+    const shared = id.startsWith("shared-");
+    const entry = MEMORY_ID.test(id) ? entriesOf(shared ? "shared" : "mem").get(id) : undefined;
+    const named = MEMORY_ID.test(id) ? id : "no entry's id";
+    if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
+    else if (line !== noteLine(entry, shared ? "shared" : "local")) out.push({ n: i + 1, id: named, line, kind: "edited" });
   }
   return out;
 }
@@ -199,7 +196,7 @@ const SHOWN = 10;
 /**
  * Each line of `briefText` in a note's form that isn't its entry's `noteLine`, or names no entry,
  * as it stands (R169): the coordinator may drop a note line, never edit or write one
- * (`editedLines`). A line a break in `BREAKS` starts is returned on its own.
+ * (`editedLines`). A line is a `\r?\n` line, returned whole.
  */
 export function memoryEdited(briefText: string, workspace: string, l: Pick<Layout, "configRoot">): string[] {
   return editedLines(briefText, workspace, () => l).map((e) => e.line);
