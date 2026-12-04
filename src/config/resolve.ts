@@ -277,6 +277,33 @@ export function shownValue(key: string, value: string): string {
   return value;
 }
 
+/**
+ * The pace keys (spec 5.7, 6.1; call 64): at any layer, stage lines included, the strictest value
+ * among the lines `resolveLayers` applies wins, not the highest layer's (R184).
+ */
+export const PACE_KEYS = [
+  "builders.truth-edits",
+  "parallel.start",
+  "security.review-docs-and-tests",
+  "security.prompt-files",
+] as const;
+const PROMPT_FILES = "security.prompt-files";
+const REVIEW_DOCS = "security.review-docs-and-tests";
+/** Each pace key but `security.prompt-files`: its fast value, the defaults', and its strict one. */
+const PACE_VALUES: ReadonlyMap<string, { fast: string; strict: string }> = new Map([
+  ["builders.truth-edits", { fast: "allow", strict: "refuse" }],
+  ["parallel.start", { fast: "eager", strict: "wave" }],
+  [REVIEW_DOCS, { fast: "false", strict: "true" }],
+]);
+/** `security.prompt-files`' value: `none`, or globs separated by `,`, each repo-relative (`isRepoRelative`). */
+const isPromptFiles = (v: string): boolean => v === "none" || v.split(",").every((g) => isRepoRelative(g.trim()));
+const isPaceValue =
+  (key: string) =>
+  (v: string): boolean => {
+    const values = PACE_VALUES.get(key);
+    return v === values?.fast || v === values?.strict;
+  };
+
 /** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
 const PLAIN = new Map<string, (v: string) => boolean>([
   ["project", (v) => PROJECT_NAME.test(v)],
@@ -320,6 +347,10 @@ const PLAIN = new Map<string, (v: string) => boolean>([
   ["guard.allow", () => true],
   ["promote.design-dir", isRepoRelative],
   ["promote.plan-dir", isRepoRelative],
+  ["builders.truth-edits", isPaceValue("builders.truth-edits")],
+  ["parallel.start", isPaceValue("parallel.start")],
+  [REVIEW_DOCS, isPaceValue(REVIEW_DOCS)],
+  [PROMPT_FILES, isPromptFiles],
 ]);
 
 /** `<kind>.<name>.<inner>`, for `presets`, `shapes`, `stages` or `sizes`; undefined for a plain key. */
@@ -499,7 +530,8 @@ function readLayer(file: string, source: string): Layer {
  * the gates no line has set (`fillGates`), the size (`o.size`, else the project's `size`) the budgets no
  * line has set and the fix-round cap no line above the defaults has set (`fillSizes`), each role with
  * a model line and no engine line gets `engine`'s (`fillEngines`), and a Fable role on an engine
- * whose `engines.<engine>.fable` is `none` runs on Opus at `xhigh` (`withoutFable`). Before all that,
+ * whose `engines.<engine>.fable` is `none` runs on Opus at `xhigh` (`withoutFable`), and last each pace
+ * key takes the strictest value among its lines (`foldPace`, R184). Before all that,
  * each layer's old `models.fable` becomes `engines.claude.fable` (`renameKeys`). An autonomy window
  * in force at `o.now` (now, by default) sets `autonomy` before the gates are filled (`readWindow`,
  * spec 13.3); a malformed one is ignored here, and `factory-config check` reports it. The definition
@@ -573,6 +605,7 @@ export function resolveLayers(
   fillSizes(values, sizes, size === undefined ? undefined : { value: size, source: "--size" });
   fillEngines(values);
   withoutFable(values);
+  foldPace(values, { defaults, profile, project });
 
   for (const key of ["repo", "sandbox.code-root"]) {
     const entry = values.get(key);
@@ -596,6 +629,96 @@ export function resolveLayers(
     factoriesRoot,
     worktreesRoot,
     pluginRoot,
+  };
+}
+
+/**
+ * Every line `resolveLayers` applies for `key`, highest first, each with its source as `resolveLayers`
+ * names it: the project's current stage line, the project's own, the shape's, then the profile's and the
+ * defaults' the same way.
+ */
+function appliedLines(layers: Effective["layers"], key: string): { value: string; source: string }[] {
+  const { defaults, profile, project } = layers;
+  const stage = project.entries.get("stage");
+  const shape = project.entries.get("shape");
+  const out: { value: string; source: string }[] = [];
+  const withStage = (layer: Layer): void => {
+    const own = layer.entries.get(key);
+    if (own !== undefined) out.push({ value: own, source: layer.source });
+    const line = stage === undefined ? undefined : layer.entries.get(`stages.${stage}.${key}`);
+    if (line !== undefined) out.push({ value: line, source: `stage:${stage ?? ""}@${layer.source}` });
+  };
+  withStage(defaults);
+  if (profile) withStage(profile);
+  const shaped =
+    shape !== undefined && member(SHAPES, shape) ? defaults.entries.get(`shapes.${shape}.${key}`) : undefined;
+  if (shaped !== undefined) out.push({ value: shaped, source: `shape:${shape ?? ""}` });
+  withStage(project);
+  return out.reverse();
+}
+
+/** Every line `resolveLayers` applied for `key`, highest first, each with its source (R184). */
+export function paceLines(c: Effective, key: string): { value: string; source: string }[] {
+  return appliedLines(c.layers, key);
+}
+
+/**
+ * The pace keys' fold (R184), `resolveLayers`' last step: each of `builders.truth-edits`,
+ * `parallel.start` and `security.review-docs-and-tests` is its strict value when any line holds
+ * anything but the fast value (a bad value counts as the strict one), its source the highest such
+ * line; else the fast value, from the highest line. A bad `security.prompt-files` line makes
+ * `security.review-docs-and-tests` `true`, sourced `security.prompt-files@<its source>`, when no line
+ * of its own raised it: any path could be a prompt file. `security.prompt-files` is every good
+ * line's globs together, deduped, lowest layer first, its source each line that added one; `none`
+ * when no line adds one.
+ */
+function foldPace(values: Values, layers: Effective["layers"]): void {
+  const promptLines = appliedLines(layers, PROMPT_FILES);
+  const badPrompt = promptLines.find((l) => !isPromptFiles(l.value));
+  for (const [key, { fast, strict }] of PACE_VALUES) {
+    const lines = appliedLines(layers, key);
+    const raised = lines.find((l) => l.value !== fast);
+    const top = lines[0];
+    if (raised) values.set(key, { value: strict, source: raised.source });
+    else if (key === REVIEW_DOCS && badPrompt) {
+      values.set(key, { value: strict, source: `${PROMPT_FILES}@${badPrompt.source}` });
+    } else if (top) values.set(key, top);
+  }
+  const globs: string[] = [];
+  const sources: string[] = [];
+  for (const line of [...promptLines].reverse()) {
+    if (line.value === "none" || !isPromptFiles(line.value)) continue;
+    const fresh = line.value.split(",").map((g) => g.trim()).filter((g) => !globs.includes(g));
+    if (fresh.length === 0) continue;
+    globs.push(...new Set(fresh));
+    if (!sources.includes(line.source)) sources.push(line.source);
+  }
+  const holder = promptLines.find((l) => l.value === "none") ?? promptLines[0];
+  if (globs.length > 0) values.set(PROMPT_FILES, { value: globs.join(","), source: sources.join(", ") });
+  else if (holder) values.set(PROMPT_FILES, { value: "none", source: holder.source });
+}
+
+/** The pace settings in force (spec 5.7), as every reader takes them. */
+export type PaceSettings = {
+  truthEdits: "allow" | "refuse";
+  start: "eager" | "wave";
+  reviewDocsAndTests: boolean;
+  promptFiles: readonly string[];
+};
+
+/**
+ * The pace settings from `c.values`' folded lines (R184): a key with no line at all is its fast
+ * value, the defaults'. A bad `security.prompt-files` line requires every review.
+ */
+export function paceSettings(c: Effective): PaceSettings {
+  const value = (key: string): string | undefined => c.values.get(key)?.value;
+  const prompt = value(PROMPT_FILES);
+  const promptBad = paceLines(c, PROMPT_FILES).some((l) => !isPromptFiles(l.value));
+  return {
+    truthEdits: (value("builders.truth-edits") ?? "allow") === "allow" ? "allow" : "refuse",
+    start: (value("parallel.start") ?? "eager") === "eager" ? "eager" : "wave",
+    reviewDocsAndTests: (value(REVIEW_DOCS) ?? "false") !== "false" || promptBad,
+    promptFiles: prompt === undefined || prompt === "none" ? [] : pathList(prompt),
   };
 }
 
@@ -782,6 +905,13 @@ export function validate(
     if (source.startsWith("engine@")) continue;
     const code = problemOf(key, value, knownRoles, builders, engines);
     if (code) problems.push(`${code}: ${key} = ${shownValue(key, value)}  (${source})`);
+  }
+  // `values` holds each pace key's fold, never a bad value: each bad line is reported from the lines.
+  for (const key of PACE_KEYS) {
+    const check = PLAIN.get(key);
+    for (const line of paceLines(c, key)) {
+      if (check && !check(line.value)) problems.push(`bad-value: ${key} = ${line.value}  (${line.source})`);
+    }
   }
   for (const { role, engine, model, id } of enginesOfRoles(c, engines)) {
     // An unknown role or a Fable builder is already reported, once, at its model line.

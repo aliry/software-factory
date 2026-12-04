@@ -6,6 +6,7 @@ import { builderRoles } from "../run/roles.ts";
 import { ENGINES } from "../engines/index.ts";
 import {
   CAP_KEYS,
+  PACE_KEYS,
   SIZES,
   byKey,
   configNotes,
@@ -13,6 +14,7 @@ import {
   honouredCap,
   knownRoles,
   loadConfig,
+  paceLines,
   shownValue,
   validate,
 } from "./resolve.ts";
@@ -77,8 +79,17 @@ function shown(c: Effective, key: string): { value: string; source: string } | u
   return honoured.clamped ? { value: String(honoured.value), source: `${honoured.source}, clamped` } : entry;
 }
 
-/** `show`'s annotation of a key: its source, and for a library role's model or effort, `; floor <value>` (spec 6.3). */
+/**
+ * `show`'s annotation of a key: its source; for a library role's model or effort, `; floor <value>`
+ * (spec 6.3); for a pace key with a strict value whose lines differ, `; the strictest of <source> <value>, …`,
+ * each line highest first (R184).
+ */
 function annotation(c: Effective, key: string, source: string): string {
+  if (PACE_KEYS.some((k) => k === key) && key !== "security.prompt-files") {
+    const lines = paceLines(c, key);
+    if (new Set(lines.map((l) => l.value)).size < 2) return source;
+    return `${source}; the strictest of ${lines.map((l) => `${l.source} ${l.value}`).join(", ")}`;
+  }
   const [, role = "", attr] = /^roles\.([^.]+)\.(model|effort)$/.exec(key) ?? [];
   const floor = attr === undefined ? undefined : floorOf(c.layers.defaults, role);
   if (floor === undefined) return source;
@@ -94,7 +105,7 @@ function annotation(c: Effective, key: string, source: string): string {
  * verified efforts (`note effort-unverified: …`), a shape that no longer turns a check off (`note
  * shape-unbarred: …`) and the parallel notes, all from `configNotes`; a note alone exits 0. `show` and
  * `get` print a cap the runner clamps as it honours it (R123); `show` adds a library role's floor to its
- * model and effort (spec 6.3).
+ * model and effort (spec 6.3), and each pace key's lines where they differ (R184).
  */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   let args: ConfigArgs;
