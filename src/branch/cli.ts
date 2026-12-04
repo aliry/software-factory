@@ -156,8 +156,9 @@ export function checkIntegration(integration: string, expected: string, repo: st
 
 /**
  * Makes `work/<slug>` from the main branch and switches the integration worktree to it, with
- * exactly `git -C <integration> -c core.hooksPath=<hooks> -c core.fsmonitor=false --git-dir=<its git
- * folder> --work-tree=<integration> switch --no-track -c work/<slug> --end-of-options
+ * exactly `git -C <integration> -c core.hooksPath=<hooks> -c core.fsmonitor=false -c
+ * core.useReplaceRefs=false --git-dir=<its git folder> --work-tree=<integration> switch
+ * --no-track -c work/<slug> --end-of-options
  * refs/heads/<main-branch>`, where `<hooks>` is the product repo's own hooks folder (`repoHooks`),
  * the git folder is the one `checkIntegration` checked, so a `.git` file rewritten since moves
  * nothing else, and `--no-track` keeps it to the branch: no branch config is written, whatever

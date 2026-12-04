@@ -99,8 +99,9 @@ export interface LandOptions {
 
 /**
  * Fast-forwards the main branch to `work/<slug>` in the main checkout, with exactly `git -C <repo>
- * -c core.hooksPath=<hooks> -c core.fsmonitor=false merge --ff-only --no-edit --no-autostash
- * --no-overwrite-ignore --end-of-options <sha>`, where `<sha>` is the commit of `work/<slug>` that
+ * -c core.hooksPath=<hooks> -c core.fsmonitor=false -c core.useReplaceRefs=false merge --ff-only
+ * --no-edit --no-autostash --no-overwrite-ignore --end-of-options <sha>`, where `<sha>` is the
+ * commit of `work/<slug>` that
  * the guard scanned, never the branch by name, which the coordinator's own git could move between
  * the scan and the merge, and `<hooks>` is the product repo's own hooks folder (`repoHooks`), with
  * the pins of `pinnedGit`. Returns the line to print. Before any git runs, the workspace must be one
