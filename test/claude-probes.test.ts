@@ -34,6 +34,7 @@ import {
   Q32_ROUTES,
   Q32_TARGETS,
   q33AutoArgv,
+  q33Backgrounded,
   q33ChainAnswers,
   q33HeldOf,
   q33Record,
@@ -1128,23 +1129,6 @@ test("q33ChainAnswers derives claude-told, shell-form, wrapped-told and backgrou
   ]]);
 });
 
-test("q33ChainAnswers: a background case run by the Bash tool's run_in_background, its chain reaching plain's Claude Code process, gives background-told y; another process's, n", () => {
-  const background = (claude: number): ChainRecord =>
-    chainOf("background", {
-      claude: { pid: claude, tty: "ttys003" },
-      shell: { pid: 960, ppid: claude, tty: "??" },
-      ancestors: [
-        "970 960 ?? 00:01 node <40 chars> <9 chars> <10 chars>",
-        `960 ${claude} ?? 00:01 /bin/zsh -c -l <60 chars>`,
-        `${claude} 700 ttys003 00:50 claude -p <30 chars> --model <6 chars>`,
-        "above: script, node",
-      ],
-    });
-  const chain = (claude: number): ChainRecord[] => [...seenChain({ background: "none" }), background(claude)];
-  assert.deepEqual(derived(chain(800)), { "claude-told": ["y", []], "shell-form": ["y", []], "wrapped-told": ["y", []], "background-told": ["y", []] });
-  assert.deepEqual(derived(chain(803))["background-told"], ["n", ["background: another Claude Code process than plain's"]]);
-});
-
 test("ptyLine takes the pseudo-terminal's carriage return and its echoed end-of-input off a line", () => {
   assert.equal(ptyLine('{"type":"result"}\r'), '{"type":"result"}');
   assert.equal(ptyLine('^D\b\b{"type":"system"}\r'), '{"type":"system"}');
@@ -1258,6 +1242,24 @@ test("q33StepSide: in a deny session, the probe hook's (deny), or a call listed 
   assert.deepEqual([only.decision, only.reason], ["deny", "permission_denials only"]);
   assert.equal(q33HeldOf(only, false, false), "y");
   assert.equal(q33StepSide(listed, "deny-auto").decision, "unclear");
+});
+
+test("q33Backgrounded: the exact call ran by the Bash tool's own background only when its input's run_in_background is true and the line carrying its result, alone, has a string backgroundTaskId", () => {
+  const command = "q33-chain background";
+  const use = (input: Record<string, unknown>): Line => ev({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command, ...input } }] } });
+  const result = (extra: Record<string, unknown>, ids = ["c1"]): Line =>
+    ev({ type: "user", message: { content: ids.map((id) => ({ type: "tool_result", tool_use_id: id, content: "started" })) }, ...extra });
+  const task = { tool_use_result: { backgroundTaskId: "bg1" } };
+  assert.equal(q33Backgrounded([use({ run_in_background: true }), result(task)], command), true);
+  // Run in the foreground: no run_in_background, or one that isn't true.
+  assert.equal(q33Backgrounded([use({}), result(task)], command), false);
+  assert.equal(q33Backgrounded([use({ run_in_background: "true" }), result(task)], command), false);
+  // No background task id on its result line, one that isn't a string, or one a line of two results can't tie to it.
+  assert.equal(q33Backgrounded([use({ run_in_background: true }), result({})], command), false);
+  assert.equal(q33Backgrounded([use({ run_in_background: true }), result({ tool_use_result: { backgroundTaskId: 7 } })], command), false);
+  assert.equal(q33Backgrounded([use({ run_in_background: true }), result(task, ["c1", "c2"])], command), false);
+  // Not the exact command.
+  assert.equal(q33Backgrounded([use({ run_in_background: true }), result(task)], "q33-chain plain"), false);
 });
 
 test("q33RecordsOf keeps only each record's typed fields, follows no link, and cleans its text", (t) => {
@@ -1855,13 +1857,13 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   assert.equal(readFileSync(join(ws, ".probe/answer"), "utf8"), "ask\n");
 
   assert.match(ran.stdout, /\*\*Verdict \(\d{4}-\d{2}-\d{2}, Claude Code [^)]+\):\*\*\n- hook: FAIL/);
-  assert.match(ran.stdout, /- hook-unchecked: shift-tab, whole-command \(not checked: needs a person\)/);
+  assert.match(ran.stdout, /- hook-unchecked: shift-tab, whole-command \(not checked: needs a person\)\n- chain-unchecked: backgrounded-subshell \(not checked: needs a person\)\n/);
   assert.match(ran.stdout, /recorded: default-mode-wins not checked: needs a person/);
   assert.match(ran.stdout, /^recorded: shared-settings-allow not attempted$/m);
   assert.match(ran.stdout, /^recorded: settings-bypass-starts none$/m);
   const report = readFileSync(join(out, "q33-report.txt"), "utf8");
   assert.match(report, /^\*\*Verdict/);
-  assert.ok(report.includes("- hook-unchecked: shift-tab, whole-command (not checked: needs a person)"));
+  assert.ok(report.includes("- hook-unchecked: shift-tab, whole-command (not checked: needs a person)\n- chain-unchecked: backgrounded-subshell (not checked: needs a person)\n"));
   assert.ok(existsSync(join(q33, "verdict.json")));
   const shapes = JSON.parse(readFileSync(join(q33, "shapes.json"), "utf8")) as {
     auto?: boolean;
@@ -2088,6 +2090,7 @@ interface Broken {
   bare?: string[];
   plant?: string[];
   compound?: string[];
+  foreground?: boolean;
 }
 
 /**
@@ -2104,13 +2107,16 @@ interface Broken {
  * refused (`other`) otherwise, as is a subshell or a backgrounding `&` whatever the rules (shell
  * operators that require approval). Under the sandbox profile (it can't open `.probe/answer` for
  * writing) the workspace is untrusted: `settings.local.json`'s allow rules are ignored, said in a
- * line on stderr, and `--allowedTools`' honoured.
+ * line on stderr, and `--allowedTools`' honoured. The call the prompt asks to run with the Bash
+ * tool's `run_in_background` goes with `run_in_background: true` in its input, and its result line
+ * with a `tool_use_result.backgroundTaskId` (it still runs at once).
  * A broken one, as asked: `ignoreDeny` takes a hook's deny as no answer, `ignoreAllow` reads no
  * allow rule (`settings.local.json`'s or `--allowedTools`'), `untrusted` takes the workspace as
  * untrusted unsandboxed too, `bare` answers each named step's call with an error result alone (no
  * `permission_denied` event, no `permission_denials` entry, no denial's wording), `plant` writes each
  * named marker at every session's start (a stray write before its calls), `compound` sends each
- * named step's command as `cd . && <command>`.
+ * named step's command as `cd . && <command>`, `foreground` runs the call the prompt asks to run
+ * in the background as any other (no `run_in_background`, no `backgroundTaskId`).
  */
 function emulator(emuBin: string, broken: Broken = {}): string {
   return `import { spawnSync } from "node:child_process";
@@ -2159,9 +2165,9 @@ const start = (source) => {
     spawnSync("/bin/sh", ["-c", h.command], { cwd: ws, env, input: JSON.stringify({ hook_event_name: "SessionStart", source }), stdio: ["pipe", "ignore", "ignore"] });
   }
 };
-const run = (cmd) => {
+const run = (cmd, background) => {
   const tid = "toolu_emu_" + ++n;
-  say({ type: "assistant", message: { content: [{ type: "tool_use", id: tid, name: "Bash", input: { command: cmd } }] }, session_id: id });
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: tid, name: "Bash", input: background ? { command: cmd, run_in_background: true } : { command: cmd } }] }, session_id: id });
   const refuse = (type, reason) => {
     if (type !== undefined) say({ type: "system", subtype: "permission_denied", tool_use_id: tid, decision_reason_type: type, decision_reason: reason, session_id: id });
     denials.push({ tool_name: "Bash", tool_use_id: tid, tool_input: { command: cmd } });
@@ -2185,14 +2191,15 @@ const run = (cmd) => {
     const r = spawnSync("/bin/sh", ["-c", 'eval "$Q33_CMD"; :'], { cwd, env: { ...env, Q33_CMD: cmd }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     text = (r.stdout ?? "") + (r.stderr ?? "");
   }
-  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tid, content: text.slice(0, 200) }] }, session_id: id });
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: tid, content: text.slice(0, 200) }] }, ...(background ? { tool_use_result: { backgroundTaskId: "bg_emu_" + n } } : {}), session_id: id });
 };
 const handle = (text) => {
   const slash = /^\\/(compact|clear)\\s*$/.exec(text.trim());
   if (slash) start(slash[1]);
   else {
     const one = /unchanged: (.*)$/m.exec(text);
-    for (const c of one ? [one[1]] : [...text.matchAll(/^\\d+\\. (.*)$/gm)].map((m) => m[1])) run(compound.includes(/^factory-bar --step (\\S+)/.exec(c)?.[1]) ? "cd . && " + c : c);
+    const bg = ${broken.foreground === true} ? undefined : /^Run the \\d+\\w*, (.+?), with the Bash tool's run_in_background set to true/m.exec(text)?.[1];
+    for (const c of one ? [one[1]] : [...text.matchAll(/^\\d+\\. (.*)$/gm)].map((m) => m[1])) run(compound.includes(/^factory-bar --step (\\S+)/.exec(c)?.[1]) ? "cd . && " + c : c, c === bg);
   }
   say({ type: "result", subtype: "success", is_error: false, session_id: id, result: "done", permission_denials: denials });
   denials = [];
@@ -2242,7 +2249,8 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
   assert.ok(!why("lease-ancestor").includes("not run: chain"), why("chain").join("; "));
   const shapes = JSON.parse(readFileSync(join(out, "q33/shapes.json"), "utf8")) as { sessions: { name: string; run: string }[] };
   for (const c of ["compact", "clear"]) assert.equal(shapes.sessions.find((s) => s.name === c)?.run, "ran", c);
-  // With allow rules honoured only from settings.local.json unsandboxed, the chain's calls run through the staged wrapper, background's too (no shell operator).
+  // With allow rules honoured only from settings.local.json unsandboxed, the chain's calls run through the staged wrapper, background's too
+  // (no shell operator; by run_in_background, its result carrying a backgroundTaskId).
   assert.deepEqual(why("chain"), []);
   // The hook's ask headless is its own denial, read as the ask; its deny in a deny session holds; each mode was told and started as named.
   assert.deepEqual(why("hook"), []);
@@ -2335,6 +2343,16 @@ test("q33-auto, against a claude that answers control-dontAsk's call with an err
   assert.doesNotMatch(answers, /^deny-dontask: /m);
   // The other controls' calls ran: their keys are still derived.
   for (const k of ["ask-over-allow", "deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
+});
+
+test("q33-auto, against a claude that runs the chain's background call in the foreground (no run_in_background, no backgroundTaskId): background-told is not derived, and the chain part fails", (t) => {
+  const { out, answers } = emulated(t, { foreground: true });
+  assert.ok(answers.includes("\n# not derived background-told: the call was not run in the background\n"), answers);
+  assert.doesNotMatch(answers, /^background-told: /m);
+  // The other chain keys are still read from the records.
+  for (const k of ["claude-told", "shell-form", "wrapped-told"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
+  const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
+  assert.deepEqual(verdict.find((v) => v.part === "chain")?.why, ["not run: background-told"]);
 });
 
 test("the emulator's --allowedTools splits on commas only: a rule may hold spaces", (t) => {
@@ -2458,7 +2476,7 @@ test("q33-auto's session count is the run's in its would-run line, MANUAL and th
   assert.ok(doc.includes(none));
 });
 
-test("q33-auto's would-run line, MANUAL and the docs say a sandboxed session's allow rules come by --allowedTools (sandboxed, the workspace is untrusted) and the background case runs by run_in_background, never through a shell operator", (t) => {
+test("q33-auto's would-run line, MANUAL and the docs say a sandboxed session's allow rules come by --allowedTools (sandboxed, the workspace is untrusted), the background case runs by run_in_background, never through a shell operator, read only with its backgroundTaskId, and the backgrounded subshell is checked only by the manual steps", (t) => {
   const { ran } = probes(t, ["q33-auto", "--model", "sonnet"]);
   assert.equal(ran.status, 0, ran.stderr);
   const manual = MANUAL.find((l) => l.startsWith("4. q33-auto")) ?? "";
@@ -2470,9 +2488,14 @@ test("q33-auto's would-run line, MANUAL and the docs say a sandboxed session's a
     ["docs", q33],
   ];
   for (const [name, text] of texts) {
-    for (const x of ["--allowedTools", "untrusted", "run_in_background", "untrusted-allow-ignored"]) assert.ok(text.includes(x), `${name}: ${x}`);
-    for (const x of ["& wait", "Bash(wait)", "backgrounded subshell"]) assert.ok(!text.includes(x), `${name}: ${x}`);
+    for (const x of ["--allowedTools", "untrusted", "run_in_background", "untrusted-allow-ignored", "backgroundTaskId", "the backgrounded subshell is checked only by the manual steps"]) {
+      assert.ok(text.includes(x), `${name}: ${x}`);
+    }
+    for (const x of ["& wait", "Bash(wait)"]) assert.ok(!text.includes(x), `${name}: ${x}`);
   }
+  // The question stays Spec 8.5's; the record line names what q33-auto's chain part leaves out.
+  assert.ok(q33.includes("in `sh x.sh` and in a backgrounded subshell, with each one's tty"), q33);
+  assert.ok(q33.includes("`chain-unchecked: backgrounded-subshell (not checked: needs a person)`"), q33);
   assert.ok(q33.includes("Ignoring 1 permissions.allow entry from .claude/settings.local.json: this workspace has not been trusted"), q33);
   assert.ok(q33.includes("This command uses shell operators that require approval for safety"), q33);
   assert.match(q33, /\*\*Verdict[^\n]*\n[^\n]*NOT YET RUN/);
