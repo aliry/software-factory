@@ -429,7 +429,7 @@ export function inspectRepo(
 }
 
 /** The owner's protected folders (spec 5.2, 5.3.1, 5.4 point 6), each with the code its reader refuses a link with. */
-function sharedFolders(l: Layout, project: string): { path: string; code: string }[] {
+function sharedFolders(l: Pick<Layout, "configRoot">, project: string): { path: string; code: string }[] {
   return [
     { path: sharedMemoryDir(l), code: "memory-unreadable" },
     { path: waiversRoot(l), code: "waiver-unreadable" },
@@ -462,7 +462,8 @@ function sharedFolders(l: Layout, project: string): { path: string; code: string
  *   `o.acceptFlagged`
  * - settings that `factory-config check` would refuse (a profile below the floor, say)
  * - a shared `memory`, `waivers`, `waivers/<project>` or `gate` folder that is a link or not a
- *   folder (`checkDir`), with the code its reader refuses it with: `memory-unreadable`,
+ *   folder (`checkDir`, walked from the config folder's real path, so a linked config folder is
+ *   followed), with the code its reader refuses it with: `memory-unreadable`,
  *   `waiver-unreadable` or `gate-unconfirmed`
  */
 export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Action[] {
@@ -499,7 +500,10 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
   }
-  const shared = sharedFolders(l, o.project).filter((f) => !checkDir(f.path, l.configRoot, f.code));
+  // From the config folder's real path, the one the deny rules name: a linked config folder is
+  // followed once, and only the protected folders below it are walked.
+  const config = realpathLoose(l.configRoot);
+  const shared = sharedFolders({ configRoot: config }, o.project).filter((f) => !checkDir(f.path, config, f.code));
 
   if (info.mode === "init-here") {
     actions.push({ kind: "git-init-in-place", path: repo, detail: MAIN_BRANCH });

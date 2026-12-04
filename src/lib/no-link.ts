@@ -54,9 +54,11 @@ export function checkDir(path: string, root: string, code: string): boolean {
 /**
  * The text (UTF-8) of the regular file at `path`, under `root`, or undefined when it, or a folder on
  * the way, is absent. Throws `code` (65) when `root` or a folder below it down to the file is a link
- * or not a folder, or the file is a link, a folder, a pipe or anything but a regular file. The file
- * is opened `O_NOFOLLOW | O_NONBLOCK` and checked again on the open file, so a link put in its place
- * after the walk is refused too, and a pipe can't hang the read.
+ * or not a folder, or the file is a link, a folder, a pipe, anything but a regular file, or a file
+ * with a second name (a hard link, which a write by its other name, outside the protected folder,
+ * would change in place; a file the factory writes has one name). The file is opened
+ * `O_NOFOLLOW | O_NONBLOCK` and checked again on the open file, so a link put in its place after
+ * the walk is refused too, and a pipe can't hang the read.
  */
 export function readRegular(path: string, root: string, code: string): string | undefined {
   const all = steps(path, root);
@@ -69,6 +71,7 @@ export function readRegular(path: string, root: string, code: string): string | 
   const st = lstatSync(path, { throwIfNoEntry: false });
   if (st === undefined) return undefined;
   if (!st.isFile()) throw refused(code, path, kindOf(st));
+  if (st.nlink !== 1) throw refused(code, path, "a file with a second name");
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -81,6 +84,7 @@ export function readRegular(path: string, root: string, code: string): string | 
   try {
     const open = fstatSync(fd);
     if (!open.isFile()) throw refused(code, path, kindOf(open));
+    if (open.nlink !== 1) throw refused(code, path, "a file with a second name");
     return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);

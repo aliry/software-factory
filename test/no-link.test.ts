@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
 import { checkDir, readRegular } from "../src/lib/no-link.ts";
@@ -84,4 +84,15 @@ test("checkDir refuses a root that is itself a link", (t) => {
   symlinkSync(join(base, "real"), join(base, "root"));
   refused(() => checkDir(join(base, "root/sub"), join(base, "root"), "gate-unconfirmed"), "gate-unconfirmed");
   refused(() => checkDir(join(base, "root"), join(base, "root"), "gate-unconfirmed"), "gate-unconfirmed");
+});
+
+test("readRegular refuses a file with a second name (a hard link), wherever the other name is", (t) => {
+  for (const code of CODES) {
+    const base = tempDir(t);
+    const root = join(base, "root");
+    mkdirSync(join(root, "d"), { recursive: true });
+    writeFileSync(join(root, "d/f.md"), "record\n");
+    linkSync(join(root, "d/f.md"), join(base, "outside.md"));
+    refused(() => readRegular(join(root, "d/f.md"), root, code), code);
+  }
 });

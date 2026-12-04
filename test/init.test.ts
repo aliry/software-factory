@@ -228,6 +228,32 @@ for (const [rel, code] of [
   });
 }
 
+test("a config folder that is a link to a real folder inits: the shared folders are made in its target, and the deny rules name it", (t) => {
+  const e = setup(t);
+  const target = join(e.home, "dotfiles/software-factory");
+  mkdirSync(target, { recursive: true });
+  mkdirSync(join(e.home, ".config"), { recursive: true });
+  symlinkSync(target, join(e.home, ".config/software-factory"));
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+  assert.equal(r.status, 0, r.stderr);
+  const real = realpathSync(target);
+  for (const rel of ["memory", "waivers", "waivers/demo", "gate"]) {
+    assert.ok(lstatSync(join(real, rel)).isDirectory(), `${rel} is made in the link's target`);
+  }
+  const ws = join(e.home, "factories/demo");
+  const deny = (JSON.parse(readFileSync(join(ws, ".claude/settings.json"), "utf8")) as { permissions: { deny: string[] } })
+    .permissions.deny;
+  assert.ok(deny.includes(`Edit(/${join(real, "gate")}/**)`), deny.join("\n"));
+  // A layout that names the link itself, not its target, plans the same folders in the target.
+  rmSync(join(real, "gate"), { recursive: true });
+  const l = { ...layout({ HOME: e.home }), configRoot: join(e.home, ".config/software-factory") };
+  const plan = planInit({ project: "again", repo: join(e.home, "repos/again"), dryRun: true }, l, e.env);
+  assert.ok(
+    plan.some((a) => a.kind === "mkdir" && a.path === join(real, "gate")),
+    plan.map((a) => `${a.kind} ${a.path}`).join("\n"),
+  );
+});
+
 test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {
   const e = setup(t);
   const l = layout({ HOME: e.home });
