@@ -1,20 +1,8 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  ftruncateSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
-import type { Stats } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkRegistered } from "../config/repo-record.ts";
+import { confinedOut, writeConfined } from "../lib/confined-out.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { layout } from "../lib/paths.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import { isLive, workDrift } from "../run/tasks.ts";
 import { approvedPlan } from "../work/approved.ts";
@@ -85,92 +73,6 @@ function taskArgs(rest: string[], out: string | undefined): { n: number; out: st
   if (out === undefined || out === "") throw usage("task needs --out <file>");
   return { n: Number(n), out };
 }
-
-/** The folder of a factory workspace that `--out` writes into. */
-const BRIEFS = "briefs";
-
-function outside(why: string): FactoryError {
-  return new FactoryError("out-outside", why, 65);
-}
-
-/**
- * The file `out` names, confined to the `briefs/` folder of the factory workspace the tool runs in
- * (rulings S6, S7): the current folder must hold `factory.md`, and be a workspace `factory-init`
- * made, as its real path resolves now (`checkRegistered`, `workspace-unregistered`, rulings S13,
- * S15), the real path of `out`'s folder must be its `briefs/` or inside it, and no part of the path,
- * as given or as resolved, may be `.git` or `.claude` in any case. Refuses `out-outside` (65)
- * otherwise, and `bad-file` (65) for a folder that isn't there. `writeOut` then refuses anything
- * there but a regular file with one link.
- */
-export function confinedOut(out: string, env: NodeJS.ProcessEnv = process.env): string {
-  const here = realpathSync.native(process.cwd());
-  if (lstatSync(join(here, "factory.md"), { throwIfNoEntry: false })?.isFile() !== true) {
-    throw outside("--out is written only in a factory workspace, in its briefs/ folder");
-  }
-  checkRegistered(here, layout(env));
-  const target = resolve(out);
-  let folder: string;
-  try {
-    folder = realpathSync.native(dirname(target));
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
-    throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
-  }
-  const file = join(folder, basename(target));
-  const inBriefs = relative(join(here, BRIEFS), file);
-  if (inBriefs === "" || inBriefs === ".." || inBriefs.startsWith(`..${sep}`) || isAbsolute(inBriefs)) {
-    throw outside("--out must name a file in the workspace's briefs/ folder");
-  }
-  const parts = [...out.split(/[\\/]/), ...relative(here, file).split(sep)];
-  if (parts.some((part) => /^\.(git|claude)$/i.test(part))) {
-    throw outside("--out must not name a .git or .claude folder");
-  }
-  return file;
-}
-
-const NOT_A_FILE = "--out must name a new file or a regular file with one link";
-
-/**
- * Writes `text` to `file`: a new file, or an existing regular file with one link, and anything else
- * there (a symlink, a folder, a pipe, a file with a second link) is refused (`out-outside`) before it
- * is opened, since opening a pipe for writing waits for a reader. The open then takes `O_NOFOLLOW`
- * and `O_NONBLOCK`, so a symlink or a pipe put there since is refused too, and the file is emptied
- * only once it is checked again.
- */
-function writeOut(file: string, text: string): void {
-  let there: Stats | undefined;
-  try {
-    there = lstatSync(file, { throwIfNoEntry: false });
-  } catch (e) {
-    throw new FactoryError("bad-file", `can't write --out (${(e as NodeJS.ErrnoException).code ?? "unwritable"})`, 65);
-  }
-  if (there?.isSymbolicLink()) throw outside("--out must not name a symlink");
-  if (there !== undefined && (!there.isFile() || there.nlink !== 1)) throw outside(NOT_A_FILE);
-  let fd: number;
-  try {
-    const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-    fd = openSync(file, flags, 0o644);
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
-    if (code === "ELOOP") throw outside("--out must not name a symlink");
-    // A pipe with no reader, opened without waiting.
-    if (code === "ENXIO") throw outside(NOT_A_FILE);
-    throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1) throw outside(NOT_A_FILE);
-    ftruncateSync(fd, 0);
-    writeFileSync(fd, text);
-  } catch (e) {
-    if (e instanceof FactoryError) throw e;
-    const code = (e as NodeJS.ErrnoException).code ?? "unwritable";
-    throw new FactoryError("bad-file", `can't write --out (${code})`, 65);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 
 /**
  * `unrecorded-merge`'s message for the first commit the tool didn't make on `branch`, in the form
@@ -257,10 +159,10 @@ export function graphWork(slug: string, env: NodeJS.ProcessEnv): string {
  */
 export function taskWork(slug: string, n: number, out: string, env: NodeJS.ProcessEnv): void {
   if (!WORK_SLUG.test(slug)) throw usage(`not a piece of work's slug: ${JSON.stringify(slug)}`);
-  const file = confinedOut(out, env);
+  const file = confinedOut(out, "--out", env);
   const p = inForce(slug, env);
   const task = taskText(p.text, n);
-  writeOut(file, task);
+  writeConfined(file, task, "--out");
   process.stdout.write(`task ${n}: ${task.split("\n").length - 1} lines\n`);
 }
 
@@ -294,7 +196,7 @@ export function main(argv: string[]): number {
       else taskWork(args.work, args.n, args.out, process.env);
       return 0;
     }
-    const out = args.command === "task" ? confinedOut(args.out) : "";
+    const out = args.command === "task" ? confinedOut(args.out, "--out") : "";
     let text: string;
     try {
       text = readFileSync(resolve(args.plan), "utf8");
@@ -313,7 +215,7 @@ export function main(argv: string[]): number {
       return 0;
     }
     const task = taskText(text, args.n);
-    writeOut(out, task);
+    writeConfined(out, task, "--out");
     process.stdout.write(`task ${args.n}: ${task.split("\n").length - 1} lines\n`);
     return 0;
   } catch (e) {
