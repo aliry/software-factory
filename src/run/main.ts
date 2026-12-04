@@ -3,9 +3,9 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
-import type { CloseArgs, DropArgs, LeftoversArgs, RunArgs, StopArgs, TasksArgs } from "./args.ts";
+import type { CloseArgs, DropArgs, LeftoversArgs, PeekArgs, RunArgs, StopArgs, TasksArgs } from "./args.ts";
 import { closeRun, dropRun } from "./close.ts";
-import { leftovers, stopRun } from "./control.ts";
+import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
 import type { LoginStep } from "../engines/engine.ts";
@@ -395,7 +395,8 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * or the time cap), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
  * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
- * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--leftovers`, it
+ * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--peek`, it prints
+ * a live run's last events without their text (`peekRun`): 0, 64 a usage error, 65 refused. With `--leftovers`, it
  * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. With `--tasks`, it
  * lists a work's runs and tasks (`listTasks`): 0, 64 a usage error, 65 refused (nothing printed
  * on stdout), 70 a git failure. With `--drop`, it records a task given up on its latest run
@@ -403,7 +404,7 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let parsed: RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs | DropArgs;
+  let parsed: RunArgs | CloseArgs | StopArgs | PeekArgs | LeftoversArgs | TasksArgs | DropArgs;
   try {
     parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
@@ -415,6 +416,7 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
     try {
       if ("close" in parsed) return closeRun(parsed, io);
       if ("drop" in parsed) return dropRun(parsed, io);
+      if ("peek" in parsed) return peekRun(parsed, io);
       if ("tasks" in parsed) {
         io.stdout.write(listTasks(parsed, io.env));
         return 0;

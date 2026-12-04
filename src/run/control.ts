@@ -6,10 +6,12 @@ import type { Effective } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
-import type { LeftoversArgs, StopArgs } from "./args.ts";
+import { ROLE_NAME } from "./args.ts";
+import type { LeftoversArgs, PeekArgs, StopArgs } from "./args.ts";
 import { ENGINES } from "../engines/index.ts";
 import type { Engine } from "../engines/engine.ts";
 import { ownerGitEnv, runProcesses } from "./clone.ts";
+import { peekLines, readTail } from "./peek.ts";
 import { runMarker } from "./profile.ts";
 import { unscrubbed as leftInRunTemp } from "./runtemp.ts";
 import type { RunIo } from "./setup.ts";
@@ -18,8 +20,8 @@ import type { RunRecord } from "./status.ts";
 
 /*
  * What the coordinator does to runs that aren't its current one: the rule for a run that may
- * still live (`runMayLive`, shared by `--close` and `factory-upgrade`), `factory-run --stop`, and
- * `factory-run --leftovers`.
+ * still live (`runMayLive`, shared by `--close` and `factory-upgrade`), `factory-run --stop`,
+ * `factory-run --peek` and `factory-run --leftovers`.
  */
 
 function refuse(code: string, message: string): FactoryError {
@@ -82,6 +84,33 @@ function setting(c: Effective, key: string): string {
 }
 
 /**
+ * Run `id`'s folder and record, when its runner is shown `alive` (`runnerLiveness`); else the
+ * refusals `--stop` and `--peek` share (65): `workspace-unregistered`, `unknown-run`,
+ * `bad-run-record` and `run-not-live`, whose `unverified` message ends with `byHand`.
+ */
+function liveRun(workspace: string, id: string, io: RunIo, byHand: string): { runDir: string; r: RunRecord } {
+  const l = layout(io.env);
+  const c = loadConfig(workspace, l);
+  checkRegistered(c.workspace, l);
+  const runDir = join(c.workspace, "runs", id);
+  if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${id} in runs/`);
+  let r: RunRecord;
+  try {
+    r = readRun(runDir);
+  } catch (e) {
+    throw refuse("bad-run-record", toFactoryError(e).message);
+  }
+  if (r.id !== id) throw refuse("bad-run-record", `runs/${id}/run.json names another run`);
+  if (r.state !== "running") throw refuse("run-not-live", `run ${r.id} is ${r.state}, not running`);
+  const liveness = runnerLiveness(r.pid, r.startedAt);
+  if (liveness === "gone") throw refuse("run-not-live", `run ${r.id}'s runner, pid ${r.pid}, is gone`);
+  if (liveness === "unverified") {
+    throw refuse("run-not-live", `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be its runner: ${byHand}`);
+  }
+  return { runDir, r };
+}
+
+/**
  * Stops run `args.stop` (R66): sends its runner SIGTERM, which ends the run as `stopped` (exit 4)
  * with its branch brought back, as on any signal, and returns 0. Only a runner `runnerLiveness`
  * shows `alive` is signalled, so a pid that may be another process's never is. Refusals (65):
@@ -93,25 +122,7 @@ function setting(c: Effective, key: string): string {
  *   runner's (ruling S13)
  */
 export function stopRun(args: StopArgs, io: RunIo): number {
-  const l = layout(io.env);
-  const c = loadConfig(args.workspace, l);
-  checkRegistered(c.workspace, l);
-  const runDir = join(c.workspace, "runs", args.stop);
-  if (!existsSync(runDir)) throw refuse("unknown-run", `no run ${args.stop} in runs/`);
-  let r: RunRecord;
-  try {
-    r = readRun(runDir);
-  } catch (e) {
-    throw refuse("bad-run-record", toFactoryError(e).message);
-  }
-  if (r.id !== args.stop) throw refuse("bad-run-record", `runs/${args.stop}/run.json names another run`);
-  if (r.state !== "running") throw refuse("run-not-live", `run ${r.id} is ${r.state}, not running`);
-  const liveness = runnerLiveness(r.pid, r.startedAt);
-  if (liveness === "gone") throw refuse("run-not-live", `run ${r.id}'s runner, pid ${r.pid}, is gone`);
-  if (liveness === "unverified") {
-    const why = `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be its runner: stop it by hand`;
-    throw refuse("run-not-live", why);
-  }
+  const { r } = liveRun(args.workspace, args.stop, io, "stop it by hand");
   try {
     process.kill(r.pid, "SIGTERM");
   } catch (e) {
@@ -119,6 +130,29 @@ export function stopRun(args: StopArgs, io: RunIo): number {
     throw refuse("run-not-live", `run ${r.id}'s runner, pid ${r.pid}, can't be signalled (${code})`);
   }
   io.stdout.write(`run ${r.id}: stop sent\n`);
+  return 0;
+}
+
+/**
+ * Prints what a live run's log shows (spec 5.6.2, S56): `run <id> <role>: last line <n> min ago`,
+ * then its last five events as `peekLines` gives them, from the log's last `PEEK_TAIL` bytes; `run
+ * <id> <role>: no line yet` before its log exists. Never a byte of a worker's text, command, path
+ * or output. Returns 0. Refuses (65) as `--stop` does: `workspace-unregistered`, `unknown-run`,
+ * `bad-run-record`, `run-not-live`; and `bad-run-record` for a log that isn't a regular file.
+ */
+export function peekRun(args: PeekArgs, io: RunIo): number {
+  const { runDir, r } = liveRun(args.workspace, args.peek, io, "the owner checks that process by hand, and its log is not read while the run may live");
+  let read: ReturnType<typeof readTail>;
+  try {
+    read = readTail(join(runDir, "log.jsonl"));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "not a regular file";
+    throw refuse("bad-run-record", `runs/${r.id}/log.jsonl can't be read (${code})`);
+  }
+  const role = ROLE_NAME.test(r.role) ? r.role : "?";
+  const lines = read === undefined ? ["no line yet"] : peekLines(read.tail, Date.now(), read.mtimeMs);
+  const [first, ...rest] = lines;
+  io.stdout.write(`${[`run ${r.id} ${role}: ${first ?? ""}`, ...rest].join("\n")}\n`);
   return 0;
 }
 
