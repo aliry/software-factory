@@ -7,6 +7,8 @@ import { isRepoRelative, knownRoles, resolveLayers, validate } from "../config/r
 import type { Effective } from "../config/resolve.ts";
 import { ENGINES } from "../engines/index.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { checkDir } from "../lib/no-link.ts";
+import { gateDir, sharedMemoryDir, waiversDir, waiversRoot } from "../lib/owner-paths.ts";
 import { canonicalLoose, realpathLoose, repoPlacement, repoTooWide } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { runOk } from "../lib/proc.ts";
@@ -42,6 +44,18 @@ export interface Action {
   repo?: string;
   /** The workspace's git-init only: the project's name, recorded beside it as `factory.project` (ruling S19). */
   project?: string;
+  /** A mkdir of one of the owner's protected folders: made 0700 by `applyInit`, as `Owned` says. */
+  owned?: Owned;
+}
+
+/**
+ * How `applyInit` makes a protected folder (spec 5.2, 5.3.1, 5.4 point 6): `code` (65) refuses a
+ * link or anything but a folder found there, its reader's code; `fresh`, when set, refuses a folder
+ * found there already, which is otherwise kept as it is.
+ */
+export interface Owned {
+  code: string;
+  fresh?: { code: string; message: string };
 }
 
 export interface InitOptions {
@@ -235,7 +249,8 @@ function settingsJson(
 ): string {
   const integration = join(l.worktreesRoot, project, "integration");
   const common = repoCommonDir(repo, env);
-  const paths = { workspace, repo, integration, common, hooks: join(common, "hooks") };
+  const config = realpathLoose(l.configRoot);
+  const paths = { workspace, repo, integration, common, hooks: join(common, "hooks"), config };
   // The rules name the integration worktree's git folder, so no other worktree may hold its name.
   checkIntegrationSlot(paths);
   const { settings } = mergeSettings(template, coordinatorRules(paths), [integration], coordinatorDeny(paths));
@@ -423,6 +438,25 @@ export function inspectRepo(
   };
 }
 
+/** The owner's shared protected folders (spec 5.2, 5.3.1, 5.4 point 6), each with the code its reader refuses a link with. */
+function sharedFolders(l: Pick<Layout, "configRoot">): { path: string; code: string }[] {
+  return [
+    { path: sharedMemoryDir(l), code: "memory-unreadable" },
+    { path: waiversRoot(l), code: "waiver-unreadable" },
+    { path: gateDir(l), code: "gate-unconfirmed" },
+  ];
+}
+
+/** The refusal of a project's waivers folder that is there already, in any form (`waivers-exist`, 65). */
+function waiversExist(path: string): { code: string; message: string } {
+  return {
+    code: "waivers-exist",
+    message:
+      `${path} is there already, and a new factory never takes over the waivers of one made before ` +
+      "under that name; pick another project name, or move that folder away, then run again",
+  };
+}
+
 /**
  * The actions that set up `o.project` (design §9, R28), in order: with `o.gitInit`, first the
  * folder of code made a repo on `main` in place, with one commit of what `git add -A` adds (spec
@@ -434,7 +468,9 @@ export function inspectRepo(
  * current `factory-version` (`currentFactoryVersion`), and its first commit; the product repo, created on
  * `main` with `templates/repo/CLAUDE.md`, or adopted untouched (its branch goes in `factory.md` as
  * `main-branch` when it isn't `main`); last, the workspace's real path, as the file system spells
- * it, added to `~/.config/software-factory/workspaces`, the folders `factory-briefing` briefs.
+ * it, added to `~/.config/software-factory/workspaces`, the folders `factory-briefing` briefs. The
+ * workspace's `memory/`, and the config folder's `memory/`, `waivers/<project>/` and `gate/`, are
+ * made mode 0700 where absent, before any write to them, so none is first made by a write.
  * Nothing is changed here. Refuses (65):
  * - a workspace path that holds anything, or isn't a folder
  * - a repo inside the workspace, the factories folder, the workers' clones or the workers' Claude
@@ -444,6 +480,12 @@ export function inspectRepo(
  * - with `o.gitInit`, a first commit that would hold a flagged path (`repo-flagged`), unless
  *   `o.acceptFlagged`
  * - settings that `factory-config check` would refuse (a profile below the floor, say)
+ * - a shared `memory`, `waivers` or `gate` folder that is a link or not a folder (`checkDir`,
+ *   walked from the config folder's real path, so a linked config folder is followed), with the
+ *   code its reader refuses it with: `memory-unreadable`, `waiver-unreadable` or
+ *   `gate-unconfirmed`
+ * - a `waivers/<project>` folder there already, in any form, a link too (`waivers-exist`): left by
+ *   a factory removed, or another's of the same name, its waivers would carry over to this one
  */
 export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = process.env): Action[] {
   const { workspace, repo } = targets(o, l);
@@ -479,13 +521,23 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
   if (problems.length > 0) {
     throw refuse("settings-invalid", `the new factory's settings don't pass check:\n${problems.join("\n")}`);
   }
+  // From the config folder's real path, the one the deny rules name: a linked config folder is
+  // followed once, and only the protected folders below it are walked.
+  const config = realpathLoose(l.configRoot);
+  const shared = sharedFolders({ configRoot: config }).filter((f) => !checkDir(f.path, config, f.code));
+  // Its parent walked above, `waivers/<project>` itself is lstat'd: never adopted, not even a link.
+  const waivers = waiversDir({ configRoot: config }, o.project);
+  const taken = waiversExist(waivers);
+  if (lstatSync(waivers, { throwIfNoEntry: false }) !== undefined) throw refuse(taken.code, taken.message);
 
   if (info.mode === "init-here") {
     actions.push({ kind: "git-init-in-place", path: repo, detail: MAIN_BRANCH });
     actions.push({ kind: "git-commit-all", path: repo, detail: REPO_COMMIT });
   }
+  if (!existsSync(l.configRoot)) actions.push({ kind: "mkdir", path: l.configRoot });
+  for (const f of shared) actions.push({ kind: "mkdir", path: f.path, owned: { code: f.code } });
+  actions.push({ kind: "mkdir", path: waivers, owned: { code: "waiver-unreadable", fresh: taken } });
   if (!existsSync(l.profileFile)) {
-    if (!existsSync(l.configRoot)) actions.push({ kind: "mkdir", path: l.configRoot });
     const text = render(readFileSync(join(t, "profile.md"), "utf8"), v);
     actions.push({ kind: "write", path: l.profileFile, detail: text });
   }
@@ -509,6 +561,7 @@ export function planInit(o: InitOptions, l: Layout, env: NodeJS.ProcessEnv = pro
             : render(readFileSync(join(t, "workspace", rel), "utf8"), v);
     actions.push({ kind: "write", path: join(workspace, rel), detail: text });
   }
+  actions.push({ kind: "mkdir", path: join(workspace, "memory"), owned: { code: "memory-unreadable" } });
   // The templates are current, so every migration the plugin has counts as applied (spec 3.4).
   const version = formatFactoryVersion(currentFactoryVersion(l.pluginRoot));
   actions.push({ kind: "write", path: join(workspace, FACTORY_VERSION), detail: version });
