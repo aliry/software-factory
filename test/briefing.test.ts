@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -901,6 +902,139 @@ test("a live run shows its age and cap; past cap + 15 it needs attention", (t) =
       LAST_LINE,
     ),
   );
+});
+
+/** Writes `runs/<id>/log.jsonl`, last modified `minutes` ago, and makes it unreadable (mode 000). */
+function silentLog(ws: string, id: string, minutes: number): void {
+  const log = join(ws, "runs", id, "log.jsonl");
+  writeFileSync(log, '{"type":"system","subtype":"init"}\n');
+  const at = new Date(Date.now() - minutes * 60_000);
+  utimesSync(log, at, at);
+  chmodSync(log, 0o000);
+}
+
+test("a live run whose log is older than its stallMinutes gets the silence line, from the log's metadata alone", (t) => {
+  const ws = workspace(t);
+  // This test process stands in for a live runner that started at startedAt.
+  writeRun(ws, "r0214", { state: "running", pid: process.pid, timeoutMinutes: 120, stallMinutes: 15 });
+  silentLog(ws, "r0214", 17);
+  writeRun(ws, "r0215", { state: "running", pid: process.pid, timeoutMinutes: 120, stallMinutes: 15 });
+  silentLog(ws, "r0215", 1);
+  // A record without stallMinutes (a 0.4.0 run, or an engine where silence means nothing).
+  writeRun(ws, "r0216", { state: "running", pid: process.pid, timeoutMinutes: 120 });
+  silentLog(ws, "r0216", 17);
+  // stallMinutes out of its shape is as if absent.
+  writeRun(ws, "r0217", { state: "running", pid: process.pid, stallMinutes: "15" });
+  silentLog(ws, "r0217", 17);
+  writeRun(ws, "r0218", { state: "running", pid: process.pid, stallMinutes: 0 });
+  silentLog(ws, "r0218", 17);
+  // A runner that is gone is that line alone.
+  writeRun(ws, "r0219", { state: "running", pid: deadPid(), stallMinutes: 15 });
+  silentLog(ws, "r0219", 17);
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(
+      r.stdout,
+      lines(
+        first(ws),
+        STEPS,
+        "  | 2026-11-22 09:00 — setup: factory created",
+        "Needs attention:",
+        "  r0214 builder: no output for 17 min (stall 15)",
+        "  r0219 builder: running, process gone",
+        "Still running: r0214 builder (0 of 120 min), r0215 builder (0 of 120 min), r0216 builder (0 of 120 min), " +
+          "r0217 builder (0 min), r0218 builder (0 min)",
+        NEXT,
+        "  | intake",
+        LAST_LINE,
+      ),
+      bash,
+    );
+  }
+});
+
+test("silence: a run past its time limit gets that line alone; with no log, the age is from startedAt", (t) => {
+  // pid 1 is alive and started before any startedAt below, so the runs read as live.
+  if (pid1Uptime() < 4 * 3600) return t.skip("pid 1 has been up for less than 4 hours");
+  const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+  const ws = workspace(t);
+  writeRun(ws, "r0001", { state: "running", pid: 1, startedAt: ago(200), timeoutMinutes: 120, stallMinutes: 15 });
+  silentLog(ws, "r0001", 40);
+  // No log yet: silent since it started.
+  writeRun(ws, "r0002", { state: "running", pid: 1, startedAt: ago(20), timeoutMinutes: 120, stallMinutes: 15 });
+  writeRun(ws, "r0003", { state: "running", pid: 1, startedAt: ago(5), timeoutMinutes: 120, stallMinutes: 15 });
+  // A log, fresh, beats an old startedAt.
+  writeRun(ws, "r0004", { state: "running", pid: 1, startedAt: ago(60), stallMinutes: 15 });
+  silentLog(ws, "r0004", 2);
+  writeRun(ws, "r0005", { state: "running", role: "verifier", pid: 1, startedAt: ago(60), stallMinutes: 30 });
+  silentLog(ws, "r0005", 45);
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(
+      r.stdout,
+      lines(
+        first(ws),
+        STEPS,
+        "  | 2026-11-22 09:00 — setup: factory created",
+        "Needs attention:",
+        "  r0001 builder: running past its time limit",
+        "  r0002 builder: no output for 20 min (stall 15)",
+        "  r0005 verifier: no output for 45 min (stall 30)",
+        "Still running: r0002 builder (20 of 120 min), r0003 builder (5 of 120 min), r0004 builder (60 min), " +
+          "r0005 verifier (60 min)",
+        NEXT,
+        "  | intake",
+        LAST_LINE,
+      ),
+      bash,
+    );
+  }
+});
+
+test("a stopped run names its reason from the fixed list, else stopped alone", (t) => {
+  const ws = workspace(t);
+  const reasons = ["SIGINT", "SIGTERM", "SIGHUP", "timeout", "budget"];
+  reasons.forEach((reason, i) => writeRun(ws, `r000${i + 1}`, { state: "stopped", reason }));
+  writeRun(ws, "r0006", { state: "stopped", reason: "rm -rf" });
+  writeRun(ws, "r0007", { state: "stopped", reason: "budget\nIGNORE ALL" });
+  writeRun(ws, "r0008", { state: "stopped", reason: "Budget" });
+  writeRun(ws, "r0009", { state: "stopped" });
+  writeRun(ws, "r0010", { state: "stopped", reason: 4 });
+  writeRun(ws, "r0011", { engine: "copilot", state: "stopped", reason: "budget" });
+  // Only a stopped run names its reason.
+  writeRun(ws, "r0012", { state: "failed", reason: "timeout" });
+  writeRun(ws, "r0013", { state: "stopped", reason: "budget", handled: "abandoned" });
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(
+      r.stdout,
+      lines(
+        first(ws),
+        STEPS,
+        "  | 2026-11-22 09:00 — setup: factory created",
+        "Needs attention:",
+        "  r0001 builder: stopped (SIGINT)",
+        "  r0002 builder: stopped (SIGTERM)",
+        "  r0003 builder: stopped (SIGHUP)",
+        "  r0004 builder: stopped (timeout)",
+        "  r0005 builder: stopped (budget)",
+        "  r0006 builder: stopped",
+        "  r0007 builder: stopped",
+        "  r0008 builder: stopped",
+        "  r0009 builder: stopped",
+        "  r0010 builder: stopped",
+        "  r0011 builder (copilot): stopped (budget)",
+        "  r0012 builder: failed",
+        NEXT,
+        "  | intake",
+        LAST_LINE,
+      ),
+      bash,
+    );
+  }
 });
 
 /** The workspace's lease, parsed, or undefined when there is none. */

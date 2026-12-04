@@ -22,19 +22,25 @@
 #
 # What it prints is read into the coordinator's context, so it prints no text a worker chose. From
 # a run it reads only runs/<id>/run.json, which the runner alone writes, and in it only the id,
-# role, state, pid, startedAt, resetsAt, timeoutMinutes, handled, engine and task. A live run
+# role, state, pid, startedAt, resetsAt, timeoutMinutes, stallMinutes, reason, handled, engine and
+# task; and the modification time of its log (runs/<id>/log.jsonl), never a byte of it. A live run
 # names its task (`--task`, spec 6.4) after its role: `r0042 builder T5 (12 of 120 min)`, with
 # `F1` or `suite` for the others, and a record whose task is not in that shape is "unreadable".
 # A stopped-limit or stopped run of an engine other than Claude names it, `<id> <role>
 # (<engine>): …`, so the coordinator knows which pool stopped. A live run more than 15
 # minutes past its cap (timeoutMinutes) is stuck, and needs attention; one with no cap recorded
-# shows its age only. A run the coordinator closed (`factory-run
-# --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
+# shows its age only. A live run not past that limit whose record holds stallMinutes (1 to 999,
+# written only on an engine whose output shows progress) is silent when its log was last modified
+# more than stallMinutes ago, or, with no log, when it started more than stallMinutes ago (spec
+# 5.6.2, S56), and needs attention as `<id> <role>: no output for <n> min (stall <m>)`; it is still
+# listed as running. A stopped run names its reason, `stopped (<reason>)`, when the reason is one
+# of SIGINT, SIGTERM, SIGHUP, timeout and budget, else is `stopped` alone (My call 43). A run the
+# coordinator closed (`factory-run --close`: `handled` is `replaced-by <run-id>` or `abandoned`) that is failed, stopped or
 # stopped-limit is skipped. A run is named by its folder; a record whose id is
 # another is an "id mismatch", and the other fields are printed only in their expected shapes,
 # else as "?". A run.json that is not the runner's JSON, or is over 8 KB, is "unreadable". It
-# never reads a run's report, logs or output. The ledger (its last 64 KB) is the coordinator's
-# own, so its headings and next step are printed as they are, but as data: under a label that
+# never reads a run's report, or a byte of its logs or output. The ledger (its last 64 KB) is the
+# coordinator's own, so its headings and next step are printed as they are, but as data: under a label that
 # says they are quoted from the ledger, each line indented and prefixed with "| ", cut at 200
 # characters, and cleaned (`clean`). The briefing's own lines (the workspace's path, the runs
 # still running) are not cut. The plugin's version is `"version": "<x.y.z>"` in the first 4 KB of
@@ -167,6 +173,8 @@ re_handled='^"(replaced-by r[0-9]{4,18}|abandoned|dropped)"$'
 re_task='^"([1-9][0-9]{0,3}|F[1-9][0-9]{0,3}|suite)"$'
 re_mode='^[0-7]{3,4}$'
 re_cap='^[1-9][0-9]{0,2}$'
+# A stopped run's reason, the fixed list (spec 6.4, My call 43).
+re_reason='^"(SIGINT|SIGTERM|SIGHUP|timeout|budget)"$'
 re_version='"version": "([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})"'
 re_epoch='^(0|[1-9][0-9]{0,11})$'
 re_session='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9-]{1,128})"'
@@ -295,14 +303,15 @@ quote() {
   text+="  | $line$nl"
 }
 
-# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_handled,
-# r_engine and r_task (each the raw JSON value, or empty when absent). Returns 1 when the file
-# can't be read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an
+# Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_stall,
+# r_reason, r_handled, r_engine and r_task (each the raw JSON value, or empty when absent). Returns
+# 1 when the file can't be read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an
 # object of scalars, arrays of scalars and objects of scalars (`usage`), one level deep; or when
 # it has a task not in TASK_FORM's shape (re_task).
 read_record() {
   local file=$1 content rest line v stage=object open=1 comma=0
-  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_handled='' r_engine='' r_task=''
+  r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_stall='' r_reason=''
+  r_handled='' r_engine='' r_task=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
   : <"$file" || return 1
   {
@@ -349,6 +358,8 @@ read_record() {
             resetsAt) r_reset=$v ;;
             startedAt) r_started=$v ;;
             timeoutMinutes) r_timeout=$v ;;
+            stallMinutes) r_stall=$v ;;
+            reason) r_reason=$v ;;
             handled) r_handled=$v ;;
             engine) r_engine=$v ;;
             task) r_task=$v ;;
@@ -455,6 +466,24 @@ runner_alive() {
     start=$(/bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "${BASH_REMATCH[1]}" +%s) || start=''
   fi
   process_alive "$1" "$start"
+}
+
+# Sets `silent` (the caller's) to how long, in seconds, the run whose log is $1 has written no line:
+# the time since the log's modification time, read from its metadata (stat -f %m, which doesn't
+# follow a link), never its bytes; with no log, `run_secs`, the time since the run started.
+# Returns 1 when the time can't be read, or is in the future.
+silent_secs() {
+  local mtime now
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    mtime=$(/usr/bin/stat -f %m "$1") || return 1
+    [[ $mtime =~ $re_epoch ]] || return 1
+    now=$(/bin/date +%s) || return 1
+    [[ $now =~ $re_epoch ]] || return 1
+    silent=$((now - mtime))
+  else
+    silent=$run_secs
+  fi
+  [ $silent -ge 0 ]
 }
 
 # Sets `s_pid` and `s_start` (epoch seconds: now less its etime) to this briefing's session
@@ -909,7 +938,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named task
-  local attention='' running='' run_secs age version upgrade window notes='' project waived
+  local attention='' running='' run_secs age version upgrade window notes='' project waived silent
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
@@ -1007,9 +1036,12 @@ briefing() {
               running+=", $f $role$task ($age of ? min)"
             elif [ $run_secs -gt $(((r_timeout + GRACE) * 60)) ]; then
               attention+="  $f $role: running past its time limit$nl"
+              continue
             else
               running+=", $f $role$task ($age of $r_timeout min)"
             fi
+            [[ $r_stall =~ $re_cap ]] && silent_secs "runs/$f/log.jsonl" && [ $silent -gt $((r_stall * 60)) ] &&
+              attention+="  $f $role: no output for $((silent / 60)) min (stall $r_stall)$nl"
             ;;
           2) attention+="  $f $role: running, pid unverified$nl" ;;
           *) attention+="  $f $role: running, process gone$nl" ;;
@@ -1022,6 +1054,13 @@ briefing() {
           attention+="  $f $named: stopped-limit, resets ${BASH_REMATCH[1]}$nl"
         else
           attention+="  $f $named: stopped-limit, resets ?$nl"
+        fi
+        ;;
+      stopped)
+        if [[ $r_reason =~ $re_reason ]]; then
+          attention+="  $f $named: stopped (${BASH_REMATCH[1]})$nl"
+        else
+          attention+="  $f $named: stopped$nl"
         fi
         ;;
       *) attention+="  $f $named: $state$nl" ;;
