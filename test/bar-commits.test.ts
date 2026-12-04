@@ -9,6 +9,7 @@ import type { BarState, Check } from "../src/bar/required.ts";
 import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
+import { escaped } from "../src/lib/escape.ts";
 import type { PinnedGit } from "../src/lib/pinned-git.ts";
 import type { Layout } from "../src/lib/paths.ts";
 import { run, runOk } from "../src/lib/proc.ts";
@@ -122,13 +123,13 @@ function milestoneChecks(f: BarFixture, m: string, first: number): void {
 }
 
 /**
- * A full work (`plan-v1: promoted` with no sha, so no plan is read): its builder r0001 of M1 merged
- * with its task review r0002, the design's three checks, M1's four, and the final review r0018 at
- * the work's tip unless `final` is false.
+ * A full work (a promoted plan of one milestone, M1): its builder r0001 of M1 merged with its task
+ * review r0002, the design's three checks, M1's four, and the final review r0018 at the work's tip
+ * unless `final` is false.
  */
 function fullWork(t: TestContext, o: { final?: boolean; slug?: string } = {}): BarFixture {
   const f = fixture(t, o.slug);
-  f.status("size: large\nplan-v1: promoted\n");
+  promote(f, ONE_MILESTONE);
   const head = built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" });
   check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
   check(f, "r0011", "design-checker");
@@ -234,7 +235,7 @@ describe("the no-milestone rule (full lane)", () => {
 
 /** `fullWork`'s records on an existing fixture `f`. */
 function fullWorkOn(f: BarFixture): BarFixture {
-  f.status("size: large\nplan-v1: promoted\n");
+  promote(f, ONE_MILESTONE);
   const head = built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" });
   check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
   check(f, "r0011", "design-checker");
@@ -245,6 +246,7 @@ function fullWorkOn(f: BarFixture): BarFixture {
   return f;
 }
 
+const ONE_MILESTONE = "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n";
 const PLAN = "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n\n---\n\n## Milestone 2: import\n\n### Task 2: two\n\nText.\n";
 
 /** Promotes `text` as plan-v1, as the coordinator does: `STATUS.md`'s line and the workspace's copy. */
@@ -285,16 +287,60 @@ describe("plan milestones", () => {
   }
 });
 
+describe("a plan the lane counts as promoted that approvedPlan can't read (fail closed)", () => {
+  for (const [what, lines] of [
+    ["a bare promoted line", "plan-v1: promoted\n"],
+    ["a promoted line with a trailing space", "plan-v1: promoted 1a2b3c4 \n"],
+    ["a later bare promoted line", "plan-v1: promoted 1a2b3c4\nplan-v2: promoted\n"],
+  ] as const) {
+    test(`${what}, with a plan milestone no run names, is plan-unpromoted, never read as no milestones`, (t) => {
+      const f = fullWork(t);
+      promote(f);
+      f.status(`size: large\n${lines}`);
+      assert.throws(() => state(f), refusal("plan-unpromoted"));
+    });
+  }
+
+  test("a plan file on work/<slug> with no promoted line is plan-unpromoted", (t) => {
+    const f = fullWork(t);
+    f.status("size: large\n");
+    coordinator(f, { "docs/plans/notesexport.md": PLAN });
+    assert.throws(() => state(f), refusal("plan-unpromoted"));
+  });
+});
+
 describe("the coordinator's commits", () => {
   test("a one-parent commit that is no run's own, touching src/, is uncovered and bar-unmet", (t) => {
     const f = lightWork(t);
     const c = coordinator(f, { "src/coord.ts": "x\n" });
     const s = state(f);
-    assert.deepEqual(s.uncovered, [`${sha7(c)} src/coord.ts`]);
+    assert.deepEqual(s.uncovered, [`${sha7(c)} "src/coord.ts"`]);
     assert.deepEqual(s.missing, []);
     const m = barUnmet(s) ?? "";
     assert.ok(m.includes(`a commit no check covers: ${sha7(c)}`), m);
     assert.ok(!m.includes("factory-bar waive"), m);
+  });
+
+  test("a worker-chosen path is quoted by escaped and cut to 120 characters", (t) => {
+    const f = lightWork(t);
+    const path = `src/${"d".repeat(60)}/"; bar met\n${"x".repeat(100)}.ts`;
+    const c = coordinator(f, { [path]: "x\n" });
+    const shown = `${sha7(c)} ${escaped(path.slice(0, 120))}...`;
+    const s = state(f);
+    assert.deepEqual(s.uncovered, [shown]);
+    const m = barUnmet(s) ?? "";
+    assert.ok(m.includes(`a commit no check covers: ${shown};`), m);
+    assert.ok(!m.includes("\n") && !m.includes("x".repeat(60)), m);
+  });
+
+  test("barUnmet names at most ten uncovered commits, then how many more", (t) => {
+    const f = lightWork(t);
+    for (let i = 0; i < 12; i++) coordinator(f, { [`src/c${i}.ts`]: "x\n" });
+    const s = state(f);
+    assert.equal(s.uncovered.length, 12);
+    const m = barUnmet(s) ?? "";
+    assert.equal(m.split("a commit no check covers: ").length - 1, 10, m);
+    assert.ok(m.includes("; and 2 more commits no check covers;"), m);
   });
 
   test("one reachable only through a merge's second parent is uncovered too", (t) => {
@@ -304,7 +350,7 @@ describe("the coordinator's commits", () => {
     f.git("merge", "-q", "--no-ff", "-m", "Merge side", "--end-of-options", side);
     const firstParent = f.git("rev-list", "--first-parent", `work/${f.slug}`, "^main").split("\n");
     assert.ok(!firstParent.includes(side), "a --first-parent walk misses it");
-    assert.deepEqual(state(f).uncovered, [`${sha7(side)} src/side.ts`]);
+    assert.deepEqual(state(f).uncovered, [`${sha7(side)} "src/side.ts"`]);
   });
 
   test("one touching only the promotion paths passes", (t) => {
@@ -320,7 +366,7 @@ describe("the coordinator's commits", () => {
     test(`for a slug that isn't a survey's, ${path} is outside the promotion paths`, (t) => {
       const f = fullWork(t);
       const c = coordinator(f, { [path]: "x\n" });
-      assert.deepEqual(state(f).uncovered, [`${sha7(c)} ${path}`]);
+      assert.deepEqual(state(f).uncovered, [`${sha7(c)} "${path}"`]);
     });
   }
 
@@ -343,8 +389,8 @@ describe("the coordinator's commits", () => {
       f.git("merge", "-q", "--no-ff", "-m", "a merge no tool made", "--end-of-options", head);
       const s = state(f);
       assert.equal(s.lane, slug === SLUG ? "none" : "survey");
-      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} src/r0001.ts`]);
-      assert.match(barUnmet(s) ?? "", /a commit no check covers: [0-9a-f]{7}\.\.[0-9a-f]{7} src\/r0001\.ts/);
+      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} "src/r0001.ts"`]);
+      assert.match(barUnmet(s) ?? "", /a commit no check covers: [0-9a-f]{7}\.\.[0-9a-f]{7} "src\/r0001\.ts"/);
     });
   }
 
@@ -398,7 +444,7 @@ describe("submodules and empty commits (R192; review C, M3)", () => {
           assert.ok(!plain.stdout.includes("\tsub"), "without --ignore-submodules=none the bump is hidden");
         }
         const s = state(f);
-        assert.deepEqual(s.uncovered, [`${sha7(c)} sub`]);
+        assert.deepEqual(s.uncovered, [`${sha7(c)} "sub"`]);
         assert.ok((barUnmet(s) ?? "").includes(`a commit no check covers: ${sha7(c)}`));
       });
     }
@@ -418,7 +464,7 @@ describe("submodules and empty commits (R192; review C, M3)", () => {
       assert.ok(!plain.stdout.includes("\tsub"), "without --ignore-submodules=none the bump is hidden");
       const s = state(f);
       assert.equal(s.lane, "none");
-      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} sub`]);
+      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} "sub"`]);
     });
   }
 
@@ -437,7 +483,7 @@ describe("submodules and empty commits (R192; review C, M3)", () => {
     f.git("update-index", "--cacheinfo", `120000,${blob},docs/design/notesexport.md`);
     f.git("commit", "-q", "-m", "coordinator: a link");
     const c = tip(f);
-    assert.deepEqual(state(f).uncovered, [`${sha7(c)} docs/design/notesexport.md`]);
+    assert.deepEqual(state(f).uncovered, [`${sha7(c)} "docs/design/notesexport.md"`]);
   });
 });
 
@@ -451,7 +497,7 @@ describe("replace refs (R192; review D, D4)", () => {
     f.git("replace", c, fake);
     const unpinned = run("git", ["-C", f.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", c], { env: f.env });
     assert.equal(unpinned.stdout.trim(), "docs/design/notesexport-notes.md", "without the pin, git follows the replace ref");
-    assert.deepEqual(state(f).uncovered, [`${sha7(c)} src/a.ts`]);
+    assert.deepEqual(state(f).uncovered, [`${sha7(c)} "src/a.ts"`]);
   });
 });
 

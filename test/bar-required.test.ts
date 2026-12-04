@@ -260,7 +260,8 @@ const FULL_CHECKS: { name: string; role: string; milestone?: string; item: strin
 /** A full work (a promoted plan), its builder r0001 of M1 merged, and every check but `omit`'s; the task review r0002. */
 function fullWork(t: TestContext, omit?: string): BarFixture {
   const f = fixture(t);
-  f.status("size: large\nplan-v1: promoted\n");
+  f.status("size: large\nplan-v1: promoted 1a2b3c4\n");
+  writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n");
   const head = built(f, "r0001", { base: mainSha(f), milestone: "M1" }).head ?? "";
   if (omit !== "task review r0001") check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
   let n = 10;

@@ -4,7 +4,7 @@ import { EFFORTS, floorOf, meetsFloor, ROLES } from "../config/resolve.ts";
 import type { Effective, Effort, Floor } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
-import { escapeControls } from "../lib/escape.ts";
+import { escaped } from "../lib/escape.ts";
 import type { Layout } from "../lib/paths.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
 import { readPlan } from "../plan/read.ts";
@@ -53,9 +53,9 @@ export type BarState = {
   /** The work's runs of a required check's role (or of a custom role) that don't count, with why. */
   setAside: { run: string; role: string; why: string }[];
   /**
-   * The coordinator's commits no check covers: `<sha7> <path>` (the first path outside the promotion
-   * paths, or not a regular file's), `<sha7> (no path)`, and in the survey and None lanes the range
-   * as `<merge-base7>..<head7> <path>`.
+   * The coordinator's commits no check covers: `<sha7> "<path>"` (the first path outside the
+   * promotion paths, or not a regular file's, through `escaped`, cut to 120 characters then `...`),
+   * `<sha7> (no path)`, and in the survey and None lanes the range as `<merge-base7>..<head7> "<path>"`.
    */
   uncovered: string[];
   /** Full-lane merged builder runs with no milestone before any counted final review. */
@@ -197,10 +197,28 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
   return reqs;
 }
 
-/** The promoted plan's milestones (`M<n>`): none when no `plan-v<n>: promoted <sha7>` line; `readPlan`'s refusals kept. */
-function planMilestones(workspace: string, slug: string): string[] {
-  const plan = approvedPlan(workspace, slug);
-  if (plan === undefined) return [];
+/** A line the lane reads as a promoted plan's (`laneOf`'s form, with or without the sha): its `<n>`. */
+const LANE_PROMOTED = /^plan-v([1-9]\d*): promoted(?:\s|$)/;
+
+/**
+ * The promoted plan's milestones (`M<n>`), `readPlan`'s refusals kept. Fails closed (S42, R192):
+ * when the lane's evidence shows a plan (a promoted line in any form, or a plan file in the range)
+ * and `approvedPlan` reads none, or reads another version than the last promoted line's, it is
+ * `plan-unpromoted` (65), never read as no milestones. With no plan shown, there are none.
+ */
+function planMilestones(workspace: string, ev: LaneEvidence): string[] {
+  const plan = approvedPlan(workspace, ev.slug);
+  let last: string | undefined;
+  for (const l of ev.statusLines) last = LANE_PROMOTED.exec(l)?.[1] ?? last;
+  const where = `proposals/${ev.slug}/STATUS.md`;
+  if (plan === undefined) {
+    if (last === undefined && !ev.planInRange) return [];
+    const shown = last === undefined ? `a plan file on work/${ev.slug}` : `${where}'s plan-v${last} line`;
+    throw new FactoryError("plan-unpromoted", `${shown} shows a plan, but no plan-v<n>: promoted <sha7> line in ${where} names one to read`, 65);
+  }
+  if (last !== String(plan.version)) {
+    throw new FactoryError("plan-unpromoted", `${where}'s last promoted line is plan-v${last ?? "?"}, not a plan-v<n>: promoted <sha7> line (plan-v${plan.version})`, 65);
+  }
   return readPlan(plan.text.toString("utf8")).milestones.map((m) => `M${m.n}`);
 }
 
@@ -249,6 +267,12 @@ function promotionPath(c: Effective, slug: string): (path: string) => boolean {
   return (path) =>
     exact.has(path) || (path.startsWith(prefix) && path.endsWith(".md") && path.length >= prefix.length + 3 && !path.slice(prefix.length).includes("/"));
 }
+
+/** The most of a worker-chosen path a message shows. */
+const PATH_SHOWN = 120;
+
+/** `path` as a refusal quotes it: cut to `PATH_SHOWN` characters (then `...`), through `escaped`. */
+const shownPath = (path: string): string => (path.length > PATH_SHOWN ? `${escaped(path.slice(0, PATH_SHOWN))}...` : escaped(path));
 
 /** The first entry outside the promotion paths, or with a side whose mode isn't a regular file's (R192). */
 function firstOutside(entries: readonly { path: string; modes: [string, string] }[], allowed: (path: string) => boolean): string | undefined {
@@ -301,7 +325,7 @@ function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main:
       continue;
     }
     const out = firstOutside(entries, allowed);
-    if (out !== undefined) uncovered.push(`${sha7(sha)} ${escapeControls(out)}`);
+    if (out !== undefined) uncovered.push(`${sha7(sha)} ${shownPath(out)}`);
   }
 
   if (lane === "survey" || lane === "none") {
@@ -311,7 +335,7 @@ function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main:
     const d = g.read(repo, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", "--end-of-options", base, tip]);
     if (d.status !== 0) throw unknownAncestry(`git diff of work/${o.slug} from its merge base failed (exit ${d.status ?? "signal"})`);
     const out = firstOutside(rawEntries(d.stdout, `git diff of work/${o.slug}`), allowed);
-    if (out !== undefined) uncovered.push(`${sha7(base)}..${sha7(tip)} ${escapeControls(out)}`);
+    if (out !== undefined) uncovered.push(`${sha7(base)}..${sha7(tip)} ${shownPath(out)}`);
   }
   return uncovered;
 }
@@ -366,7 +390,7 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     return v;
   };
 
-  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o.workspace, o.slug) : []).filter((q) => {
+  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o.workspace, ev) : []).filter((q) => {
     const item = CHECKS[q.check.name]?.item;
     return item === undefined || !items.has(item);
   });
@@ -495,6 +519,9 @@ function detail(s: BarState, m: { check: Check; why: string }): string {
   return `${label(m.check)} (${parts.join("; ")})`;
 }
 
+/** The most uncovered commits a message names (a worker can make many). */
+const UNCOVERED_SHOWN = 10;
+
 /**
  * 5.1.3's `bar-unmet` message for `s`, without its code (`notesexport (light lane: change-v1
  * approved) is missing: security review (…); run it: only the owner can waive a check`), or
@@ -504,7 +531,8 @@ export function barUnmet(s: BarState): string | undefined {
   const parts = [
     ...(s.missing.length === 0 ? [] : [`is missing: ${s.missing.map((m) => detail(s, m)).join(", ")}`]),
     ...s.earlyRuns.map((r) => `${r}: a merged builder run with no milestone before the final review`),
-    ...s.uncovered.map((u) => `a commit no check covers: ${u}`),
+    ...s.uncovered.slice(0, UNCOVERED_SHOWN).map((u) => `a commit no check covers: ${u}`),
+    ...(s.uncovered.length > UNCOVERED_SHOWN ? [`and ${s.uncovered.length - UNCOVERED_SHOWN} more commits no check covers`] : []),
   ];
   if (parts.length === 0) return undefined;
   const lane = `${s.lane} lane${s.evidence[0] === undefined ? "" : `: ${s.evidence[0]}`}`;
