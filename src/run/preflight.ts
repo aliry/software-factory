@@ -2,13 +2,17 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { foldName } from "../lib/paths.ts";
+import { foldName, layout } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
 import { isUtf8, printableStrings } from "../guard/patch.ts";
 import { prosePieces } from "../guard/patterns.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
+import { noteLine } from "../memory/render.ts";
+import { MEMORY_ID, readStore, sharedStore, workspaceStore } from "../memory/store.ts";
+import type { Entry } from "../memory/store.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import { parseRoleFile, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
@@ -98,6 +102,51 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
     }
   }
   return new Set([...hidden].filter((x) => !given.has(x)));
+}
+
+/**
+ * A line in a note's form (`- [<id> · …]`), read loosely so an edit can't slip past by its shape:
+ * any indent, any list marker, spaces inside the bracket, and an id of either store's prefix in any
+ * case, with whatever follows it. The id is what `memoryEdited` looks up, exactly.
+ */
+const NOTE_FORM = /^\s*[-*+]\s*\[\s*((?:mem|shared)-[A-Za-z0-9-]*)/i;
+
+/**
+ * The note-form lines of `briefText` (`NOTE_FORM`), wherever they stand, that aren't byte for byte
+ * what `noteLine` renders for the entry the line names, or that name no entry, each with its line
+ * number and id (spec 5.3.6, call 10). An entry is compared whatever its state now (R169): a retired
+ * entry's line, or a stale fact's, as rendered, passes. A store is read only for a line that names
+ * one of its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
+ * `bad-memory`.
+ */
+function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">): { n: number; id: string; line: string }[] {
+  const stores = new Map<string, Map<string, Entry>>();
+  const entriesOf = (prefix: "mem" | "shared"): Map<string, Entry> => {
+    let entries = stores.get(prefix);
+    if (entries === undefined) {
+      const store = prefix === "mem" ? workspaceStore(realpathSync(workspace)) : sharedStore(l());
+      entries = readStore(store.dir, store.label, store.root).entries;
+      stores.set(prefix, entries);
+    }
+    return entries;
+  };
+  const out: { n: number; id: string; line: string }[] = [];
+  for (const [i, line] of briefText.split(/\r?\n/).entries()) {
+    const id = NOTE_FORM.exec(line)?.[1];
+    if (id === undefined) continue;
+    const prefix = id.startsWith("shared-") ? "shared" : "mem";
+    const entry = MEMORY_ID.test(id) ? entriesOf(prefix).get(id) : undefined;
+    if (entry === undefined || line !== noteLine(entry, prefix === "shared" ? "shared" : "local")) out.push({ n: i + 1, id, line });
+  }
+  return out;
+}
+
+/**
+ * Each note-form line of `briefText` that isn't its entry's `noteLine`, or names no entry (R169):
+ * the coordinator may drop a note line, never edit or write one (`editedLines`).
+ */
+export function memoryEdited(briefText: string, workspace: string, l: Pick<Layout, "configRoot">): string[] {
+  return editedLines(briefText, workspace, () => l).map((e) => e.line);
 }
 
 function refuse(code: string, message: string): FactoryError {
@@ -261,6 +310,10 @@ export function openInputs(o: { inputs: string[]; workspace: string; repo: strin
 /**
  * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
  * and returns each input's real path, which staging copies from:
+ * - `memory-edited`, for every role, first: a line of the brief in a note's form that isn't what
+ *   `factory-memory` renders for the entry it names, or that names no entry (`memoryEdited`, read
+ *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names each
+ *   line's number and id, never its text
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
  *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
  *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
@@ -288,7 +341,16 @@ export function preflight(o: {
   repo: string;
   pluginRoot: string;
   set?: PatternSet;
+  l?: Pick<Layout, "configRoot">;
 }): string[] {
+  const edited = editedLines(o.briefText, o.workspace, () => o.l ?? layout());
+  if (edited.length > 0) {
+    const where = edited.map((e) => `line ${e.n} (${e.id})`).join(", ");
+    const what = edited.length === 1 ? "note line at" : "note lines at";
+    const why = edited.length === 1 ? "isn't what factory-memory renders for its entry, or names no entry" : "aren't what factory-memory renders for their entries, or name no entry";
+    const fix = "a note is dropped from a brief, never edited: render the section again with factory-memory brief --append";
+    throw refuse("memory-edited", `the brief's ${what} ${where} ${why}; ${fix}`);
+  }
   const open = o.role.clearance === "open";
   if (open && o.set === undefined) {
     throw new FactoryError("internal-error", "preflight has no pattern set for an open role");

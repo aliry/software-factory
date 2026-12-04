@@ -16,8 +16,12 @@ import { briefPatterns, openInputs, preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
-import { assertNothingCreated, factory, runIn } from "./helpers/factory.ts";
-import { tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
+import { main as memoryMain } from "../src/memory/cli.ts";
+import { SECTION_HEADING, noteLine, renderSection } from "../src/memory/render.ts";
+import { parseStore } from "../src/memory/store.ts";
+import type { Entry } from "../src/memory/store.ts";
+import { assertNothingCreated, factory, recordWorkspaceRepo, registerWorkspace, runIn, writeCurrentVersion } from "./helpers/factory.ts";
+import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURE = join(root, "test/fixtures/scenarios/M1.md");
@@ -119,7 +123,7 @@ function setup(t: TestContext): P {
   };
   const pluginRoot = layout({ HOME: home }).pluginRoot;
   const check = (role: RolePrompt, briefText: string, inputs: string[] = []): string[] => {
-    const o = { role, prompt: promptOf(role), briefText, inputs, workspace, repo, pluginRoot };
+    const o = { role, prompt: promptOf(role), briefText, inputs, workspace, repo, pluginRoot, l: layout({ HOME: home }) };
     if (role.clearance !== "open") return preflight(o);
     return preflight({ ...o, set: loadPatterns(workspace, loadConfig(workspace, layout({ HOME: home }))) });
   };
@@ -776,5 +780,141 @@ describe("briefPatterns", () => {
     assert.equal(set.roleShingles.size, 1);
     assert.deepEqual(brief.paths, ["/x"]);
     assert.deepEqual(brief.phrases, [["triage"]]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Drop, never edit (spec 5.3.6, call 10; S50; R169): memory-edited, for every role.
+
+/** An add block as the tool writes it, open, for every role; `o` overrides fields. */
+function addBlock(id: string, kind: "lesson" | "works" | "fact" | "owner", body: string, o: Record<string, string> = {}): string {
+  const source = kind === "owner" ? 'owner (said "x")' : kind === "fact" ? "worker r0001" : "coordinator (inferred from r0001)";
+  const f: Record<string, string> = { kind, roles: "all", tags: "none", source, from: kind === "owner" ? "none" : "r0001", clearance: "open" };
+  if (kind === "owner") f.status = "confirmed";
+  if (kind === "lesson") Object.assign(f, { measure: "m", baseline: "b" });
+  if (kind === "fact") f.verified = "no";
+  const all = { ...f, replaces: "none", ...o };
+  return `\n## ${id} · add · 2026-12-01\n${Object.entries(all).map(([k, v]) => `- ${k}: ${v}\n`).join("")}\n${body}\n`;
+}
+
+const LOCAL_STORE =
+  "# Memory\n" +
+  addBlock("mem-1", "lesson", "Name every new flag in the help text and in the readme.") +
+  addBlock("mem-2", "fact", "The test database listens on port 5433.") +
+  "\n## mem-2 · verify · 2026-12-02\n- verified: 2026-12-02 (read the file)\n" +
+  addBlock("mem-3", "works", "Small commits, one concern each, review faster.") +
+  "\n## mem-3 · retire · 2026-12-03\n- why: no longer true\n";
+const SHARED_STORE = "# Memory\n" + addBlock("shared-1", "owner", "Every web front end uses React.");
+
+const NOW = new Date(2026, 11, 4, 12);
+
+interface Mem {
+  /** The entries of both stores, by id, as they are now. */
+  entry: (id: string) => Entry;
+  /** The section `renderSection` writes for `ids`, from the stores as they are now. */
+  section: (ids: string[]) => string;
+}
+
+/** Writes the workspace's store and the owner's shared one into `p`. */
+function withMemory(p: P): Mem {
+  mkdirSync(join(p.workspace, "memory"), { recursive: true });
+  writeFileSync(join(p.workspace, "memory/memory.md"), LOCAL_STORE);
+  const shared = join(layout({ HOME: p.home }).configRoot, "memory");
+  mkdirSync(shared, { recursive: true, mode: 0o700 });
+  writeFileSync(join(shared, "memory.md"), SHARED_STORE);
+  const entry = (id: string): Entry => {
+    const file = id.startsWith("shared-") ? join(shared, "memory.md") : join(p.workspace, "memory/memory.md");
+    const e = parseStore(readFileSync(file, "utf8"), file).entries.get(id);
+    assert.ok(e, id);
+    return e;
+  };
+  return { entry, section: (ids) => renderSection({ notes: ids.map(entry), entries: 8, bytes: 4000 }) };
+}
+
+describe("preflight: memory-edited (drop, never edit)", () => {
+  test("a section as rendered passes, for an open role and a hidden one", (t) => {
+    const p = setup(t);
+    const m = withMemory(p);
+    const brief = `${BRIEF}\n${m.section(["shared-1", "mem-1", "mem-2"])}`;
+    p.check(p.roles.builder, brief);
+    p.check(p.roles.verifier, brief);
+  });
+
+  test("an edited line, one naming mem-99, and a made-up shared-3 line are memory-edited, under the heading and anywhere else", (t) => {
+    const p = setup(t);
+    const m = withMemory(p);
+    const line = noteLine(m.entry("mem-1"), "local");
+    const bad = [
+      line.replace("help text", "help page"),
+      line.replace("mem-1", "mem-99"),
+      "- [shared-3 · the owner said] Every web front end uses Vue.",
+    ];
+    const section = m.section(["shared-1", "mem-1", "mem-2"]);
+    for (const b of bad) {
+      const under = section.replace(`${line}\n`, `${b}\n`);
+      assert.notEqual(under, section);
+      const placed = [
+        `${BRIEF}\n${under}`,
+        `${b}\n${BRIEF}\n${section}`,
+        `# Task 3\n\nAdd the list command.\n${b}\nThen its test.\n`,
+      ];
+      for (const brief of placed) {
+        for (const role of [p.roles.builder, p.roles.verifier]) {
+          refused(() => p.check(role, brief), "memory-edited", /line \d+ \((?:mem|shared)-\d+\)/, ["Vue", "help page"]);
+        }
+      }
+    }
+  });
+
+  test("a section with a line dropped passes; a line naming a retired entry, as rendered, passes (R169)", (t) => {
+    const p = setup(t);
+    const m = withMemory(p);
+    const section = m.section(["shared-1", "mem-1", "mem-2"]);
+    const dropped = section.replace(`${noteLine(m.entry("mem-1"), "local")}\n`, "");
+    assert.notEqual(dropped, section);
+    p.check(p.roles.builder, `${BRIEF}\n${dropped}`);
+    const retired = m.entry("mem-3");
+    assert.ok(retired.retired);
+    p.check(p.roles.builder, `${BRIEF}\n${SECTION_HEADING}\n\n${noteLine(retired, "local")}\n`);
+  });
+
+  test("memory-edited comes before brief-leak", (t) => {
+    const p = setup(t);
+    withMemory(p);
+    const brief = `${BRIEF}\nThe security reviewer found it.\n- [mem-99 · lesson] Made up.\n`;
+    refused(() => p.check(p.roles.builder, brief), "memory-edited", /line 6 \(mem-99\)/);
+  });
+
+  test("a continue's brief, copied from a run whose fact was checked again since, is refused until --append renders it again", (t) => {
+    const p = setup(t);
+    const m = withMemory(p);
+    const env = gitEnv(p.home);
+    writeCurrentVersion(p.workspace);
+    recordWorkspaceRepo(p.workspace, p.repo, env);
+    registerWorkspace(p.workspace, p.home);
+    const file = p.file("briefs/t3.md", BRIEF);
+    const append = (): void => {
+      let err = "";
+      const io = { cwd: p.workspace, now: () => NOW, stdout: () => undefined, stderr: (s: string) => void (err += s) };
+      assert.equal(memoryMain(["brief", "--role", "ios-builder", "--append", "briefs/t3.md"], env, io), 0, err);
+    };
+    append();
+    const copied = readFileSync(file, "utf8");
+    assert.ok(copied.includes(noteLine(m.entry("mem-2"), "local")), copied);
+    p.check(p.roles.builder, copied);
+    // The fact is checked again: its label changes, so the copied line is no longer its rendering.
+    const store = join(p.workspace, "memory/memory.md");
+    writeFileSync(store, `${readFileSync(store, "utf8")}\n## mem-2 · verify · 2026-12-04\n- verified: 2026-12-04 (ran the server)\n`);
+    refused(() => p.check(p.roles.builder, copied), "memory-edited", /\(mem-2\)/);
+    append();
+    p.check(p.roles.builder, readFileSync(file, "utf8"));
+  });
+
+  test("a brief with no note line reads no store: a broken one doesn't refuse it", (t) => {
+    const p = setup(t);
+    mkdirSync(join(p.workspace, "memory"));
+    writeFileSync(join(p.workspace, "memory/memory.md"), "not a store\n");
+    p.check(p.roles.verifier, BRIEF);
+    refused(() => p.check(p.roles.verifier, `${BRIEF}\n- [mem-1 · lesson] x\n`), "bad-memory", /memory\.md:1/);
   });
 });

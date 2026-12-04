@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { readStore, workspaceStore } from "../memory/store.ts";
 import { RUN_ID_FORM } from "../run/args.ts";
 import { OID, baseText } from "./repo.ts";
 import {
@@ -386,6 +387,10 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  *   shingles join the set, so a report that holds the same words itself still adds them. A run with
  *   no record, no base or a base git can't read drops nothing for its base. Finding ids are
  *   unchanged: every report adds all of its own.
+ * - the finding ids and prose shingles of every hidden entry's body in the workspace's memory store
+ *   (`memory/memory.md`), active or retired, never an open entry's (spec 5.3.5 point 2): read as a
+ *   review's prose is, less nothing, since an entry has no run or base. A store that can't be read
+ *   is refused as `readStore` refuses it (`memory-unreadable`, `bad-memory`, 65)
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
@@ -470,6 +475,14 @@ export function loadPatterns(
     }
   }
   for (const { own, given } of reports) for (const x of own) if (!given.has(x)) set.reportShingles.add(x);
+  // The memory's hidden bodies, active or retired, as a review's prose (spec 5.3.5 point 2). An entry
+  // has no run and no base, so nothing is let through for one, and nothing is cached.
+  const store = workspaceStore(realpathSync(workspace));
+  for (const e of readStore(store.dir, store.label, store.root).entries.values()) {
+    if (e.clearance !== "hidden") continue;
+    for (const id of allMatches(FINDING_ID, e.body)) addSeq(set.findingIds, tokens(id), allow);
+    for (const piece of prosePieces(e.body)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
+  }
   for (const file of [...markdownFiles(PLUGIN_ROLES, true), ...markdownFiles(join(workspace, "roles"), true)]) {
     const text = readFileSync(file, "utf8");
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.roleShingles.add(x);

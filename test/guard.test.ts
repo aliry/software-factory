@@ -7,12 +7,15 @@ import { unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
+import { FactoryError } from "../src/lib/errors.ts";
 import { runOk } from "../src/lib/proc.ts";
+import { preflight } from "../src/run/preflight.ts";
+import { composePrompt, promptSources, resolveRole } from "../src/run/roles.ts";
 import { WORKER_IDENTITY } from "../src/run/profile.ts";
 import { layout } from "../src/lib/paths.ts";
 import { loadConfig } from "../src/config/resolve.ts";
 import type { Effective } from "../src/config/resolve.ts";
-import { HIDDEN_PHRASES, heldShingles, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
+import { FINDING_ID, HIDDEN_PHRASES, heldShingles, parseScenarios, shingles, tokens } from "../src/guard/text.ts";
 import { CACHE_DIR, REPORT_RUN, loadPatterns, prosePieces } from "../src/guard/patterns.ts";
 import { promotionDirs, scanRange, scanText, withBase } from "../src/guard/scan.ts";
 import type { Hit } from "../src/guard/scan.ts";
@@ -1269,4 +1272,87 @@ test("the base is read once per report: the next guard run reads the cache", (t)
   writeFileSync(join(cacheDir, files[0] ?? ""), "[]\n");
   assert.deepEqual(dry(), hit);
   assert.deepEqual(readdirSync(cacheDir), files);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The memory's hidden bodies (spec 5.3.5 point 2; S50): read as a review's prose is.
+
+/** An add block as the tool writes it, a lesson of `clearance`, for every role. */
+function lessonBlock(id: string, clearance: "open" | "hidden", body: string): string {
+  const fields = ["kind: lesson", "roles: all", "tags: none", "source: coordinator (inferred from r0001)", "from: r0001", `clearance: ${clearance}`, "measure: m", "baseline: b", "replaces: none"];
+  return `\n## ${id} · add · 2026-12-01\n${fields.map((f) => `- ${f}\n`).join("")}\n${body}\n`;
+}
+
+const HIDDEN_ACTIVE = "When the exporter writes a notes archive it must refuse any path that climbs out through parent segments, as SEC-notesexport-1 showed.";
+const HIDDEN_RETIRED = "Every quokka lantern in the brass meridian ledger is weighed twice before the importer trusts its counted rows, per VER-M2-4.";
+const OPEN_BODY = "A design that adds sign in states how long a session lives and where its token is kept between visits, unlike ARCH-open-9.";
+
+/** Writes the workspace's store: a hidden lesson, a hidden one retired, and an open one. */
+function writeMemory(g: G): void {
+  mkdirSync(join(g.workspace, "memory"), { recursive: true });
+  const retire = "\n## mem-2 · retire · 2026-12-02\n- why: superseded\n";
+  const text = `# Memory\n${lessonBlock("mem-1", "hidden", HIDDEN_ACTIVE)}${lessonBlock("mem-2", "hidden", HIDDEN_RETIRED)}${retire}${lessonBlock("mem-3", "open", OPEN_BODY)}`;
+  writeFileSync(join(g.workspace, "memory/memory.md"), text);
+}
+
+test("FINDING_ID matches a finding id whose middle part is a work's slug", () => {
+  assert.equal(FINDING_ID.exec("See SEC-notesexport-1 now.")?.[0], "SEC-notesexport-1");
+});
+
+test("loadPatterns holds every hidden entry's ten-word runs and finding ids, active and retired, and none of an open entry's", (t) => {
+  const g = setup(t);
+  const before = loadPatterns(g.workspace, g.config(), g.env);
+  writeMemory(g);
+  const set = loadPatterns(g.workspace, g.config(), g.env);
+  const ids = set.findingIds.map((s) => s.join(" "));
+  for (const body of [HIDDEN_ACTIVE, HIDDEN_RETIRED]) {
+    const runs = [...shingles(tokens(body))];
+    assert.ok(runs.length > 0);
+    for (const x of runs) assert.ok(set.reportShingles.has(x), x);
+  }
+  assert.ok(ids.includes(tokens("SEC-notesexport-1").join(" ")));
+  assert.ok(ids.includes(tokens("VER-M2-4").join(" ")));
+  for (const x of shingles(tokens(OPEN_BODY))) assert.ok(!set.reportShingles.has(x), x);
+  assert.ok(!ids.includes(tokens("ARCH-open-9").join(" ")));
+  // Only the store's hidden bodies were added: nothing else changed.
+  assert.deepEqual(set.roleShingles, before.roleShingles);
+  assert.deepEqual(set.scenarioShingles, before.scenarioShingles);
+});
+
+test("a store loadPatterns can't read is refused, as a review it can't read", (t) => {
+  const g = setup(t);
+  mkdirSync(join(g.workspace, "memory"));
+  writeFileSync(join(g.workspace, "memory/memory.md"), "# Notes\n");
+  assert.throws(() => loadPatterns(g.workspace, g.config(), g.env), (e: unknown) => e instanceof FactoryError && e.code === "bad-memory" && e.exitCode === 65);
+  unlinkSync(join(g.workspace, "memory/memory.md"));
+  writeFileSync(join(g.home, "elsewhere.md"), "# Memory\n");
+  symlinkSync(join(g.home, "elsewhere.md"), join(g.workspace, "memory/memory.md"));
+  assert.throws(() => loadPatterns(g.workspace, g.config(), g.env), (e: unknown) => e instanceof FactoryError && e.code === "memory-unreadable" && e.exitCode === 65);
+});
+
+test("an open role's brief with eleven words of a hidden entry's body in a row is brief-leak; with them in guard.allow it isn't", (t) => {
+  const eleven = "it must refuse any path that climbs out through parent segments";
+  assert.equal(tokens(eleven).length, 11);
+  assert.ok(HIDDEN_ACTIVE.includes(eleven));
+  const brief = `# Task 2\n\nThe exporter: ${eleven}.\n`;
+  const check = (g: G): void => {
+    const l = layout({ HOME: g.home });
+    const role = resolveRole("builder", g.workspace, l.pluginRoot);
+    assert.equal(role.clearance, "open");
+    const commonPath = join(l.pluginRoot, "roles/_common.md");
+    const common = readFileSync(commonPath, "utf8");
+    const prompt = { text: composePrompt(common, role), sources: promptSources(commonPath, common, role) };
+    const set = loadPatterns(g.workspace, g.config(), g.env);
+    preflight({ role, prompt, briefText: brief, inputs: [], workspace: g.workspace, repo: g.repo, pluginRoot: l.pluginRoot, set, l });
+  };
+  const g = setup(t);
+  check(g);
+  writeMemory(g);
+  assert.throws(
+    () => check(g),
+    (e: unknown) => e instanceof FactoryError && e.code === "brief-leak" && e.message.includes("report-text at line 3") && !e.message.includes("climbs"),
+  );
+  const allowed = setup(t, { lines: [`guard.allow: ${eleven}`] });
+  writeMemory(allowed);
+  check(allowed);
 });
