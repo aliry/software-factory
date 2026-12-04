@@ -5,7 +5,9 @@ import type { Json } from "../engines/claude.ts";
 /*
  * `factory-run --peek` (spec 5.6.2, S56): a live run's last events as the engine's own words, their
  * type, their subtype and a tool call's tool name, and never a byte of a worker's text, command,
- * path or output.
+ * path or output. It reads Claude's shapes (a `tool_use` block, answered by a `tool_result` block) and
+ * Copilot's (an entry of `assistant.message`'s `data.toolRequests[]`, answered by a
+ * `tool.execution_complete` event naming its `toolCallId`).
  */
 
 /** How much of the log's end `--peek` reads. */
@@ -35,13 +37,27 @@ interface Shown {
   note: string;
 }
 
+/** A Copilot `assistant.message`'s tool requests that carry an id. */
+function toolRequests(e: Json): Json[] {
+  const data = e.data;
+  if (e.type !== "assistant.message" || !isObject(data) || !Array.isArray(data.toolRequests)) return [];
+  return data.toolRequests.filter((r): r is Json => isObject(r) && typeof r.toolCallId === "string");
+}
+
 /**
- * One event's fields: `type`; its `subtype`, or for a message, the kind of its first `tool_use`
- * block with the tool's name, else of its first block (`text` for a bare string); and, for a
- * `result`, its `result_index` when that is a whole number.
+ * One event's fields: `type`; its `subtype`, or for a Claude message, the kind of its first
+ * `tool_use` block with the tool's name, else of its first block (`text` for a bare string); for a
+ * Copilot `assistant.message` with tool requests, `tool_use` and the name of the first request no
+ * later event answers (`answered`), else of its first; and, for a `result`, its `result_index`
+ * when that is a whole number. One line shows one call: a later request's name isn't printed.
  */
-function shown(e: Json): Shown {
+function shown(e: Json, answered: ReadonlySet<string>): Shown {
   const type = word(e.type);
+  const requests = toolRequests(e);
+  if (requests.length > 0) {
+    const call = requests.find((r) => !answered.has(r.toolCallId as string)) ?? requests[0];
+    if (call !== undefined) return { type, subtype: `tool_use ${word(call.name)}`, callId: call.toolCallId as string, note: "" };
+  }
   if (e.type === "assistant" || e.type === "user") {
     const message = e.message;
     if (isObject(message) && typeof message.content === "string") return { type, subtype: "text", note: "" };
@@ -59,15 +75,17 @@ function shown(e: Json): Shown {
   return { type, subtype, note };
 }
 
-/** The tool-call ids the `tool_result` blocks of `e` name. */
+/** The tool-call ids `e` answers: its `tool_result` blocks' (Claude), or a `tool.execution_complete`'s `data.toolCallId` (Copilot). */
 function resultIds(e: Json): string[] {
+  const data = e.data;
+  if (e.type === "tool.execution_complete") return isObject(data) && typeof data.toolCallId === "string" ? [data.toolCallId] : [];
   return blocks(e).flatMap((b) => (b.type === "tool_result" && typeof b.tool_use_id === "string" ? [b.tool_use_id] : []));
 }
 
 /**
  * What `--peek` prints after `run <id> <role>: `: `last line <n> min ago`, from the log's time,
  * then its last five whole events, newest first, as `type`, `subtype` (a tool call's with its
- * tool's name) and a note, `(no result yet)` for a tool call no later `tool_result` names, or a
+ * tool's name) and a note, `(no result yet)` for a tool call no later result names, or a
  * `result`'s `index <n>`. `log` starts at a line's start; a last line with no line break after it
  * (half-written) is skipped, and so is a line that isn't a JSON object. Pure.
  */
@@ -83,7 +101,7 @@ export function peekLines(log: Buffer, nowMs: number, mtimeMs: number): string[]
   for (let i = events.length - 1; i >= 0 && lines.length < EVENTS; i--) {
     const e = events[i];
     if (e === undefined) continue;
-    const s = shown(e);
+    const s = shown(e, answered);
     const note = s.callId !== undefined && !answered.has(s.callId) ? "(no result yet)" : s.note;
     for (const id of resultIds(e)) answered.add(id);
     const text = note === "" ? `${s.type.padEnd(10)} ${s.subtype}` : `${s.type.padEnd(10)} ${s.subtype.padEnd(20)} ${note}`;

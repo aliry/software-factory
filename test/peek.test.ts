@@ -55,6 +55,27 @@ const FIXTURE = [
   result(1),
 ].join("");
 
+/** Copilot's recorded shapes (`test/fixtures/copilot/success.jsonl`, C21), holding the same texts. */
+const copilotLine = (type: string, data: unknown): string => line({ type, timestamp: "2026-12-04T11:40:00.000Z", data });
+const copilotCall = (...idsAndNames: string[]): string => {
+  const toolRequests = [];
+  for (let i = 0; i + 1 < idsAndNames.length; i += 2) {
+    toolRequests.push({ toolCallId: idsAndNames[i], name: idsAndNames[i + 1], arguments: { command: `${COMMAND} ${SECRET}` } });
+  }
+  return copilotLine("assistant.message", { messageId: "msg_1", content: `${THOUGHT} ${SECRET}`, toolRequests, turnId: "0" });
+};
+const COPILOT = [
+  copilotLine("session.start", { sessionId: "s-1", cwd: PATH_SEEN }),
+  copilotLine("user.message", { content: PROMPT }),
+  copilotLine("assistant.turn_start", { turnId: "0" }),
+  copilotLine("model.call_start", {}),
+  copilotLine("model.call_finished", {}),
+  copilotCall("tu_c1", "bash"),
+  copilotLine("model.call_final_result", {}),
+  copilotLine("tool.execution_complete", { toolCallId: "tu_c1", success: true, result: { content: `${OUTPUT} ${SECRET} ${PATH_SEEN}` } }),
+  copilotLine("assistant.turn_end", { turnId: "0" }),
+].join("");
+
 const NOW = Date.UTC(2026, 11, 4, 12, 0, 0);
 const AGO_17 = NOW - 17 * 60_000 - 5_000;
 
@@ -122,6 +143,43 @@ describe("peekLines", () => {
       "  ?          ?",
     ]);
     assertNoText(lines.join("\n"));
+  });
+
+  test("a Copilot shell call with no tool.execution_complete prints its tool name and (no result yet), and no Copilot text", () => {
+    const lines = peekOf(COPILOT + copilotLine("assistant.turn_start", { turnId: "1" }) + copilotCall("tu_c2", "bash"));
+    assert.deepEqual(lines.slice(1), [
+      "  assistant.message tool_use bash        (no result yet)",
+      "  assistant.turn_start",
+      "  assistant.turn_end",
+      "  tool.execution_complete",
+      "  model.call_final_result",
+    ]);
+    assertNoText(lines.join("\n"));
+  });
+
+  test("a Copilot shell call with its tool.execution_complete prints no marker, and no Copilot text", () => {
+    const lines = peekOf(COPILOT);
+    assert.deepEqual(lines.slice(1), [
+      "  assistant.turn_end",
+      "  tool.execution_complete",
+      "  model.call_final_result",
+      "  assistant.message tool_use bash",
+      "  model.call_finished",
+    ]);
+    assertNoText(lines.join("\n"));
+  });
+
+  test("a Copilot message with several requests shows the first one with no result yet", () => {
+    const lines = peekOf(
+      copilotCall("a", "view", "b", "bash") + copilotLine("tool.execution_complete", { toolCallId: "a", success: true }),
+    );
+    assert.deepEqual(lines.slice(1), ["  tool.execution_complete", "  assistant.message tool_use bash        (no result yet)"]);
+    const all = peekOf(
+      copilotCall("a", "view", "b", "bash") +
+        copilotLine("tool.execution_complete", { toolCallId: "b", success: true }) +
+        copilotLine("tool.execution_complete", { toolCallId: "a", success: true }),
+    );
+    assert.equal(all[3], "  assistant.message tool_use view");
   });
 
   test("a log with no whole line prints only the age", () => {
