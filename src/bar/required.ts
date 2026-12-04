@@ -159,7 +159,8 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
   if (lane === "full") {
     reqs.push({ check: { name: "design check" }, fits: noMilestone });
     reqs.push({ check: { name: "design review" }, fits: noMilestone });
-    if (c.values.get("security.review-designs")?.value !== "false") {
+    // Only the plugin's defaults may lift it: a project or profile line never lowers the bar (5.1.4).
+    if (c.layers.defaults.entries.get("security.review-designs") !== "false") {
       reqs.push({ check: { name: "design security review" }, fits: noMilestone });
     }
     const milestones = [...new Set(merged.flatMap((r) => (r.milestone === undefined ? [] : [r.milestone])))];

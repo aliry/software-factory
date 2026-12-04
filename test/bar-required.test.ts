@@ -284,9 +284,16 @@ describe("the full lane's checks", () => {
     assertClean(state(f));
   });
 
-  test("at security.review-designs: false the design security review isn't required", (t) => {
+  test("a security.review-designs: false in the project or profile never lifts the design security review", (t) => {
     const f = fullWork(t, "design security review");
-    f.c.values.set("security.review-designs", { value: "false", source: "test" });
+    f.c.values.set("security.review-designs", { value: "false", source: "project" });
+    f.c.layers.project.entries.set("security.review-designs", "false");
+    assert.deepEqual(names(state(f).missing), ["design security review"]);
+  });
+
+  test("at the plugin defaults' security.review-designs: false the design security review isn't required", (t) => {
+    const f = fullWork(t, "design security review");
+    f.c.layers.defaults.entries.set("security.review-designs", "false");
     assertClean(state(f));
   });
 
