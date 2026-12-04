@@ -1,8 +1,8 @@
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ALLOWED_MODEL, EFFORTS, FABLE_MODEL, PROJECT_NAME, ROLES } from "../config/resolve.ts";
-import type { Effort } from "../config/resolve.ts";
+import { ALLOWED_MODEL, EFFORTS, FABLE_MODEL, modelRank, PROJECT_NAME, ROLES } from "../config/resolve.ts";
+import type { Effort, Floor } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escaped } from "../lib/escape.ts";
 import { checkDir, readRegular } from "../lib/no-link.ts";
@@ -41,9 +41,6 @@ const SAID_MAX_BYTES = 500;
 
 /** One block of a waivers file: `at` is `YYYY-MM-DD HH:MM`, local time; `said` only on a `waive`. */
 export type WaiverEvent = { at: string; kind: "waive" | "restore"; items: string[]; said?: string };
-
-/** The lowest model and effort a role's run may take (the shape of Task 4's `Floor`). */
-type Floor = { model: string; effort: Effort };
 
 const ROLE_ITEM = /^(effort|model):([a-z0-9-]+)=(.+)$/;
 const HEADING = /^## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.*)$/;
@@ -184,12 +181,6 @@ export function waivedSet(events: readonly WaiverEvent[]): Set<string> {
   return set;
 }
 
-/** A model's rank, Sonnet 0, Opus 1, Fable 2, a full name by its family; undefined for anything else. */
-function rank(model: string): number | undefined {
-  const family = /^(?:claude-)?(sonnet|opus|fable)(?:-|$)/.exec(model)?.[1];
-  return family === undefined ? undefined : ["sonnet", "opus", "fable"].indexOf(family);
-}
-
 /**
  * `role`'s floor lowered by the waived `effort:<role>=…` and `model:<role>=…` items, each to its
  * value when that is lower (the lowest when several name the role): a waiver never raises a floor.
@@ -204,8 +195,8 @@ export function waiverFloor(waived: ReadonlySet<string>, role: string, floor: Fl
       const e = EFFORTS.indexOf(value as Effort);
       if (e >= 0 && e < EFFORTS.indexOf(effort)) effort = value as Effort;
     } else {
-      const r = rank(value);
-      const now = rank(model);
+      const r = modelRank(value);
+      const now = modelRank(model);
       if (r !== undefined && (now === undefined || r < now)) model = value;
     }
   }
@@ -228,9 +219,10 @@ export function formatWaiverBlock(ev: WaiverEvent): string {
 }
 
 /**
- * Refuses, before anything is touched, the events the reader would refuse once written: no items
- * or an item that isn't one (`bad-waiver-item`, 64), a waive without the owner's words or with
- * words `checkSaid` refuses, a restore with words (`usage`, 64).
+ * Refuses, before anything is touched, what the tool's grammar forbids: no items or an item that
+ * isn't one (`bad-waiver-item`, 64), a waive without the owner's words or with words `checkSaid`
+ * refuses, a restore with words (`usage`, 64). It is stricter than the reader on `said` and does
+ * not check `kind`; `appendWaiver`'s round-trip parse is what keeps the reader's invariant.
  */
 function checkEvent(ev: WaiverEvent): void {
   if (ev.items.length === 0) throw new FactoryError("bad-waiver-item", "a waiver names at least one item", 64);
@@ -254,10 +246,10 @@ function stamp(d: Date): string {
  * file that doesn't parse is never appended to), writes the whole new text to
  * `.<slug>.md.<pid>.tmp` in the same folder, then renames it over the file. The folder must exist:
  * `factory-init` and migration 0003 make it, so no forged folder is the first one
- * (`waiver-unreadable`, 65, otherwise). Before any of it, `ev` is checked as the reader would
- * check it (`checkEvent`); and the whole new text is parsed as `readWaivers` parses it before the
- * temp file is made, so one bad call never leaves a file no reader takes again (`bad-waiver`, 65,
- * nothing written). `faultAt` is the tests' seam between the two steps.
+ * (`waiver-unreadable`, 65, otherwise). Before any of it, `ev` is refused where the tool's grammar
+ * forbids it (`checkEvent`, 64); then the whole new text is parsed as `readWaivers` parses it
+ * before the temp file is made, and that round-trip parse is what keeps the reader's invariant: one
+ * bad call never leaves a file no reader takes again (`bad-waiver`, 65, nothing written). `faultAt` is the tests' seam between the two steps.
  */
 export function appendWaiver(
   l: Pick<Layout, "configRoot">,
