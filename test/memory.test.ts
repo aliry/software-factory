@@ -636,6 +636,7 @@ test("clearance: hidden from each hidden source the coordinator names, open from
     ["a finding id in from", lesson("SEC-notesexport-1")],
     ["none", lesson("none")],
     ["an open and a hidden source", lesson("r0008, r0007")],
+    ["the store itself, by another case and form", lesson("./Memory//MEMORY.md")],
   ];
   for (const [what, args] of hidden) {
     assert.match(ok(m, args), /^mem-\d+ added: \w+, hidden, for /, what);
@@ -645,6 +646,7 @@ test("clearance: hidden from each hidden source the coordinator names, open from
     ["an open run", lesson("r0008")],
     ["an open worker run", ["add", "--kind", "fact", "--roles", "all", "--worker", "r0008", "--body", "Port 5433."]],
     ["a proposal", lesson("proposals/sessions.md")],
+    ["an imported preference", lesson("memory/imported-preferences.md")],
     ["an open run's folder", lesson("runs/r0008/report.md")],
     ["an open entry", lesson("mem-3")],
     ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."]],

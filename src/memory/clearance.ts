@@ -82,13 +82,15 @@ function runClearance(workspace: string, id: string): "open" | "hidden" {
 
 /**
  * A workspace path's clearance by its parts, folded as a case-insensitive file system folds them:
- * hidden for the whole workspace, `reviews/`, `scenarios/` and `memory/` (which holds hidden
- * bodies), `runs/` itself, and a run's folder whose record is hidden.
+ * hidden for the whole workspace, `reviews/`, `scenarios/`, the store `memory/memory.md` (which
+ * holds hidden bodies; the rest of `memory/`, such as an imported preferences file, is open), `runs/`
+ * itself, and a run's folder whose record is hidden.
  */
 function partsClearance(workspace: string, parts: string[]): "open" | "hidden" {
   const [first, second] = parts.map(foldName);
   if (first === undefined || first === "." || first === "") return "hidden";
-  if (first === "reviews" || first === "scenarios" || first === "memory") return "hidden";
+  if (first === "reviews" || first === "scenarios") return "hidden";
+  if (first === "memory" && (second === undefined || second === "memory.md")) return "hidden";
   if (first === "runs") {
     if (second === undefined || !RUN_ID_FORM.test(second)) return "hidden";
     return runClearance(workspace, second);
@@ -115,7 +117,7 @@ function pathClearance(workspace: string, ref: string): "open" | "hidden" {
 /**
  * The clearance of an entry from `from`, its `body`, a fact's `worker` run and `openRewriteOf`:
  * `hidden` when `from` is `none`; any item is hidden (a run whose record's `clearance` isn't `open`,
- * a path under `reviews/`, `scenarios/`, `memory/` or a hidden run's folder, a hidden entry or one
+ * a path under `reviews/`, `scenarios/`, the store `memory/memory.md` or a hidden run's folder, a hidden entry or one
  * not in `entries`); an item, or the body, holds a finding id; or the `worker` run is hidden. Else
  * `open`. `openRewriteOf` names a hidden entry (an open one is `memory-kind`, 64) and makes the
  * entry `open` whatever its `from`: the one way to an open entry from hidden material, whose body
