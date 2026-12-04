@@ -56,8 +56,9 @@ export function checkDir(path: string, root: string, code: string): boolean {
  * the way, is absent. Throws `code` (65) when `root` or a folder below it down to the file is a link
  * or not a folder, or the file is a link, a folder, a pipe, anything but a regular file, or a file
  * with a second name (a hard link, which a write by its other name, outside the protected folder,
- * would change in place; a file the factory writes has one name). The file is opened
- * `O_NOFOLLOW | O_NONBLOCK` and checked again on the open file, so a link put in its place after
+ * would change in place; a file the factory writes has one name). It catches a standing second name
+ * only: a second name made, written through and removed again leaves one name, and no reader can
+ * see that it was there. The file is then read by `readNoFollow`, so a link put in its place after
  * the walk is refused too, and a pipe can't hang the read.
  */
 export function readRegular(path: string, root: string, code: string): string | undefined {
@@ -72,6 +73,17 @@ export function readRegular(path: string, root: string, code: string): string | 
   if (st === undefined) return undefined;
   if (!st.isFile()) throw refused(code, path, kindOf(st));
   if (st.nlink !== 1) throw refused(code, path, "a file with a second name");
+  return readNoFollow(path, code);
+}
+
+/**
+ * `readRegular`'s open and its re-check: the text (UTF-8) of the file at `path`, or undefined when
+ * it is absent. The file is opened `O_NOFOLLOW | O_NONBLOCK`, so a link there is refused, never
+ * followed, and a pipe can't hang the open; the open file must be a regular file with one name
+ * (standing). Anything else is refused with `code` (65). Only `path`'s last part is guarded here:
+ * `readRegular` walks the folders above it.
+ */
+export function readNoFollow(path: string, code: string): string | undefined {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

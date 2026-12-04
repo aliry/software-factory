@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
-import { checkDir, readRegular } from "../src/lib/no-link.ts";
+import { checkDir, readNoFollow, readRegular } from "../src/lib/no-link.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const CODES = ["memory-unreadable", "waiver-unreadable", "record-unreadable", "gate-unconfirmed"];
@@ -94,5 +94,48 @@ test("readRegular refuses a file with a second name (a hard link), wherever the 
     writeFileSync(join(root, "d/f.md"), "record\n");
     linkSync(join(root, "d/f.md"), join(base, "outside.md"));
     refused(() => readRegular(join(root, "d/f.md"), root, code), code);
+  }
+});
+
+// The open and its re-check, each check pinned on its own: readRegular's lstats would catch each of
+// these first.
+test("readNoFollow reads a regular file with one name, and returns undefined when it is absent", (t) => {
+  const root = tempDir(t);
+  writeFileSync(join(root, "f.md"), "text\n");
+  assert.equal(readNoFollow(join(root, "f.md"), "memory-unreadable"), "text\n");
+  assert.equal(readNoFollow(join(root, "none.md"), "memory-unreadable"), undefined);
+});
+
+test("readNoFollow refuses a link, never reading its target", (t) => {
+  for (const code of CODES) {
+    const root = tempDir(t);
+    writeFileSync(join(root, "real.md"), "forged\n");
+    symlinkSync(join(root, "real.md"), join(root, "link.md"));
+    refused(() => readNoFollow(join(root, "link.md"), code), code);
+  }
+});
+
+test("readNoFollow refuses a pipe, without waiting on a writer", (t) => {
+  for (const code of CODES) {
+    const root = tempDir(t);
+    mkfifo(join(root, "pipe.md"));
+    refused(() => readNoFollow(join(root, "pipe.md"), code), code);
+  }
+});
+
+test("readNoFollow refuses a folder", (t) => {
+  for (const code of CODES) {
+    const root = tempDir(t);
+    mkdirSync(join(root, "folder.md"));
+    refused(() => readNoFollow(join(root, "folder.md"), code), code);
+  }
+});
+
+test("readNoFollow refuses a file with a second name standing", (t) => {
+  for (const code of CODES) {
+    const root = tempDir(t);
+    writeFileSync(join(root, "f.md"), "record\n");
+    linkSync(join(root, "f.md"), join(root, "other.md"));
+    refused(() => readNoFollow(join(root, "f.md"), code), code);
   }
 });
