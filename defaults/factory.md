@@ -67,6 +67,8 @@ Any layer may set these:
 - `deploy.timeout-minutes`: how long each line of a local deploy may take, in minutes, before `factory-deploy` stops it, and the lines after it don't run (1 to 999).
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
+- `memory.brief-entries`, `memory.brief-bytes`: the most notes from the factory's memory one brief carries (1 to 20), and the most bytes their section takes (500 to 16000); a note that doesn't fit is left out whole.
+- `memory.fact-days`: how many days a fact in the factory's memory stays fit to reuse after its last check (1 to 90); `factory-memory due` lists the ones past it.
 
 Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<key>`, `sizes.<size>.budget.<key>` and `sizes.<size>.fix-rounds.cap`.
 
@@ -192,6 +194,9 @@ security.review-designs: true
 security.review-docs-and-tests: false
 security.prompt-files: none
 builders.truth-edits: allow
+memory.brief-entries: 8
+memory.brief-bytes: 4000
+memory.fact-days: 30
 sandbox.code-root: ~/repos
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans

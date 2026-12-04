@@ -304,8 +304,23 @@ const isPaceValue =
     return v === values?.fast || v === values?.strict;
   };
 
+/** The memory's numbers (spec 6.1): each key's least and greatest whole value. */
+export const MEMORY_RANGES: ReadonlyMap<string, readonly [number, number]> = new Map([
+  ["memory.brief-entries", [1, 20]],
+  ["memory.brief-bytes", [500, 16000]],
+  ["memory.fact-days", [1, 90]],
+]);
+/** `v` as `key`'s whole number (`MEMORY_RANGES`), written plainly; undefined when it isn't one in range. */
+export function memoryNumber(key: string, v: string): number | undefined {
+  const range = MEMORY_RANGES.get(key);
+  if (range === undefined || !/^[1-9]\d{0,5}$/.test(v)) return undefined;
+  const n = Number(v);
+  return n >= range[0] && n <= range[1] ? n : undefined;
+}
+
 /** The value check for each plain key; `gates.*` and `roles.*` are checked in `settingProblem`. */
 const PLAIN = new Map<string, (v: string) => boolean>([
+  ...[...MEMORY_RANGES.keys()].map((key): [string, (v: string) => boolean] => [key, (v) => memoryNumber(key, v) !== undefined]),
   ["project", (v) => PROJECT_NAME.test(v)],
   ["repo", isHomeOrAbsolute],
   ["stage", (v) => member(STAGES, v)],
