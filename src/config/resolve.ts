@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
@@ -694,6 +695,10 @@ function settingProblem(
     if (attr === "timeout-minutes") return isMinutes(value) ? undefined : "bad-value";
     return member(EFFORTS, value) ? undefined : "bad-value";
   }
+  // An additions file's name (`roles.builder.add.model`) is never a role's (5.1.4).
+  if (parts[0] === "roles" && parts.length === 4 && parts[2] === "add" && ROLE_ATTRS.has(parts[3] ?? "")) {
+    return "unknown-role";
+  }
   return "unknown-key";
 }
 
@@ -839,7 +844,7 @@ export function validate(
   const required = ["project", "repo", ...GATES.map((g) => `gates.${g}`)];
   for (const role of rolesNamed(c)) required.push(`roles.${role}.model`, `roles.${role}.effort`);
   for (const key of required) if (!c.values.has(key)) problems.push(`missing-key: ${key}`);
-  problems.push(...standingCompromises(c));
+  problems.push(...standingCompromises(c), ...roleFileProblems(c.workspace, c.pluginRoot));
   return problems;
 }
 
@@ -1015,7 +1020,10 @@ export function profileOnlyProblem(c: Effective, key: string): string | undefine
  * `factory-config check`'s notes, printed after the problems (R102): each `note renamed-level`, each
  * `note renamed-key: <from> → <to>  (<source>)`, one `note effort-unverified: <table key> = <id>`
  * per table line an enabled role uses whose id has no verified efforts, in key order, then the
- * parallel notes (`parallelNotes`).
+ * parallel notes (`parallelNotes`). `note shape-unbarred`, and one
+ * `note bar-role-added: roles/<name>.add.md  (workspace): <n> lines added to a library role` per
+ * additions file the runner appends (`additionsOf`; one `roleFileProblems` refuses gets none), come
+ * before `effort-unverified`.
  */
 export function configNotes(c: Effective, engines: readonly Engine[]): string[] {
   const notes = [
@@ -1025,6 +1033,12 @@ export function configNotes(c: Effective, engines: readonly Engine[]): string[] 
   const shape = c.values.get("shape");
   if (shape !== undefined && (shape.value === "prototype" || shape.value === "tool")) {
     notes.push(`note shape-unbarred: shape = ${shape.value}  (${shape.source}): since 0.5.0 a shape turns no check off`);
+  }
+  for (const role of ADDS_TO) {
+    const added = readAdditions(c.workspace, role);
+    if (added === undefined || typeof added === "string") continue;
+    const n = `${added.lines} ${added.lines === 1 ? "line" : "lines"}`;
+    notes.push(`note bar-role-added: roles/${role}.add.md  (workspace): ${n} added to a library role`);
   }
   const unverified = new Map<string, string>();
   for (const { engine, model, id } of enginesOfRoles(c, engines)) {
@@ -1067,16 +1081,150 @@ function parallelNotes(c: Effective): string[] {
   return notes;
 }
 
-/** The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files). */
+/**
+ * The built-in roles, plus every `roles/<name>.md` in the plugin and the workspace (but `_` files,
+ * and additions files, `<name>.add.md`, which are never a role of their own: `isRoleFile`).
+ */
 export function knownRoles(workspace: string, l: Layout): string[] {
   const names = new Set(ROLES);
   for (const dir of [join(l.pluginRoot, "roles"), join(workspace, "roles")]) {
     if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir)) {
-      if (file.endsWith(".md") && !file.startsWith("_")) names.add(file.slice(0, -".md".length));
+      if (isRoleFile(file)) names.add(file.slice(0, -".md".length));
     }
   }
   return [...names].sort();
+}
+
+/** Whether a file of a `roles/` folder is a role's: `<name>.md`, but a `_` file or an additions file. */
+export function isRoleFile(file: string): boolean {
+  return file.endsWith(".md") && !file.startsWith("_") && !file.toLowerCase().endsWith(".add.md");
+}
+
+/** The library roles that make, and so may take a workspace's additions (spec 5.1.4); every other one judges. */
+export const ADDS_TO: readonly string[] = ["architect", "builder"];
+/** The line the runner puts between a library role's body and the workspace's additions. */
+export const ADDED_HEADING = "## Added by this workspace";
+/** The most an additions file may hold, in bytes. */
+const ADDITIONS_MAX = 16 * 1024;
+const PLAIN_FILE = "an additions file is a plain file";
+
+/** What a `Stats` is, for a refusal: a link, a folder, a second name, or not a plain file. */
+function notPlain(st: Stats): string | undefined {
+  if (st.isSymbolicLink()) return `it is a link; ${PLAIN_FILE}`;
+  if (st.isDirectory()) return `it is a folder; ${PLAIN_FILE}`;
+  if (!st.isFile()) return `it isn't a plain file; ${PLAIN_FILE}`;
+  if (st.nlink !== 1) return `it has a second name (a hard link); ${PLAIN_FILE}`;
+  return undefined;
+}
+
+/**
+ * `roles/<role>.add.md` of the workspace, read: undefined when there is none, else its text and
+ * line count, or why it is refused (a link, a folder, a second name, over 16 KB, not UTF-8, empty,
+ * or with front matter). The file is opened `O_NOFOLLOW | O_NONBLOCK` and checked again once open,
+ * so a link put in its place after the `lstat` is refused, and a pipe can't hang the read.
+ */
+function readAdditions(workspace: string, role: string): { text: string; lines: number } | string | undefined {
+  const path = join(workspace, "roles", `${role}.add.md`);
+  let st: Stats;
+  try {
+    st = lstatSync(path);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    return `it can't be read (${code})`;
+  }
+  const why = notPlain(st);
+  if (why !== undefined) return why;
+  let bytes: Buffer;
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    if (code === "ELOOP") return `it is a link; ${PLAIN_FILE}`;
+    return `it can't be read (${code})`;
+  }
+  try {
+    const open = fstatSync(fd);
+    const again = notPlain(open);
+    if (again !== undefined) return again;
+    if (open.size > ADDITIONS_MAX) return "it is over 16 KB";
+    bytes = readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (bytes.length > ADDITIONS_MAX) return "it is over 16 KB";
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return "it isn't UTF-8";
+  }
+  if (text.trim() === "") return "it is empty; remove it";
+  if (/^\uFEFF?---[ \t]*\r?(?:\n|$)/.test(text)) {
+    return "it holds front matter; an additions file is plain Markdown";
+  }
+  return { text, lines: text.trimEnd().split(/\r?\n/).length };
+}
+
+/**
+ * The workspace's additions to a library role that makes (`ADDS_TO`), `roles/<role>.add.md`, which
+ * the runner appends after the plugin's body under `ADDED_HEADING`: its text and line count, or
+ * undefined for another role or when there is none. Throws `bad-role` (65) for a file
+ * `roleFileProblems` refuses: `validate` reports it first, and every run is `bad-config` until then.
+ */
+export function additionsOf(workspace: string, role: string): { text: string; lines: number } | undefined {
+  if (!ADDS_TO.includes(role)) return undefined;
+  const added = readAdditions(workspace, role);
+  if (typeof added !== "string") return added;
+  throw new FactoryError("bad-role", `role file ${join(workspace, "roles", `${role}.add.md`)}: ${added}`, 65);
+}
+
+/**
+ * The standing compromises of the workspace's `roles/` folder (spec 5.1.4, 6.2), listed with `lstat`
+ * (names compared lowercase, as the file system finds them), each as
+ * `standing-compromise: roles/<file>  (workspace): <why>`: a workspace file named for a library role
+ * (`ROLES`, and every `roles/<name>.md` of the plugin), whatever it is or holds; an additions file,
+ * `<name>.add.md`, for a role that judges or a name that is no library role's; and one for the
+ * architect or the builder that `readAdditions` refuses. A custom role's own file is the workspace's.
+ */
+export function roleFileProblems(workspace: string, pluginRoot: string): string[] {
+  let files: string[];
+  try {
+    files = readdirSync(join(workspace, "roles"));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw e;
+  }
+  const library = new Set(ROLES);
+  const plugin = join(pluginRoot, "roles");
+  if (existsSync(plugin)) {
+    for (const file of readdirSync(plugin)) if (isRoleFile(file)) library.add(file.slice(0, -".md".length));
+  }
+  const out: string[] = [];
+  for (const file of files.sort()) {
+    const name = file.toLowerCase();
+    if (!name.endsWith(".md") || name.startsWith("_")) continue;
+    const stem = name.slice(0, -".md".length);
+    let why: string | undefined;
+    if (stem.endsWith(".add")) {
+      const role = stem.slice(0, -".add".length);
+      if (!library.has(role)) {
+        why = `${role} is no library role; a custom role is edited in its own file, roles/${role}.md`;
+      } else if (!ADDS_TO.includes(role)) {
+        why = "only the architect and the builder take additions; remove it, and put a lesson for the role in memory";
+      } else {
+        const read = readAdditions(workspace, role);
+        if (typeof read === "string") why = read;
+      }
+    } else if (library.has(stem)) {
+      why = "a workspace can't replace a library role; remove it, and put a lesson for the role in memory";
+    }
+    if (why !== undefined) out.push(`standing-compromise: roles/${escapeControls(file)}  (workspace): ${why}`);
+  }
+  return out;
 }
 
 /**

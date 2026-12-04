@@ -167,7 +167,7 @@ commits: true
 You build one task.
 `;
 
-test("role file frontmatter parsed; workspace override wins; missing → unknown-role", (t) => {
+test("role file frontmatter parsed; a workspace's own role is found there; missing → unknown-role", (t) => {
   const r = parseRoleFile(ROLE_FILE, "/p/roles/builder.md");
   assert.deepEqual(r, {
     name: "builder",
@@ -200,11 +200,13 @@ test("role file frontmatter parsed; workspace override wins; missing → unknown
   mkdirSync(join(workspace, "roles"));
   writeFileSync(join(plugin, "roles/builder.md"), ROLE_FILE);
   writeFileSync(join(plugin, "roles/verifier.md"), ROLE_FILE.replace("name: builder", "name: verifier"));
-  writeFileSync(join(workspace, "roles/builder.md"), ROLE_FILE.replace("You build one task.", "Project builder."));
+  const custom = ROLE_FILE.replace("name: builder", "name: ios-builder").replace("You build one task.", "Project builder.");
+  writeFileSync(join(workspace, "roles/ios-builder.md"), custom);
 
-  const own = resolveRole("builder", workspace, plugin);
-  assert.equal(own.path, join(workspace, "roles/builder.md"));
+  const own = resolveRole("ios-builder", workspace, plugin);
+  assert.equal(own.path, join(workspace, "roles/ios-builder.md"));
   assert.equal(own.body, "Project builder.\n");
+  assert.equal(resolveRole("builder", workspace, plugin).path, join(plugin, "roles/builder.md"));
   assert.equal(resolveRole("verifier", workspace, plugin).path, join(plugin, "roles/verifier.md"));
   throwsCode(() => resolveRole("architect", workspace, plugin), "unknown-role", 65);
   throwsCode(() => resolveRole("../roles/builder", workspace, plugin), "unknown-role", 65);

@@ -16,7 +16,7 @@ import { briefPatterns, openInputs, preflight } from "../src/run/preflight.ts";
 import { composePrompt, parseRoleFile, promptSources, resolveRole } from "../src/run/roles.ts";
 import type { Clearance, RolePrompt } from "../src/run/roles.ts";
 import { writeStatus } from "../src/run/status.ts";
-import { assertNothingCreated, BUILDER_ROLE, factory, runIn, VERIFIER_ROLE } from "./helpers/factory.ts";
+import { assertNothingCreated, factory, runIn } from "./helpers/factory.ts";
 import { tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,8 +34,13 @@ function promptOf(role: RolePrompt): { text: string; sources: string[] } {
   return { text: composePrompt(common, role), sources: promptSources(COMMON, common, role) };
 }
 
+/* The workspace's own roles, custom ones: a workspace copy of a library role is a standing compromise (R150). */
+const BUILDER_ROLE =
+  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
+const VERIFIER_ROLE =
+  "---\nname: ios-verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou verify.\n";
 const SECURITY_ROLE =
-  "---\nname: security-reviewer\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou review security.\n";
+  "---\nname: ios-security\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou review security.\n";
 
 interface P {
   home: string;
@@ -81,7 +86,7 @@ function pastRun(p: P, id: string, role: string, o: { id?: string; clearance?: C
 
 /**
  * A temp HOME, a product repo, and a workspace at `~/factories/demo` holding the fixture's
- * scenarios, a triage, the rulings, and the roles builder (open), verifier and security-reviewer
+ * scenarios, a triage, the rulings, and the custom roles ios-builder (open), ios-verifier and ios-security
  * (hidden).
  */
 function setup(t: TestContext): P {
@@ -95,16 +100,16 @@ function setup(t: TestContext): P {
   copyFileSync(FIXTURE, join(workspace, "scenarios/M1.md"));
   writeFileSync(join(workspace, "reviews/M1/triage.md"), "| id | severity | decision | task |\n");
   writeFileSync(join(workspace, "ledger/rulings.md"), "- 2026-11-22 [M1] Ruling: synthetic — why — cost\n");
-  writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
-  writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
-  writeFileSync(join(workspace, "roles/security-reviewer.md"), SECURITY_ROLE);
+  writeFileSync(join(workspace, "roles/ios-builder.md"), BUILDER_ROLE);
+  writeFileSync(join(workspace, "roles/ios-verifier.md"), VERIFIER_ROLE);
+  writeFileSync(join(workspace, "roles/ios-security.md"), SECURITY_ROLE);
   const c = loadConfig(workspace, layout({ HOME: home }));
   const set = loadPatterns(workspace, c);
   const role = (text: string, name: string): RolePrompt => parseRoleFile(text, join(workspace, "roles", `${name}.md`));
   const roles = {
-    builder: role(BUILDER_ROLE, "builder"),
-    verifier: role(VERIFIER_ROLE, "verifier"),
-    security: role(SECURITY_ROLE, "security-reviewer"),
+    builder: role(BUILDER_ROLE, "ios-builder"),
+    verifier: role(VERIFIER_ROLE, "ios-verifier"),
+    security: role(SECURITY_ROLE, "ios-security"),
   };
   const file = (rel: string, text = "synthetic\n"): string => {
     const path = join(workspace, rel);
@@ -209,7 +214,7 @@ describe("preflight: the brief-only phrases", () => {
       "the design reviewed",
     ]) {
       refused(() => p.check(p.roles.builder, `${BRIEF}\nAfter ${words}, fix it.\n`), "brief-leak", /phrase at line 5/);
-      const role = parseRoleFile(`${BUILDER_ROLE}\nAfter ${words}, fix it.\n`, join(p.workspace, "roles/builder.md"));
+      const role = parseRoleFile(`${BUILDER_ROLE}\nAfter ${words}, fix it.\n`, join(p.workspace, "roles/ios-builder.md"));
       refused(() => p.check(role, BRIEF), "prompt-leak", /phrase at line/);
     }
     // guard.allow lets one through, as it does the hidden phrases.
@@ -301,10 +306,10 @@ describe("preflight: the brief", () => {
 });
 
 describe("preflight: the role's prompt", () => {
-  test("a workspace builder.md holding a guard value → 65 prompt-leak, naming kind, file and line, never the value", (t) => {
+  test("a workspace role file holding a guard value → 65 prompt-leak, naming kind, file and line, never the value", (t) => {
     const p = setup(t);
-    const path = p.file("roles/builder.md", `${BUILDER_ROLE}Use a note such as Quenby oat milk in the examples.\n`);
-    const builder = resolveRole("builder", p.workspace, root);
+    const path = p.file("roles/ios-builder.md", `${BUILDER_ROLE}Use a note such as Quenby oat milk in the examples.\n`);
+    const builder = resolveRole("ios-builder", p.workspace, root);
     const at = new RegExp(`role's prompt holds hidden material.*: guard-value at line 9 of ${literal(path)}$`);
     refused(() => p.check(builder, BRIEF), "prompt-leak", at, ["Quenby", "oat milk"]);
   });
@@ -326,16 +331,16 @@ describe("preflight: the role's prompt", () => {
 
   test("an open role that copies a hidden role file's prose → 65 prompt-leak (role-text), plugin's or workspace's", (t) => {
     const p = setup(t);
-    const front = "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\n";
+    const front = "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\n";
     const arch = resolveRole("architecture-reviewer", root, root).body.replace(/\bARCH-[A-Za-z0-9<>]+-[0-9<>n]+/g, "");
-    const path = p.file("roles/builder.md", `${front}${arch}`);
-    const builder = resolveRole("builder", p.workspace, root);
+    const path = p.file("roles/ios-builder.md", `${front}${arch}`);
+    const builder = resolveRole("ios-builder", p.workspace, root);
     refused(() => p.check(builder, BRIEF), "prompt-leak", new RegExp(`role-text at line \\d+ of ${literal(path)}`));
 
     const prose = "Weigh each quarterly ledger against the vendor list before you sign anything off.";
-    p.file("roles/security-reviewer.md", SECURITY_ROLE.replace("You review security.", prose));
-    p.file("roles/builder.md", `${front}You build one task.\n${prose}\n`);
-    const copied = resolveRole("builder", p.workspace, root);
+    p.file("roles/ios-security.md", SECURITY_ROLE.replace("You review security.", prose));
+    p.file("roles/ios-builder.md", `${front}You build one task.\n${prose}\n`);
+    const copied = resolveRole("ios-builder", p.workspace, root);
     refused(() => p.check(copied, BRIEF), "prompt-leak", new RegExp(`role-text at line 9 of ${literal(path)}$`), ["vendor"]);
   });
 
@@ -399,7 +404,7 @@ describe("preflight: the inputs", () => {
       "preferences.md",
       "factory-changes.md",
       ".claude/settings.json",
-      "roles/verifier.md",
+      "roles/ios-verifier.md",
       "roles",
       "scenarios",
       "reviews",
@@ -686,15 +691,15 @@ describe("factory-run refuses before anything is made", { skip: process.platform
     assert.ok(existsSync(join(f.workspace, "runs/r0001")));
   });
 
-  test("a workspace builder.md holding a scenario guard value: exit 65 prompt-leak, never the value, nothing made", async (t) => {
-    const f = factory(t);
+  test("a workspace role file holding a scenario guard value: exit 65 prompt-leak, never the value, nothing made", async (t) => {
+    const f = factory(t, {}, { lines: ["roles.ios-builder.model: opus", "roles.ios-builder.effort: high"] });
     mkdirSync(join(f.workspace, "scenarios"));
     copyFileSync(FIXTURE, join(f.workspace, "scenarios/M1.md"));
-    writeFileSync(join(f.workspace, "roles/builder.md"), `${BUILDER_ROLE}Name examples like Pellam tin whistle.\n`);
+    writeFileSync(join(f.workspace, "roles/ios-builder.md"), `${BUILDER_ROLE}Name examples like Pellam tin whistle.\n`);
     for (const extra of [[], ["--dry-run"]]) {
-      const r = await runIn(f, "builder", extra);
+      const r = await runIn(f, "ios-builder", extra);
       assert.equal(r.code, 65, r.stderr);
-      assert.match(r.stderr, /prompt-leak: .*guard-value at line 9 of .*roles\/builder\.md/);
+      assert.match(r.stderr, /prompt-leak: .*guard-value at line 9 of .*roles\/ios-builder\.md/);
       assert.doesNotMatch(r.stderr, /Pellam|whistle/i);
       assertNothingCreated(f);
     }

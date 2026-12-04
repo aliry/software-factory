@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { ADDED_HEADING, additionsOf, isRoleFile } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { ROLE_NAME } from "./args.ts";
 
@@ -20,6 +21,12 @@ export interface RolePrompt {
   extends?: string;
   /** The role it extends, as `resolveRole` found it (one level only). */
   base?: RolePrompt;
+  /**
+   * The workspace's additions to a library architect or builder (`roles/<name>.add.md`, spec 5.1.4),
+   * which `composePrompt` puts after the body under `ADDED_HEADING`: the file, its text, and the
+   * line of the file that text starts on, from 1.
+   */
+  added?: { path: string; text: string; line: number };
 }
 
 export const KINDS: readonly RoleKind[] = ["builder", "reviewer", "writer"];
@@ -96,9 +103,16 @@ export function committing(role: Pick<RolePrompt, "kind" | "commits">): boolean 
  *   role extends another: one level only), or `extends-hidden` (an open role extending a hidden
  *   one, whose text an open worker must never get)
  *
- * Each file is read as `read` says (`RoleRead`).
+ * Each file is read as `read` says (`RoleRead`). For a run (`read` `run`), a library architect or
+ * builder gets the workspace's additions as `added` (`additionsOf`, which throws `bad-role` for a file
+ * `validate` reports); a role that `extends` one never does, since its `base` is found without them.
  */
 export function resolveRole(role: string, workspace: string, pluginRoot: string, read: RoleRead = "run"): RolePrompt {
+  return withAdditions(resolveFiles(role, workspace, pluginRoot, read), workspace, read);
+}
+
+/** `resolveRole` without the additions: the role's file and the one it extends. */
+function resolveFiles(role: string, workspace: string, pluginRoot: string, read: RoleRead): RolePrompt {
   const prompt = findRole(role, workspace, pluginRoot, read);
   const ext = prompt.extends;
   if (ext === undefined) return prompt;
@@ -119,6 +133,16 @@ export function resolveRole(role: string, workspace: string, pluginRoot: string,
     throw refuse("extends-hidden", `an open role can't extend ${ext}, a hidden one`);
   }
   return { ...prompt, base };
+}
+
+/** `prompt` with the workspace's additions to it, when it takes some (`additionsOf`) and `read` is `run`. */
+function withAdditions(prompt: RolePrompt, workspace: string, read: RoleRead): RolePrompt {
+  if (read !== "run") return prompt;
+  const added = additionsOf(workspace, prompt.name);
+  if (added === undefined) return prompt;
+  const lead = /^(?:[^\S\n]*\n)*/.exec(added.text)?.[0] ?? "";
+  const line = lead.split("\n").length;
+  return { ...prompt, added: { path: join(workspace, "roles", `${prompt.name}.add.md`), text: added.text, line } };
 }
 
 /** The role file at `path`, read and parsed; `bad-role` (65) when it can't be read or names another role. */
@@ -160,21 +184,22 @@ function findRole(role: string, workspace: string, pluginRoot: string, read: Rol
 
 /**
  * The roles whose prompt, as `resolveRole` finds it, has `kind: builder`: every `roles/<name>.md` of
- * the plugin and the workspace (but `_` files) is looked at. A role whose file can't be resolved is
- * left out: its kind is unknown, and its runs are refused anyway.
+ * the plugin and the workspace (but `_` files and additions files, `isRoleFile`) is looked at. A role
+ * whose file can't be resolved is left out: its kind is unknown, and its runs are refused anyway. An
+ * additions file, which changes no kind, isn't read.
  */
 export function builderRoles(workspace: string, pluginRoot: string): string[] {
   const names = new Set<string>();
   for (const dir of [join(pluginRoot, "roles"), join(workspace, "roles")]) {
     if (!existsSync(dir)) continue;
     for (const file of readdirSync(dir)) {
-      if (file.endsWith(".md") && !file.startsWith("_")) names.add(file.slice(0, -".md".length));
+      if (isRoleFile(file)) names.add(file.slice(0, -".md".length));
     }
   }
   const builders: string[] = [];
   for (const name of [...names].sort()) {
     try {
-      if (resolveRole(name, workspace, pluginRoot).kind === "builder") builders.push(name);
+      if (resolveFiles(name, workspace, pluginRoot, "run").kind === "builder") builders.push(name);
     } catch (e) {
       if (!(e instanceof FactoryError)) throw e;
     }
@@ -184,26 +209,29 @@ export function builderRoles(workspace: string, pluginRoot: string): string[] {
 
 /**
  * The worker's system prompt: the common text, then the extended role's body (if any), then the
- * role's own, each after a blank line. A role whose `extends` `resolveRole` hasn't followed throws
- * `internal-error`: its prompt would silently lack the extended text.
+ * role's own, then, for a role with `added`, `ADDED_HEADING` and the additions, each after a blank
+ * line. A role whose `extends` `resolveRole` hasn't followed throws `internal-error`: its prompt
+ * would silently lack the extended text.
  */
 export function composePrompt(common: string, role: RolePrompt): string {
   if (role.extends !== undefined && role.base?.name !== role.extends) {
     throw new FactoryError("internal-error", `role ${role.name} extends ${role.extends}, which wasn't resolved`);
   }
   const bodies = [...(role.base ? [role.base.body] : []), role.body].map((b) => b.trim());
+  if (role.added) bodies.push(ADDED_HEADING, role.added.text.trim());
   return `${common.trimEnd()}\n\n${bodies.join("\n\n")}\n`;
 }
 
 /**
  * Where each line of `composePrompt(common, role)` comes from, in order: `<file>:<line>`, or `""`
- * for a blank line `composePrompt` adds between the parts and at the end. `commonPath` is the
- * common text's file.
+ * for a line `composePrompt` adds (a blank line between the parts and at the end, and
+ * `ADDED_HEADING`). `commonPath` is the common text's file.
  */
 export function promptSources(commonPath: string, common: string, role: RolePrompt): string[] {
   const lines = (path: string, text: string, first: number): string[] =>
     text.split(/\r?\n/).map((_, i) => `${path}:${first + i}`);
   const parts = [lines(commonPath, common.trimEnd(), 1)];
   for (const r of [...(role.base ? [role.base] : []), role]) parts.push([""], lines(r.path, r.body.trim(), r.bodyLine));
+  if (role.added) parts.push(["", "", ""], lines(role.added.path, role.added.text.trim(), role.added.line));
   return [...parts.flat(), ""];
 }
