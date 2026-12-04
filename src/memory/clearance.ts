@@ -23,7 +23,7 @@ import type { Entry } from "./store.ts";
 export type FromItem = { kind: "run" | "path" | "entry"; ref: string };
 
 /** What looks like an entry id or a run id, right or not: a `--from` item of these forms is an id, never a path. */
-const ID_LIKE = /^(?:(?:mem|shared)-|r\d+$)/;
+const ID_LIKE = /^(?:(?:mem|shared)-|r\d+$)/i;
 
 function usage(message: string): FactoryError {
   return new FactoryError("usage", message, 64);
@@ -40,7 +40,8 @@ export function relPath(what: string, p: string): string {
 /**
  * `--from`'s list: `"none"` for `none`; else each item, unique, as a run id, an entry id or a path
  * relative to `workspace` (`./` and empty parts dropped). An item that looks like an id but isn't
- * one, a path that isn't relative, or an empty list is a usage error (64).
+ * one (in any case), a path that normalises to an id or to `none`, `none` as one item of a list, a
+ * path that isn't relative, or an empty list is a usage error (64).
  */
 export function parseFrom(list: string, workspace: string): FromItem[] | "none" {
   if (list.trim() === "none") return "none";
@@ -53,6 +54,10 @@ export function parseFrom(list: string, workspace: string): FromItem[] | "none" 
     else {
       relPath("a --from item", item);
       const rel = posix.normalize(item).replace(/\/+$/, "");
+      // Classed again as normalised and folded, so `r0007/`, `./mem-4` or `none, none` is never stored as an open path named like an id or none.
+      const folded = foldName(rel);
+      if (folded === "none") throw usage("--from: none is the whole list, never one of its items or a path");
+      if (ID_LIKE.test(folded)) throw usage(`--from: an id is written as the id alone: ${escapeControls(item)}`);
       // `posix.normalize` of a path with no `..` part stays under the workspace; `.` names it all.
       if (relative(workspace, join(workspace, rel)).startsWith("..")) throw usage(`a --from item is not a relative path: ${escapeControls(item)}`);
       next = { kind: "path", ref: rel === "" ? "." : rel };

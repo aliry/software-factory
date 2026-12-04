@@ -664,6 +664,14 @@ test("clearance: hidden from each hidden source the coordinator names, open from
   refused(m, [...lesson("r0007"), "--clearance", "hidden"], "usage", 64);
 });
 
+test("--from: a path that normalises to an id or none, an id in another case, or none in a list is a usage error", (t) => {
+  const m = cleared(t);
+  const lesson = (from: string): string[] => ["add", ...LESSON, "--from", from, "--body", "State how long a session lives."];
+  for (const from of ["r0007/", "./r0007", "r0007/.", "./mem-4", "mem-4/", "./none", "NONE", "none, none", "none, proposals/x", "R0007", "MEM-4", "ｒ0007/"]) {
+    refused(m, lesson(from), "usage", 64);
+  }
+});
+
 test("--open-rewrite-of: the one way to an open entry with a hidden from; an open entry named is memory-kind", (t) => {
   const m = cleared(t);
   const rewrite = (of: string, from: string, body: string): string[] => ["add", ...LESSON, "--from", from, "--open-rewrite-of", of, "--body", body];
