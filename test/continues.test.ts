@@ -132,6 +132,11 @@ describe("continueFrom", () => {
     assert.equal(continueFrom(old, reviewer, []).base, SHA);
   });
 
+  test("a record from before 0.4.0 (no commits, no kind) brought back with a head gives its head", () => {
+    const { commits: _c, kind: _k, ...older } = rec("r0214", SHA, { head: HEAD });
+    assert.equal(continueFrom(older, args, []).base, HEAD);
+  });
+
   test("a field left out of the old record stays out", () => {
     const { work: _w, milestone: _m, task: _t, ...bare } = rec("r0214", SHA);
     assert.deepEqual(continueFrom(bare, args, []), { base: SHA });

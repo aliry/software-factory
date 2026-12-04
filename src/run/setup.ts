@@ -394,9 +394,13 @@ function notContinued(id: string, records: readonly RunRecord[]): void {
   }
 }
 
-/** True when a continue of `old` starts from its head: its role commits and its branch was brought back. */
+/**
+ * True when a continue of `old` starts from its head: its branch was brought back with a head, and
+ * its record doesn't say it doesn't commit (a record before 0.4.0 has no `commits`; R124). Only a
+ * committing run's branch is ever fetched, so `fetched` with a `head` already means it committed.
+ */
 const takesHead = (old: RunRecord): old is RunRecord & { head: string } =>
-  old.commits === true && old.fetched === true && old.head !== undefined;
+  old.commits !== false && old.fetched === true && old.head !== undefined;
 
 /**
  * What a continue of `old` takes from its record (spec 5.6.5, S60): the base is `old`'s brought-back
