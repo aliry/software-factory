@@ -48,8 +48,8 @@ interface W extends BarFixture {
 }
 
 /** A workspace `factory-init` made, its project recorded as `notesapp` (factory.md says `notesweb`), with a work branch. */
-function work(t: TestContext, lines: string[] = []): W {
-  const f = barFixture(t, SLUG);
+function work(t: TestContext, lines: string[] = [], slug = SLUG): W {
+  const f = barFixture(t, slug);
   const home = f.c.home;
   const ws = f.workspace;
   mkdirSync(join(ws, "ledger"));
@@ -63,7 +63,7 @@ function work(t: TestContext, lines: string[] = []): W {
   const configRoot = layout(f.env).configRoot;
   for (const p of [PROJECT, MD_PROJECT]) mkdirSync(join(configRoot, "waivers", p), { recursive: true, mode: 0o700 });
   mkdirSync(join(configRoot, "gate"), { recursive: true, mode: 0o700 });
-  return { ...f, home, configRoot, waivers: join(configRoot, "waivers", PROJECT, `${SLUG}.md`), ledger: join(ws, "ledger/progress.md") };
+  return { ...f, home, configRoot, waivers: join(configRoot, "waivers", PROJECT, `${slug}.md`), ledger: join(ws, "ledger/progress.md") };
 }
 
 const sha7 = (s: string): string => s.slice(0, 7);
@@ -246,6 +246,20 @@ describe("show with no --work", () => {
     assert.match(line("scenarios.depth: "), /^scenarios\.depth: none; standing compromise: scenarios\.depth = none {2}\(project\): /);
   });
 
+  test("a workspace role file's standing compromise shows on its role's line, or on its own", (t) => {
+    const w = work(t);
+    mkdirSync(join(w.workspace, "roles"));
+    for (const f of ["security-reviewer.md", "builder.md", "foo.add.md"]) writeFileSync(join(w.workspace, "roles", f), "# x\n");
+    const r = bar(w, ["show"]);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.trimEnd().split("\n");
+    const line = (start: string): string => lines.find((l) => l.startsWith(start)) ?? "";
+    assert.match(line("checks: security-reviewer "), /^checks: security-reviewer on; standing compromise: roles\/security-reviewer\.md {2}\(workspace\): a workspace can't replace a library role; /);
+    assert.equal(line("security-reviewer: "), "security-reviewer: floor fable high; runs fable high (waivable)");
+    assert.match(line("builder: "), /^builder: floor sonnet high; runs sonnet high; standing compromise: roles\/builder\.md {2}\(workspace\): /);
+    assert.ok(lines.includes("standing compromise: roles/foo.add.md  (workspace): foo is no library role; a custom role is edited in its own file, roles/foo.md"), r.stdout);
+  });
+
   test("a role's model that isn't one is bad-config (65)", (t) => {
     const w = work(t, ["roles.verifier.effort: loud"]);
     const r = bar(w, ["show"]);
@@ -342,6 +356,64 @@ describe("show --work", () => {
     const sha = w.commit(`work/${SLUG}`, { "src/x.ts": "x\n" }, "the coordinator's own");
     const lines = shown(w);
     assert.ok(lines.includes(`uncovered: ${sha7(sha)} "src/x.ts"`), lines.join("\n"));
+  });
+
+  test("the survey lane: its survey review, met by a design-reviewer run, or waived by design-review", (t) => {
+    const w = work(t, [], "onboarding");
+    writeRun(w.workspace, { id: "r0001", role: "design-reviewer", work: "onboarding", model: floorValue("design-reviewer", "model"), effort: floorValue("design-reviewer", "effort"), base: w.git("rev-parse", "work/onboarding") });
+    const r = bar(w, ["show", "--work", "onboarding"]);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], "work: onboarding  lane: survey (a survey's slug)");
+    assert.ok(lines.some((l) => l.startsWith("survey review: r0001")), r.stdout);
+    assert.equal(lines.at(-1), "waived: none");
+    const v = work(t, [], "onboarding");
+    const waived = inProcess(v, ["waive", "onboarding", "design-review", "--said", WORDS], { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(waived.code, 0, waived.stderr);
+    const after = bar(v, ["show", "--work", "onboarding"]);
+    assert.equal(after.status, 0, after.stderr);
+    assert.deepEqual(after.stdout.trimEnd().split("\n"), [
+      "work: onboarding  lane: survey (a survey's slug)",
+      `survey review: waived ("${WORDS}")`,
+      `waived: design-review ("${WORDS}")`,
+    ]);
+  });
+
+  test("a survey's slug shown light adds its survey review to the lane line", (t) => {
+    const w = work(t, [], "resurvey20261203");
+    w.status("size: small\nchange-v1: approved\n");
+    const r = bar(w, ["show", "--work", "resurvey20261203"]);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.trimEnd().split("\n");
+    assert.equal(lines[0], "work: resurvey20261203  lane: light (change-v1 approved; no plan, no milestone; and its survey review)");
+    assert.ok(lines.some((l) => l.startsWith("survey review: missing: ")), r.stdout);
+  });
+
+  test("the none lane: nothing shows a lane, waived: none", (t) => {
+    const lines = shown(work(t));
+    assert.equal(lines[0], "work: notesexport  lane: none (nothing shows a lane)");
+    assert.equal(lines.at(-1), "waived: none");
+  });
+
+  test("a full work with scenarios waived: the scenario writer's and the verifier's lines, in phase 1", (t) => {
+    const w = work(t);
+    const plan = "# notesexport plan\n\n## Milestone 1: one\n\n### Task 1: one\n";
+    const promoted = w.commit(`work/${SLUG}`, { "docs/plans/notesexport.md": plan }, "docs: the plan");
+    w.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
+    writeFileSync(join(w.workspace, "proposals", SLUG, "plan-v1.md"), plan);
+    const h1 = built(w, "r0001", { "src/a.ts": "export {};\n" }, { base: mainSha(w), milestone: "M1" });
+    check(w, "r0002", "task-reviewer", { base: h1, milestone: "M1" });
+    const r = inProcess(w, waiveArgv(WORDS, "scenarios"), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(r.code, 0, r.stderr);
+    const lines = shown(w);
+    const writer = lines.indexOf(`scenario writer: waived ("${WORDS}")`);
+    const verifier = lines.indexOf(`verifier: waived ("${WORDS}")`);
+    assert.ok(writer > 0 && verifier === writer + 1, lines.join("\n"));
+    assert.ok(lines.findIndex((l) => l.startsWith("design check")) < writer, lines.join("\n"));
+    assert.ok(lines.findIndex((l) => l.startsWith("task review:")) > verifier, lines.join("\n"));
+    assert.ok(lines.findIndex((l) => l.startsWith("final review")) > verifier, lines.join("\n"));
+    assert.equal(lines.filter((l) => /^(scenario writer|verifier)( M\d+)?: missing/.test(l)).length, 0, lines.join("\n"));
+    assert.equal(lines.at(-1), `waived: scenarios ("${WORDS}")`);
   });
 
   describe("refusals, each 65", () => {

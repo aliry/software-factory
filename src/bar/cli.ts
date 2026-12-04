@@ -13,6 +13,7 @@ import {
   knownRoles,
   modelRank,
   roleConfig,
+  roleFileProblems,
   standingCompromises,
   validate,
 } from "../config/resolve.ts";
@@ -125,17 +126,24 @@ function checkSettings(ctx: WorkContext, l: Layout): void {
 /** The roles whose check a waiver item lifts (5.2): `show` marks them `(waivable)`. */
 const WAIVABLE = new Set(["design-checker", "design-reviewer", "security-reviewer", "architecture-reviewer", "scenario-writer", "verifier", "final-reviewer"]);
 
-/** What a standing compromise is about: a role (`roles.<role>…`), or a key. */
+/**
+ * What a standing compromise is about: a role (`roles.<role>…`, or the workspace's `roles/<role>.md`
+ * or `roles/<role>.add.md` for a library role), or a key; a role file for no library role is its own.
+ */
 function compromiseKey(line: string): string {
   const rest = line.replace(/^standing-compromise: /, "");
   const role = /^roles\.([a-z0-9-]+)[.\s]/.exec(rest)?.[1];
-  return role !== undefined ? `role:${role}` : (/^\S+/.exec(rest)?.[0] ?? "");
+  if (role !== undefined) return `role:${role}`;
+  const file = /^roles\/(\S+?)(?:\.add)?\.md\s/i.exec(rest)?.[1]?.toLowerCase();
+  if (file !== undefined) return ROLES.includes(file) ? `role:${file}` : "";
+  return /^\S+/.exec(rest)?.[0] ?? "";
 }
 
+/** `show`'s settings: the floor, each library role's line, each check role's, the two keys, then any standing compromise none of them names. */
 function showConfig(c: Effective, out: (s: string) => void): void {
   const defaults = c.layers.defaults;
   const compromises = new Map<string, string[]>();
-  for (const line of standingCompromises(c)) {
+  for (const line of [...standingCompromises(c), ...roleFileProblems(c.workspace, c.pluginRoot)]) {
     const key = compromiseKey(line);
     compromises.set(key, [...(compromises.get(key) ?? []), line.replace(/^standing-compromise: /, "")]);
   }
@@ -159,8 +167,13 @@ function showConfig(c: Effective, out: (s: string) => void): void {
   for (const role of CHECK_ROLES) {
     out(`checks: ${role} ${roleConfig(c, role).enabled ? "on" : "off"}${tail(`role:${role}`)}\n`);
   }
-  for (const key of ["scenarios.depth", "security.review-designs"]) {
+  const shownKeys = ["scenarios.depth", "security.review-designs"];
+  for (const key of shownKeys) {
     out(`${key}: ${escapeControls(c.values.get(key)?.value ?? "")}${tail(key)}\n`);
+  }
+  const placed = new Set([...ROLES.map((r) => `role:${r}`), ...shownKeys]);
+  for (const [key, lines] of compromises) {
+    if (!placed.has(key)) for (const r of lines) out(`standing compromise: ${escapeControls(r)}\n`);
   }
 }
 
