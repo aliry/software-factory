@@ -4,12 +4,15 @@ import { EFFORTS, floorOf, meetsFloor, ROLES } from "../config/resolve.ts";
 import type { Effective, Effort, Floor } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import type { Layout } from "../lib/paths.ts";
 import type { PinnedGit } from "../lib/pinned-git.ts";
+import { readPlan } from "../plan/read.ts";
 import type { RoleKind } from "../run/roles.ts";
 import type { RunRecord } from "../run/status.ts";
-import { batchCheck, readOwnCommits } from "../work/records.ts";
-import { gatherEvidence, laneOf } from "./lane.ts";
+import { approvedPlan } from "../work/approved.ts";
+import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
+import { gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
 import type { Lane, LaneEvidence } from "./lane.ts";
 import { readWaivers, waivedSet, waiverFloor } from "./waivers.ts";
 import type { WaiverEvent } from "./waivers.ts";
@@ -22,8 +25,13 @@ import type { WaiverEvent } from "./waivers.ts";
  * its floor as the work's waivers lower it. The light lane's security review and suite run must be
  * at a base that has every merged builder head as an ancestor (or is it): `merge-base
  * --is-ancestor` through `pinnedGit`, replace refs off (R192), every sha `OID`-checked and looked up
- * (`batchCheck`) first, so a head the repo lacks is missing, never a pass. Task 11b adds the
- * no-milestone rule, the plan's milestones and the coordinator's commits.
+ * (`batchCheck`) first, so a head the repo lacks is missing, never a pass. A full-lane merged
+ * builder run with no milestone counts only after a counted final review (else `earlyRuns`), and is
+ * then covered by its own task review or a final review holding its head (only the task review under
+ * a `final-review` waiver). The full lane's milestones are the promoted plan's (`approvedPlan`,
+ * `readPlan`) and any a merged builder run names. The coordinator's commits, the one-parent commits
+ * of the range no run claims (`ownCommitsByRun`), and in the survey and None lanes the range's diff
+ * from the merge base, may touch only the promotion paths, as regular files (`uncovered`; R192).
  */
 
 /** A required check: its name, its milestone for a milestone's check, and the run a task review is of. */
@@ -44,9 +52,13 @@ export type BarState = {
   missing: { check: Check; why: string }[];
   /** The work's runs of a required check's role (or of a custom role) that don't count, with why. */
   setAside: { run: string; role: string; why: string }[];
-  /** Task 11b's: the coordinator's commits no check covers. */
+  /**
+   * The coordinator's commits no check covers: `<sha7> <path>` (the first path outside the promotion
+   * paths, or not a regular file's), `<sha7> (no path)`, and in the survey and None lanes the range
+   * as `<merge-base7>..<head7> <path>`.
+   */
   uncovered: string[];
-  /** Task 11b's: merged builder runs with no milestone before the final review. */
+  /** Full-lane merged builder runs with no milestone before any counted final review. */
   earlyRuns: string[];
   /** The work's waived items, each with the owner's words from the block that waived it. */
   waived: { item: string; said: string }[];
@@ -131,15 +143,24 @@ function isAncestor(g: PinnedGit, repo: string, a: string, b: string): boolean {
   throw unknownAncestry(`git merge-base --is-ancestor of ${sha7(a)} and ${sha7(b)} failed (exit ${r.status ?? "signal"})`);
 }
 
-/** The required checks of `lane` (5.1.3's table), for the work's runs and merges. */
-function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effective, runsDir: string): Requirement[] {
-  const reqs: Requirement[] = [];
+/**
+ * The work's merged builder runs. One with a recorded merge whose head or merge the repo lacks still
+ * needs its checks: its head is then a head no base can be shown to hold.
+ */
+function mergedBuilders(ev: LaneEvidence): RunRecord[] {
   const isBuilder = (r: RunRecord): boolean => r.kind === undefined || r.kind === "builder";
-  // A builder run with a recorded merge whose head or merge the repo lacks still needs its checks:
-  // its head is then a head no base can be shown to hold.
-  const merged = ev.runs.filter(
+  return ev.runs.filter(
     (r) => isBuilder(r) && r.head !== undefined && (ev.merged.get(r.id) === "merged" || (r.merged !== undefined && ev.merged.get(r.id) === "missing")),
   );
+}
+
+/**
+ * The required checks of `lane` (5.1.3's table), for the work's runs and merges; `planMilestones`
+ * are the promoted plan's (`M<n>`). The no-milestone runs' are `barState`'s.
+ */
+function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effective, runsDir: string, planMilestones: string[]): Requirement[] {
+  const reqs: Requirement[] = [];
+  const merged = mergedBuilders(ev);
   const taskReview = (b: RunRecord): Requirement => {
     const head = b.head ?? "";
     return { check: { name: "task review", forRun: b.id }, fits: (r) => r.base === head, at: { run: b.id, head } };
@@ -163,7 +184,7 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
     if (c.layers.defaults.entries.get("security.review-designs") !== "false") {
       reqs.push({ check: { name: "design security review" }, fits: noMilestone });
     }
-    const milestones = [...new Set(merged.flatMap((r) => (r.milestone === undefined ? [] : [r.milestone])))];
+    const milestones = [...new Set([...planMilestones, ...merged.flatMap((r) => (r.milestone === undefined ? [] : [r.milestone]))])];
     for (const m of milestones) {
       for (const name of ["architecture review", "security review", "scenario writer", "verifier"]) {
         reqs.push({ check: { name, milestone: m }, fits: (r) => r.milestone === m });
@@ -174,6 +195,125 @@ function requirements(lane: Lane, survey: boolean, ev: LaneEvidence, c: Effectiv
   }
   if (lane === "survey" || survey) reqs.push({ check: { name: "survey review" }, fits: () => true });
   return reqs;
+}
+
+/** The promoted plan's milestones (`M<n>`): none when no `plan-v<n>: promoted <sha7>` line; `readPlan`'s refusals kept. */
+function planMilestones(workspace: string, slug: string): string[] {
+  const plan = approvedPlan(workspace, slug);
+  if (plan === undefined) return [];
+  return readPlan(plan.text.toString("utf8")).milestones.map((m) => `M${m.n}`);
+}
+
+/** A side's mode a promotion path may have: a regular file's, or none (absent). */
+const REGULAR = new Set(["100644", "100755", "000000"]);
+/** A `--raw` line with `--no-renames`: `:<mode> <mode> <oid> <oid> <status>`. */
+const RAW_META = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+(?:\.\.\.)? [0-9a-f]+(?:\.\.\.)? [A-Z]\d*$/;
+
+/** `--raw --no-renames -z` output's entries, each a path and its two modes; anything else is `ancestry-unknown`. */
+function rawEntries(z: string, what: string): { path: string; modes: [string, string] }[] {
+  const fields = z.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  if (fields.length % 2 !== 0) throw unknownAncestry(`${what} printed an odd count of fields`);
+  const out: { path: string; modes: [string, string] }[] = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const m = RAW_META.exec(fields[i] ?? "");
+    const path = fields[i + 1] ?? "";
+    if (m === null || path === "") throw unknownAncestry(`${what} printed a line it doesn't know`);
+    out.push({ path, modes: [m[1] ?? "", m[2] ?? ""] });
+  }
+  return out;
+}
+
+/** A repo-relative folder setting in a tree path's form (`docs/plans`, or `""` for the top); `gatherEvidence` checked it. */
+function folderOf(c: Effective, key: string): string {
+  return (c.values.get(key)?.value ?? "")
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .join("/");
+}
+
+/**
+ * Whether `path` is one of `slug`'s promotion paths (5.1.3): `<promote.design-dir>/<slug>*.md`,
+ * `<promote.plan-dir>/<slug>.md`, and for a survey's slug `<promote.design-dir>/current-system.md`
+ * and the root `CLAUDE.md`. Compared literally.
+ */
+function promotionPath(c: Effective, slug: string): (path: string) => boolean {
+  const inDir = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
+  const design = folderOf(c, "promote.design-dir");
+  const prefix = inDir(design, slug);
+  const exact = new Set([inDir(folderOf(c, "promote.plan-dir"), `${slug}.md`)]);
+  if (SURVEY_SLUG.test(slug)) {
+    exact.add(inDir(design, "current-system.md"));
+    exact.add("CLAUDE.md");
+  }
+  return (path) =>
+    exact.has(path) || (path.startsWith(prefix) && path.endsWith(".md") && path.length >= prefix.length + 3 && !path.slice(prefix.length).includes("/"));
+}
+
+/** The first entry outside the promotion paths, or with a side whose mode isn't a regular file's (R192). */
+function firstOutside(entries: readonly { path: string; modes: [string, string] }[], allowed: (path: string) => boolean): string | undefined {
+  return entries.find((e) => !REGULAR.has(e.modes[0]) || !REGULAR.has(e.modes[1]) || !allowed(e.path))?.path;
+}
+
+/** `ref`'s commit, by `rev-parse --verify --quiet`; `undefined` when there is none and `optional`; else `ancestry-unknown`. */
+function commitOf(g: PinnedGit, repo: string, ref: string, optional: boolean): string | undefined {
+  const r = g.read(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
+  const sha = r.stdout.trim();
+  if (optional && r.status === 1 && sha === "") return undefined;
+  if (r.status !== 0 || !OID.test(sha)) throw unknownAncestry(`git can't read ${ref} (exit ${r.status ?? "signal"})`);
+  return sha;
+}
+
+/**
+ * The coordinator's commits no check covers (5.1.3; R192), as `BarState.uncovered` holds them: each
+ * commit of `work/<slug>` not on the main branch (`rev-list --parents`, over every parent) with one
+ * parent (or none) that no run claims (`ownCommitsByRun`), read by `diff-tree --raw --no-renames
+ * --ignore-submodules=none -z`, listing no path or a path outside the promotion paths or not a
+ * regular file's; and, in the survey and None lanes, the range's `diff --raw --no-renames
+ * --ignore-submodules=none -z <merge-base> <head>` under the same rule. Every read is through
+ * `pinnedGit` (replace refs off) and every sha `OID`-checked; a git failure is `ancestry-unknown`.
+ */
+function coordinatorCommits(o: { g: PinnedGit; c: Effective; slug: string; main: string }, repo: string, runsDir: string, lane: Lane): string[] {
+  const { g } = o;
+  const tip = commitOf(g, repo, `refs/heads/work/${o.slug}`, true);
+  if (tip === undefined) return [];
+  const below = commitOf(g, repo, `refs/heads/${o.main}`, false) ?? "";
+  const allowed = promotionPath(o.c, o.slug);
+  const own = ownCommitsByRun(g, repo, runsDir, readRecords(runsDir));
+  const uncovered: string[] = [];
+
+  const list = g.read(repo, ["rev-list", "--parents", "--end-of-options", tip, `^${below}`]);
+  if (list.status !== 0) throw unknownAncestry(`git rev-list --parents of work/${o.slug} failed (exit ${list.status ?? "signal"})`);
+  for (const line of list.stdout.split("\n").filter((l) => l !== "")) {
+    const [sha = "", ...parents] = line.split(" ");
+    if (!OID.test(sha) || !parents.every((p) => OID.test(p))) {
+      throw unknownAncestry(`git rev-list --parents of work/${o.slug} printed a line that isn't a commit`);
+    }
+    if (parents.length > 1 || own.has(sha)) continue;
+    const args = ["diff-tree", "--no-commit-id", "-r", "--raw", "--no-renames", "--ignore-submodules=none", "-z"];
+    // A commit with no parent is read against the empty tree, so its paths show.
+    if (parents.length === 0) args.push("--root");
+    const d = g.read(repo, [...args, "--end-of-options", sha]);
+    if (d.status !== 0) throw unknownAncestry(`git diff-tree of ${sha7(sha)} failed (exit ${d.status ?? "signal"})`);
+    const entries = rawEntries(d.stdout, `git diff-tree of ${sha7(sha)}`);
+    if (entries.length === 0) {
+      uncovered.push(`${sha7(sha)} (no path)`);
+      continue;
+    }
+    const out = firstOutside(entries, allowed);
+    if (out !== undefined) uncovered.push(`${sha7(sha)} ${escapeControls(out)}`);
+  }
+
+  if (lane === "survey" || lane === "none") {
+    const mb = g.read(repo, ["merge-base", "--end-of-options", below, tip]);
+    const base = mb.stdout.trim();
+    if (mb.status !== 0 || !OID.test(base)) throw unknownAncestry(`git merge-base of work/${o.slug} and ${o.main} failed (exit ${mb.status ?? "signal"})`);
+    const d = g.read(repo, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", "--end-of-options", base, tip]);
+    if (d.status !== 0) throw unknownAncestry(`git diff of work/${o.slug} from its merge base failed (exit ${d.status ?? "signal"})`);
+    const out = firstOutside(rawEntries(d.stdout, `git diff of work/${o.slug}`), allowed);
+    if (out !== undefined) uncovered.push(`${sha7(base)}..${sha7(tip)} ${escapeControls(out)}`);
+  }
+  return uncovered;
 }
 
 /** The waived items, each with the words of the last `waive` block that waived it. */
@@ -192,7 +332,8 @@ function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<stri
  * check met, missing or waived, and the runs set aside. The waivers are read from the project the
  * workspace records (`recordedProject`; none recorded, none read). Refusals are 65: `bad-config`
  * (a library role with no floor in the plugin's defaults, and `gatherEvidence`'s), `bad-run-record`,
- * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`.
+ * `record-unreadable`, `ancestry-unknown`, `bad-waiver`, `waiver-unreadable`, and for the promoted
+ * plan `plan-unpromoted` and `readPlan`'s codes (`fence-unclosed`, `no-tasks`, …).
  */
 export function barState(o: { workspace: string; slug: string; c: Effective; g: PinnedGit; main: string; l: Layout }): BarState {
   const ev = gatherEvidence(o);
@@ -225,7 +366,7 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     return v;
   };
 
-  const reqs = requirements(lane, survey, ev, o.c, runsDir).filter((q) => {
+  const reqs = requirements(lane, survey, ev, o.c, runsDir, lane === "full" ? planMilestones(o.workspace, o.slug) : []).filter((q) => {
     const item = CHECKS[q.check.name]?.item;
     return item === undefined || !items.has(item);
   });
@@ -282,7 +423,37 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     else met.push({ check: q.check, run: by.id, note: by.id });
   }
 
+  // A full-lane merged builder run with no milestone: after a counted final review (one whose base is
+  // an ancestor of the run's base), covered by its own task review or by a final review whose base
+  // has its head; under a `final-review` waiver, by its own task review alone.
+  const earlyRuns: string[] = [];
+  const loose = lane === "full" ? mergedBuilders(ev).filter(noMilestone) : [];
+  const finalWaived = items.has("final-review");
+  if (loose.length > 0) {
+    const finals = finalWaived ? [] : runs.filter((r) => r.role === "final-reviewer" && noMilestone(r) && verdict(r).counted);
+    const reviews = runs.filter((r) => r.role === "task-reviewer" && verdict(r).counted);
+    const seen = batchCheck(o.g, repo, [...new Set([...loose.flatMap((b) => [b.base, b.head ?? ""]), ...finals.map((r) => r.base)])]);
+    const has = (sha: string): boolean => seen.get(sha) === "commit";
+    for (const b of loose) {
+      const head = b.head ?? "";
+      const check: Check = { name: "task review", forRun: b.id };
+      if (!finalWaived && !finals.some((r) => has(r.base) && has(b.base) && isAncestor(o.g, repo, r.base, b.base))) {
+        earlyRuns.push(b.id);
+        continue;
+      }
+      const review = reviews.filter((r) => r.base === head).at(-1);
+      if (review !== undefined) {
+        met.push({ check, run: review.id, note: `${review.id} reviewed builder ${b.id} (${sha7(head)})` });
+        continue;
+      }
+      const final = has(head) ? [...finals].reverse().find((r) => has(r.base) && isAncestor(o.g, repo, head, r.base)) : undefined;
+      if (final !== undefined) met.push({ check, run: final.id, note: `${final.id} at ${sha7(final.base)} holds builder ${b.id} (${sha7(head)})` });
+      else missing.push({ check, why: `none at ${sha7(head)}` });
+    }
+  }
+
   const roles = new Set(reqs.map((q) => CHECKS[q.check.name]?.role));
+  if (loose.length > 0) roles.add("task-reviewer");
   const setAside: BarState["setAside"] = [];
   for (const r of runs) {
     const custom = !ROLES.includes(r.role) && r.kind !== "builder";
@@ -293,7 +464,8 @@ export function barState(o: { workspace: string; slug: string; c: Effective; g: 
     if (!v.counted) setAside.push({ run: r.id, role: r.role, why: v.why });
   }
 
-  return { slug: o.slug, lane, evidence, met, missing, setAside, uncovered: [], earlyRuns: [], waived: waivedWithWords(events, items) };
+  const uncovered = coordinatorCommits(o, repo, runsDir, lane);
+  return { slug: o.slug, lane, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items) };
 }
 
 /** A check as the message names it: `security review`, `architecture review M2`, `task review of r0211`. */

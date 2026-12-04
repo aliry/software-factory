@@ -1,0 +1,482 @@
+import { describe, test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { barState, barUnmet } from "../src/bar/required.ts";
+import type { BarState, Check } from "../src/bar/required.ts";
+import { appendWaiver } from "../src/bar/waivers.ts";
+import { recordProject } from "../src/config/repo-record.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import type { PinnedGit } from "../src/lib/pinned-git.ts";
+import type { Layout } from "../src/lib/paths.ts";
+import { run, runOk } from "../src/lib/proc.ts";
+import type { RunRecord } from "../src/run/status.ts";
+import { barFixture, mergeRun, writeRun } from "./helpers/bar-records.ts";
+import type { BarFixture } from "./helpers/bar-records.ts";
+
+/*
+ * The no-milestone rule, the plan's milestones and the coordinator's commits (spec 5.1.3's
+ * requirements; S42; calls 2, 6; 10.1 #7; R175, R192; review C, M3; review D, D4): temporary repos,
+ * records written as the runner and `factory-merge` write them, waivers through the store.
+ */
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SLUG = "notesexport";
+const PROJECT = "notesapp";
+
+const BASE_LINES = readFileSync(join(root, "defaults/factory.md"), "utf8")
+  .split("\n")
+  .flatMap((l) => {
+    const m = /^(roles\.[a-z-]+\.(?:model|effort)): (\S+)$/.exec(l);
+    return m ? [[m[1] ?? "", m[2] ?? ""] as const] : [];
+  });
+
+function floorValue(role: string, attr: "model" | "effort"): string {
+  const v = BASE_LINES.find(([k]) => k === `roles.${role}.${attr}`)?.[1];
+  assert.ok(v !== undefined, `no base line for ${role}.${attr}`);
+  return v;
+}
+
+function fixture(t: TestContext, slug = SLUG): BarFixture {
+  const f = barFixture(t, slug);
+  for (const [k, v] of BASE_LINES) f.c.layers.defaults.entries.set(k, v);
+  return f;
+}
+
+const layoutOf = (f: BarFixture): Layout => ({
+  home: f.c.home,
+  pluginRoot: root,
+  configRoot: join(f.c.home, ".config/software-factory"),
+  profileFile: join(f.c.home, ".config/software-factory/profile.md"),
+  workspacesFile: join(f.c.home, ".config/software-factory/workspaces"),
+  workerClaudeDir: join(f.c.home, ".factory-workers"),
+  factoriesRoot: join(f.c.home, "factories"),
+  worktreesRoot: join(f.c.home, "worktrees"),
+});
+
+const state = (f: BarFixture, g: PinnedGit = f.g): BarState =>
+  barState({ workspace: f.workspace, slug: f.slug, c: f.c, g, main: f.main, l: layoutOf(f) });
+
+const tip = (f: BarFixture): string => f.git("rev-parse", `work/${f.slug}`);
+const mainSha = (f: BarFixture): string => f.git("rev-parse", "main");
+const sha7 = (s: string): string => s.slice(0, 7);
+
+/** A run of `role` for the work, at its floor (`done`, `DONE`), at the work's tip unless `r` says. */
+function check(f: BarFixture, id: string, role: string, r: Partial<RunRecord> = {}): RunRecord {
+  return writeRun(f.workspace, {
+    id,
+    role,
+    work: f.slug,
+    model: floorValue(role, "model"),
+    effort: floorValue(role, "effort"),
+    base: tip(f),
+    ...r,
+  });
+}
+
+/** A builder run of the work, at the work's tip unless `r` says, merged; its head. */
+function built(f: BarFixture, id: string, r: Partial<RunRecord> = {}, files?: Record<string, string | null>): string {
+  check(f, id, "builder", r);
+  return mergeRun(f, id, files).head ?? "";
+}
+
+function waive(f: BarFixture, items: string[]): void {
+  const l = layoutOf(f);
+  runOk("git", ["init", "-q", f.workspace], { env: f.env });
+  recordProject(f.workspace, PROJECT, f.env);
+  mkdirSync(join(l.configRoot, "waivers", PROJECT), { recursive: true, mode: 0o700 });
+  appendWaiver(l, PROJECT, f.slug, { at: "", kind: "waive", items, said: "the owner's words" });
+}
+
+const names = (cs: readonly { check: Check }[]): string[] =>
+  cs.map(({ check: c }) => [c.name, c.milestone, c.forRun].filter((x) => x !== undefined).join(" "));
+
+const refusal =
+  (code: string) =>
+  (e: unknown): boolean => {
+    assert.ok(e instanceof FactoryError, String(e));
+    assert.equal(e.code, code, e.message);
+    assert.equal(e.exitCode, 65);
+    return true;
+  };
+
+function assertClean(s: BarState): void {
+  assert.deepEqual(s.missing, []);
+  assert.deepEqual(s.uncovered, []);
+  assert.deepEqual(s.earlyRuns, []);
+  assert.equal(barUnmet(s), undefined);
+}
+
+const MILESTONE_CHECKS = [
+  ["architecture review", "architecture-reviewer"],
+  ["security review", "security-reviewer"],
+  ["scenario writer", "scenario-writer"],
+  ["verifier", "verifier"],
+] as const;
+
+/** Milestone `m`'s four checks, from run `r<first>` on, at the work's tip. */
+function milestoneChecks(f: BarFixture, m: string, first: number): void {
+  for (const [i, [, role]] of MILESTONE_CHECKS.entries()) check(f, `r${String(first + i).padStart(4, "0")}`, role, { milestone: m });
+}
+
+/**
+ * A full work (`plan-v1: promoted` with no sha, so no plan is read): its builder r0001 of M1 merged
+ * with its task review r0002, the design's three checks, M1's four, and the final review r0018 at
+ * the work's tip unless `final` is false.
+ */
+function fullWork(t: TestContext, o: { final?: boolean; slug?: string } = {}): BarFixture {
+  const f = fixture(t, o.slug);
+  f.status("size: large\nplan-v1: promoted\n");
+  const head = built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" });
+  check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
+  check(f, "r0011", "design-checker");
+  check(f, "r0012", "design-reviewer");
+  check(f, "r0013", "security-reviewer");
+  milestoneChecks(f, "M1", 14);
+  if (o.final !== false) check(f, "r0018", "final-reviewer");
+  return f;
+}
+
+/** A light work (`change-v1: approved`): builder r0001 merged, its task review, security review and suite run. */
+function lightWork(t: TestContext, before?: (f: BarFixture) => void): BarFixture {
+  const f = fixture(t);
+  before?.(f);
+  f.status("size: small\nchange-v1: approved\n");
+  const head = built(f, "r0001", { base: mainSha(f), task: "1" });
+  check(f, "r0002", "task-reviewer", { base: head });
+  check(f, "r0003", "security-reviewer");
+  check(f, "r0004", "builder", { task: "suite" });
+  return f;
+}
+
+/** A commit of the coordinator's on `work/<slug>` (no run's own): `files` written, or the commit empty. */
+const coordinator = (f: BarFixture, files: Record<string, string | null>, message = "coordinator: a change"): string =>
+  f.commit(`work/${f.slug}`, files, message);
+
+describe("the no-milestone rule (full lane)", () => {
+  test("a merged builder run with no milestone before any counted final review is bar-unmet", (t) => {
+    const f = fullWork(t, { final: false });
+    const head = built(f, "r0231");
+    check(f, "r0232", "task-reviewer", { base: head });
+    check(f, "r0240", "final-reviewer");
+    const s = state(f);
+    assert.deepEqual(s.earlyRuns, ["r0231"]);
+    assert.deepEqual(s.missing, []);
+    assert.match(barUnmet(s) ?? "", /^notesexport \(full lane: a promoted plan\) r0231: a merged builder run with no milestone before the final review; /);
+  });
+
+  test("with no final review at all, it is early too", (t) => {
+    const f = fullWork(t, { final: false });
+    built(f, "r0231");
+    const s = state(f);
+    assert.deepEqual(s.earlyRuns, ["r0231"]);
+    assert.deepEqual(names(s.missing), ["final review"]);
+  });
+
+  test("after the final review, it is covered by its own task review", (t) => {
+    const f = fullWork(t);
+    const head = built(f, "r0231");
+    let s = state(f);
+    assert.deepEqual(s.earlyRuns, []);
+    assert.deepEqual(names(s.missing), ["task review r0231"]);
+    assert.equal(s.missing[0]?.why, `none at ${sha7(head)}`);
+    assert.match(barUnmet(s) ?? "", /is missing: task review of r0231/);
+    check(f, "r0232", "task-reviewer", { base: head });
+    s = state(f);
+    assertClean(s);
+    assert.ok(s.met.some((m) => m.check.forRun === "r0231" && m.run === "r0232"));
+  });
+
+  test("after the final review, it is covered by a final-reviewer run whose base has its head, not by one whose base doesn't", (t) => {
+    const f = fullWork(t);
+    built(f, "r0231");
+    const early = f.git("rev-parse", "work/notesexport^1");
+    check(f, "r0233", "final-reviewer", { base: early });
+    assert.deepEqual(names(state(f).missing), ["task review r0231"]);
+    check(f, "r0234", "final-reviewer");
+    const s = state(f);
+    assertClean(s);
+    assert.ok(s.met.some((m) => m.check.forRun === "r0231" && m.run === "r0234"));
+  });
+
+  test("under a final-review waiver it needs its own task review; a final-reviewer run holding its head doesn't cover it", (t) => {
+    const f = fullWork(t, { final: false });
+    waive(f, ["final-review"]);
+    const head = built(f, "r0231");
+    check(f, "r0234", "final-reviewer");
+    let s = state(f);
+    assert.deepEqual(s.earlyRuns, []);
+    assert.deepEqual(names(s.missing), ["task review r0231"]);
+    check(f, "r0235", "task-reviewer", { base: head });
+    s = state(f);
+    assertClean(s);
+  });
+
+  test("a toolchain probe (no head, before the design) and a spike (never merged) trip nothing", (t) => {
+    const f = fixture(t);
+    writeRun(f.workspace, {
+      id: "r0000",
+      role: "builder",
+      work: f.slug,
+      base: mainSha(f),
+      model: floorValue("builder", "model"),
+      effort: floorValue("builder", "effort"),
+    });
+    const g = fullWorkOn(f);
+    const spike = f.commit("spike/r0050", { "src/spike.ts": "x\n" }, "r0050: a spike", tip(g));
+    check(f, "r0050", "builder", { branch: "spike/r0050", head: spike, fetched: true });
+    f.git("checkout", "-q", `work/${f.slug}`);
+    assertClean(state(f));
+  });
+});
+
+/** `fullWork`'s records on an existing fixture `f`. */
+function fullWorkOn(f: BarFixture): BarFixture {
+  f.status("size: large\nplan-v1: promoted\n");
+  const head = built(f, "r0001", { base: mainSha(f), milestone: "M1", task: "1" });
+  check(f, "r0002", "task-reviewer", { base: head, milestone: "M1" });
+  check(f, "r0011", "design-checker");
+  check(f, "r0012", "design-reviewer");
+  check(f, "r0013", "security-reviewer");
+  milestoneChecks(f, "M1", 14);
+  check(f, "r0018", "final-reviewer");
+  return f;
+}
+
+const PLAN = "# notesexport plan\n\n## Milestone 1: export\n\n### Task 1: one\n\nText.\n\n---\n\n## Milestone 2: import\n\n### Task 2: two\n\nText.\n";
+
+/** Promotes `text` as plan-v1, as the coordinator does: `STATUS.md`'s line and the workspace's copy. */
+function promote(f: BarFixture, text = PLAN): void {
+  f.status("size: large\nplan-v1: promoted 1a2b3c4\n");
+  writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), text);
+}
+
+describe("plan milestones", () => {
+  test("each milestone of the promoted plan needs its four checks, one no run named included", (t) => {
+    const f = fullWork(t);
+    promote(f);
+    const s = state(f);
+    assert.deepEqual(names(s.missing), MILESTONE_CHECKS.map(([n]) => `${n} M2`));
+    assert.match(barUnmet(s) ?? "", /architecture review M2 \(no counted architecture-reviewer run of this work, with milestone M2\)/);
+    milestoneChecks(f, "M2", 50);
+    assertClean(state(f));
+  });
+
+  test("a milestone only a merged builder run names needs them too", (t) => {
+    const f = fullWork(t);
+    promote(f);
+    milestoneChecks(f, "M2", 50);
+    const head = built(f, "r0060", { milestone: "M3", task: "3" });
+    check(f, "r0061", "task-reviewer", { base: head, milestone: "M3" });
+    assert.deepEqual(names(state(f).missing), MILESTONE_CHECKS.map(([n]) => `${n} M3`));
+  });
+
+  for (const [code, text] of [
+    ["fence-unclosed", "## Milestone 1\n\n### Task 1: one\n\n```\nopen\n"],
+    ["no-tasks", "## Milestone 1\n\nNo tasks yet.\n"],
+  ] as const) {
+    test(`a promoted plan readPlan refuses keeps its code (${code}), never read as no milestones`, (t) => {
+      const f = fullWork(t);
+      promote(f, text);
+      assert.throws(() => state(f), refusal(code));
+    });
+  }
+});
+
+describe("the coordinator's commits", () => {
+  test("a one-parent commit that is no run's own, touching src/, is uncovered and bar-unmet", (t) => {
+    const f = lightWork(t);
+    const c = coordinator(f, { "src/coord.ts": "x\n" });
+    const s = state(f);
+    assert.deepEqual(s.uncovered, [`${sha7(c)} src/coord.ts`]);
+    assert.deepEqual(s.missing, []);
+    const m = barUnmet(s) ?? "";
+    assert.ok(m.includes(`a commit no check covers: ${sha7(c)}`), m);
+    assert.ok(!m.includes("factory-bar waive"), m);
+  });
+
+  test("one reachable only through a merge's second parent is uncovered too", (t) => {
+    const f = lightWork(t);
+    const side = f.commit("side", { "src/side.ts": "x\n" }, "coordinator: on a side branch", tip(f));
+    f.git("checkout", "-q", `work/${f.slug}`);
+    f.git("merge", "-q", "--no-ff", "-m", "Merge side", "--end-of-options", side);
+    const firstParent = f.git("rev-list", "--first-parent", `work/${f.slug}`, "^main").split("\n");
+    assert.ok(!firstParent.includes(side), "a --first-parent walk misses it");
+    assert.deepEqual(state(f).uncovered, [`${sha7(side)} src/side.ts`]);
+  });
+
+  test("one touching only the promotion paths passes", (t) => {
+    const f = fullWork(t);
+    coordinator(f, { "docs/plans/notesexport.md": "plan\n", "docs/design/notesexport.md": "design\n", "docs/design/notesexport-v2.md": "v2\n" });
+    coordinator(f, { "docs/design/notesexport-v2.md": null });
+    const s = state(f);
+    assert.ok(s.evidence.includes("a plan file on work/notesexport"));
+    assertClean(s);
+  });
+
+  for (const path of ["CLAUDE.md", "docs/design/current-system.md", "docs/design/sub/notesexport.md", "docs/plans/notesexport-v2.md", "docs/notesexport.md"]) {
+    test(`for a slug that isn't a survey's, ${path} is outside the promotion paths`, (t) => {
+      const f = fullWork(t);
+      const c = coordinator(f, { [path]: "x\n" });
+      assert.deepEqual(state(f).uncovered, [`${sha7(c)} ${path}`]);
+    });
+  }
+
+  test("a survey's promotion paths: its design, current-system.md and the root CLAUDE.md", (t) => {
+    const f = fixture(t, "onboarding");
+    check(f, "r0001", "design-reviewer");
+    coordinator(f, { "docs/design/current-system.md": "x\n", "CLAUDE.md": "x\n", "docs/design/onboarding.md": "x\n" });
+    const s = state(f);
+    assert.equal(s.lane, "survey");
+    assertClean(s);
+  });
+
+  for (const slug of [SLUG, "onboarding"]) {
+    test(`in the ${slug === SLUG ? "None" : "survey"} lane, a range whose diff from the merge base names another path is refused`, (t) => {
+      const f = fixture(t, slug);
+      if (slug === "onboarding") check(f, "r0009", "design-reviewer");
+      const head = f.commit("factory/r0001", { "src/r0001.ts": "x\n" }, "r0001: its work", mainSha(f));
+      check(f, "r0001", "builder", { base: mainSha(f), head, fetched: true });
+      f.git("checkout", "-q", `work/${f.slug}`);
+      f.git("merge", "-q", "--no-ff", "-m", "a merge no tool made", "--end-of-options", head);
+      const s = state(f);
+      assert.equal(s.lane, slug === SLUG ? "none" : "survey");
+      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} src/r0001.ts`]);
+      assert.match(barUnmet(s) ?? "", /a commit no check covers: [0-9a-f]{7}\.\.[0-9a-f]{7} src\/r0001\.ts/);
+    });
+  }
+
+  test("a None-lane range of promotion paths only passes", (t) => {
+    const f = fixture(t, "onboarding");
+    check(f, "r0009", "design-reviewer");
+    const head = f.commit("factory/r0001", { "docs/design/current-system.md": "x\n" }, "r0001: its work", mainSha(f));
+    check(f, "r0001", "builder", { base: mainSha(f), head, fetched: true });
+    f.git("checkout", "-q", `work/${f.slug}`);
+    f.git("merge", "-q", "--no-ff", "-m", "a merge no tool made", "--end-of-options", head);
+    assertClean(state(f));
+  });
+});
+
+/** `.gitmodules` naming submodule `sub` (with `ignore = all` when `hidden`) and its gitlink at `at`, committed on main; the work branch moved there. */
+function withSubmodule(f: BarFixture, at: string, hidden: boolean): void {
+  f.git("checkout", "-q", "main");
+  writeFileSync(join(f.repo, ".gitmodules"), `[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n${hidden ? "\tignore = all\n" : ""}`);
+  f.git("add", ".gitmodules");
+  f.git("update-index", "--add", "--cacheinfo", `160000,${at},sub`);
+  f.git("commit", "-q", "-m", "a submodule");
+  f.git("branch", "-f", `work/${f.slug}`, "main");
+}
+
+/** A commit on `branch` (from `from` when given) moving gitlink `sub` to `to`, with `files` too. */
+function bump(f: BarFixture, branch: string, to: string, files: Record<string, string> = {}, from?: string): string {
+  f.git("checkout", "-q", ...(from === undefined ? [branch] : ["-B", branch, from]));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(f.repo, path)), { recursive: true });
+    writeFileSync(join(f.repo, path), text);
+    f.git("add", "--", path);
+  }
+  f.git("update-index", "--cacheinfo", `160000,${to},sub`);
+  f.git("commit", "-q", "-m", "bump sub");
+  return f.git("rev-parse", "HEAD");
+}
+
+describe("submodules and empty commits (R192; review C, M3)", () => {
+  for (const how of [".gitmodules ignore = all", "HOME's diff.ignoreSubmodules = all"]) {
+    for (const extra of [{}, { "docs/design/notesexport.md": "design\n" }] as Record<string, string>[]) {
+      const label = Object.keys(extra).length === 0 ? "alone" : "with a promotion-path file";
+      test(`a coordinator commit bumping a gitlink (${how}), ${label}, is uncovered`, (t) => {
+        const f = lightWork(t, (g) => {
+          const other = g.commit("other", { "o.txt": "o\n" }, "another commit", g.git("rev-parse", "main"));
+          withSubmodule(g, other, how.startsWith(".gitmodules"));
+        });
+        if (how.startsWith("HOME")) appendFileSync(join(f.c.home, ".gitconfig"), "[diff]\n\tignoreSubmodules = all\n");
+        const c = bump(f, `work/${f.slug}`, mainSha(f), extra);
+        if (how.startsWith(".gitmodules")) {
+          const plain = run("git", ["-C", f.repo, "diff-tree", "--no-commit-id", "-r", "--raw", c], { env: f.env });
+          assert.ok(!plain.stdout.includes("\tsub"), "without --ignore-submodules=none the bump is hidden");
+        }
+        const s = state(f);
+        assert.deepEqual(s.uncovered, [`${sha7(c)} sub`]);
+        assert.ok((barUnmet(s) ?? "").includes(`a commit no check covers: ${sha7(c)}`));
+      });
+    }
+  }
+
+  for (const how of [".gitmodules ignore = all", "HOME's diff.ignoreSubmodules = all"]) {
+    test(`in the None lane a range that bumps a gitlink hidden by ${how} is refused`, (t) => {
+      const f = fixture(t);
+      const other = f.commit("other", { "o.txt": "o\n" }, "another commit", mainSha(f));
+      withSubmodule(f, other, how.startsWith(".gitmodules"));
+      if (how.startsWith("HOME")) appendFileSync(join(f.c.home, ".gitconfig"), "[diff]\n\tignoreSubmodules = all\n");
+      const head = bump(f, "factory/r0001", f.git("rev-parse", "main~1"), {}, mainSha(f));
+      check(f, "r0001", "builder", { base: mainSha(f), head, fetched: true });
+      f.git("checkout", "-q", `work/${f.slug}`);
+      f.git("merge", "-q", "--no-ff", "-m", "a merge no tool made", "--end-of-options", head);
+      const plain = run("git", ["-C", f.repo, "diff", "--raw", mainSha(f), tip(f)], { env: f.env });
+      assert.ok(!plain.stdout.includes("\tsub"), "without --ignore-submodules=none the bump is hidden");
+      const s = state(f);
+      assert.equal(s.lane, "none");
+      assert.deepEqual(s.uncovered, [`${sha7(mainSha(f))}..${sha7(tip(f))} sub`]);
+    });
+  }
+
+  test("an empty coordinator commit (--allow-empty) is uncovered as (no path)", (t) => {
+    const f = lightWork(t);
+    const c = coordinator(f, {}, "coordinator: nothing");
+    const s = state(f);
+    assert.deepEqual(s.uncovered, [`${sha7(c)} (no path)`]);
+    assert.ok((barUnmet(s) ?? "").includes(`a commit no check covers: ${sha7(c)} (no path)`));
+  });
+
+  test("a promotion-path file turned into a link (120000) is uncovered", (t) => {
+    const f = fullWork(t);
+    coordinator(f, { "docs/design/notesexport.md": "design\n" });
+    const blob = runOk("git", ["-C", f.repo, "hash-object", "-w", "--stdin"], { env: f.env, input: "../../src/a.ts" }).stdout.trim();
+    f.git("update-index", "--cacheinfo", `120000,${blob},docs/design/notesexport.md`);
+    f.git("commit", "-q", "-m", "coordinator: a link");
+    const c = tip(f);
+    assert.deepEqual(state(f).uncovered, [`${sha7(c)} docs/design/notesexport.md`]);
+  });
+});
+
+describe("replace refs (R192; review D, D4)", () => {
+  test("a coordinator commit touching src/a.ts that a replace ref shows as a promotion-path commit is still uncovered", (t) => {
+    const f = lightWork(t);
+    const parent = tip(f);
+    const c = coordinator(f, { "src/a.ts": "x\n" });
+    const fake = f.commit("fake", { "docs/design/notesexport-notes.md": "x\n" }, "coordinator: a change", parent);
+    f.git("checkout", "-q", `work/${f.slug}`);
+    f.git("replace", c, fake);
+    const unpinned = run("git", ["-C", f.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", c], { env: f.env });
+    assert.equal(unpinned.stdout.trim(), "docs/design/notesexport-notes.md", "without the pin, git follows the replace ref");
+    assert.deepEqual(state(f).uncovered, [`${sha7(c)} src/a.ts`]);
+  });
+});
+
+describe("failed reads", () => {
+  const failing = (f: BarFixture, when: (args: string[]) => boolean): PinnedGit => ({
+    ...f.g,
+    read: (dir, args, o) => (when(args) ? { status: 128, stdout: "", stderr: "fatal: broken\n" } : f.g.read(dir, args, o)),
+  });
+
+  test("a failed diff-tree is ancestry-unknown (65)", (t) => {
+    const f = lightWork(t);
+    coordinator(f, { "src/coord.ts": "x\n" });
+    assert.throws(() => state(f, failing(f, (a) => a.includes("diff-tree"))), refusal("ancestry-unknown"));
+  });
+
+  test("a failed rev-list --parents over the range is ancestry-unknown (65)", (t) => {
+    const f = lightWork(t);
+    const g = failing(f, (a) => a.includes("rev-list") && a.includes("--parents") && !a.includes("--first-parent") && !a.includes("--no-walk"));
+    assert.throws(() => state(f, g), refusal("ancestry-unknown"));
+  });
+
+  test("a failed range diff in the None lane is ancestry-unknown (65)", (t) => {
+    const f = fixture(t);
+    coordinator(f, { "docs/design/notesexport-notes.md": "x\n" });
+    f.status("");
+    assert.throws(() => state(f, failing(f, (a) => a.includes("diff") && a.includes("--raw") && !a.includes("diff-tree"))), refusal("ancestry-unknown"));
+  });
+});
