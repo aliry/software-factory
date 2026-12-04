@@ -450,7 +450,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
       : undefined;
   const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };
-  const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, ...(set ? { set } : {}) });
+  const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, l, ...(set ? { set } : {}) });
   const open = openInputs({ ...o, inputs: inputSources });
   const keptInputs = args.inputs.filter((_, i) => open[i] === true);
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
