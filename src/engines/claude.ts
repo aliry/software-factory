@@ -8,7 +8,7 @@ import type { Layout } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { passedEnv } from "../run/env.ts";
 import { BRIEF_PROMPT } from "./engine.ts";
-import type { Engine, Outcome } from "./engine.ts";
+import type { BudgetUnit, Engine, Meter, Outcome } from "./engine.ts";
 import { isoInZone, localZone, parseReset } from "./reset.ts";
 
 /**
@@ -286,6 +286,72 @@ function loginLines(l: Layout, env: NodeJS.ProcessEnv): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The meter (spec 5.6.3, call 38; Q30)
+
+/** Q30's per-message usage keys: input, cache writes, cache reads, output. */
+const MESSAGE_USAGE_KEYS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"] as const;
+/** The same four in a `result`'s `modelUsage` and `model_usage_since_last_result`, per model. */
+const MODEL_USAGE_KEYS = ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"] as const;
+
+/** A count: a finite number, not below 0; anything else is none. */
+function countOf(v: unknown): number | undefined {
+  const n = finiteNumber(v);
+  return n !== undefined && n >= 0 ? n : undefined;
+}
+
+/** `keys` of `u` summed, each a count; 0 for a `u` that isn't an object. */
+function sumOf(u: unknown, keys: readonly string[]): number {
+  return isObject(u) ? keys.reduce((a, k) => a + (countOf(u[k]) ?? 0), 0) : 0;
+}
+
+/** A per-model usage object (`modelUsage`), summed over its models. */
+function modelsSum(v: unknown): number {
+  return isObject(v) ? Object.values(v).reduce((a: number, m) => a + sumOf(m, MODEL_USAGE_KEYS), 0) : 0;
+}
+
+/**
+ * Claude's meter (Q30): every `assistant` event's `message.usage`, a subagent's included, each
+ * `message.id` once at the largest figure seen for each key (a message comes as an event per
+ * content block, each carrying the whole message's usage), the four keys summed. A `result` line
+ * counts nothing here: its usage is the final account's. An event with no id counts on its own.
+ */
+export function claudeMeter(): Meter {
+  const largest = new Map<string, number[]>();
+  let total = 0;
+  let unnamed = 0;
+  return {
+    line(event) {
+      const e = typeof event === "string" ? parseLine(event.trim()) : event;
+      if (!isObject(e) || e.type !== "assistant" || !isObject(e.message)) return;
+      const usage = e.message.usage;
+      if (!isObject(usage)) return;
+      const figures = MESSAGE_USAGE_KEYS.map((k) => countOf(usage[k]) ?? 0);
+      const id = typeof e.message.id === "string" && e.message.id !== "" ? `id:${e.message.id}` : `unnamed:${unnamed++}`;
+      const before = largest.get(id) ?? MESSAGE_USAGE_KEYS.map(() => 0);
+      const after = figures.map((n, i) => Math.max(n, before[i] ?? 0));
+      total += after.reduce((a, n, i) => a + n - (before[i] ?? 0), 0);
+      largest.set(id, after);
+    },
+    total: () => ({ tokens: total }),
+  };
+}
+
+/**
+ * Claude's own account of a run (Q30's record): the larger of its `result` lines' `usage` summed
+ * (each covers the main thread since the one before), the last `result`'s `modelUsage` (the
+ * subagents included) and its results' `model_usage_since_last_result` summed; empty with no
+ * `result` line.
+ */
+export function claudeFinalAccount(o: { log: string[] }): Partial<Record<BudgetUnit, number>> {
+  const results = o.log.map((line) => parseLine(line.trim())).filter((e) => e?.type === "result");
+  const last = results.at(-1);
+  if (last === undefined) return {};
+  const usage = results.reduce((a, e) => a + sumOf(e?.usage, MESSAGE_USAGE_KEYS), 0);
+  const parts = results.reduce((a, e) => a + modelsSum(e?.model_usage_since_last_result), 0);
+  return { tokens: Math.max(usage, modelsSum(last.modelUsage), parts) };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The engine
 
 /** Claude Code as an engine: 0.2.0's worker, unchanged. */
@@ -323,5 +389,10 @@ export const claudeEngine: Engine = {
   checkEnv: loginCheckEnv,
   setupLines: (l, env) => loginLines(l, env),
   scrub: () => [],
+  // Q30: meter and silence PASS (2026-12-03, docs/verified-cli.md).
+  stallMeaningful: true,
+  metered: ["tokens"],
+  meter: claudeMeter,
+  finalAccount: claudeFinalAccount,
   classify: (o) => classify(o.exit, o.log, o.stderr, o.now),
 };

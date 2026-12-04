@@ -9,6 +9,17 @@ export const BRIEF_PROMPT = "Your brief is .factory-input/brief.md. Read it firs
 export const USAGE_KEYS = ["premium-requests", "ai-credits"] as const;
 export type UsageKey = (typeof USAGE_KEYS)[number];
 
+/** The units a run's budget may be set in (spec 5.6.3). */
+export const BUDGET_UNITS = ["tokens", "premium-requests"] as const;
+export type BudgetUnit = (typeof BUDGET_UNITS)[number];
+
+/** A run's running total of its spending, fed each event of its log as it comes (spec 5.6.3, call 38). */
+export interface Meter {
+  /** One event of the log: its parsed object, or its line's text. Reads numbers only, never text. */
+  line(event: unknown): void;
+  total(): Partial<Record<BudgetUnit, number>>;
+}
+
 /** What an engine's name may look like. */
 export const ENGINE_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -107,5 +118,16 @@ export interface Engine {
   beforeWorker?(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv): LoginStep;
   scrub(r: Pick<EngineRun, "runTmp">): string[];
   readonly usageFile?: string;
+  /**
+   * Whether the engine's events reach the log while its worker runs, so a silent log means
+   * something (spec 5.6.2): `true` only on its probe's `silence` PASS (Q30, C21; R149).
+   */
+  readonly stallMeaningful: boolean;
+  /** The units its meter counts while a run runs: only those its probe's `meter` PASS names (R149). */
+  readonly metered: readonly BudgetUnit[];
+  /** A fresh meter for one run. */
+  meter(): Meter;
+  /** The run's own account at its end, from its log and usage file; empty when it has none. */
+  finalAccount(o: { log: string[]; usage?: string }): Partial<Record<BudgetUnit, number>>;
   classify(o: { exit: number | null; log: string[]; stderr: string; usage?: string; now: Date; modelId: string }): Outcome;
 }

@@ -32,6 +32,7 @@ import {
   readCopilotToken,
   VERIFIED_COPILOT,
 } from "../src/engines/copilot.ts";
+import { BUDGET_UNITS } from "../src/engines/engine.ts";
 import type { Engine, EngineRun, EngineSandbox, LoginStep } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
 import { parseReset } from "../src/engines/reset.ts";
@@ -942,5 +943,18 @@ test("classifyCopilot: a cut log and a bad usage file never throw (Review Focus 
     const o = copilotOutcome(eventsOf("success"), 0, { usage });
     assert.equal("usage" in o, false, usage);
     assert.equal("otherModels" in o, false, usage);
+  }
+});
+
+test("each engine says whether its silence means something, what it meters, and has a meter (R149)", () => {
+  for (const e of ENGINES) {
+    assert.equal(typeof e.stallMeaningful, "boolean", e.name);
+    assert.ok(Array.isArray(e.metered), e.name);
+    for (const unit of e.metered) assert.ok(BUDGET_UNITS.includes(unit), `${e.name}: ${unit}`);
+    assert.equal(new Set(e.metered).size, e.metered.length, e.name);
+    const meter = e.meter();
+    assert.equal(typeof meter.line, "function", e.name);
+    assert.deepEqual(Object.keys(meter.total()).filter((k) => !e.metered.some((u) => u === k)), [], e.name);
+    assert.equal(typeof e.finalAccount({ log: [] }), "object", e.name);
   }
 });

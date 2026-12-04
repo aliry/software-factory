@@ -9,7 +9,7 @@ import type { Layout } from "../lib/paths.ts";
 import { passedEnv } from "../run/env.ts";
 import { finiteNumber, isObject, parseLine, SESSION_ID } from "./claude.ts";
 import type { Json } from "./claude.ts";
-import type { Engine, EngineRun, EngineSandbox, LoginStep, Outcome, Readiness, StagedFile } from "./engine.ts";
+import type { BudgetUnit, Engine, EngineRun, EngineSandbox, LoginStep, Meter, Outcome, Readiness, StagedFile } from "./engine.ts";
 import { parseReset } from "./reset.ts";
 
 /** A Copilot id of a factory model's family: Sonnet, Opus or Fable, never Haiku, `auto` or another vendor's (S27). */
@@ -433,6 +433,43 @@ function copilotUsage(text: string | undefined, modelId: string): Pick<Outcome, 
 }
 
 /**
+ * Copilot's meter: C21's meter FAILed (no per-call figure reaches the log while the run runs; the
+ * usage file holds the totals only at the end), so it counts nothing.
+ */
+export function copilotMeter(): Meter {
+  return { line: () => undefined, total: () => ({}) };
+}
+
+/** The usage file's `tokenDetails.<kind>.tokenCount` (C7). */
+const TOKEN_KINDS = ["input", "cache_read", "cache_write", "output"] as const;
+
+/**
+ * Copilot's own account of a run: its usage file (C7), `tokenDetails`' four counts summed and
+ * `totalPremiumRequestCost`; empty of what the file doesn't hold as a count.
+ */
+export function copilotFinalAccount(o: { usage?: string }): Partial<Record<BudgetUnit, number>> {
+  if (o.usage === undefined) return {};
+  let v: unknown;
+  try {
+    v = JSON.parse(o.usage);
+  } catch {
+    return {};
+  }
+  if (!isObject(v)) return {};
+  const out: Partial<Record<BudgetUnit, number>> = {};
+  const details = v.tokenDetails;
+  const counts = TOKEN_KINDS.map((k) => {
+    const kind = isObject(details) ? details[k] : undefined;
+    const n = isObject(kind) ? finiteNumber(kind.tokenCount) : undefined;
+    return n !== undefined && n >= 0 ? n : undefined;
+  }).filter((n) => n !== undefined);
+  if (counts.length > 0) out.tokens = counts.reduce((a, n) => a + n, 0);
+  const premium = finiteNumber(v.totalPremiumRequestCost);
+  if (premium !== undefined && premium >= 0) out["premium-requests"] = premium;
+  return out;
+}
+
+/**
  * A Copilot run's outcome (spec 5.7), from its exit code, its JSON events (C6), its stderr and its
  * usage file (C7). A run is done when it exits 0 and its last `result` says `exitCode` 0 with no
  * `session.error`, whatever its stderr says. A failure is: `nested-sandbox` (stderr's
@@ -539,5 +576,10 @@ export const copilotEngine: Engine = {
   beforeWorker: copilotLoginStep,
   scrub: (r) => [copilotHome(r.runTmp), copilotCache(r.runTmp)],
   usageFile: COPILOT_USAGE_FILE,
+  // C21 (2026-12-03, docs/verified-cli.md): silence PASS; meter (units: none) FAIL.
+  stallMeaningful: true,
+  metered: [],
+  meter: copilotMeter,
+  finalAccount: copilotFinalAccount,
   classify: classifyCopilot,
 };
