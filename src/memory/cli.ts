@@ -1,18 +1,23 @@
+import { lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { gatherEvidence, laneOf } from "../bar/lane.ts";
 import { knownRoles, memoryNumber } from "../config/resolve.ts";
 import { OID } from "../guard/repo.ts";
+import { confinedOut } from "../lib/confined-out.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
 import { checkDir, readRegular } from "../lib/no-link.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import { ROLE_NAME, RUN_ID_FORM } from "../run/args.ts";
+import { ROLE_NAME, RUN_ID_FORM, WORK_SLUG } from "../run/args.ts";
+import { resolveRole } from "../run/roles.ts";
 import { runFolders } from "../run/status.ts";
 import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
 import { clearanceOf, leakCheck, parseFrom, relPath } from "./clearance.ts";
 import type { FromItem } from "./clearance.ts";
+import { appendSection, candidates, ordered, renderSection } from "./render.ts";
 import {
   BODY_CONTROL,
   BODY_MAX,
@@ -35,7 +40,7 @@ import type { Entry, Kind, MemEvent, StoreRef } from "./store.ts";
 
 /*
  * factory-memory (spec 5.3, 6.4): the coordinator's subcommands, each under an allow rule: `add`,
- * `verify`, `retire`, `list`, `show` and `due`. Every refusal comes before the store's lock; the
+ * `verify`, `retire`, `list`, `show`, `brief` and `due`. Every refusal comes before the store's lock; the
  * write is `appendEvents`'. An entry's clearance follows the sources it names (`clearanceOf`, 5.3.5),
  * and an open body is leak-checked (`leakCheck`).
  */
@@ -46,6 +51,7 @@ export const USAGE = [
   '       factory-memory retire <id> --why "<why>"',
   "       factory-memory list [--role <r>] [--kind <k>] [--all] [--raw]",
   "       factory-memory show <id>",
+  "       factory-memory brief --role <r> [--work <slug>] [--tags <t>[,<t>]] [--append <file>]",
   "       factory-memory due",
   "       (each takes [--workspace <dir>])",
 ].join("\n");
@@ -77,6 +83,7 @@ export type MemoryArgs =
   | { command: "retire"; workspace: string; id: string; why: string }
   | { command: "list"; workspace: string; role?: string; kind?: Kind; all: boolean; raw: boolean }
   | { command: "show"; workspace: string; id: string }
+  | { command: "brief"; workspace: string; role: string; work?: string; tags: string[]; append?: string }
   | { command: "due"; workspace: string };
 
 /** In-process callers (the tests) may set the clock, a crash in the write and the lock's wait, and catch the output. */
@@ -121,6 +128,8 @@ const OPTIONS = {
   role: { type: "string" },
   all: { type: "boolean" },
   raw: { type: "boolean" },
+  work: { type: "string" },
+  append: { type: "string" },
   workspace: { type: "string" },
 } as const;
 
@@ -130,6 +139,7 @@ const TAKES: Record<string, readonly string[]> = {
   retire: ["why"],
   list: ["role", "kind", "all", "raw"],
   show: [],
+  brief: ["role", "work", "tags", "append"],
   due: [],
 };
 
@@ -227,6 +237,21 @@ function parseAdd(v: Values, workspace: string): MemoryArgs {
   return a;
 }
 
+/** `brief`'s options: a role a brief may go to, a work's slug, tags in `add`'s form, a file to append to. */
+function parseBrief(v: Values, workspace: string): MemoryArgs {
+  if (v.role === undefined) throw usage("brief needs --role <r>");
+  if (!ROLE_NAME.test(v.role)) throw usage(`not a role name: ${escapeControls(v.role)}`);
+  if (v.role === "coordinator") throw usage("the coordinator's entries are never rendered into a brief: read them with list --role coordinator");
+  if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${escapeControls(v.work)}`);
+  const tags = v.tags === undefined ? [] : [...new Set(items(v.tags))];
+  for (const t of tags) if (!TAG.test(t)) throw new FactoryError("bad-tag", `not a tag (lower case letters, digits and -): ${escapeControls(t)}`, 64);
+  if (v.append === "") throw usage("--append is empty");
+  const a: MemoryArgs = { command: "brief", workspace, role: v.role, tags };
+  if (v.work !== undefined) a.work = v.work;
+  if (v.append !== undefined) a.append = v.append;
+  return a;
+}
+
 /**
  * The command line, read with no file touched: each subcommand takes exactly its own options, and
  * every id, role name, tag and text is checked here (a usage error, `memory-kind`,
@@ -241,7 +266,7 @@ export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
   }
   const v: Values = parsed.values;
   const [command, id, ...extra] = parsed.positionals;
-  if (command === undefined) throw usage("give add, verify, retire, list, show or due");
+  if (command === undefined) throw usage("give add, verify, retire, list, show, brief or due");
   const takes = TAKES[command];
   if (takes === undefined) throw usage(`unknown subcommand: ${escapeControls(command)}`);
   for (const key of Object.keys(v)) {
@@ -261,6 +286,7 @@ export function parseMemoryArgs(argv: string[], cwd: string): MemoryArgs {
     if (v.kind !== undefined) a.kind = v.kind as Kind;
     return a;
   }
+  if (command === "brief") return parseBrief(v, workspace);
   if (command === "due") return { command, workspace };
   if (id === undefined) throw usage(`${command} takes an entry id`);
   const entry = idOf("the id", id);
@@ -553,6 +579,45 @@ function due(c: Ctx, out: (s: string) => void): void {
   out(text);
 }
 
+/** A `memory.*` number from the settings; `bad-config` (65) when it is out of its range. */
+function memorySetting(c: Ctx, key: string): number {
+  const raw = c.ctx.c.values.get(key)?.value ?? "";
+  const n = memoryNumber(key, raw);
+  if (n === undefined) throw new FactoryError("bad-config", `${key} is not a whole number in its range: ${escapeControls(raw)}`, 65);
+  return n;
+}
+
+/**
+ * `brief` (5.3.6): `--append`'s file confined first (`confinedOut`: `out-outside`, `bad-file`,
+ * before any store is read); the role's clearance from its role file; the work's derived lane as a
+ * tag; both stores' candidates, in order, capped; printed, or written into the brief in place of
+ * any section it holds. With no candidate it prints nothing, and writes nothing but the removal of
+ * a section the brief already holds.
+ */
+function brief(a: Extract<MemoryArgs, { command: "brief" }>, c: Ctx, out: (s: string) => void): void {
+  const file = a.append === undefined ? undefined : confinedOut(a.append, "--append", c.env, { cwd: c.io.cwd ?? process.cwd(), workspace: c.ctx.workspace });
+  const { clearance } = resolveRole(a.role, c.ctx.workspace, c.l.pluginRoot, "clearance");
+  const factDays = memorySetting(c, "memory.fact-days");
+  const entries = memorySetting(c, "memory.brief-entries");
+  const bytes = memorySetting(c, "memory.brief-bytes");
+  const tags = [...a.tags];
+  if (a.work !== undefined) {
+    const { lane } = laneOf(gatherEvidence({ workspace: c.ctx.workspace, slug: a.work, c: c.ctx.c, g: c.ctx.g, main: c.ctx.mainBranch }));
+    if (lane !== "none" && !tags.includes(lane)) tags.push(lane);
+  }
+  const stage = c.ctx.c.values.get("stage")?.value ?? "";
+  const local = [...load(c.local).entries.values()];
+  const shared = [...load(c.shared).entries.values()];
+  const notes = ordered(candidates({ role: a.role, clearance, stage, now: c.now, factDays, local, shared }), tags);
+  const section = renderSection({ notes, entries, bytes });
+  if (file === undefined) {
+    out(section);
+    return;
+  }
+  if (section === "" && lstatSync(file, { throwIfNoEntry: false }) === undefined) return;
+  appendSection(file, section);
+}
+
 /** Runs `factory-memory` on `argv`; returns its exit code. */
 export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: MemoryIo = {}): number {
   const out = io.stdout ?? ((s: string) => void process.stdout.write(s));
@@ -568,6 +633,7 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: M
     else if (a.command === "retire") retire(a, c, out);
     else if (a.command === "list") list(a, c, out);
     else if (a.command === "show") show(a, c, out);
+    else if (a.command === "brief") brief(a, c, out);
     else due(c, out);
     return 0;
   } catch (e) {

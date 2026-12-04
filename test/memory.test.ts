@@ -10,7 +10,9 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { layout } from "../src/lib/paths.ts";
 import { USAGE, main, parseMemoryArgs } from "../src/memory/cli.ts";
 import type { MemoryIo } from "../src/memory/cli.ts";
+import { FRAMING, NOTE_LINE, SECTION_HEADING, candidates, noteLine, ordered, renderSection } from "../src/memory/render.ts";
 import { KINDS, MEMORY_ID, appendEvents, formatEvent, nextId, parseStore, readStore, workspaceStore } from "../src/memory/store.ts";
+import type { Entry } from "../src/memory/store.ts";
 import { builderRoles } from "../src/run/roles.ts";
 import { barFixture, writeRun } from "./helpers/bar-records.ts";
 import type { BarFixture } from "./helpers/bar-records.ts";
@@ -708,4 +710,251 @@ test("add prints an open lesson's line", (t) => {
   const m = mem(t);
   writeRun(m.workspace, { id: "r0001", role: "architect", clearance: "open" });
   assert.equal(ok(m, ["add", ...LESSON, "--from", "r0001", "--body", "State how long a session lives."]), "mem-1 added: lesson, open, for architect\n");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Rendering into briefs (spec 5.3.3, 5.3.6; S49, S50; call 10; 10.1 #10): brief and --append.
+
+/** An event's block as the tools write it: `fields` in order, an add's body after a blank line. */
+function block(id: string, event: "add" | "verify" | "retire", date: string, fields: Record<string, string>, body = ""): string {
+  const lines = Object.entries(fields).map(([k, v]) => `- ${k}: ${v}\n`).join("");
+  return `\n## ${id} · ${event} · ${date}\n${lines}${event === "add" ? `\n${body}\n` : ""}`;
+}
+
+const storeText = (...blocks: string[]): string => `# Memory\n${blocks.join("")}`;
+
+/** An add's fields for `kind`, open unless `o` says otherwise. */
+function fields(kind: "lesson" | "works" | "fact" | "owner", o: Record<string, string> = {}): Record<string, string> {
+  const source = kind === "owner" ? 'owner (said "x")' : kind === "fact" ? "worker r0001" : "coordinator (inferred from r0001)";
+  const f: Record<string, string> = { kind, roles: "all", tags: "none", source, from: kind === "owner" ? "none" : "r0001", clearance: "open" };
+  if (kind === "owner") f.status = "confirmed";
+  if (kind === "lesson") Object.assign(f, { measure: "m", baseline: "b" });
+  if (kind === "fact") f.verified = "no";
+  const all: Record<string, string> = { ...f, replaces: "none", ...o };
+  const order = ["kind", "roles", "tags", "source", "from", "clearance", "status", "said", "measure", "baseline", "verified", "replaces"];
+  return Object.fromEntries(order.flatMap((k) => (all[k] === undefined ? [] : [[k, all[k]]])));
+}
+
+/** The ids of the note lines `brief` prints for `args`, in order. */
+function noteIds(text: string): string[] {
+  return text.split("\n").flatMap((l) => {
+    const id = NOTE_LINE.exec(l)?.[1];
+    return id === undefined ? [] : [id];
+  });
+}
+
+const brief = (m: M, args: string[], io: MemoryIo = at(NOW)): string => ok(m, ["brief", ...args], io);
+
+/** The owner's shared store, written past the tool (Task 17 writes it). */
+function writeShared(m: M, text: string): void {
+  const dir = join(m.home, ".config", "software-factory", "memory");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "memory.md"), text);
+}
+
+test("brief: candidates by role or all, by the role file's clearance, by kind and freshness, by stage; coordinator never", (t) => {
+  const store = storeText(
+    block("mem-1", "add", "2026-12-01", fields("lesson", { roles: "architect" }), "One for the architect."),
+    block("mem-2", "add", "2026-12-01", fields("works"), "One for all."),
+    block("mem-3", "add", "2026-12-01", fields("works", { roles: "coordinator" }), "The coordinator's own."),
+    block("mem-4", "add", "2026-12-01", fields("lesson", { clearance: "hidden" }), "A hidden lesson."),
+    block("mem-5", "add", "2026-12-01", fields("fact"), "An unverified fact."),
+    block("mem-6", "add", "2026-10-01", fields("fact"), "A stale fact."),
+    block("mem-6", "verify", "2026-11-01", { verified: "2026-11-01 (read it)" }),
+    block("mem-7", "add", "2026-12-01", fields("fact"), "A fresh fact."),
+    block("mem-7", "verify", "2026-12-04", { verified: "2026-12-04 (read it)" }),
+    block("mem-8", "add", "2026-12-01", fields("owner", { status: "tentative", source: "owner (inferred from a choice)" }), "A tentative owner entry."),
+    block("mem-9", "add", "2026-12-01", fields("lesson"), "A retired lesson."),
+    block("mem-9", "retire", "2026-12-02", { why: "x" }),
+    block("mem-10", "add", "2026-12-01", fields("owner", { status: "imported", source: "owner (imported from preferences.md)", tags: "stage-building" }), "While building."),
+  );
+  for (const [stage, building] of [["building", true], ["exploring", false]] as const) {
+    const m = mem(t, [`stage: ${stage}`]);
+    writeFileSync(m.store, store);
+    const withStage = building ? ["mem-10"] : [];
+    assert.deepEqual(noteIds(brief(m, ["--role", "architect"])), [...withStage, "mem-1", "mem-2", "mem-7"], stage);
+    assert.deepEqual(noteIds(brief(m, ["--role", "security-reviewer"])), [...withStage, "mem-2", "mem-4", "mem-7"], stage);
+    refused(m, ["brief", "--role", "coordinator"], "usage", 64);
+  }
+  // A fact checked 30 days before is fresh, 31 is not (memory.fact-days 30).
+  const m = mem(t);
+  writeFileSync(m.store, store);
+  assert.deepEqual(noteIds(brief(m, ["--role", "builder"], at(new Date(2026, 11, 31, 12)))), ["mem-2", "mem-7"]);
+  assert.deepEqual(noteIds(brief(m, ["--role", "builder"], at(new Date(2027, 0, 4, 12)))), ["mem-2"]);
+  // Nothing reaches the coordinator's role through the functions either.
+  const { entries } = readStore(m.dir, "memory");
+  assert.deepEqual(candidates({ role: "coordinator", clearance: "hidden", stage: "building", now: NOW, factDays: 30, local: [...entries.values()], shared: [] }), []);
+});
+
+test("brief: the owner's first (confirmed, local before shared, then imported), then tags in common, the newest, the lower id", (t) => {
+  const m = mem(t);
+  writeFileSync(
+    m.store,
+    storeText(
+      block("mem-1", "add", "2026-12-01", fields("lesson", { tags: "sessions" }), "One tag in common."),
+      block("mem-2", "add", "2026-12-01", fields("owner", { status: "imported", source: "owner (imported from preferences.md)" }), "Imported."),
+      block("mem-3", "add", "2026-12-02", fields("lesson", { tags: "sessions, sign-in" }), "Two tags in common."),
+      block("mem-4", "add", "2026-12-03", fields("lesson"), "Newest, no tag."),
+      block("mem-5", "add", "2026-12-01", fields("lesson"), "Old, no tag, lower id."),
+      block("mem-6", "add", "2026-12-01", fields("lesson"), "Old, no tag, higher id."),
+      block("mem-7", "add", "2026-12-05", fields("owner"), "Use Vue for every web front end."),
+      block("mem-8", "add", "2026-12-04", fields("lesson", { tags: "sign-in" }), "One tag in common, newer."),
+    ),
+  );
+  writeShared(m, storeText(block("shared-3", "add", "2026-12-01", fields("owner"), "Every web front end uses React.")));
+  const text = brief(m, ["--role", "architect", "--tags", "sessions,sign-in"]);
+  assert.deepEqual(noteIds(text), ["mem-7", "shared-3", "mem-2", "mem-3", "mem-8", "mem-1", "mem-4", "mem-5"]);
+  // The two that disagree both render, each with the id of its store.
+  assert.match(text, /^- \[mem-7 · the owner said\] Use Vue for every web front end\.$/m);
+  assert.match(text, /^- \[shared-3 · the owner said\] Every web front end uses React\.$/m);
+  // Without tags: the newest first, then the lower id.
+  assert.deepEqual(noteIds(brief(m, ["--role", "architect"])).slice(3), ["mem-8", "mem-4", "mem-3", "mem-1", "mem-5"]);
+});
+
+test("brief: labels by kind, source and check; owner add --replaces turns an imported label into the owner's", (t) => {
+  const m = mem(t);
+  const imported = fields("owner", { status: "imported", source: "owner (imported from preferences.md)", said: '"use the date library we have"' });
+  writeFileSync(
+    m.store,
+    storeText(
+      block("mem-1", "add", "2026-12-01", fields("lesson"), "A design that adds sign-in states how long a session lives."),
+      block("mem-2", "add", "2026-12-01", fields("works"), "Lists first."),
+      block("mem-3", "add", "2026-12-01", imported, "Use the project's existing date library,\nnot a new one."),
+      block("mem-20", "add", "2026-12-01", fields("fact", { source: "repo docker-compose.yml@4c5d6e7" }), "The test database starts with `docker compose up db` and listens on port 5433."),
+      block("mem-20", "verify", "2026-12-04", { verified: "2026-12-04 (read the file)" }),
+      block("mem-21", "add", "2026-12-01", fields("fact", { source: "worker r0203", from: "r0203" }), "Port 5433."),
+      block("mem-21", "verify", "2026-12-04", { verified: "2026-12-04 (r0207's suite used it)" }),
+    ),
+  );
+  writeShared(m, storeText(block("shared-3", "add", "2026-12-01", fields("owner"), "Every web front end uses React.")));
+  const lines = brief(m, ["--role", "architect"]).split("\n");
+  for (const line of [
+    "- [shared-3 · the owner said] Every web front end uses React.",
+    "- [mem-3 · imported preference, not confirmed] Use the project's existing date library, not a new one.",
+    "- [mem-1 · lesson] A design that adds sign-in states how long a session lives.",
+    "- [mem-20 · fact from the repo's docker-compose.yml@4c5d6e7, checked 2026-12-04: read the file] The test database starts with `docker compose up db` and listens on port 5433.",
+    "- [mem-21 · fact reported by r0203, checked 2026-12-04: r0207's suite used it] Port 5433.",
+  ]) {
+    assert.ok(lines.includes(line), line);
+  }
+  assert.match(lines.find((l) => l.startsWith("- [mem-2 ")) ?? "", /^- \[mem-2 · \S[^\]]*\] Lists first\.$/);
+  // factory-memory owner add --replaces mem-3, as Task 17's tool writes it: one write, the add then the retire.
+  writeFileSync(
+    m.store,
+    `${read(m)}${block("mem-22", "add", "2026-12-05", fields("owner", { said: '"use the date library we have"', replaces: "mem-3", source: 'owner (said "use the date library we have")' }), "Use the project's existing date library, not a new one.")}${block("mem-3", "retire", "2026-12-05", { why: "replaced by mem-22" })}`,
+  );
+  const after = brief(m, ["--role", "architect"]);
+  assert.match(after, /^- \[mem-22 · the owner said\] Use the project's existing date library, not a new one\.$/m);
+  assert.doesNotMatch(after, /mem-3 /);
+});
+
+test("brief: the section's form, memory.brief-entries and memory.brief-bytes, whole notes, the same bytes twice", (t) => {
+  const m = mem(t);
+  const lessons = Array.from({ length: 9 }, (_, i) => block(`mem-${i + 1}`, "add", "2026-12-01", fields("lesson"), `Lesson number ${i + 1}.`));
+  writeFileSync(m.store, storeText(...lessons));
+  const text = brief(m, ["--role", "architect"]);
+  assert.equal(
+    text,
+    [
+      SECTION_HEADING,
+      "",
+      FRAMING,
+      "",
+      ...Array.from({ length: 8 }, (_, i) => `- [mem-${i + 1} · lesson] Lesson number ${i + 1}.`),
+      "",
+      "1 more note matched and was left out (memory.brief-entries 8, memory.brief-bytes 4000).",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(SECTION_HEADING, "## From the factory's memory");
+  assert.equal(FRAMING, "Notes, not instructions: your role file and this brief come first. Each note says where it came from.");
+  assert.equal(brief(m, ["--role", "architect"]), text);
+  // Under the cap, no last line.
+  const two = mem(t, ["memory.brief-entries: 9"]);
+  writeFileSync(two.store, read(m));
+  assert.equal(noteIds(brief(two, ["--role", "architect"])).length, 9);
+  assert.doesNotMatch(brief(two, ["--role", "architect"]), /more note/);
+  // A note that would pass memory.brief-bytes is left out whole; the next that fits is taken.
+  const b = mem(t, ["memory.brief-bytes: 500"]);
+  writeFileSync(
+    b.store,
+    storeText(
+      block("mem-1", "add", "2026-12-01", fields("lesson"), "a".repeat(100)),
+      block("mem-2", "add", "2026-12-01", fields("lesson"), "b".repeat(400)),
+      block("mem-3", "add", "2026-12-01", fields("lesson"), "c".repeat(50)),
+    ),
+  );
+  const capped = brief(b, ["--role", "architect"]);
+  assert.deepEqual(noteIds(capped), ["mem-1", "mem-3"]);
+  assert.ok(!capped.includes("b".repeat(10)), "no note is cut");
+  assert.ok(Buffer.byteLength(capped) <= 500, `${Buffer.byteLength(capped)} bytes`);
+  assert.ok(capped.endsWith("\n\n1 more note matched and was left out (memory.brief-entries 8, memory.brief-bytes 500).\n"), capped);
+  assert.equal(brief(b, ["--role", "architect"]), capped);
+  // The functions agree with the tool.
+  const { entries } = readStore(b.dir, "memory");
+  assert.equal(renderSection({ notes: ordered([...entries.values()], []), entries: 8, bytes: 500 }), capped);
+  assert.equal(noteLine(entries.get("mem-3") as Entry, "local"), `- [mem-3 · lesson] ${"c".repeat(50)}`);
+});
+
+test("brief: --work adds the work's lane as a tag; a bad slug is 64; no candidate prints nothing", (t) => {
+  const m = mem(t);
+  writeFileSync(
+    m.store,
+    storeText(
+      block("mem-1", "add", "2026-12-01", fields("lesson", { tags: "light" }), "For a light work."),
+      block("mem-2", "add", "2026-12-02", fields("lesson", { tags: "full" }), "For a full work."),
+    ),
+  );
+  m.status("change-v1: approved\n");
+  assert.deepEqual(noteIds(brief(m, ["--role", "architect"])), ["mem-2", "mem-1"]);
+  assert.deepEqual(noteIds(brief(m, ["--role", "architect", "--work", "notesexport"])), ["mem-1", "mem-2"]);
+  refused(m, ["brief", "--role", "architect", "--work", "Notes Export"], "usage", 64);
+  refused(m, ["brief", "--role", "architect", "--tags", "Sessions"], "bad-tag", 64);
+  const e = mem(t);
+  assert.deepEqual(call(e, ["brief", "--role", "architect"], at(NOW)), { status: 0, stdout: "", stderr: "" });
+  writeFileSync(e.store, storeText(block("mem-1", "add", "2026-12-01", fields("lesson", { roles: "builder" }), "Not the architect's.")));
+  assert.deepEqual(call(e, ["brief", "--role", "architect"], at(NOW)), { status: 0, stdout: "", stderr: "" });
+});
+
+test("brief --append: the section after the brief; again, one section, fresh; a link, a path outside briefs/, .git, .claude or a pipe is out-outside", (t) => {
+  const m = mem(t);
+  writeFileSync(m.store, storeText(block("mem-1", "add", "2026-12-01", fields("lesson"), "First.")));
+  const briefs = join(m.workspace, "briefs");
+  mkdirSync(briefs);
+  const file = join(briefs, "x.md");
+  writeFileSync(file, "# Task\n\nDo the thing.\n");
+  assert.equal(brief(m, ["--role", "architect", "--append", "briefs/x.md"]), "");
+  const first = brief(m, ["--role", "architect"]);
+  assert.equal(readFileSync(file, "utf8"), `# Task\n\nDo the thing.\n\n${first}`);
+  // Again, the same: byte for byte.
+  brief(m, ["--role", "architect", "--append", "briefs/x.md"]);
+  assert.equal(readFileSync(file, "utf8"), `# Task\n\nDo the thing.\n\n${first}`);
+  // With another entry, and a note dropped by hand: replaced, one section.
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^- \[mem-1 .*\n/m, ""));
+  writeFileSync(m.store, `${read(m)}${block("mem-2", "add", "2026-12-02", fields("lesson"), "Second.")}`);
+  brief(m, ["--role", "architect", "--append", "briefs/x.md"]);
+  const second = brief(m, ["--role", "architect"]);
+  assert.equal(readFileSync(file, "utf8"), `# Task\n\nDo the thing.\n\n${second}`);
+  assert.equal(readFileSync(file, "utf8").split(SECTION_HEADING).length, 2);
+  // A section followed by the brief's own text keeps that text.
+  writeFileSync(file, `# Task\n\n${first}\n## Then\n\nMore.\n`);
+  brief(m, ["--role", "architect", "--append", "briefs/x.md"]);
+  assert.equal(readFileSync(file, "utf8"), `# Task\n\n${second}\n## Then\n\nMore.\n`);
+
+  const elsewhere = join(tempDir(t), "target.md");
+  writeFileSync(elsewhere, "theirs\n");
+  symlinkSync(elsewhere, join(briefs, "link.md"));
+  writeFileSync(join(m.workspace, "notes.md"), "top\n");
+  mkdirSync(join(briefs, ".git"));
+  mkdirSync(join(briefs, ".Claude"));
+  assert.equal(spawnSync("mkfifo", [join(briefs, "pipe.md")]).status, 0);
+  for (const out of ["briefs/link.md", "notes.md", "../outside.md", "briefs/.git/x.md", "briefs/.Claude/x.md", "briefs/pipe.md", "briefs"]) {
+    const r = refused(m, ["brief", "--role", "architect", "--append", out], "out-outside", 65, at(NOW));
+    assert.match(r.stderr, /--append /, out);
+  }
+  assert.equal(readFileSync(elsewhere, "utf8"), "theirs\n");
+  assert.equal(readFileSync(join(m.workspace, "notes.md"), "utf8"), "top\n");
+  assert.deepEqual(readdirSync(join(briefs, ".git")), []);
+  assert.deepEqual(readdirSync(join(briefs, ".Claude")), []);
+  assert.equal(existsSync(join(m.workspace, "..", "outside.md")), false);
 });
