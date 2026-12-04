@@ -215,6 +215,16 @@ usage: factory-guard <range>|--base-words <commit>|--words <file> [--workspace <
 usage: factory-config show|get <key>|check [--size <size>] [--workspace <dir>]
 usage: factory-metrics --work <slug> | --milestone <id> | --all [--workspace <dir>]
 usage: factory-bar show [--work <slug>] | waive <slug> <item>[,<item>] --said "<words>" | restore <slug> <item>[,<item>] [--workspace <dir>]
+usage: factory-memory add --kind lesson|works|fact|owner --roles <r>[,<r>] [--tags <t>[,<t>]] [--from <ref>[,<ref>]|none] --owner-inferred "<what>"|--inferred "<what>"|--worker <run-id>|--repo <path>@<sha7> [--measure "<m>" --baseline "<b>"] [--replaces <id>] [--open-rewrite-of <id>] --body "<text>"
+usage: factory-memory verify <id> --how "<how>" | --outcome held|no-effect|worse --evidence "<counts, run ids>"
+usage: factory-memory retire <id> --why "<why>"
+usage: factory-memory owner add [--shared] --roles <r>[,<r>] [--tags <t>[,<t>]] --said "<words>" [--replaces <id>] --body "<text>"
+usage: factory-memory owner retire <id> --said "<words>"
+usage: factory-memory list [--role <r>] [--kind <k>] [--all] [--raw]
+usage: factory-memory show <id>
+usage: factory-memory brief --role <r> [--work <slug>] [--tags <t>[,<t>]] [--append <file>]
+usage: factory-memory due
+       (each takes [--workspace <dir>]; owner add and owner retire ask the owner, through the owner gate)
 usage: factory-plan check <plan> | task <plan> <n> --out <file> | task --work <slug> <n> --out <file> | graph <plan> | graph --work <slug>
 usage: factory-tally <tally-file>
 usage: factory-branch <slug> [--workspace <dir>]

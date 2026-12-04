@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
+import { realGateIo } from "../src/lib/gate-io.ts";
 import { toolRules } from "../src/init/permissions.ts";
 import {
   APPROVERS_HELD,
@@ -24,6 +25,7 @@ import {
   requireGatedFirst,
   sessionFlagProblems,
   settingsProblems,
+  spendToken,
   tokenName,
   whoCalls,
 } from "../src/lib/owner-gate.ts";
@@ -752,4 +754,82 @@ test("(a): the terminal path and hookShipped false take no token", (t) => {
   const ws = workspaceWith(t);
   writes(gate(ws, { token: false, hookShipped: false }));
   writes(gate(ws, { token: false, table: OWN, tty: new FakeTty("y") }));
+});
+
+/** A direct call's GateIo in `ws`, as gate() makes it, its factory-version written. */
+function directIo(ws: string, over: Partial<GateIo> = {}): GateIo {
+  writeFileSync(join(ws, "factory-version"), "version: 0.5.0\n");
+  return { cwd: ws, ps: () => psText(DIRECT), selfPid: 950, home: homeOf(ws), nowMs: () => NOW * 1000 + 400, readText: () => undefined, openTty: () => undefined, ...over };
+}
+
+test("(a) spent first: spendToken takes the token for the words from the cwd's workspace, whoever calls; none with hookShipped false or from outside every workspace", (t) => {
+  const ws = workspaceWith(t);
+  const file = leaveToken(ws, NOW * 1000 + 400);
+  assert.deepEqual(spendToken(ARGV, directIo(ws, { hookShipped: false })), { argv: ARGV });
+  assert.deepEqual(spendToken(ARGV, directIo(ws, { cwd: workspaceWith(t, null) })), { argv: ARGV });
+  assert.deepEqual(spendToken(ARGV, directIo(ws, { cwd: 'a"b' })), { argv: ARGV });
+  assert.equal(existsSync(file), true);
+  const spent = spendToken(ARGV, directIo(ws, { ps: () => psText(OWN), openTty: () => new FakeTty("n") }));
+  assert.deepEqual(spent, { root: ws, argv: ARGV, token: { fresh: true } });
+  assert.deepEqual(readdirSync(gateDirOf(ws)), []);
+  assert.deepEqual(spendToken(ARGV, directIo(ws)).token, { fresh: false });
+});
+
+test("(a) spent first: gatedWrite given what spendToken took uses it and takes no token of its own; given another call's, it takes its own", (t) => {
+  const ws = workspaceWith(t);
+  const now = NOW * 1000 + 400;
+  const io = directIo(ws);
+  let written = 0;
+  const write = (): void => void written++;
+  leaveToken(ws, now);
+  const spent = spendToken(ARGV, io);
+  const second = leaveToken(ws, now);
+  gatedWrite({ workspace: ws, argv: ARGV, block: "x\n", write, spent }, io);
+  assert.equal(written, 1);
+  assert.equal(existsSync(second), true, "gatedWrite took a second token");
+  // What was spent is what counts: none spent is gate-unconfirmed though a fresh one is left after.
+  rmSync(second);
+  const none = spendToken(ARGV, io);
+  const third = leaveToken(ws, now);
+  assert.throws(() => gatedWrite({ workspace: ws, argv: ARGV, block: "x\n", write, spent: none }, io), (e: unknown) => e instanceof FactoryError && e.code === "gate-unconfirmed");
+  assert.equal(existsSync(third), true);
+  // Spent for other words, or from another workspace: gatedWrite takes its own.
+  const other = spendToken(["factory-bar", "waive", "--said", "other"], io);
+  gatedWrite({ workspace: ws, argv: ARGV, block: "x\n", write, spent: other }, io);
+  assert.equal(written, 2);
+  assert.equal(existsSync(third), false);
+  const ws2 = workspaceWith(t);
+  const elsewhere = spendToken(ARGV, directIo(ws2, { home: homeOf(ws) }));
+  leaveToken(ws, now);
+  gatedWrite({ workspace: ws, argv: ARGV, block: "x\n", write, spent: elsewhere }, io);
+  assert.equal(written, 3);
+  assert.deepEqual(readdirSync(gateDirOf(ws)), []);
+});
+
+test("realGateIo's readText: no file is undefined, a file its text; one it can't read (a folder, a link loop, no read permission) is gate-preapproved (65)", (t) => {
+  const dir = tempDir(t);
+  const io = realGateIo({ HOME: dir }, dir);
+  assert.equal(io.readText(join(dir, "settings.json")), undefined);
+  assert.equal(io.readText(join(dir, ".claude", "settings.json")), undefined);
+  writeFileSync(join(dir, "plain.json"), "{}\n");
+  assert.equal(io.readText(join(dir, "plain.json")), "{}\n");
+  mkdirSync(join(dir, "folder.json"));
+  symlinkSync(join(dir, "loop.json"), join(dir, "loop.json"));
+  const cases: [string, string][] = [
+    ["folder.json", "EISDIR"],
+    ["loop.json", "ELOOP"],
+  ];
+  if (process.getuid?.() !== 0) {
+    writeFileSync(join(dir, "locked.json"), "{}\n");
+    chmodSync(join(dir, "locked.json"), 0o000);
+    cases.push(["locked.json", "EACCES"]);
+  }
+  for (const [name, errno] of cases) {
+    assert.throws(
+      () => io.readText(join(dir, name)),
+      (e: unknown) =>
+        e instanceof FactoryError && e.code === "gate-preapproved" && e.exitCode === 65 && e.message.includes(join(dir, name)) && e.message.includes(errno) && e.message.endsWith(GATE_TAIL),
+      name,
+    );
+  }
 });

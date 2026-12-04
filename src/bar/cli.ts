@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, openSync, readFileSync, readSync, statSync, writeSync } from "node:fs";
+import { appendFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { recordedProject } from "../config/repo-record.ts";
@@ -21,11 +21,11 @@ import type { Effective } from "../config/resolve.ts";
 import { ENGINES } from "../engines/index.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
-import { gatedWrite, requireGatedFirst } from "../lib/owner-gate.ts";
-import type { GateIo, TtyIo } from "../lib/owner-gate.ts";
+import { realGateIo } from "../lib/gate-io.ts";
+import { gatedWrite, requireGatedFirst, spendToken } from "../lib/owner-gate.ts";
+import type { GateIo, SpentToken } from "../lib/owner-gate.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
-import { runOk } from "../lib/proc.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import { builderRoles } from "../run/roles.ts";
 import { workContext } from "../work/context.ts";
@@ -296,68 +296,35 @@ function ledgerOf(workspace: string): string {
   return join(dir, "progress.md");
 }
 
-/** The owner's real gate reads: `ps`, the process, HOME, the clock, the settings files and `/dev/tty`. */
-function realGateIo(env: NodeJS.ProcessEnv, cwd: string): GateIo {
-  return {
-    cwd,
-    ps: () =>
-      runOk("/bin/ps", ["-ww", "-ax", "-o", "pid=,ppid=,tty=,etime=,command="], { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).stdout,
-    selfPid: process.pid,
-    home: layout(env).home,
-    nowMs: () => Date.now(),
-    readText: (path) => {
-      try {
-        return readFileSync(path, "utf8");
-      } catch {
-        return undefined;
-      }
-    },
-    openTty: (): TtyIo | undefined => {
-      let fd: number;
-      try {
-        fd = openSync("/dev/tty", "r+");
-      } catch {
-        return undefined;
-      }
-      return {
-        write: (s) => {
-          writeSync(fd, s);
-        },
-        readLine: () => {
-          const bytes: number[] = [];
-          const one = Buffer.alloc(1);
-          for (;;) {
-            let n: number;
-            try {
-              n = readSync(fd, one, 0, 1, null);
-            } catch {
-              return undefined;
-            }
-            if (n === 0) return bytes.length === 0 ? undefined : Buffer.from(bytes).toString("utf8");
-            if (one[0] === 0x0a) return Buffer.from(bytes).toString("utf8");
-            bytes.push(one[0] ?? 0);
-          }
-        },
-        close: () => closeSync(fd),
-      };
-    },
-  };
+/** The gate's reads: the real ones, but for those the caller (a test) stands in for. */
+function gateIoOf(env: NodeJS.ProcessEnv, io: BarIo, cwd: string): GateIo {
+  const { stdout: _o, stderr: _e, lockWaitMs: _l, ...gate } = io;
+  return { ...realGateIo(env, cwd), ...gate };
 }
 
-function waive(a: Extract<BarArgs, { command: "waive" }>, argv: string[], env: NodeJS.ProcessEnv, io: BarIo, cwd: string, out: (s: string) => void): void {
+function waive(
+  a: Extract<BarArgs, { command: "waive" }>,
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  io: BarIo,
+  gate: GateIo,
+  spent: SpentToken | undefined,
+  out: (s: string) => void,
+): void {
   const l = layout(env);
   const ctx = workContext(a.workspace, env);
   const items = parseWaiverItems(a.items.join(","), { builders: builderRoles(ctx.workspace, l.pluginRoot) });
   const project = projectOf(ctx, env);
   const ledger = ledgerOf(ctx.workspace);
   const before = waivedSet(readWaivers(l, project, a.slug));
-  const { stdout: _o, stderr: _e, lockWaitMs, ...gate } = io;
+  const lockWaitMs = io.lockWaitMs;
   const block = formatWaiverBlock({ at: stamp(new Date()), kind: "waive", items, said: a.said });
   gatedWrite(
     {
       workspace: ctx.workspace,
       argv: ["factory-bar", ...argv],
       block,
+      spent,
       write: () => {
         // The ledger line goes in under the waivers' lock, once the block is written (spec 6.4).
         const after = (): void => {
@@ -377,7 +344,7 @@ function waive(a: Extract<BarArgs, { command: "waive" }>, argv: string[], env: N
         appendWaiver(l, project, a.slug, { at: "", kind: "waive", items, said: a.said }, lockWaitMs === undefined ? { after } : { lockWaitMs, after });
       },
     },
-    { ...realGateIo(env, cwd), ...gate },
+    gate,
   );
   const all = items.flatMap((i) => (i === "prototype" ? [...CHECK_ITEMS] : [i]));
   for (const item of [...new Set(all)]) if (before.has(item)) out(`note: ${item} is already waived for ${a.slug}\n`);
@@ -404,9 +371,12 @@ export function main(argv: string[], env: NodeJS.ProcessEnv = process.env, io: B
   const err = io.stderr ?? ((s: string) => void process.stderr.write(s));
   const cwd = io.cwd ?? process.cwd();
   try {
+    // A waive spends the hook's token for its words before anything can refuse it (spec 5.4).
+    const gate = argv[0] === "waive" ? gateIoOf(env, io, cwd) : undefined;
+    const spent = gate === undefined ? undefined : spendToken(["factory-bar", ...argv], gate);
     const a = parseBarArgs(argv, cwd);
     if (a.command === "waive") {
-      waive(a, argv, env, io, cwd, out);
+      waive(a, argv, env, io, gate ?? gateIoOf(env, io, cwd), spent, out);
       return 0;
     }
     if (a.command === "restore") {
