@@ -3008,7 +3008,11 @@ test("0.5.0 is released: the changelog dates it, starting with its Upgrade line 
   assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
   const section = sectionOf(changelog, heading[0]).trimStart();
   assert.ok(section.startsWith("- **Upgrade**"), "the 0.5.0 section doesn't start with its Upgrade line");
-  assert.ok((section.split("\n")[0] ?? "").includes("`0003-quality-and-memory`"), "the 0.5.0 Upgrade line doesn't name 0003-quality-and-memory");
+  const upgrade = section.split("\n")[0] ?? "";
+  assert.ok(upgrade.includes("`0003-quality-and-memory`"), "the 0.5.0 Upgrade line doesn't name 0003-quality-and-memory");
+  for (const stricter of ["`security.review-docs-and-tests: true`", "`builders.truth-edits: refuse`", "`parallel.start: wave`"]) {
+    assert.ok(upgrade.includes(stricter), `the 0.5.0 Upgrade line doesn't name a default that now checks less, with its stricter setting ${stricter} (CONTRIBUTING, Making a release, step 3)`);
+  }
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts", "0003-quality-and-memory.ts"], "a migration other than 0001, 0002 and 0003 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.5.0."), "the README's Status doesn't start `Version 0.5.0.`");
