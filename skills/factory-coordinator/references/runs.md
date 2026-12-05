@@ -72,7 +72,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
   - task reviewer: the builder's latest report; for a steered builder, each steer it was sent as well, one `--input runs/<run-id>/steer/<n>.md` each. A task review of a steered builder takes its steers as inputs, so it judges the work against what the builder was told ([supervision.md](supervision.md), Steering)
   - milestone reviewers: their kind's earlier findings, when there are any
   - verifier: every scenario file so far, each `<m>-existing.md` included; for a re-run, the files that hold its scenarios and the milestone's earlier verifier reports ([milestones.md](milestones.md))
-  - final reviewer: the deferred findings ([final-and-merge.md](final-and-merge.md))
+  - final reviewer: the deferred findings, and each sent steer of the work's builder runs, one `--input runs/<run-id>/steer/<n>.md` each, or gathered into one file when two share a name ([final-and-merge.md](final-and-merge.md))
   - decision board seats: the one current proposal file concerned and the filed reports concerned; the memory's notes come in each seat's brief, by `--role board-<seat>` ([briefs.md](briefs.md), "The memory's notes"); in round 2, every round-1 report as filed as well ([briefs.md](briefs.md))
 - **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**
