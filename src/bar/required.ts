@@ -13,7 +13,7 @@ import type { RoleKind } from "../run/roles.ts";
 import type { RunRecord } from "../run/status.ts";
 import { approvedPlan } from "../work/approved.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
-import { gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
+import { folderOf, gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
 import type { Lane, LaneEvidence } from "./lane.ts";
 import { changedPaths, instructionLinks, linkedPath, pathClass, rawEntries } from "./paths.ts";
 import { readWaivers, waivedSet, waiverFloor } from "./waivers.ts";
@@ -57,8 +57,9 @@ export type BarState = {
   /** Each check met, with the run that met it and how (`r0212 reviewed builder r0211 (3f4e5d6)`). */
   met: { check: Check; run: string; note: string }[];
   /**
-   * Each check with no counted run (`none`, `none at 3f4e5d6`, `none at or after 9a8b7c6`). For an
-   * ancestry check, `forRun` names the run whose head no counted run's base holds. A full lane whose
+   * Each check with no counted run (`none`, `none at 3f4e5d6`, `none at or after 9a8b7c6`, or
+   * `r0211's head 3f4e5d6 is not in the repo` when a sha it must test isn't there). For an ancestry check,
+   * `forRun` names the run whose head no counted run's base holds, or whose sha is gone. A full lane whose
    * plan can't be read has the entry `plan` first (`none: no plan copy at work/<slug>'s tip`, `none:
    * plan-v<n>'s <sha7> is not a commit of work/<slug> holding it`), which no waiver lifts.
    */
@@ -75,6 +76,8 @@ export type BarState = {
   earlyRuns: string[];
   /** The work's waived items, each with the owner's words from the block that waived it. */
   waived: { item: string; said: string }[];
+  /** Each check the lane requires that a waived item lifted, with its milestone, and the owner's words that lifted it. */
+  waivedChecks: { check: Check; said: string }[];
   /**
    * Each security review the docs-and-tests rule lifted (spec 5.7 item 5; R190): `docs and tests only
    * (<n> paths)`, `n` the distinct paths over the range's merged builder runs.
@@ -262,7 +265,7 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
     if (last !== String(plan.version)) {
       return { milestones: [], none: `none: plan-v${last ?? "?"}'s promoted line, after plan-v${plan.version}'s, names no <sha7>` };
     }
-    const promoted = commitOf(g, repo, plan.promoted, true);
+    const promoted = commitOf(g, repo, plan.promoted);
     const blob = promoted === undefined || tip === undefined || !isAncestor(g, repo, promoted, tip) ? undefined : fileAt(g, repo, promoted, path);
     if (blob === undefined || blobIdOf(plan.text, blob) !== blob) {
       return { milestones: [], none: `none: plan-v${plan.version}'s ${plan.promoted} is not a commit of work/${ev.slug} holding it` };
@@ -278,14 +281,6 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
 
 /** A side's mode a promotion path may have: a regular file's, or none (absent). */
 const REGULAR = new Set(["100644", "100755", "000000"]);
-
-/** A repo-relative folder setting in a tree path's form (`docs/plans`, or `""` for the top); `gatherEvidence` checked it. */
-function folderOf(c: Effective, key: string): string {
-  return (c.values.get(key)?.value ?? "")
-    .split("/")
-    .filter((part) => part !== "" && part !== ".")
-    .join("/");
-}
 
 /**
  * Whether `path` is one of `slug`'s promotion paths (5.1.3): `<promote.design-dir>/<slug>*.md`,
@@ -315,11 +310,11 @@ function firstOutside(entries: readonly { path: string; modes: [string, string] 
   return entries.find((e) => !REGULAR.has(e.modes[0]) || !REGULAR.has(e.modes[1]) || !allowed(e.path))?.path;
 }
 
-/** `ref`'s commit, by `rev-parse --verify --quiet`; `undefined` when there is none and `optional`; else `ancestry-unknown`. */
-function commitOf(g: PinnedGit, repo: string, ref: string, optional: boolean): string | undefined {
+/** `ref`'s commit, by `rev-parse --verify --quiet`; `undefined` when there is none; a git failure is `ancestry-unknown`. */
+function commitOf(g: PinnedGit, repo: string, ref: string): string | undefined {
   const r = g.read(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
   const sha = r.stdout.trim();
-  if (optional && r.status === 1 && sha === "") return undefined;
+  if (r.status === 1 && sha === "") return undefined;
   if (r.status !== 0 || !OID.test(sha)) throw unknownAncestry(`git can't read ${ref} (exit ${r.status ?? "signal"})`);
   return sha;
 }
@@ -458,7 +453,7 @@ function docsAndTests(
 }
 
 /** The waived items, each with the words of the last `waive` block that waived it. */
-function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<string>): { item: string; said: string }[] {
+export function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<string>): { item: string; said: string }[] {
   return [...items].map((item) => {
     let said = "";
     for (const ev of events) {
@@ -524,10 +519,14 @@ export function barState(o: {
 
   const plan = lane === "full" ? planMilestones(o, repo, ev) : { milestones: [] };
   const pace = paceSettings(o.c);
-  const required = requirements(lane, survey, ev, o.c, runsDir, plan.milestones).filter((q) => {
+  const words = new Map(waivedWithWords(events, items).map((w) => [w.item, w.said]));
+  const required: Requirement[] = [];
+  const waivedChecks: BarState["waivedChecks"] = [];
+  for (const q of requirements(lane, survey, ev, o.c, runsDir, plan.milestones)) {
     const item = CHECKS[q.check.name]?.item;
-    return item === undefined || !items.has(item);
-  });
+    if (item !== undefined && items.has(item)) waivedChecks.push({ check: q.check, said: words.get(item) ?? "" });
+    else required.push(q);
+  }
   // At `security.review-docs-and-tests: true` nothing is lifted and every merged head counts (S43).
   const { reqs, notRequired } = pace.reviewDocsAndTests
     ? { reqs: required, notRequired: [] }
@@ -628,7 +627,7 @@ export function barState(o: {
   }
 
   const uncovered = coordinatorCommits(o, repo, runsDir, lane, ev.tip, ev.below);
-  return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
+  return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: [...words].map(([item, said]) => ({ item, said })), waivedChecks, notRequired };
 }
 
 /** A check as the message names it: `security review`, `architecture review M2`, `task review of r0211`. */

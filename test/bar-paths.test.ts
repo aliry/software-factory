@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changedPaths, globMatch, instructionLinks, instructionPath, pathClass } from "../src/bar/paths.ts";
+import { changedPaths, globMatch, instructionLinks, instructionPath, linkedPath, pathClass } from "../src/bar/paths.ts";
 import type { PathClass } from "../src/bar/paths.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { pinnedGit } from "../src/lib/pinned-git.ts";
@@ -64,12 +64,20 @@ describe("pathClass (10.1 #22's classes)", () => {
     );
   });
 
+  test("linkedPath matches a link's target at or under it in any letter case, never a sibling sharing its prefix", () => {
+    assert.equal(linkedPath(["Words/System.md"], ["words"]), true);
+    assert.equal(linkedPath(["words/system.md"], ["Words"]), true);
+    assert.equal(linkedPath(["WORDS"], ["words"]), true);
+    assert.equal(linkedPath(["wordsmith/a.md", "word"], ["words"]), false);
+  });
+
   test("code (R186; review D, D1, D3; amendment e4)", () => {
     classes(
       [
         "src/a.ts",
         "CMakeLists.txt",
         "requirements-dev.txt",
+        "test-requirements.txt",
         "constraints.txt",
         "package.json",
         "docs/requirements.txt",

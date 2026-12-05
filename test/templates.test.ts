@@ -16,6 +16,7 @@ import { RECORDS } from "../src/upgrade/state.ts";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CURRENT = join(root, "templates/workspace");
 const LAST = join(root, "test/fixtures/templates-0.1.0/workspace");
+const LAST_RELEASE = join(root, "test/fixtures/templates-0.4.0/workspace");
 
 /** The regular files under `dir`, as sorted `/`-joined paths relative to it. */
 function files(dir: string, prefix = ""): string[] {
@@ -31,17 +32,30 @@ function files(dir: string, prefix = ""): string[] {
 const bytes = (dir: string, rel: string): Buffer | undefined =>
   existsSync(join(dir, rel)) ? readFileSync(join(dir, rel)) : undefined;
 
-test("each workspace template is the last release's, or a migration refreshes it, or it is a record", async () => {
-  const refreshed = new Set((await loadMigrations(root)).flatMap((m) => [...m.templates]));
-  const paths = [...new Set([...files(CURRENT), ...files(LAST)])].sort();
-  const changed = paths.filter((rel) => {
-    const now = bytes(CURRENT, rel);
-    const then = bytes(LAST, rel);
+/** The paths whose bytes differ between `a` and `b`, or that only one holds. */
+function changedBetween(a: string, b: string): string[] {
+  return [...new Set([...files(a), ...files(b)])].sort().filter((rel) => {
+    const now = bytes(a, rel);
+    const then = bytes(b, rel);
     return now === undefined || then === undefined || !now.equals(then);
   });
+}
+
+test("each workspace template is the last release's, or a migration refreshes it, or it is a record", async () => {
+  const refreshed = new Set((await loadMigrations(root)).flatMap((m) => [...m.templates]));
+  const changed = changedBetween(CURRENT, LAST);
   assert.ok(changed.length > 0, "0.2.0 changes some template");
   const unhandled = changed.filter((rel) => !refreshed.has(rel) && !RECORDS.includes(rel));
   assert.deepEqual(unhandled, [], "a changed template no migration refreshes and no record names");
+});
+
+test("each template changed since 0.4.0, the last release, is one 0003 refreshes or a record (R87)", async () => {
+  const m0003 = (await loadMigrations(root)).find((m) => m.id.startsWith("0003"));
+  assert.ok(m0003, "0003 is loaded");
+  const changed = changedBetween(CURRENT, LAST_RELEASE);
+  assert.ok(changed.includes(".gitignore"), `0.5.0 changes .gitignore: ${changed.join(", ")}`);
+  const unhandled = changed.filter((rel) => !m0003.templates.includes(rel) && !RECORDS.includes(rel));
+  assert.deepEqual(unhandled, [], "a template changed since 0.4.0 that 0003 doesn't refresh and no record names");
 });
 
 test("0001's copy of 0.1.0's metrics.md is the fixture's, and its new header adds worker time before the date", () => {

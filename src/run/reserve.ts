@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
-import { RATE_LIMIT_STATUSES, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
+import { RATE_LIMIT_STATUSES, rateLimitOf, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
 import type { ClaudeAccountIo, RateLimitReading, Window } from "../engines/claude.ts";
 import type { Engine } from "../engines/engine.ts";
-import { FABLE_MODEL, reserveSettings, roleBudget } from "../config/resolve.ts";
+import { reserveSettings, roleBudget } from "../config/resolve.ts";
 import type { Budget, Effective, Effort } from "../config/resolve.ts";
 import { toFactoryError } from "../lib/errors.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -252,8 +252,9 @@ export function withReading(
 export function pastLine(r: RateLimitReading | "unknown" | undefined, at: number, _nowMs: number): ReserveReason | undefined {
   if (r === undefined || r === "unknown") return "unknown";
   if (r.status === "rejected" || r.fiveHour.status === "rejected" || r.sevenDay.status === "rejected") return "rejected";
-  if (r.fiveHour.utilization * 100 >= at) return "five-hour";
-  if (r.sevenDay.utilization * 100 >= at) return "weekly";
+  // In whole hundredths, as the briefing reads it: 0.57 * 100 is 56.99… in floating point.
+  if (Math.round(r.fiveHour.utilization * 10_000) >= at * 100) return "five-hour";
+  if (Math.round(r.sevenDay.utilization * 10_000) >= at * 100) return "weekly";
   return undefined;
 }
 
@@ -349,8 +350,9 @@ function modelFailure(c: Effective, args: RunArgs, role: string, engine: Engine,
   if (args.model !== undefined) return { test: "model", key: "--model", source: "command line" };
   const fable = `engines.${engine.name}.fable`;
   const kept = c.values.get(fable);
-  // The engine's line keeping Fable there is what left the role's Fable model unmapped.
-  if (FABLE_MODEL.test(model) && kept !== undefined && kept.value !== "none") return { test: "model", key: fable, source: kept.source };
+  // The engine's line keeping Fable there is what left the role's `fable` unmapped; a full
+  // `claude-fable-*` name is the role's own line, which the table doesn't map.
+  if (model === "fable" && kept !== undefined && kept.value !== "none") return { test: "model", key: fable, source: kept.source };
   const key = `roles.${role}.model`;
   return { test: "model", key, source: c.values.get(key)?.source ?? "defaults" };
 }
@@ -376,8 +378,9 @@ function budgetOn(o: AlternativesOptions, engine: Engine): { budget?: Budget; bu
   values.set(`roles.${role}.engine`, { value: engine.name, source: "reserve" });
   const budget = roleBudget({ ...o.c, values }, role);
   if (budget !== undefined && !engine.metered.includes(budget.unit)) {
-    const [key = "", source = ""] = budget.from.split("@");
-    return { test: "budget", key, source };
+    // `<key>@<source>`, and a stage line's source holds an `@` of its own (`stage:<s>@<layer>`).
+    const at = budget.from.indexOf("@");
+    return { test: "budget", key: at < 0 ? budget.from : budget.from.slice(0, at), source: at < 0 ? "" : budget.from.slice(at + 1) };
   }
   const before = own ? undefined : roleBudget(o.c, role);
   return { ...(budget !== undefined ? { budget } : {}), budgetNone: before !== undefined && budget === undefined };
@@ -390,6 +393,8 @@ function loggedIn(o: AlternativesOptions, engine: Engine): boolean {
     return engine.ready(o.l, { ...o.io.env, ...(path !== undefined ? { PATH: path } : {}) }).state === "ok";
   }
   if (engine.name !== "claude") return true;
+  // Never reached today: Claude is the one engine that shares the coordinator's subscription, and
+  // the shared engine is never an alternative. Kept for a second such engine, with Claude then one.
   if (o.dryRun) return o.file?.loggedIn.includes(engine.name) === true;
   return workerLoggedIn(o.l, o.io.env) === "ok";
 }
@@ -720,7 +725,7 @@ export function decide(o: DecideOptions): PlanReserve | undefined {
   if (wanted && !dryRun && needsReading(file, at, nowMs)) {
     reading = readingRun(o.l, io.env, o.readingIo());
     readAt = iso((io.nowMs ?? Date.now)());
-    const got = { reading, readAt, readFrom: "reading-run" };
+    const got = { reading, readAt, readFrom: "reading" };
     fresh = got;
     // Written at once, under the lock, if newer: a start refused after it still keeps its reading.
     // One try, never a wait: a stop is not heard while this start is synchronous.
@@ -775,6 +780,7 @@ export class WorkerReadings {
   #last: { reading: RateLimitReading | "unknown"; atMs: number } | undefined;
   #writtenAtMs: number | undefined;
   #writtenFor: number | undefined;
+  #changedFor: number | undefined;
   readonly #runsDir: string;
   readonly #runId: string;
   readonly #line: number | "off";
@@ -785,10 +791,11 @@ export class WorkerReadings {
     this.#line = line;
   }
 
-  line(text: string, atMs: number): void {
+  /** One event of the worker's log, `parseLine`'s value or its line's text, read at `atMs`. */
+  line(event: unknown, atMs: number): void {
     let got: RateLimitReading | "unknown" | undefined;
     try {
-      got = readRateLimit(text);
+      got = rateLimitOf(event);
     } catch {
       return;
     }
@@ -802,12 +809,21 @@ export class WorkerReadings {
     if (this.#last !== undefined && this.#writtenFor !== this.#last.atMs) this.#write();
   }
 
-  /** The change that writes the last reading, for a write of the caller's. */
+  /**
+   * The change that writes the last reading, for a write of the caller's; the caller calls
+   * `commit` once that write has landed, so a write that fails leaves the reading to the next.
+   */
   change(f: ReserveFile | undefined): ReserveFile | undefined {
     const last = this.#last;
     if (last === undefined || this.#writtenFor === last.atMs) return f;
-    this.#writtenFor = last.atMs;
+    this.#changedFor = last.atMs;
     return withReading(f, { reading: last.reading, readAt: iso(last.atMs), readFrom: this.#runId }, this.#line);
+  }
+
+  /** The reading `change` gave is written. */
+  commit(): void {
+    if (this.#changedFor !== undefined) this.#writtenFor = this.#changedFor;
+    this.#changedFor = undefined;
   }
 
   #write(): void {
@@ -818,6 +834,7 @@ export class WorkerReadings {
       // One try, never a wait: this runs in the worker's line reader, which must not block the
       // runner (the Stopper, the time cap). A busy lock leaves the reading to the next write.
       writeReserve(this.#runsDir, (f) => this.change(f), 0);
+      this.commit();
     } catch {
       // A reading not written now: the next minute's event or the run's end writes it.
     }
@@ -861,6 +878,7 @@ export async function atRunEnd(
           },
           0,
         );
+        readings?.commit();
         return;
       } catch (e) {
         if (toFactoryError(e).code !== "lock-busy" || stopped() || Date.now() >= deadline) return;

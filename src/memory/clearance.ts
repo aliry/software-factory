@@ -165,7 +165,7 @@ const KIND_SAID: Partial<Record<HitKind, string>> = {
   "guard-value": "a scenario's guard value",
   "finding-id": "a finding id",
   "scenario-text": "a scenario's wording",
-  "report-text": "a hidden review's wording",
+  "report-text": "a hidden review's or hidden memory entry's wording",
   "role-text": "a role file's wording",
 };
 

@@ -2,7 +2,6 @@ import {
   closeSync,
   constants,
   existsSync,
-  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -25,6 +24,7 @@ import { FactoryError } from "../../lib/errors.ts";
 import { escapeControls } from "../../lib/escape.ts";
 import { checkDir, readNoFollow, readRegular } from "../../lib/no-link.ts";
 import { gateDir, sharedMemoryDir, waiversDir, waiversRoot } from "../../lib/owner-paths.ts";
+import { OWNED_MODE, makeOwned } from "../../lib/owned.ts";
 import { canonicalLoose, realpathLoose } from "../../lib/paths.ts";
 import { IMPORTED_FROM, IMPORTED_SOURCE, importEvents, parsePreferences } from "../../memory/import.ts";
 import type { Pref } from "../../memory/import.ts";
@@ -93,7 +93,6 @@ export const RESERVE_NOTE =
   "set up, where one can take them; `reserve.at: off` in the profile keeps them on Claude";
 /** The most an additions file may hold, in bytes, as the runner reads it. */
 const ADDITIONS_MAX = 16 * 1024;
-const OWNED_MODE = 0o700;
 /** The code of a workspace file 0003 reads or writes that is a link, or sits under one (65). */
 const LINKED = "workspace-link";
 const LEDGER = "ledger/progress.md";
@@ -566,42 +565,6 @@ function checkFolders(u: UpgradeContext): Folder[] {
   return missing;
 }
 
-/**
- * Makes `path` mode 0700 (spec 5.2, 5.3.1, 5.4), as `factory-init` makes it: `mkdir`, then `lstat`,
- * a link or anything but a folder refused with `code`; a folder this run made, or one `adopt` takes
- * (`checkFolders` accepted it: empty, or holding only what 0003's step 4 writes), is set to 0700,
- * whatever the umask, through a descriptor opened without following a link and checked to be the
- * folder the `lstat` saw. Any other folder there already is kept as it is.
- */
-function makeOwned(path: string, code: string, adopt = false): void {
-  let made = true;
-  try {
-    mkdirSync(path, { mode: OWNED_MODE });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    made = false;
-  }
-  const st = lstatSync(path);
-  const notOwned = (what: string): FactoryError =>
-    new FactoryError(code, `${path} is ${what}, where the factory keeps its own records; it makes none through it`, 65);
-  if (!st.isDirectory()) throw notOwned(st.isSymbolicLink() ? "a link" : "not a folder");
-  if (!made && !adopt) return;
-  const gone = made ? "no longer the folder this run made" : "no longer the folder this run checked";
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  } catch {
-    throw notOwned(gone);
-  }
-  try {
-    const open = fstatSync(fd);
-    if (open.dev !== st.dev || open.ino !== st.ino) throw notOwned(gone);
-    fchmodSync(fd, OWNED_MODE);
-  } finally {
-    closeSync(fd);
-  }
-}
-
 // Step 4: preferences.md's import.
 
 const PREFS = "preferences.md";
@@ -1058,7 +1021,7 @@ const migration: Migration = {
       mkdirSync(dirname(join(u.workspace, SETTINGS)), { recursive: true });
       writeWs(u, SETTINGS, settings.text, "settings-unreadable");
     }
-    for (const f of folders) makeOwned(f.path, f.code, f.adopt === true);
+    for (const f of folders) makeOwned(f.path, f.path, { code: f.code, adopt: f.adopt === true });
     if (prefs !== undefined) importPrefs(u, prefs.move, memoryId(u));
     const metrics = metricsPlan(u).text;
     if (metrics !== undefined) writeWs(u, METRICS, metrics);

@@ -7,6 +7,7 @@ import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
+import { localStamp } from "../lib/stamp.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 import { refuseLiveRuns } from "../run/control.ts";
@@ -162,12 +163,6 @@ function lastNext(workspace: string): string {
   return next;
 }
 
-/** A local time as the ledger writes it: `YYYY-MM-DD HH:MM`. */
-function ledgerTime(d: Date): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
 /**
  * The workspace's git, as the owner. Its commits leave out `runs/.lock`, which the upgrade holds
  * throughout, and the temp files beside it of a runner waiting for it (`runs/.lock.<pid>.tmp`), which
@@ -256,7 +251,7 @@ function upgrade(u: UpgradeContext, all: Migration[], out: Writable, err: Writab
     }
     const ledger = join(u.workspace, LEDGER);
     const before = readFileSync(ledger, "utf8");
-    const entry = [`## ${ledgerTime(new Date())} — upgrade: ${from} → ${to}`, "- run: none"];
+    const entry = [`## ${localStamp(new Date())} — upgrade: ${from} → ${to}`, "- run: none"];
     entry.push(`- result: migrations ${applied.join(", ")}`, next);
     appendFileSync(ledger, `${before.endsWith("\n") ? "" : "\n"}\n${entry.join("\n")}\n`);
     git.commit(`upgrade: ${from} → ${to}`);

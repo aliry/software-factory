@@ -11,8 +11,8 @@
 # Only then does it run src/gate/hook.ts, which answers deny, ask (leaving the token for a gated
 # command alone) or nothing.
 #
-# It fails closed: an input over 64 KiB naming a gated tool, a node that is missing or exits
-# non-zero, is answered with the fixed deny (FIXED_DENY in src/gate/hook.ts, byte for byte). It
+# It fails closed: an input over 64 KiB whose first 64 KiB names a gated tool, a node that is missing
+# or exits non-zero, is answered with the fixed deny (FIXED_DENY in src/gate/hook.ts, byte for byte). It
 # exits 0 for every answer.
 #
 # bash 3.2 (macOS's /bin/bash, which the hook names), builtins and /usr/bin/head only until node,

@@ -1,4 +1,4 @@
-import { appendFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { recordedProject } from "../config/repo-record.ts";
@@ -25,16 +25,16 @@ import { realGateIo } from "../lib/gate-io.ts";
 import { gatedWrite, requireGatedFirst, spendToken } from "../lib/owner-gate.ts";
 import type { GateIo, SpentToken } from "../lib/owner-gate.ts";
 import { layout } from "../lib/paths.ts";
+import { localStamp } from "../lib/stamp.ts";
 import type { Layout } from "../lib/paths.ts";
 import { WORK_SLUG } from "../run/args.ts";
 import { builderRoles } from "../run/roles.ts";
 import { workContext } from "../work/context.ts";
 import type { WorkContext } from "../work/context.ts";
 import { SURVEY_SLUG, describeLane } from "./lane.ts";
-import { barState } from "./required.ts";
+import { barState, waivedWithWords } from "./required.ts";
 import type { BarState, Check } from "./required.ts";
-import { CHECK_ITEMS, appendWaiver, checkSaid, formatWaiverBlock, parseWaiverItems, readWaivers, waivedSet } from "./waivers.ts";
-import type { WaiverEvent } from "./waivers.ts";
+import { CHECK_ITEMS, appendWaiver, checkSaid, formatWaiverBlock, parseWaiverItems, quoteSaid, readWaivers, waivedSet } from "./waivers.ts";
 
 /*
  * factory-bar (spec 5.1.3, 5.2, 5.4, 6.4): what the bar asks of the workspace (`show`), of a piece of
@@ -63,7 +63,7 @@ function slugOf(s: string): string {
 
 /**
  * The command line, read with no file touched: `waive` must come first (`requireGatedFirst`), each
- * subcommand takes exactly its own words, and `waive`'s items and `--said` are checked here, the
+ * subcommand takes exactly its own words, each option at most once, and `waive`'s items and `--said` are checked here, the
  * builder roles not yet known (`main` checks the items again with them). A usage error is 64.
  */
 export function parseBarArgs(argv: string[], cwd: string): BarArgs {
@@ -75,9 +75,17 @@ export function parseBarArgs(argv: string[], cwd: string): BarArgs {
       options: { work: { type: "string" }, said: { type: "string" }, workspace: { type: "string" } },
       strict: true,
       allowPositionals: true,
+      tokens: true,
     });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
+  }
+  // parseArgs keeps an option's last value; the owner may have read only its first.
+  const seen = new Set<string>();
+  for (const t of parsed.tokens) {
+    if (t.kind !== "option") continue;
+    if (seen.has(t.name)) throw usage(`--${t.name} is given twice: give each option once`);
+    seen.add(t.name);
   }
   const v = parsed.values;
   const [command, slug, items, ...extra] = parsed.positionals;
@@ -196,28 +204,6 @@ const CHECK_ORDER = [
   "final review",
 ];
 
-/** The checks a waiver item lifts, by the lane's names (5.2): `scenarios` lifts the scenario writer and the verifier. */
-function waivedChecks(lane: string, survey: boolean, item: string): string[] {
-  const out: string[] = [];
-  if (lane === "light" && item === "security-review") out.push("security review");
-  if (lane === "full") {
-    const full: Record<string, string[]> = {
-      "design-check": ["design check"],
-      "design-review": ["design review"],
-      "design-security-review": ["design security review"],
-      "architecture-review": ["architecture review"],
-      "security-review": ["security review"],
-      scenarios: ["scenario writer", "verifier"],
-      "final-review": ["final review"],
-    };
-    out.push(...(full[item] ?? []));
-  }
-  if ((lane === "survey" || survey) && item === "design-review") out.push("survey review");
-  return out;
-}
-
-const said = (s: string): string => JSON.stringify(s).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-
 function phaseOf(s: BarState, c: Check): number {
   if (c.name === "final review") return 3;
   if (c.milestone !== undefined) return 1;
@@ -236,7 +222,7 @@ function showWork(s: BarState, survey: boolean, out: (s: string) => void): void 
       return { check: m.check, text: `${name(m.check)}: missing: ${escapeControls(m.why)}${builder}` };
     }),
     ...s.notRequired.map((m) => ({ check: m.check, text: `${name(m.check)}: not required: ${m.why}` })),
-    ...s.waived.flatMap((w) => waivedChecks(s.lane, survey, w.item).map((n) => ({ check: { name: n }, text: `${n}: waived (${said(w.said)})` }))),
+    ...s.waivedChecks.map((w) => ({ check: w.check, text: `${name(w.check)}: waived (${quoteSaid(w.said)})` })),
   ];
   const milestone = (c: Check): number => Number(/^M(\d+)$/.exec(c.milestone ?? "")?.[1] ?? 0);
   const sorted = lines
@@ -256,25 +242,11 @@ function showWork(s: BarState, survey: boolean, out: (s: string) => void): void 
 }
 
 function waivedLine(w: readonly { item: string; said: string }[]): string {
-  return w.length === 0 ? "waived: none" : `waived: ${w.map((x) => `${x.item} (${said(x.said)})`).join(", ")}`;
-}
-
-/** The waived items, in `waivedSet`'s order, each with the words of the latest block that waived it. */
-function waivedNow(events: readonly WaiverEvent[]): { item: string; said: string }[] {
-  return [...waivedSet(events)].map((item) => {
-    let words = "";
-    for (const ev of events) if (ev.kind === "waive" && waivedSet([ev]).has(item)) words = ev.said ?? "";
-    return { item, said: words };
-  });
+  return w.length === 0 ? "waived: none" : `waived: ${w.map((x) => `${x.item} (${quoteSaid(x.said)})`).join(", ")}`;
 }
 
 // ---------------------------------------------------------------------------------------------
 // waive and restore
-
-const two = (n: number): string => String(n).padStart(2, "0");
-function stamp(d: Date): string {
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
 
 function projectOf(ctx: WorkContext, env: NodeJS.ProcessEnv): string {
   const project = recordedProject(ctx.workspace, env);
@@ -294,6 +266,24 @@ function ledgerOf(workspace: string): string {
   }
   if (!ok) throw new FactoryError("bad-ledger", `${escapeControls(dir)} is not a folder: factory-init makes it`, 65);
   return join(dir, "progress.md");
+}
+
+/**
+ * Appends `entry` to the ledger, a blank line before it (and a newline first when the file doesn't
+ * end in one). The open takes `O_NOFOLLOW` and `O_NONBLOCK`, so a link at the name is never followed
+ * and a FIFO never waited on while the waivers' lock is held; anything but a regular file throws.
+ */
+function appendLedger(path: string, entry: string): void {
+  const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o644);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error("not a regular file");
+    const last = Buffer.alloc(1);
+    const ends = st.size === 0 || (readSync(fd, last, 0, 1, st.size - 1) === 1 && last[0] === 0x0a);
+    writeSync(fd, `${ends ? "" : "\n"}\n${entry}\n`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The gate's reads: the real ones, but for those the caller (a test) stands in for. */
@@ -318,7 +308,10 @@ function waive(
   const ledger = ledgerOf(ctx.workspace);
   const before = waivedSet(readWaivers(l, project, a.slug));
   const lockWaitMs = io.lockWaitMs;
-  const block = formatWaiverBlock({ at: stamp(new Date()), kind: "waive", items, said: a.said });
+  // One clock read: the block the owner is shown, the block written and the ledger line all carry it.
+  const now = new Date();
+  const at = localStamp(now);
+  const block = formatWaiverBlock({ at, kind: "waive", items, said: a.said });
   gatedWrite(
     {
       workspace: ctx.workspace,
@@ -328,9 +321,9 @@ function waive(
       write: () => {
         // The ledger line goes in under the waivers' lock, once the block is written (spec 6.4).
         const after = (): void => {
-          const line = `waiver: ${a.slug} ${items.join(",")} ${said(a.said)}`;
+          const line = `waiver: ${a.slug} ${items.join(",")} ${quoteSaid(a.said)}`;
           try {
-            appendFileSync(ledger, `\n## ${stamp(new Date())} — ${line}\n`);
+            appendLedger(ledger, `## ${at} — ${line}`);
           } catch (e) {
             const file = join(l.configRoot, "waivers", project, `${a.slug}.md`);
             const why = e instanceof Error ? e.message : String(e);
@@ -341,14 +334,16 @@ function waive(
             );
           }
         };
-        appendWaiver(l, project, a.slug, { at: "", kind: "waive", items, said: a.said }, lockWaitMs === undefined ? { after } : { lockWaitMs, after });
+        const io = { now: () => now, after };
+        appendWaiver(l, project, a.slug, { at: "", kind: "waive", items, said: a.said }, lockWaitMs === undefined ? io : { ...io, lockWaitMs });
       },
     },
     gate,
   );
   const all = items.flatMap((i) => (i === "prototype" ? [...CHECK_ITEMS] : [i]));
   for (const item of [...new Set(all)]) if (before.has(item)) out(`note: ${item} is already waived for ${a.slug}\n`);
-  out(`${waivedLine(waivedNow(readWaivers(l, project, a.slug)))}\n`);
+  const events = readWaivers(l, project, a.slug);
+  out(`${waivedLine(waivedWithWords(events, waivedSet(events)))}\n`);
 }
 
 function restore(a: Extract<BarArgs, { command: "restore" }>, env: NodeJS.ProcessEnv, io: BarIo, out: (s: string) => void): void {
@@ -360,7 +355,8 @@ function restore(a: Extract<BarArgs, { command: "restore" }>, env: NodeJS.Proces
   const all = items.flatMap((i) => (i === "prototype" ? [...CHECK_ITEMS] : [i]));
   for (const item of [...new Set(all)]) if (!before.has(item)) out(`note: ${item} is not waived for ${a.slug}\n`);
   appendWaiver(l, project, a.slug, { at: "", kind: "restore", items }, io.lockWaitMs === undefined ? {} : { lockWaitMs: io.lockWaitMs });
-  out(`${waivedLine(waivedNow(readWaivers(l, project, a.slug)))}\n`);
+  const events = readWaivers(l, project, a.slug);
+  out(`${waivedLine(waivedWithWords(events, waivedSet(events)))}\n`);
 }
 
 // ---------------------------------------------------------------------------------------------

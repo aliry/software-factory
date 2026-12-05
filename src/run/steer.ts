@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import type { Writable } from "node:stream";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -78,8 +78,11 @@ export function isResultHead(head: string): boolean {
 
 const said = (hits: Hit[]): string => hits.map((h) => `${h.kind} at line ${h.where.slice(h.where.lastIndexOf(":") + 1)}`).join(", ");
 
-/** The bytes of the regular file at `file`, never through a link; `bad-steer` for anything else. */
-function readSteerFile(file: string): Buffer {
+/**
+ * The regular file at `file`, never through a link (`bad-steer` for anything else): its size, and
+ * its bytes up to `STEER_MAX + 1`, never more, so a huge file costs the runner nothing.
+ */
+function readSteerFile(file: string): { bytes: Buffer; size: number } {
   const st = lstatSync(file, { throwIfNoEntry: false });
   if (st === undefined) throw refuse("bad-steer", `no such message: ${file}`);
   if (st.isSymbolicLink()) throw refuse("bad-steer", `${file} is a link, never read through`);
@@ -91,8 +94,15 @@ function readSteerFile(file: string): Buffer {
     throw refuse("bad-steer", `${file} can't be read: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
   }
   try {
-    if (!fstatSync(fd).isFile()) throw refuse("bad-steer", `${file} is not a regular file`);
-    return readFileSync(fd);
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw refuse("bad-steer", `${file} is not a regular file`);
+    const buf = Buffer.alloc(STEER_MAX + 1);
+    let got = 0;
+    for (;;) {
+      const n = readSync(fd, buf, got, buf.length - got, null);
+      if (n === 0 || (got += n) === buf.length) break;
+    }
+    return { bytes: buf.subarray(0, got), size: Math.max(st.size, got) };
   } finally {
     closeSync(fd);
   }
@@ -112,15 +122,17 @@ export function checkSteer(o: { file: string; root?: string; open: boolean; set:
     const dir = join(o.file, "..");
     if (!checkDir(dir, o.root, "bad-steer")) throw refuse("bad-steer", `no such folder: ${dir}`);
   }
-  const bytes = readSteerFile(o.file);
+  const { bytes, size } = readSteerFile(o.file);
   if (bytes.length === 0) throw refuse("bad-steer", `${o.file} is empty`);
+  const over = bytes.length > STEER_MAX;
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // Over the limit, only the bytes read are judged: a character the cut splits is no error.
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: over });
   } catch {
     throw refuse("bad-steer", `${o.file} is not UTF-8`);
   }
-  if (bytes.length > STEER_MAX) throw refuse("steer-too-long", `the message is ${bytes.length} bytes, over ${STEER_MAX}`);
+  if (over) throw refuse("steer-too-long", `the message is ${size} bytes, over ${STEER_MAX}`);
   if (o.open) {
     if (o.set === undefined) throw new FactoryError("internal-error", "the steer check has no pattern set for an open role");
     const hits = scanText(text, "steer", withBriefPhrases(briefPatterns(o.set)));
@@ -228,10 +240,14 @@ export async function steerRun(args: SteerArgs, io: RunIo & { lockWaitMs?: numbe
   return 0;
 }
 
-/** The size and SHA-256 of steer `n`'s file, read as it is; nothing for one that can't be read. */
+/**
+ * The size and SHA-256 of steer `n`'s file, read as it is; nothing for one that can't be read, and
+ * only the size for one over `STEER_MAX` (never read whole).
+ */
 function fingerprint(file: string): { bytes: number; sha256: string } {
   try {
-    const bytes = readSteerFile(file);
+    const { bytes, size } = readSteerFile(file);
+    if (bytes.length > STEER_MAX) return { bytes: size, sha256: "" };
     return { bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
   } catch {
     return { bytes: 0, sha256: "" };

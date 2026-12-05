@@ -8,6 +8,7 @@ import { closeRun, dropRun } from "./close.ts";
 import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
+import { parseLine } from "../engines/claude.ts";
 import type { BudgetUnit, Engine, LoginStep, Meter } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import type { Collected } from "./collect.ts";
@@ -74,7 +75,8 @@ function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
  * The run's meter, fed each line of the worker's log as it comes (`onLine`), and its budget's check
  * after each line (spec 5.6.3, call 39): once the total reaches the budget, the run asks the
  * `Stopper` for `budget` (the time cap's path), and says so on stderr when that stop is the one
- * that stands. Never throws: a line reader's callback can't fail the run.
+ * that stands. A meter that throws counts no more, and a budgeted run is then stopped the same
+ * way. Never throws: a line reader's callback can't fail the run.
  */
 function metered(
   plan: Plan,
@@ -87,10 +89,12 @@ function metered(
   let checked = false;
   let broken = false;
   const onLine = (line: string, atMs: number): void => {
-    readings?.line(line, atMs);
+    // Parsed once for the readings and the meter both, when there are readings.
+    const event = readings !== undefined ? parseLine(line.trim()) : line;
+    readings?.line(event, atMs);
     if (broken) return;
     try {
-      meter.line(line);
+      meter.line(event);
       if (budget === undefined || checked) return;
       const total = meter.total()[budget.unit] ?? 0;
       if (total < budget.cap) return;
@@ -101,7 +105,14 @@ function metered(
       }
     } catch {
       broken = true;
-      r.note("the meter failed on a line of the log: the budget is no longer checked");
+      if (budget === undefined || checked) {
+        r.note("the meter failed on a line of the log: it counts no more");
+        return;
+      }
+      // A budget is never silently not held (spec 5.6.3): one the meter can't check stops the run.
+      checked = true;
+      stopper.budgetSpent();
+      r.note("the meter failed on a line of the log: the run is stopped at its budget, which it can no longer check");
     }
   };
   return { meter, onLine };
@@ -112,15 +123,26 @@ function metered(
  * and the engine's final account (from the log and its usage file), so a line the meter missed
  * still counts. Undefined when the engine meters nothing.
  */
-function spentOf(engine: Engine, meter: Meter, runDir: string, usage: string | undefined): Partial<Record<BudgetUnit, number>> | undefined {
+function spentOf(
+  engine: Engine,
+  meter: Meter,
+  runDir: string,
+  usage: string | undefined,
+  note: (text: string) => void,
+): Partial<Record<BudgetUnit, number>> | undefined {
   if (engine.metered.length === 0) return undefined;
   const total = meter.total();
+  let log: string[] = [];
+  try {
+    log = readFileSync(join(runDir, "log.jsonl"), "utf8").split("\n");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") note(`the log couldn't be read for the final account: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
+  }
   let account: Partial<Record<BudgetUnit, number>> = {};
   try {
-    const log = readFileSync(join(runDir, "log.jsonl"), "utf8").split("\n");
     account = engine.finalAccount({ log, ...(usage !== undefined ? { usage } : {}) });
   } catch {
-    // No log to read: the meter's total stands.
+    note("the engine's final account failed: what was spent is the meter's total");
   }
   const spent: Partial<Record<BudgetUnit, number>> = {};
   for (const unit of engine.metered) spent[unit] = Math.max(total[unit] ?? 0, account[unit] ?? 0);
@@ -200,7 +222,7 @@ async function claimed(
   const { meter, onLine } = metered(plan, stopper, r, readings);
   /** The final record's `spent`, once the worker ran. */
   const spent = (usage: string | undefined): { spent?: Partial<Record<BudgetUnit, number>> } => {
-    const s = spentOf(plan.engine, meter, p.runDir, usage);
+    const s = spentOf(plan.engine, meter, p.runDir, usage, (text) => r.note(text));
     return s === undefined ? {} : { spent: s };
   };
 

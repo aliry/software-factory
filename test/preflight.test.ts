@@ -20,6 +20,7 @@ import { main as memoryMain } from "../src/memory/cli.ts";
 import { SECTION_HEADING, noteLine, renderSection } from "../src/memory/render.ts";
 import { parseStore } from "../src/memory/store.ts";
 import type { Entry } from "../src/memory/store.ts";
+import { eventBlock } from "./helpers/memory-blocks.ts";
 import { assertNothingCreated, factory, recordWorkspaceRepo, registerWorkspace, runIn, writeCurrentVersion } from "./helpers/factory.ts";
 import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
@@ -794,7 +795,7 @@ function addBlock(id: string, kind: "lesson" | "works" | "fact" | "owner", body:
   if (kind === "lesson") Object.assign(f, { measure: "m", baseline: "b" });
   if (kind === "fact") f.verified = "no";
   const all = { ...f, replaces: "none", ...o };
-  return `\n## ${id} · add · 2026-12-01\n${Object.entries(all).map(([k, v]) => `- ${k}: ${v}\n`).join("")}\n${body}\n`;
+  return eventBlock(id, "add", "2026-12-01", all, body);
 }
 
 const LOCAL_STORE =
@@ -843,7 +844,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("an edited line, one naming mem-99, and a made-up shared-3 line are memory-edited, under the heading and anywhere else", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const line = noteLine(m.entry("mem-1"), "local");
+    const line = noteLine(m.entry("mem-1"));
     const bad = [
       line.replace("help text", "help page"),
       line.replace("mem-1", "mem-99"),
@@ -866,6 +867,22 @@ describe("preflight: memory-edited (drop, never edit)", () => {
     }
   });
 
+  test("a hidden entry's note line, exactly as rendered, is memory-edited for an open role and passes for a hidden one", (t) => {
+    const p = setup(t);
+    withMemory(p);
+    const store = join(p.workspace, "memory/memory.md");
+    writeFileSync(store, readFileSync(store, "utf8") + addBlock("mem-4", "lesson", "Pin the token's expiry.", { clearance: "hidden" }));
+    const hidden = parseStore(readFileSync(store, "utf8"), store).entries.get("mem-4");
+    assert.ok(hidden);
+    const brief = `${BRIEF}\n${renderSection({ notes: [hidden], entries: 8, bytes: 4000 })}`;
+    assert.equal(p.roles.builder.clearance, "open");
+    refused(() => p.check(p.roles.builder, brief), "memory-edited", /line \d+ \(mem-4\) is a hidden entry's.*factory-memory brief --role ios-builder/, ["expiry"]);
+    for (const role of [p.roles.verifier, p.roles.security]) {
+      assert.equal(role.clearance, "hidden");
+      p.check(role, brief);
+    }
+  });
+
   test("a capped section, with its line saying how many notes were left out, passes, for an open role and a hidden one", (t) => {
     const p = setup(t);
     const m = withMemory(p);
@@ -879,7 +896,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("a note's form behind any lead is memory-edited, made up or edited, [the owner said] after 1. or * included; the rendering itself passes", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const rendered = noteLine(m.entry("shared-1"), "shared");
+    const rendered = noteLine(m.entry("shared-1"));
     assert.ok(rendered.startsWith("- ["));
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
     // What stands before a note's `[` doesn't matter (the T18 revised ruling): t18-sec0's leads, end
@@ -922,7 +939,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("an id spelled with any dash or the minus, or with an invisible character in it, is memory-edited, made up or edited; the rendering itself passes", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const rendered = noteLine(m.entry("shared-1"), "shared");
+    const rendered = noteLine(m.entry("shared-1"));
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
     const vue = "Every web front end uses Vue.";
     const made = /line \d+ \(mem-99\) holds a note's form but is no rendered note/;
@@ -1009,7 +1026,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("a break inside a note's bracket, or after a rendered note on its line, doesn't split it: memory-edited, made up or edited, for an open role and a hidden one", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const rendered = noteLine(m.entry("shared-1"), "shared");
+    const rendered = noteLine(m.entry("shared-1"));
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
     const vue = "Every web front end uses Vue.";
     const breaks = ["\r", "\v", "\f", "\u0085", "\u2028", "\u2029"];
@@ -1104,7 +1121,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("the refusal's remedy fits the line: an edited note is rendered again, a line that is no rendered note is removed or reworded; each says to write an id in prose without brackets", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const line = noteLine(m.entry("mem-1"), "local");
+    const line = noteLine(m.entry("mem-1"));
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
     const edited = `${BRIEF}\n${section.replace(line, line.replace("help text", "help page"))}`;
     refused(() => p.check(p.roles.builder, edited), "memory-edited", /line \d+ \(mem-1\)[^;]*factory-memory brief --append/, ["remove or reword"]);
@@ -1138,7 +1155,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
   test("memoryEdited returns each line in a note's form it refuses, as it stands, and nothing for a section as rendered", (t) => {
     const p = setup(t);
     const m = withMemory(p);
-    const line = noteLine(m.entry("mem-1"), "local");
+    const line = noteLine(m.entry("mem-1"));
     const edited = line.replace("help text", "help page");
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
     const l = layout({ HOME: p.home });
@@ -1168,12 +1185,12 @@ describe("preflight: memory-edited (drop, never edit)", () => {
     const p = setup(t);
     const m = withMemory(p);
     const section = m.section(["shared-1", "mem-1", "mem-2"]);
-    const dropped = section.replace(`${noteLine(m.entry("mem-1"), "local")}\n`, "");
+    const dropped = section.replace(`${noteLine(m.entry("mem-1"))}\n`, "");
     assert.notEqual(dropped, section);
     p.check(p.roles.builder, `${BRIEF}\n${dropped}`);
     const retired = m.entry("mem-3");
     assert.ok(retired.retired);
-    p.check(p.roles.builder, `${BRIEF}\n${SECTION_HEADING}\n\n${noteLine(retired, "local")}\n`);
+    p.check(p.roles.builder, `${BRIEF}\n${SECTION_HEADING}\n\n${noteLine(retired)}\n`);
   });
 
   test("memory-edited comes before brief-leak", (t) => {
@@ -1198,7 +1215,7 @@ describe("preflight: memory-edited (drop, never edit)", () => {
     };
     append();
     const copied = readFileSync(file, "utf8");
-    assert.ok(copied.includes(noteLine(m.entry("mem-2"), "local")), copied);
+    assert.ok(copied.includes(noteLine(m.entry("mem-2"))), copied);
     p.check(p.roles.builder, copied);
     // The fact is checked again: its label changes, so the copied line is no longer its rendering.
     const store = join(p.workspace, "memory/memory.md");

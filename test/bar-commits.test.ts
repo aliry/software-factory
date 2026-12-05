@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { barState, barUnmet } from "../src/bar/required.ts";
@@ -455,6 +455,17 @@ describe("the coordinator's commits", () => {
     const m = barUnmet(s) ?? "";
     assert.ok(m.includes(`a commit no check covers: ${sha7(c)}`), m);
     assert.ok(!m.includes("factory-bar waive"), m);
+  });
+
+  test("a run's own-commits file that is a link naming the coordinator's commit is record-unreadable, never a pass (S64)", (t) => {
+    const f = lightWork(t);
+    const c = coordinator(f, { "src/coord.ts": "x\n" });
+    const file = join(f.workspace, "runs", "r0001", "own-commits");
+    const forged = join(f.workspace, "forged-own-commits");
+    writeFileSync(forged, `${readFileSync(file, "utf8")}${c}\n`);
+    rmSync(file);
+    symlinkSync(forged, file);
+    assert.throws(() => state(f), refusal("record-unreadable"));
   });
 
   test("a worker-chosen path is quoted by escaped and cut to 120 characters", (t) => {

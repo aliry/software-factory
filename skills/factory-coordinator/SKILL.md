@@ -81,7 +81,7 @@ The factory's tools (`factory-run`, `factory-config`, `factory-guard`, `factory-
      factory-config get auto-resume
      ```
 
-     - **At `on`** it acts: it handles what the briefing lists, restarts limit-stopped runs whose reset has passed, and continues the work. A usage reset gets a one-shot check-in of its own ([runs.md](references/runs.md)).
+     - **At `on`** it acts: it handles what the briefing lists, restarts limit-stopped runs whose reset has passed or that moved, and continues the work. A usage reset gets a one-shot check-in of its own ([runs.md](references/runs.md)).
      - **At `off`** it supervises, and starts no new work: it handles each flagged run as [runs.md](references/runs.md) says (the peek, the ledger line, a wait, a steer, a stop and continue of that same run), recovering a stuck run of the same task included, and starts, restarts or continues nothing else. Make no one-shot at a reset: a run a usage limit stopped, and the next task, wait for the owner's go.
    - **A check-in never runs a gated command** (`factory-bar waive`, `factory-memory owner …`): that waits for the owner's own turn ([quality-bar.md](references/quality-bar.md)).
    - **Moved runs** ([supervision.md](references/supervision.md), "The reserve"): a moved run that ended spent or refused is started again at once at `auto-resume: on`, reported once, and at `off` reported each time and started only at the owner's go, a login end included; a second such end of one task goes to the owner, as does a second `engine-login-failed` on one engine with no `done` there between, with the token step. A moved run that ended `timeout` with a limit message goes to the owner, with `reserve.engines` and `reserve.at` named as theirs to change.

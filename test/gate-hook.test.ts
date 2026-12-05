@@ -253,7 +253,7 @@ test("the input's cwd a subfolder of the workspace asks, as at its root", (t) =>
   assert.deepEqual(tokens(h), [tokenName(ws, ALONE_WORDS)]);
 });
 
-test("an input over 64 KiB naming a gated tool is the fixed deny, with no token and no node; one naming none says nothing", (t) => {
+test("an input over 64 KiB naming a gated tool in its first 64 KiB is the fixed deny, with no token and no node; one naming none says nothing", (t) => {
   const h = home(t);
   const ws = workspace(t);
   const node = failingNode(t);
@@ -264,6 +264,21 @@ test("an input over 64 KiB naming a gated tool is the fixed deny, with no token 
   const quiet = runGate(input(`ls ${"x".repeat(70 * 1024)}`, "default", ws), h, `${node.dir}:/usr/bin:/bin`);
   assert.equal(quiet.status, 0);
   assert.equal(quiet.stdout, "");
+  assert.equal(node.ran(), false);
+  assert.deepEqual(tokens(h), []);
+});
+
+// A known residual (README): the shim reads only the first 64 KiB, so a gated tool named past them
+// gets no answer, no token and no node, and the tool itself refuses `gate-unconfirmed`.
+test("an input over 64 KiB naming a gated tool only past its first 64 KiB says nothing, with no token and no node", (t) => {
+  const h = home(t);
+  const ws = workspace(t);
+  const node = failingNode(t);
+  const late = input(`ls ${"x".repeat(70 * 1024)}; ${ALONE}`, "default", ws);
+  assert.ok(Buffer.byteLength(late) > 65536 && !late.slice(0, 65537).includes("factory-"));
+  const r = runGate(late, h, `${node.dir}:/usr/bin:/bin`);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
   assert.equal(node.ran(), false);
   assert.deepEqual(tokens(h), []);
 });

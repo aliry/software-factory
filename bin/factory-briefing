@@ -170,12 +170,13 @@ RUN_LIMIT=8192
 
 re_run_folder='^r[0-9]{4,18}$'
 re_key='^  "([^"\\]*)": (.*)$'
-re_element='^    (.*)$'
-re_array_end='^  \](,?)$'
-re_member='^    "([^"\\]*)": (.*)$'
-re_object_end='^  \}(,?)$'
+re_nested_member='^"([^"\\]*)": (.*)$'
 re_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null|\[\]|\{\})$'
 re_member_scalar='^("([^"\\]|\\.)*"|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)$'
+# How deep a run.json's nested values may go below a top-level field (`steers`' objects and
+# `reserve`'s `windows` are 2 deep), and the indent for each depth.
+RECORD_DEPTH=3
+pads='        '
 re_id='^"(r[0-9]+)"$'
 re_role='^"([a-z]+(-[a-z]+)*)"$'
 re_state='^"(running|done|failed|stopped-limit|stopped)"$'
@@ -344,11 +345,13 @@ quote() {
 
 # Reads run.json $1 into r_id, r_role, r_state, r_pid, r_reset, r_started, r_timeout, r_stall,
 # r_reason, r_handled, r_engine and r_task (each the raw JSON value, or empty when absent). Returns
-# 1 when the file can't be read or is not JSON as the runner writes it (JSON.stringify with an indent of 2): an
-# object of scalars, arrays of scalars and objects of scalars (`usage`), one level deep; or when
-# it has a task not in TASK_FORM's shape (re_task).
+# 1 when the file can't be read or is not JSON as the runner writes it (JSON.stringify with an
+# indent of 2): an object of fields, each a scalar or a nested array or object (`usage`, `steers`,
+# `reserve`). A nested value is passed over, never read: each of its lines is checked only for
+# the indent of its depth, its commas and closes, and a scalar's form, to at most RECORD_DEPTH
+# levels below its field. Returns 1 too when the record has a task not in TASK_FORM's shape (re_task).
 read_record() {
-  local file=$1 content rest line v stage=object open=1 comma=0
+  local file=$1 content rest line v stage=object open=1 comma=0 stack='' depth pad close
   r_id='' r_role='' r_state='' r_pid='' r_reset='' r_started='' r_timeout='' r_stall='' r_reason=''
   r_handled='' r_engine='' r_task=''
   [ -f "$file" ] && [ -r "$file" ] || return 1
@@ -380,11 +383,9 @@ read_record() {
           v=${BASH_REMATCH[2]}
           comma=0
           if [ "$v" = '[' ]; then
-            stage=array
-            open=1
+            stage=nested stack=a open=1
           elif [ "$v" = '{' ]; then
-            stage=member
-            open=1
+            stage=nested stack=o open=1
           else
             case $v in *,) comma=1 v=${v%,} ;; esac
             [[ $v =~ $re_scalar ]] || return 1
@@ -407,40 +408,36 @@ read_record() {
           return 1
         fi
         ;;
-      array)
-        if [[ $line =~ $re_array_end ]]; then
+      nested)
+        # Inside a nested value $depth deep: its lines are indented 2 * (depth + 1), its close 2 * depth.
+        depth=${#stack}
+        pad=${pads:0:$((2 * depth + 2))}
+        if [ "${stack:$((depth - 1)):1}" = o ]; then close='}'; else close=']'; fi
+        if [ "$line" = "${pad:2}$close" ] || [ "$line" = "${pad:2}$close," ]; then
           [ $comma = 0 ] || return 1
           comma=0
-          [ -z "${BASH_REMATCH[1]}" ] || comma=1
+          [ "$line" = "${pad:2}$close" ] || comma=1
           open=0
-          stage=object
-        elif [[ $line =~ $re_element ]]; then
+          stack=${stack:0:$((depth - 1))}
+          [ -n "$stack" ] || stage=object
+        else
+          [ "${line:0:${#pad}}" = "$pad" ] || return 1
+          v=${line:${#pad}}
+          if [ "$close" = '}' ]; then
+            [[ $v =~ $re_nested_member ]] || return 1
+            v=${BASH_REMATCH[2]}
+          fi
           [ $open = 1 ] || [ $comma = 1 ] || return 1
           open=0
-          v=${BASH_REMATCH[1]}
           comma=0
-          case $v in *,) comma=1 v=${v%,} ;; esac
-          [[ $v =~ $re_scalar ]] || return 1
-        else
-          return 1
-        fi
-        ;;
-      member)
-        if [[ $line =~ $re_object_end ]]; then
-          [ $comma = 0 ] || return 1
-          comma=0
-          [ -z "${BASH_REMATCH[1]}" ] || comma=1
-          open=0
-          stage=object
-        elif [[ $line =~ $re_member ]]; then
-          [ $open = 1 ] || [ $comma = 1 ] || return 1
-          open=0
-          v=${BASH_REMATCH[2]}
-          comma=0
-          case $v in *,) comma=1 v=${v%,} ;; esac
-          [[ $v =~ $re_member_scalar ]] || return 1
-        else
-          return 1
+          if [ "$v" = '[' ] || [ "$v" = '{' ]; then
+            [ $depth -lt $RECORD_DEPTH ] || return 1
+            if [ "$v" = '[' ]; then stack+=a; else stack+=o; fi
+            open=1
+          else
+            case $v in *,) comma=1 v=${v%,} ;; esac
+            [[ $v =~ $re_scalar ]] || return 1
+          fi
         fi
         ;;
       *) return 1 ;;

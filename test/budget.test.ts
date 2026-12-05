@@ -86,6 +86,31 @@ test("a worker past its budget is stopped: reason budget, exit 4, the stderr lin
   assert.equal(f.git("show", "factory/r0001:work.txt"), "w");
 });
 
+test("a total equal to the budget stops the run (final fix wave)", darwin, async (t) => {
+  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, shell: usageAfterCommit([msg("msg_1", 2_000_000)]) });
+  const r = await runIn(f, "builder", [], { engines: [claudeWith([]), copilotEngine] });
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.stderr, /budget spent: 2000000 of 2000000 tokens/);
+  assert.equal(record(f, "r0001").reason, "budget");
+});
+
+test("a meter that throws stops a budgeted run with reason budget, never leaving it unchecked (final fix wave)", darwin, async (t) => {
+  const throwing: Engine = {
+    ...claudeWith([]),
+    meter: () => ({
+      line() {
+        throw new Error("a meter that fails");
+      },
+      total: () => ({}),
+    }),
+  };
+  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, shell: usageAfterCommit([msg("msg_1", 10)]) });
+  const r = await runIn(f, "builder", [], { engines: [throwing, copilotEngine] });
+  assert.equal(r.code, 4, r.stderr);
+  assert.match(r.stderr, /the meter failed on a line of the log: the run is stopped at its budget/);
+  assert.deepEqual([record(f, "r0001").state, record(f, "r0001").reason], ["stopped", "budget"]);
+});
+
 test("a subagent's tokens push a run over its budget", darwin, async (t) => {
   const usage = [msg("msg_1", 1_500_000), msg("msg_sub", 600_000, true)];
   const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, shell: usageAfterCommit(usage) });

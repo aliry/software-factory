@@ -16,6 +16,8 @@ Once the last milestone's summary and retrospective are done, the whole work bra
    factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input reviews/final/deferred.md
    ```
 
+   When any of the work's builder runs was steered, the run also takes each steer that run was sent (`sent` in its record's `steers`), one `--input runs/<run-id>/steer/<n>.md` each: the branch answers to what the builders were told besides their briefs ([supervision.md](supervision.md), Steering). Two steers of different runs share a file name (`1.md`), which the runner refuses (`input-collision`): then copy them, word for word, into one file, `reviews/final/steers.md`, each under a `## <run-id> steer <n>` line, and pass that instead.
+
 3. **File its report** as soon as it ends, as `reviews/final/<run-id>-<role>.md`.
 
 When this factory has no final reviewer, there is no review and no fix wave. The merge's test evidence then comes from a builder run that only runs the suite, as in step 3 of the merge (below).

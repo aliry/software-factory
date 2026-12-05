@@ -35,9 +35,10 @@ export const RUN_MARKER = "FACTORY_RUN";
  * The id the marker carries: the run's id qualified by its project, `<project>.<run-id>`
  * (`runMarker`). Run ids are numbered per factory, so `r0001` alone would be shared by every
  * factory's first run, and one runner would wait on, or kill, another factory's worker. It is one
- * word, so it matches as one.
+ * word, so it matches as one. A reading run's (spec 5.6.7) is `<project>.reading-<pid>`, outside
+ * the run ids' form, so no run's marker is ever its.
  */
-export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,40}\.r\d{4,}$/;
+export const RUN_ID = /^[a-z0-9][a-z0-9-]{0,40}\.(?:r\d{4,}|reading-\d{1,10})$/;
 
 /** The marker's value for run `runId` of `project`. Throws `bad-run-id` (exit 65) unless both are well formed. */
 export function runMarker(project: string, runId: string): string {

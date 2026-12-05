@@ -672,8 +672,28 @@ test("the old check-in wording is gone: no line says there is no check-in at off
       "nothing is scheduled",
       "**No check-in.**",
       "At no point is there a check-in",
+      "only tells you what finished",
     ]) {
       assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("the check-in lasts while a run is live or limit-stopped, in the owner's docs as in the skill (final fix wave)", () => {
+  const docs: [string, string][] = [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ...["README.md", "defaults/factory.md", "templates/profile.md"].map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]),
+    // The 0.5.0 entry only: an older release's entry says what that release did.
+    ["CHANGELOG.md", (readFileSync(join(root, "CHANGELOG.md"), "utf8").split(/^## 0\.4\.0/m)[0] ?? "")],
+  ];
+  const short = /(?:while (?:any|a) run is live|once no run is live)(?! or limit-stopped)/;
+  for (const [name, text] of docs) {
+    for (const sentence of text.split(/(?<=\.)\s+/)) {
+      if (!/check-in|CronDelete/.test(sentence)) continue;
+      const m = short.exec(sentence);
+      // A run's completion notice handled while another is live is the briefing's, not the check-in's span.
+      if (m !== null && !/another run is live/.test(sentence)) assert.fail(`${name} gives the check-in a shorter span: ${sentence.slice(0, 160)}`);
     }
   }
 });
@@ -3523,7 +3543,7 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`security.prompt-files`",
     "the strictest value wins",
     "list in `security.prompt-files` any file your product feeds to a model",
-    "a 20-minute check-in while any run is live, at both settings",
+    "a 20-minute check-in while any run is live or limit-stopped, at both settings",
   ]);
   assert.ok(!config.includes("override one of the plugin's"), "Role files still lets a workspace override a library role");
   assert.ok(!config.includes("deletes itself"), "auto-resume still says the check-in deletes itself");

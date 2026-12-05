@@ -9,7 +9,7 @@
  * gets no answer, so the allow rule decides (spec 5.4 point 1). For any other command naming a gated
  * tool: in any mode but `default`, `acceptEdits` and `plan` it answers `deny`; otherwise `ask`, which
  * makes the prompt over an allow rule or a grant. For a gated subcommand alone, in plain words, it
- * first leaves the token `gatedWrite` takes: `<config>/gate/<tokenName>`, holding the time in ms.
+ * first leaves the token `spendToken` takes: `<config>/gate/<tokenName>`, holding the time in ms.
  * A `cwd` that isn't absolute or doesn't resolve, or is more than WALK_MAX folders below `/` with no
  * workspace found, is `deny`, not "no workspace".
  * A command whose text holds `factory-gate` is `deny` in every mode. That is a text match only: a
@@ -30,7 +30,7 @@ export interface HookIo {
 
 export type HookAnswer = { decision: "deny" | "ask" | "none"; token?: string };
 
-/** The most of the input either half reads; more, naming a gated tool, is the fixed deny. */
+/** The most of the input either half reads; more, whose first 64 KiB names a gated tool, is the fixed deny. */
 export const INPUT_MAX = 64 * 1024;
 
 const GATED_TEXT = /factory-(?:bar|memory|gate)/;

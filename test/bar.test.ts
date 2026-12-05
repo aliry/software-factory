@@ -10,13 +10,14 @@ import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { GATE_TAIL, tokenName } from "../src/lib/owner-gate.ts";
-import type { GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
+import type { GateIo, Proc } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { barFixture, mergeRun, writeRun } from "./helpers/bar-records.ts";
 import type { BarFixture } from "./helpers/bar-records.ts";
 import { runBin } from "./helpers/cli.ts";
 import { recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { FakeTty, gateTables, psText } from "./helpers/gate-fakes.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 /*
@@ -98,41 +99,9 @@ function nothingWritten(w: W, ledger = "# Progress\n"): void {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The gate's fakes, as test/owner-gate.test.ts builds them
+// The gate's fakes (test/helpers/gate-fakes.ts)
 
-const p = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
-const LAUNCHD = p(1, 0, "??", 99999, "/sbin/launchd");
-const TERMINAL = p(400, 1, "??", 9000, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-const LOGIN = p(450, 400, "ttys003", 8000, "login -pf someone");
-const ZSH = p(500, 450, "ttys003", 8000, "-zsh");
-const CLAUDE = p(800, 500, "ttys003", 600, "claude");
-const SHELL = p(900, 800, "ttys003", 1, "/bin/zsh -c -l source ~/.claude/shell-snapshots/snapshot-zsh.sh && eval 'factory-bar waive x' < /dev/null");
-const SELF = p(950, 900, "ttys003", 0, "node /opt/plugin/src/bar/cli.ts waive x");
-const BASE = [LAUNCHD, TERMINAL, LOGIN, ZSH, CLAUDE];
-const DIRECT = [...BASE, SHELL, SELF];
-const OWN_TERMINAL = [LAUNCHD, TERMINAL, LOGIN, ZSH, { ...SELF, ppid: 500 }];
-const WRAPPED = [...BASE, SHELL, p(930, 900, "ttys003", 0, "timeout 30 factory-bar waive x"), { ...SELF, ppid: 930 }];
-
-function psText(table: Proc[]): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const etime = (s: number): string => `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
-  return `${table.map((x) => `${x.pid} ${x.ppid} ${x.tty} ${etime(x.etimeS)} ${x.command}`).join("\n")}\n`;
-}
-
-class FakeTty implements TtyIo {
-  out = "";
-  answer: string;
-  constructor(answer: string) {
-    this.answer = answer;
-  }
-  write(s: string): void {
-    this.out += s;
-  }
-  readLine(): string | undefined {
-    return this.answer;
-  }
-  close(): void {}
-}
+const { direct: DIRECT, ownTerminal: OWN_TERMINAL, wrapped: WRAPPED } = gateTables("factory-bar waive x", "node /opt/plugin/src/bar/cli.ts waive x");
 
 interface Called {
   code: number;
@@ -140,7 +109,7 @@ interface Called {
   stderr: string;
 }
 
-/** `main` in this process from the workspace, the lease naming CLAUDE, the clock at `nowMs`. */
+/** `main` in this process from the workspace, the lease naming the Claude Code process (800), the clock at `nowMs`. */
 function inProcess(w: W, argv: string[], g: { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number } = {}): Called {
   const nowMs = g.nowMs ?? 1_800_000_000_400;
   const nowS = Math.floor(nowMs / 1000);
@@ -407,14 +376,34 @@ describe("show --work", () => {
     const r = inProcess(w, waiveArgv(WORDS, "scenarios"), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
     assert.equal(r.code, 0, r.stderr);
     const lines = shown(w);
-    const writer = lines.indexOf(`scenario writer: waived ("${WORDS}")`);
-    const verifier = lines.indexOf(`verifier: waived ("${WORDS}")`);
+    const writer = lines.indexOf(`scenario writer M1: waived ("${WORDS}")`);
+    const verifier = lines.indexOf(`verifier M1: waived ("${WORDS}")`);
     assert.ok(writer > 0 && verifier === writer + 1, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("design check")) < writer, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("task review:")) > verifier, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("final review")) > verifier, lines.join("\n"));
     assert.equal(lines.filter((l) => /^(scenario writer|verifier)( M\d+)?: missing/.test(l)).length, 0, lines.join("\n"));
     assert.equal(lines.at(-1), `waived: scenarios ("${WORDS}")`);
+  });
+
+  test("a waived check prints only where the lane needs it, once per milestone (review-1 Minor 4)", (t) => {
+    const light = work(t);
+    light.status("size: small\nchange-v1: approved\n");
+    const r = inProcess(light, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(r.code, 0, r.stderr);
+    const lightLines = shown(light);
+    assert.equal(lightLines.filter((l) => l.startsWith("security review")).length, 0, lightLines.join("\n"));
+    assert.equal(lightLines.at(-1), `waived: security-review ("${WORDS}")`);
+
+    const w = work(t);
+    const plan = "# notesexport plan\n\n## Milestone 1: one\n\n### Task 1: one\n\n## Milestone 2: two\n\n### Task 2: two\n";
+    const promoted = w.commit(`work/${SLUG}`, { "docs/plans/notesexport.md": plan }, "docs: the plan");
+    w.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
+    writeFileSync(join(w.workspace, "proposals", SLUG, "plan-v1.md"), plan);
+    const waived = inProcess(w, waiveArgv(WORDS, "security-review"), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(waived.code, 0, waived.stderr);
+    const lines = shown(w).filter((l) => l.startsWith("security review"));
+    assert.deepEqual(lines, [`security review M1: waived ("${WORDS}")`, `security review M2: waived ("${WORDS}")`]);
   });
 
   describe("refusals, each 65", () => {
@@ -479,6 +468,20 @@ describe("waive: refused before the gate (64), nothing written", () => {
     const r = bar(w, ["--workspace", w.workspace, "waive", SLUG, "security-review", "--said", "x"]);
     assert.equal(r.status, 64);
     assert.match(r.stderr, /^factory-bar: usage: "waive" must come first/);
+    nothingWritten(w);
+  });
+
+  test("a repeated option: the owner may have read only its first value", (t) => {
+    const w = work(t);
+    for (const argv of [
+      [...waiveArgv(), "--said", "something else"],
+      [...waiveArgv(), "--workspace", w.workspace, "--workspace", w.workspace],
+      ["show", "--work", SLUG, "--work", SLUG],
+    ]) {
+      const r = bar(w, argv);
+      assert.equal(r.status, 64, argv.join(" "));
+      assert.match(r.stderr, /^factory-bar: usage: --(said|workspace|work) is given twice: give each option once/, argv.join(" "));
+    }
     nothingWritten(w);
   });
 
@@ -615,6 +618,30 @@ describe("the ledger line under the waivers' lock", () => {
     assert.match(r.stderr, /waiver: notesexport security-review "this export is for me alone"/);
     assert.deepEqual(blocks(w), ["waive"]);
     assert.equal(existsSync(join(w.configRoot, "waivers", PROJECT, ".lock")), false);
+  });
+
+  test("a ledger that is a link or a FIFO: ledger-unwritten (65), never followed or waited on, the waiver block kept", (t) => {
+    for (const kind of ["link", "fifo"]) {
+      const w = work(t);
+      const elsewhere = join(tempDir(t), "elsewhere.md");
+      writeFileSync(elsewhere, "# Elsewhere\n");
+      rmSync(w.ledger);
+      if (kind === "link") symlinkSync(elsewhere, w.ledger);
+      else assert.equal(spawnSync("/usr/bin/mkfifo", [w.ledger]).status, 0);
+      const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+      assert.equal(r.code, 65, `${kind}: ${r.stderr}`);
+      assert.match(r.stderr, /^factory-bar: ledger-unwritten: the waiver block was written to /, kind);
+      assert.deepEqual(blocks(w), ["waive"], kind);
+      assert.equal(readFileSync(elsewhere, "utf8"), "# Elsewhere\n", kind);
+      assert.equal(existsSync(join(w.configRoot, "waivers", PROJECT, ".lock")), false, kind);
+    }
+  });
+
+  test("a ledger with no final newline gets one before the waiver's heading", (t) => {
+    const w = work(t);
+    writeFileSync(w.ledger, "# Progress");
+    assert.equal(inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false }).code, 0);
+    assert.match(readFileSync(w.ledger, "utf8"), /^# Progress\n\n## \d{4}-\d\d-\d\d \d\d:\d\d — waiver: notesexport security-review "this export is for me alone"\n$/);
   });
 
   test("two waives in sequence keep their blocks and their ledger lines in the same order", (t) => {

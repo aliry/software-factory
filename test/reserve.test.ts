@@ -18,6 +18,7 @@ import {
   writeReserve,
 } from "../src/run/reserve.ts";
 import type { Exclusion, ReserveFile } from "../src/run/reserve.ts";
+import { RUN_ID_FORM } from "../src/run/args.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { factory, record, runIn, sink, until, writeToken } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
@@ -127,6 +128,10 @@ describe("the line and the windows", () => {
     assert.equal(pastLine(reading(0.8), 80, now), "five-hour");
     assert.equal(pastLine(reading(0.1, 0.8), 80, now), "weekly");
     assert.equal(pastLine(reading(0.79, 0.79), 80, now), undefined);
+    // At the line in whole hundredths, as the briefing reads it: 0.57 * 100 is 56.99… in floating point.
+    assert.equal(pastLine(reading(0.57), 57, now), "five-hour");
+    assert.equal(pastLine(reading(0.1, 0.58), 58, now), "weekly");
+    assert.equal(pastLine(reading(0.5699, 0.5699), 57, now), undefined);
     assert.equal(pastLine(reading(0.1, 0.1, { status: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.1, 0.1, { fiveStatus: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.35, 0.1, { status: "allowed_warning" }), 80, now), undefined);
@@ -370,7 +375,7 @@ describe("the reading", () => {
     assert.equal(rec.reserve?.reason, "five-hour");
     assert.deepEqual(rec.reserve?.windows, { fiveHour: 85, sevenDay: 20 });
     const file = fileOf(w);
-    assert.equal(file?.readFrom, "reading-run");
+    assert.equal(file?.readFrom, "reading");
     assert.ok(file?.reading !== undefined && file.reading !== "unknown" && file.reading.fiveHour.utilization === 0.85);
     const copies = readdirSync(w.workersDir).filter((n) => n.startsWith("reading-"));
     assert.equal(copies.length, 1);
@@ -380,6 +385,9 @@ describe("the reading", () => {
     assert.equal(got.env.CLAUDE_CONFIG_DIR, w.workersDir);
     assert.equal(got.env.SECRET_TOKEN, undefined, "the owner's variables don't reach the reading run");
     assert.ok(got.env.FACTORY_RUN !== undefined, "the reading run carries a marker");
+    const [, markId] = /^[a-z0-9-]+\.(.+)$/.exec(got.env.FACTORY_RUN) ?? [];
+    assert.equal(markId, `reading-${process.pid}`, "the reading run's marker is outside the run ids' form (final fix wave)");
+    assert.equal(RUN_ID_FORM.test(markId ?? ""), false);
 
     // Under 10 minutes later, the reading on file stands: no reading run.
     const again = await runIn(w.f, "builder");
@@ -620,6 +628,31 @@ describe("a worker's readings (fix 1)", () => {
     assert.equal(file.readAt, new Date(t0 + 200_000).toISOString());
   });
 
+  test("a reading takes the event the runner parsed, so a line is parsed once (final fix wave)", (t) => {
+    const runs = tempDir(t);
+    const r = new WorkerReadings(runs, "r0001", 80);
+    const parse = JSON.parse;
+    let parsed = 0;
+    JSON.parse = (...a: Parameters<typeof JSON.parse>): unknown => (parsed++, parse(...a));
+    try {
+      r.line(parse(eventLine(reading(0.5))) as unknown, Date.now());
+    } finally {
+      JSON.parse = parse;
+    }
+    assert.equal(parsed, 0, "the reading parsed the line again");
+    assert.equal((readReserve(runs)?.reading as RateLimitReading).fiveHour.utilization, 0.5);
+  });
+
+  test("a write that fails leaves the reading unwritten, so the run's end writes it (final fix wave)", (t) => {
+    const runs = tempDir(t);
+    mkdirSync(join(runs, "reserve.json", "in-the-way"), { recursive: true });
+    const r = new WorkerReadings(runs, "r0001", 80);
+    r.line(eventLine(reading(0.5)), Date.now());
+    rmSync(join(runs, "reserve.json"), { recursive: true });
+    r.flush();
+    assert.equal(readReserve(runs)?.readFrom, "r0001", "the failed write's reading was taken as written");
+  });
+
   test("a busy runs' lock never holds up the worker's line: the reading waits for the next write", (t) => {
     const runs = tempDir(t);
     writeFileSync(join(runs, ".lock"), `${process.pid}\n`);
@@ -698,6 +731,13 @@ describe("the four tests and usage-reserved (fix 1)", () => {
     assert.equal(JSON.stringify(fileOf(project)).includes("4000000"), false, "the value is never on file");
   });
 
+  test("a stage line's budget in a unit Copilot doesn't meter is named with its stage and its layer", async (t) => {
+    const staged = world(t, { profile: ["stages.building.roles.builder.run-budget: 4000000 tokens"], lines: ["stage: building"] });
+    seed(staged, { reading: reading(0.9), readAt: ago(1) });
+    const { line } = await dryLine(staged);
+    assert.match(line, /no alternative \(copilot: roles\.builder\.run-budget = 4000000 tokens \(stage:building@profile\) isn't metered there\)$/);
+  });
+
   test("Known residual 20's project lines leave the role no alternative, named by key and source", async (t) => {
     const fullName = world(t, { lines: ["roles.builder.model: claude-sonnet-4-5"] });
     seed(fullName, { reading: reading(0.9), readAt: ago(1) });
@@ -709,6 +749,19 @@ describe("the four tests and usage-reserved (fix 1)", () => {
     const failed = fileOf(fable)?.roles["security-reviewer"];
     assert.ok(failed !== undefined && "failed" in failed, JSON.stringify(failed));
     assert.deepEqual([failed.failed.copilot?.key, failed.failed.copilot?.source], ["engines.copilot.fable", "project"]);
+  });
+
+  test("a full-name Fable model the table doesn't map names roles.<role>.model and its source, never the owner's engines.copilot.fable line", async (t) => {
+    const w = world(t, {
+      profile: ["engines.copilot.fable: available", "engines.copilot.models.fable: claude-fable-9"],
+      lines: ["roles.security-reviewer.model: claude-fable-5"],
+    });
+    seed(w, { reading: reading(0.9), readAt: ago(1) });
+    assert.match((await dryLine(w, [], "security-reviewer")).line, /no alternative \(copilot: roles\.security-reviewer\.model \(project\) isn't in its table\)$/);
+    assert.equal((await runIn(w.f, "security-reviewer")).code, 0);
+    const failed = fileOf(w)?.roles["security-reviewer"];
+    assert.ok(failed !== undefined && "failed" in failed, JSON.stringify(failed));
+    assert.deepEqual([failed.failed.copilot?.key, failed.failed.copilot?.source], ["roles.security-reviewer.model", "project"]);
   });
 
   // A Copilot table line below its model's floor is `bad-config`: no run ever moves to one.

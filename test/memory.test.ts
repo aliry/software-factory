@@ -9,7 +9,7 @@ import { knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { GATE_TAIL, HOOK_SHIPPED, tokenName } from "../src/lib/owner-gate.ts";
-import type { Proc, TtyIo } from "../src/lib/owner-gate.ts";
+import type { Proc } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import { USAGE, main, parseMemoryArgs } from "../src/memory/cli.ts";
 import type { MemoryIo } from "../src/memory/cli.ts";
@@ -21,6 +21,8 @@ import { barFixture, writeRun } from "./helpers/bar-records.ts";
 import type { BarFixture } from "./helpers/bar-records.ts";
 import { runBin } from "./helpers/cli.ts";
 import { recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { FakeTty, gateTables, psText } from "./helpers/gate-fakes.ts";
+import { eventBlock } from "./helpers/memory-blocks.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -188,6 +190,7 @@ test("add's refusals each write nothing", (t) => {
   refused(m, ["add", "--kind", "lesson", "--roles", "architect", "--inferred", "x", "--from", "r0001", "--baseline", "b", ...body], "memory-kind", 64);
   refused(m, ["add", "--kind", "lesson", "--roles", "architect", "--inferred", "x", "--from", "r0001", "--measure", "m", ...body], "memory-kind", 64);
   refused(m, ["add", "--kind", "owner", "--roles", "all", "--inferred", "x", ...body], "memory-kind", 64);
+  refused(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", ...body], "memory-kind", 64);
   // memory-from-required.
   refused(m, ["add", ...LESSON, ...body], "memory-from-required", 64);
   refused(m, ["add", "--kind", "works", "--roles", "verifier", "--inferred", "x", ...body], "memory-from-required", 64);
@@ -231,7 +234,7 @@ test("add writes clearance from its sources, every fact verified: no, a lesson's
     "mem-6 added: fact, open, for builder, verifier\n",
   );
   ok(m, ["add", "--kind", "fact", "--roles", "all", "--worker", "r0001", "--body", "Port 5433."], at(NOW));
-  ok(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."], at(NOW));
+  ok(m, ["add", "--kind", "fact", "--roles", "all", "--repo", `README.md@${main7}`, "--body", "Docker is needed."], at(NOW));
   assert.equal(ok(m, ["add", ...LESSON, "--from", "r0001, mem-3", "--body", "State the session's lifetime."], at(NOW)), "mem-9 added: lesson, hidden, for architect\n");
   const { entries } = readStore(m.dir, "memory");
   const six = entries.get("mem-6");
@@ -239,7 +242,7 @@ test("add writes clearance from its sources, every fact verified: no, a lesson's
   assert.deepEqual(six?.tags, ["db", "setup"]);
   assert.equal(entries.get("mem-7")?.source, "worker r0001");
   assert.deepEqual(entries.get("mem-7")?.from, ["r0001"]);
-  assert.equal(entries.get("mem-8")?.source, "coordinator (inferred from the compose file)");
+  assert.equal(entries.get("mem-8")?.source, `repo README.md@${main7}`);
   for (const id of ["mem-6", "mem-7", "mem-8"]) assert.equal(entries.get(id)?.verified, undefined, id);
   assert.match(read(m), /## mem-6 · add · 2026-12-10\n- kind: fact\n(?:- .*\n)*- verified: no\n/);
   const nine = entries.get("mem-9");
@@ -365,7 +368,7 @@ test("due: a fact past memory.fact-days and a lesson a later run's brief carried
   };
   writeRun(m.workspace, { id: "r0001", role: "architect" });
   const lesson = (body: string, now: Date): void => void ok(m, ["add", ...LESSON, "--from", "r0001", "--body", body], at(now));
-  const fact = (body: string, now: Date): void => void ok(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "x", "--body", body], at(now));
+  const fact = (body: string, now: Date): void => void ok(m, ["add", "--kind", "fact", "--roles", "all", "--worker", "r0001", "--body", body], at(now));
   fact("checked long ago", new Date(2026, 9, 1, 12)); // mem-1
   ok(m, ["verify", "mem-1", "--how", "read it"], at(new Date(2026, 10, 19, 12))); // 21 days before NOW
   fact("checked lately", new Date(2026, 9, 1, 12)); // mem-2
@@ -656,7 +659,7 @@ test("clearance: hidden from each hidden source the coordinator names, open from
     ["an imported preference", lesson("memory/imported-preferences.md")],
     ["an open run's folder", lesson("runs/r0008/report.md")],
     ["an open entry", lesson("mem-3")],
-    ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."]],
+    ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--repo", `README.md@${m.git("rev-parse", "main").slice(0, 7)}`, "--body", "Docker is needed."]],
   ];
   for (const [what, args] of open) {
     assert.match(ok(m, args), /^mem-\d+ added: \w+, open, for /, what);
@@ -696,7 +699,7 @@ test("memory-leak: an open body with a brief phrase, a finding id or a review's 
   const cases: [string[], string, string][] = [
     [open("Ask for a security review before the design is final."), "a phrase an open brief never holds", "security"],
     [["add", ...LESSON, "--from", "r0007", "--open-rewrite-of", "mem-4", "--body", "Do not repeat SEC-notesexport-1 again."], "a finding id", "SEC"],
-    [open(`Remember: ${REVIEW_PROSE}`), "a hidden review's wording", "cookie"],
+    [open(`Remember: ${REVIEW_PROSE}`), "a hidden review's or hidden memory entry's wording", "cookie"],
   ];
   for (const [args, kind, word] of cases) {
     const r = refused(m, args, "memory-leak", 65);
@@ -716,7 +719,7 @@ test("an open add whose body quotes a hidden entry of the store is refused memor
   const words = "Rotate the signing keys every ninety days and keep each old key for one more week.";
   assert.match(ok(m, ["add", ...LESSON, "--from", "r0007", "--body", words]), /, hidden, /);
   const r = refused(m, ["add", ...LESSON, "--from", "r0008", "--body", `Remember: ${words}`], "memory-leak", 65);
-  assert.ok(r.stderr.includes("a hidden review's wording"), r.stderr);
+  assert.ok(r.stderr.includes("a hidden review's or hidden memory entry's wording"), r.stderr);
 });
 
 test("add prints an open lesson's line", (t) => {
@@ -729,10 +732,7 @@ test("add prints an open lesson's line", (t) => {
 // Rendering into briefs (spec 5.3.3, 5.3.6; S49, S50; call 10; 10.1 #10): brief and --append.
 
 /** An event's block as the tools write it: `fields` in order, an add's body after a blank line. */
-function block(id: string, event: "add" | "verify" | "retire", date: string, fields: Record<string, string>, body = ""): string {
-  const lines = Object.entries(fields).map(([k, v]) => `- ${k}: ${v}\n`).join("");
-  return `\n## ${id} · ${event} · ${date}\n${lines}${event === "add" ? `\n${body}\n` : ""}`;
-}
+const block = eventBlock;
 
 const storeText = (...blocks: string[]): string => `# Memory\n${blocks.join("")}`;
 
@@ -837,6 +837,9 @@ test("brief: labels by kind, source and check; owner add --replaces turns an imp
       block("mem-20", "verify", "2026-12-04", { verified: "2026-12-04 (read the file)" }),
       block("mem-21", "add", "2026-12-01", fields("fact", { source: "worker r0203", from: "r0203" }), "Port 5433."),
       block("mem-21", "verify", "2026-12-04", { verified: "2026-12-04 (r0207's suite used it)" }),
+      // A fact `add` can't write (its source is neither the repo nor a worker): never rendered.
+      block("mem-23", "add", "2026-12-01", fields("fact", { source: "coordinator (inferred from the compose file)" }), "Docker is needed."),
+      block("mem-23", "verify", "2026-12-04", { verified: "2026-12-04 (read it)" }),
     ),
   );
   writeShared(m, storeText(block("shared-3", "add", "2026-12-01", fields("owner"), "Every web front end uses React.")));
@@ -851,6 +854,7 @@ test("brief: labels by kind, source and check; owner add --replaces turns an imp
     assert.ok(lines.includes(line), line);
   }
   assert.match(lines.find((l) => l.startsWith("- [mem-2 ")) ?? "", /^- \[mem-2 · \S[^\]]*\] Lists first\.$/);
+  assert.ok(!lines.some((l) => l.startsWith("- [mem-23 ")), "a fact of no known source");
   // factory-memory owner add --replaces mem-3, as Task 17's tool writes it: one write, the add then the retire.
   writeFileSync(
     m.store,
@@ -906,7 +910,7 @@ test("brief: the section's form, memory.brief-entries and memory.brief-bytes, wh
   // The functions agree with the tool.
   const { entries } = readStore(b.dir, "memory");
   assert.equal(renderSection({ notes: ordered([...entries.values()], []), entries: 8, bytes: 500 }), capped);
-  assert.equal(noteLine(entries.get("mem-3") as Entry, "local"), `- [mem-3 · lesson] ${"c".repeat(50)}`);
+  assert.equal(noteLine(entries.get("mem-3") as Entry), `- [mem-3 · lesson] ${"c".repeat(50)}`);
 });
 
 test("brief: --work adds the work's lane as a tag; a bad slug is 64; no candidate prints nothing", (t) => {
@@ -977,41 +981,7 @@ test("brief --append: the section after the brief; again, one section, fresh; a 
 // what is refused before the gate runs `bin/factory-memory` as a child; every call that reaches
 // `gatedWrite` runs `main` in this process with a fake `GateIo`.
 
-const gp = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
-const G_LAUNCHD = gp(1, 0, "??", 99999, "/sbin/launchd");
-const G_TERMINAL = gp(400, 1, "??", 9000, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-const G_LOGIN = gp(450, 400, "ttys003", 8000, "login -pf someone");
-const G_ZSH = gp(500, 450, "ttys003", 8000, "-zsh");
-const G_CLAUDE = gp(800, 500, "ttys003", 600, "claude");
-const G_SHELL = gp(900, 800, "ttys003", 1, "/bin/zsh -c -l source ~/.claude/shell-snapshots/snapshot-zsh.sh && eval 'factory-memory owner add x' < /dev/null");
-const G_SELF = gp(950, 900, "ttys003", 0, "node /opt/plugin/src/memory/cli.ts owner add x");
-const G_BASE = [G_LAUNCHD, G_TERMINAL, G_LOGIN, G_ZSH, G_CLAUDE];
-const G_DIRECT = [...G_BASE, G_SHELL, G_SELF];
-const G_OWN_TERMINAL = [G_LAUNCHD, G_TERMINAL, G_LOGIN, G_ZSH, { ...G_SELF, ppid: 500 }];
-const G_WRAPPED = [...G_BASE, G_SHELL, gp(930, 900, "ttys003", 0, "timeout 30 factory-memory owner add x"), { ...G_SELF, ppid: 930 }];
-
-function psText(table: Proc[]): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const etime = (s: number): string => `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
-  return `${table.map((x) => `${x.pid} ${x.ppid} ${x.tty} ${etime(x.etimeS)} ${x.command}`).join("\n")}\n`;
-}
-
-class FakeTty implements TtyIo {
-  out = "";
-  asked = 0;
-  answer: string;
-  constructor(answer: string) {
-    this.answer = answer;
-  }
-  write(s: string): void {
-    this.out += s;
-  }
-  readLine(): string | undefined {
-    this.asked++;
-    return this.answer;
-  }
-  close(): void {}
-}
+const { direct: G_DIRECT, ownTerminal: G_OWN_TERMINAL, wrapped: G_WRAPPED } = gateTables("factory-memory owner add x", "node /opt/plugin/src/memory/cli.ts owner add x");
 
 type Gate = { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number; faultAt?: "temp-written"; beforeLock?: () => void };
 
@@ -1064,7 +1034,13 @@ const SAID = "keep the build fast";
 const ownerAdd = (extra: string[] = [], body = "Keep the build under a minute."): string[] => ["owner", "add", "--roles", "all", "--said", SAID, ...extra, "--body", body];
 
 const CONFIRMED_BLOCK = (id: string, replaces = "none"): string =>
-  `\n## ${id} · add · 2026-12-10\n- kind: owner\n- roles: all\n- tags: none\n- source: owner (said "${SAID}")\n- from: none\n- clearance: open\n- status: confirmed\n- said: "${SAID}"\n- replaces: ${replaces}\n\nKeep the build under a minute.\n`;
+  eventBlock(
+    id,
+    "add",
+    "2026-12-10",
+    { kind: "owner", roles: "all", tags: "none", source: `owner (said "${SAID}")`, from: "none", clearance: "open", status: "confirmed", said: `"${SAID}"`, replaces },
+    "Keep the build under a minute.",
+  );
 
 test("owner: refused before the gate as a child (64), nothing written: the gated subcommand not first, owner alone, --said's length, an option given twice", (t) => {
   const m = seeded(t);
@@ -1142,7 +1118,7 @@ test("owner add: what is refused is refused before the owner is asked", (t) => {
   gateRefused(m, ownerAdd(["--replaces", "mem-99"]), "memory-unknown", 65, g);
   gateRefused(m, ownerAdd(["--replaces", "shared-1"]), "memory-unknown", 65, g);
   gateRefused(m, ownerAdd([], "Ask for a security review before the design is final."), "memory-leak", 65, g);
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
   assert.equal(tty.out, "");
 });
 
@@ -1216,7 +1192,7 @@ test("owner add --replaces naming the other store's id is memory-unknown before 
   // Its own store's id is looked up there, which is read.
   gateRefused(m, ownerAdd(["--replaces", "mem-1"]), "bad-memory", 65, g);
   gateRefused(m, ownerAdd(["--shared", "--replaces", "shared-1"]), "bad-memory", 65, g);
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
 });
 
 test("owner add --replaces a confirmed owner entry revises it (spec 6.4): the add and the retire in one write", (t) => {
@@ -1264,7 +1240,7 @@ test("owner add --shared: shared-1 in the owner's store under its lock; open onl
   const tty = new FakeTty("y");
   gateRefused(m, ownerAdd(["--shared"], "Never repeat SEC-notesexport-1."), "memory-hidden-shared", 65, { table: G_OWN_TERMINAL, tty, hookShipped: false });
   gateRefused(m, ownerAdd(["--shared"], "Ask for a security review before the design is final."), "memory-leak", 65, { table: G_OWN_TERMINAL, tty, hookShipped: false });
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
   // --replaces names an entry of the store written: a local one isn't the shared store's.
   gateRefused(m, ownerAdd(["--shared", "--replaces", "mem-1"]), "memory-unknown", 65, { hookShipped: false });
   // A confirmed shared entry is revised by replacing it: shared-2, and shared-1 retired, in one write.
@@ -1305,7 +1281,7 @@ test("owner retire: a confirmed, imported or shared entry, through the gate; a l
   gateRefused(m, ["owner", "retire", "mem-2", ...said], "memory-retired", 65, g);
   gateRefused(m, ["owner", "retire", "mem-1", ...said], "memory-retired", 65, g);
   gateRefused(m, ["owner", "retire", "mem-99", ...said], "memory-unknown", 65, g);
-  assert.equal(g.tty?.asked, 0);
+  assert.equal(g.tty?.reads, 0);
 });
 
 test("owner: the shared store's folder as a link is memory-unreadable", (t) => {
