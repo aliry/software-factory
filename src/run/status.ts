@@ -12,6 +12,19 @@ export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BL
 
 export const RUN_STATES: readonly RunState[] = ["running", "done", "failed", "stopped-limit", "stopped"];
 
+/**
+ * A steer of the run (spec 5.6.4), by its number: when the runner took it (its file's time for one
+ * never reached), its size and SHA-256, and what became of it, a `refused` one with its code.
+ */
+export interface Steer {
+  n: number;
+  at: string;
+  bytes: number;
+  sha256: string;
+  outcome: "sent" | "late" | "refused" | "unsent";
+  code?: string;
+}
+
 /** `runs/<id>/run.json`: ids, codes, counts and durations, never the content of a brief or report. */
 export interface RunRecord {
   id: string;
@@ -32,6 +45,10 @@ export interface RunRecord {
   engineModel?: string;
   /** Set when the Fable rule moved the run to Opus at `xhigh` (spec 7). */
   fableFallback?: true;
+  /** Set when the run takes its prompt on its input and can be steered (spec 5.6.4). */
+  steerable?: true;
+  /** The run's steers, set at its end when its folder holds any (spec 5.6.4). */
+  steers?: Steer[];
   /** The run's time cap in minutes, set when it started (older records lack it: no cap shown). */
   timeoutMinutes?: number;
   /**

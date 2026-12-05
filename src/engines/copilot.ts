@@ -582,6 +582,8 @@ export const copilotEngine: Engine = {
   usageFile: COPILOT_USAGE_FILE,
   // C21 (2026-12-03, docs/verified-cli.md): silence PASS; meter (units: none) FAIL.
   stallMeaningful: true,
+  // C22 (2026-12-03): steering FAIL, no input flag or format.
+  steerable: false,
   metered: [],
   meter: copilotMeter,
   finalAccount: copilotFinalAccount,

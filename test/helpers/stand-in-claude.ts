@@ -14,8 +14,12 @@
  *
  * `StandInClaude` adds the reserve's shapes (Q34): `auth status` per config folder, a
  * `rate_limit_event` line, and a silent `-p` run.
+ *
+ * With `--input-format stream-json` (a steerable run, Q31), it reads its first input line before
+ * its result, then answers each further line with an `assistant` event and a `result`, until its
+ * input ends; then it exits (after `afterInput`, when given).
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, fstatSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { FakeBehavior } from "./fake-claude.ts";
 import type { CliOutput } from "./stand-in.ts";
@@ -57,6 +61,12 @@ export interface StandInClaude extends FakeBehavior {
   rateLimit?: { info: object; toolResult?: boolean; forged?: object };
   /** A `-p` run prints nothing and never ends. */
   silent?: boolean;
+  /** It writes `.factory-output/stdin.json`: `{kind, lines}`, its stdin's kind (`pipe`, `null`) and the lines it read. */
+  recordStdin?: boolean;
+  /** It writes `.factory-output/input-ended` once its input has ended (a stream-json run). */
+  inputEnded?: boolean;
+  /** A file it waits for once its input has ended, before it exits (a stream-json run). */
+  afterInput?: string;
 }
 
 function sleepForever(): never {
@@ -129,7 +139,17 @@ let written = 0;
 function line(event: object): void {
   sleepS(written === 0 ? sleeps()[0] : sleeps()[1]);
   written++;
-  process.stdout.write(`${JSON.stringify(event)}\n`);
+  // Written whole before it returns: a pipe's process.stdout is asynchronous on macOS, and a
+  // stream-json run then blocks on its input, which would hold back a long line's rest.
+  const bytes = Buffer.from(`${JSON.stringify(event)}\n`);
+  for (let at = 0; at < bytes.length; ) {
+    try {
+      at += writeSync(1, bytes, at);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      sleepS(0.01);
+    }
+  }
 }
 
 /** `entries`' usage, each id once at its largest per key: per id, in first-seen order. */
@@ -148,6 +168,65 @@ function modelPart(list: { usage: Record<string, number> }[]): Record<string, nu
 }
 
 const modelOf = (argv: string[]): string => argv[argv.indexOf("--model") + 1] ?? "";
+
+let pending = Buffer.alloc(0);
+
+/** The next line of stdin, without its newline, read in blocking steps; null at its end. */
+function readInputLine(): string | null {
+  const chunk = Buffer.alloc(65536);
+  for (;;) {
+    const nl = pending.indexOf(10);
+    if (nl >= 0) {
+      const text = pending.subarray(0, nl).toString("utf8");
+      pending = pending.subarray(nl + 1);
+      return text;
+    }
+    let n: number;
+    try {
+      n = readSync(0, chunk, 0, chunk.length, null);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EAGAIN") {
+        sleepS(0.02);
+        continue;
+      }
+      n = 0;
+    }
+    if (n === 0) {
+      if (pending.length === 0) return null;
+      const text = pending.toString("utf8");
+      pending = Buffer.alloc(0);
+      return text;
+    }
+    pending = Buffer.concat([pending, chunk.subarray(0, n)]);
+  }
+}
+
+function stdinKind(): string {
+  try {
+    const st = fstatSync(0);
+    if (st.isFIFO() || st.isSocket()) return "pipe";
+    if (st.isCharacterDevice()) return "null";
+    return "other";
+  } catch {
+    return "none";
+  }
+}
+
+function recordStdin(b: StandInClaude, lines: string[]): void {
+  if (b.recordStdin !== true) return;
+  writeFileSync(join(process.cwd(), ".factory-output/stdin.json"), `${JSON.stringify({ kind: stdinKind(), lines })}\n`);
+}
+
+const RESULT = {
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result: "Done.",
+  session_id: SESSION,
+  num_turns: 3,
+  total_cost_usd: 0.0123,
+  duration_ms: 1000,
+};
 
 const claude: CliOutput<StandInClaude> = {
   command(argv, b) {
@@ -202,17 +281,14 @@ const claude: CliOutput<StandInClaude> = {
     }
   },
   end(argv, b) {
+    const streamed = argv.includes("--input-format") && b.result !== null;
+    const lines: string[] = [];
+    if (streamed) {
+      const first = readInputLine();
+      if (first !== null) lines.push(first);
+    }
     if (b.result !== null) {
-      const base = {
-        type: "result",
-        subtype: "success",
-        is_error: false,
-        result: "Done.",
-        session_id: SESSION,
-        num_turns: 3,
-        total_cost_usd: 0.0123,
-        duration_ms: 1000,
-      };
+      const base = RESULT;
       const n = Number(process.env.STAND_IN_RESULTS ?? "");
       if (!Number.isInteger(n) || n < 1) line({ ...base, ...b.result });
       else {
@@ -235,6 +311,18 @@ const claude: CliOutput<StandInClaude> = {
         }
       }
     }
+    if (streamed) {
+      for (let next = readInputLine(); next !== null; next = readInputLine()) {
+        lines.push(next);
+        const model = modelOf(argv);
+        const text = [{ type: "text", text: "Steered." }];
+        line({ type: "assistant", message: { id: `msg-steer-${lines.length}`, type: "message", role: "assistant", model, content: text }, parent_tool_use_id: null, session_id: SESSION });
+        line({ ...RESULT, ...b.result });
+      }
+      if (b.inputEnded === true) writeFileSync(join(process.cwd(), ".factory-output/input-ended"), "ended\n");
+      if (b.afterInput !== undefined) while (!existsSync(b.afterInput)) sleepS(0.05);
+    }
+    recordStdin(b, lines);
     sleepS(sleeps()[2]);
   },
 };

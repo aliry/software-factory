@@ -31,6 +31,7 @@ import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
+import type { PatternSet } from "../guard/patterns.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -62,6 +63,7 @@ import { openInputs, preflight } from "./preflight.ts";
 import { KINDS, builderRoles, committing, composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
+import { steerableRun } from "./steer.ts";
 import type { RunRecord } from "./status.ts";
 
 /*
@@ -120,6 +122,10 @@ export interface RunIo {
   accountIo?: ClaudeAccountIo;
   /** How long the reserve's reading run may take, in ms: `READING_CAP_MS` unless a test sets it. */
   readingCapMs?: number;
+  /** How often a steerable run's relay looks in its steer folder, in ms: `STEER_LOOK_MS` unless a test sets it. */
+  steerLookMs?: number;
+  /** How long `--steer` waits for the runner's mark, in ms: `STEER_WAIT_MS` unless a test sets it. */
+  steerWaitMs?: number;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -158,6 +164,8 @@ export interface Plan {
   continues?: { from: string; took: "head" | "base" };
   brief: string;
   prompt: string;
+  /** The guard's patterns an open role's brief was checked against, which its steers are too (spec 5.6.4); none for a hidden role. */
+  set?: PatternSet;
   /** As given (absolute): staged under their basenames. */
   inputs: string[];
   /** Their real paths, as `preflight` checked them: what staging copies. */
@@ -597,6 +605,7 @@ export function prepare(given: RunArgs, io: RunIo): Plan {
     ...(continued !== undefined ? { continues: continued.continues } : {}),
     brief,
     prompt,
+    ...(set ? { set } : {}),
     inputs: args.inputs,
     inputSources,
     keptInputs,
@@ -746,6 +755,7 @@ export function engineRun(plan: Plan, p: Placed, clone = p.clone, runTmp = p.run
     runTmp,
     roleFile: join(clone, ".factory-input/role.md"),
     sessionId: plan.sessionId,
+    ...(steerableRun(plan.role, plan.engine) ? { steered: true } : {}),
   };
 }
 

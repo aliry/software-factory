@@ -206,6 +206,7 @@ usage: factory-run <role> --brief <file> (--base <commit-ish> | --continues <run
 usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]
 usage: factory-run --stop <run-id> [--workspace <dir>]
 usage: factory-run --peek <run-id> [--workspace <dir>]
+usage: factory-run --steer <run-id> --message <file> [--workspace <dir>]
 usage: factory-run --leftovers [--workspace <dir>]
 usage: factory-run --tasks <slug> [--workspace <dir>]
 usage: factory-run --drop <run-id> [--workspace <dir>]

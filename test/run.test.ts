@@ -339,7 +339,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const prompt = composePrompt(common, resolveRole("builder", f.workspace, root));
 
     const promptFile = join(clone, ".factory-input/role.md");
-    assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile }));
+    assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile, steered: true }));
     assert.equal(got.cwd, clone);
     const expected = workerSpawnEnv(f.env, {
       runTmp: `${clone}.tmp`,
