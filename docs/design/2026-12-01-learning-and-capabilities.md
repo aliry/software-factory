@@ -763,7 +763,7 @@ Each a problem line in today's form, `<code>: <key> = <value>  (<source>)`, and 
 | `builders.truth-edits` | `bad-value` | not `allow` or `refuse` |
 | `parallel.start` | `bad-value` | not `eager` or `wave` |
 | `security.review-docs-and-tests` | `bad-value` | not `false` or `true` |
-| `security.prompt-files` | `bad-value` | not `none`, nor globs separated by `,`, each not empty, not absolute, not `~`-based, with no `..` part |
+| `security.prompt-files` | `bad-value` | not `none`, nor globs separated by `,`, each not empty, not absolute, not `~`-based, with no `..` part, no trailing `/` and no `[ ] { }` (advising `<folder>/**`) |
 
 **Where the lines are read.** Shape, preset and size lines sit only in the defaults (`checkPlacement` refuses them elsewhere as `defaults-only-key`, as today), so a shape is checked in the defaults alone; a stage line may sit at any layer. `resolveLayers` keeps only each key's winner, so these rows read each layer's own lines in a pass of their own, before the layers are merged: "the same way" means each line on its own, at every layer, latent or not. A profile's `stages.exploring.roles.verifier.effort: low` is a problem in a project at `building`, since it would lower every project that moves to `exploring`. The floor's values are the defaults' **base** lines, `roles.<role>.model` and `.effort` in `defaults/factory.md`'s block, never their stage lines (`stages.hardening`'s `xhigh` raises; it isn't the floor), and never a layer above. The message says what to do:
 

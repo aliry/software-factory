@@ -309,8 +309,20 @@ const PACE_VALUES: ReadonlyMap<string, { fast: string; strict: string }> = new M
   ["parallel.start", { fast: "eager", strict: "wave" }],
   [REVIEW_DOCS, { fast: "false", strict: "true" }],
 ]);
-/** `security.prompt-files`' value: `none`, or globs separated by `,`, each repo-relative (`isRepoRelative`). */
-const isPromptFiles = (v: string): boolean => v === "none" || v.split(",").every((g) => isRepoRelative(g.trim()));
+/**
+ * A `security.prompt-files` glob `globMatch` can't read as written: a trailing `/` (it matches the
+ * folder's own path, never a file in it) or a `[ ] { }` (each matches only itself).
+ */
+const isMisreadGlob = (g: string): boolean => g.endsWith("/") || /[[\]{}]/.test(g);
+/** `security.prompt-files`' advice for a glob `isMisreadGlob` refuses. */
+const MISREAD_GLOB_ADVICE = " — a folder is <folder>/**, and a glob takes no [ ] { }";
+/** `security.prompt-files`' value: `none`, or globs separated by `,`, each repo-relative (`isRepoRelative`) and not misread (`isMisreadGlob`). */
+const isPromptFiles = (v: string): boolean =>
+  v === "none" ||
+  v.split(",").every((g) => {
+    const glob = g.trim();
+    return isRepoRelative(glob) && !isMisreadGlob(glob);
+  });
 const isPaceValue =
   (key: string) =>
   (v: string): boolean => {
@@ -960,7 +972,9 @@ export function validate(
   for (const key of PACE_KEYS) {
     const check = PLAIN.get(key);
     for (const line of paceLines(c, key)) {
-      if (check && !check(line.value)) problems.push(`bad-value: ${key} = ${line.value}  (${line.source})`);
+      if (!check || check(line.value)) continue;
+      const misread = key === PROMPT_FILES && line.value.split(",").some((g) => isMisreadGlob(g.trim()));
+      problems.push(`bad-value: ${key} = ${line.value}  (${line.source})${misread ? MISREAD_GLOB_ADVICE : ""}`);
     }
   }
   for (const { role, engine, model, id } of enginesOfRoles(c, engines)) {

@@ -87,6 +87,18 @@ test("a bad security.prompt-files line is bad-value and requires every review", 
   }
 });
 
+test("a security.prompt-files glob with a trailing / or [ ] { } matches nothing it seems to: bad-value, advising <folder>/**", (t) => {
+  for (const bad of ["llm/", "llm/*.md,prompts/", "llm/[ab].md", "llm/{a,b}.md", "llm/{x}.md"]) {
+    const s = setup(t, [...VALID, `security.prompt-files: ${bad}`]);
+    const c = load(s);
+    const line = problemsOf(c, s.l).find((p) => p.startsWith("bad-value: security.prompt-files = "));
+    assert.equal(line, `bad-value: security.prompt-files = ${bad}  (project) — a folder is <folder>/**, and a glob takes no [ ] { }`, bad);
+    assert.equal(paceSettings(c).reviewDocsAndTests, true, bad);
+  }
+  const good = setup(t, [...VALID, "security.prompt-files: llm/**,prompts/*.md"]);
+  assert.deepEqual(problemsOf(load(good), good.l), []);
+});
+
 test("the strictest value among the lines wins, with every line in show", (t) => {
   const wave = setup(t, [...VALID, "parallel.start: eager"], ["parallel.start: wave"]);
   assert.deepEqual(load(wave).values.get("parallel.start"), { value: "wave", source: "profile" });
