@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 import type { Effective } from "../config/resolve.ts";
 import { loadPatterns } from "../guard/patterns.ts";
+import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { HitKind } from "../guard/scan.ts";
 import { FINDING_ID } from "../guard/text.ts";
@@ -169,13 +170,32 @@ const KIND_SAID: Partial<Record<HitKind, string>> = {
 };
 
 /**
- * Refuses an open entry's `body` that holds what an open brief may not (`memory-leak`, 65), naming
- * each hit's kind and line, never its text. The set is preflight's for an open brief (spec 5.3.5
+ * The set `leakCheck` checks an open entry's body against: preflight's for an open brief (spec 5.3.5
  * point 3): the guard's (`loadPatterns`, no cache written), every role file's 10-word runs kept,
- * with `BRIEF_PHRASES` added, less `guard.allow`.
+ * with `BRIEF_PHRASES` added, less `guard.allow`. `memory: false` leaves the store's hidden bodies
+ * out, and `workspaceRoles` stands for the workspace's role files (`loadPatterns`): 0003's import,
+ * and 0003 deriving its events again beside the store it wrote, judge as the import did.
+ */
+export function leakSet(
+  workspace: string,
+  c: Effective,
+  env: NodeJS.ProcessEnv,
+  o: { memory?: boolean; workspaceRoles?: { drop: string[]; add: string[] } } = {},
+): PatternSet {
+  const roles = o.workspaceRoles === undefined ? {} : { workspaceRoles: o.workspaceRoles };
+  return withBriefPhrases(loadPatterns(workspace, c, env, { writeCache: false, memory: o.memory !== false, ...roles }));
+}
+
+/**
+ * Refuses an open entry's `body` that holds what an open brief may not (`memory-leak`, 65), naming
+ * each hit's kind and line, never its text, against `leakSet`'s set with the store's hidden bodies.
  */
 export function leakCheck(body: string, workspace: string, c: Effective, env: NodeJS.ProcessEnv): void {
-  const set = withBriefPhrases(loadPatterns(workspace, c, env, { writeCache: false }));
+  leakCheckIn(body, leakSet(workspace, c, env));
+}
+
+/** `leakCheck` against a set built already (`leakSet`), so a caller checking many bodies builds it once. */
+export function leakCheckIn(body: string, set: PatternSet): void {
   const hits = scanText(body, "memory", set);
   if (hits.length === 0) return;
   const said = hits.map((h) => `${KIND_SAID[h.kind] ?? h.kind} at line ${h.where.slice(h.where.lastIndexOf(":") + 1)}`).join(", ");

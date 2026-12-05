@@ -46,13 +46,15 @@ const NOTES = migration.notes.map((n) => `note: ${n}`);
 /**
  * 0003's lines in a dry run on `w`, a 0.3.0 workspace: its settings hold 0.5.0's rules already
  * (`coordinatorRules` and `coordinatorDeny` are the current ones), so it has no merge; the owner's
- * folders are yet to be made and there is no `.gitignore`.
+ * folders are yet to be made, the template's `preferences.md` is moved (R173) and there is no
+ * `.gitignore`.
  */
 function plan0003(w: W): string[] {
   return [
     `migration ${quality0003.id}: ${quality0003.summary}`,
     "  write memory/",
     ...["memory", "waivers", `waivers/${PROJECT}`, "gate"].map((f) => `  write ${w.p.config}/${f}/`),
+    "  move preferences.md -> memory/imported-preferences.md",
     "  add-lines .gitignore",
     ...quality0003.notes.map((n) => `note: ${n}`),
     `note: ${RESERVE_NOTE}`,
@@ -95,7 +97,7 @@ function shout(path: string, root: string): string {
 
 /**
  * A workspace as 0.3.0's `factory-init` made it: its repo and project recorded, the settings
- * `factory-init` wrote with 0.3.0's rules, and a `factory-version`
+ * `factory-init` wrote with 0.3.0's rules, the template's `preferences.md`, and a `factory-version`
  * that lists 0001 alone, committed. `lines` go in factory.md's block. With `shout`, the rules spell
  * the repo and the home folder in capitals (`shout`), as `factory-init` wrote them from a path typed
  * in another case, while the workspace records the repo as the file system spells it.
@@ -117,6 +119,7 @@ function workspace030(t: TestContext, o: { lines?: string[]; shout?: boolean } =
   writeFileSync(join(ws, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
   writeFactoryVersion(ws, { madeBy: "0.3.0", upgradedBy: "0.3.0", migrations: ["0001-coordinator-settings"] });
   writeFileSync(join(ws, "ledger/progress.md"), "# Progress\n\n## 2026-11-30 09:00 — M1 merged\n- next: intake\n");
+  writeFileSync(join(ws, "preferences.md"), readFileSync(join(root, "test/fixtures/templates-0.4.0/workspace/preferences.md"), "utf8").replace("{{project}}", PROJECT));
   const git = (...args: string[]): string => runOk("git", ["-C", ws, ...args], { env }).stdout.trim();
   git("add", "-A");
   git("commit", "-q", "-m", "setup: factory created");
@@ -208,6 +211,10 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
     readFileSync(join(w.ws, "factory-version"), "utf8"),
     `made-by: 0.3.0\nupgraded-by: ${v}\nmigration: 0001-coordinator-settings\nmigration: ${ID}\nmigration: ${quality0003.id}\n`,
   );
+  // The template's preferences.md, with no entry, is moved and nothing is imported (R173).
+  assert.equal(existsSync(join(w.ws, "preferences.md")), false);
+  assert.ok(existsSync(join(w.ws, "memory/imported-preferences.md")));
+  assert.equal(existsSync(join(w.ws, "memory/memory.md")), false, "no store written");
   assert.equal(w.git("status", "--porcelain"), "");
   assert.equal(w.git("log", "-1", "--format=%s"), `upgrade: 0.3.0 → ${v}`);
 

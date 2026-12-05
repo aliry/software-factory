@@ -47,8 +47,8 @@ const PLAN_0002 = [
 ];
 /**
  * 0003's lines in a dry run that plans it on a 0.1.0 workspace under `home`: 0.1.0's settings lack
- * 0.5.0's rules, the owner's folders are yet to be made, `.gitignore` lacks 0.5.0's lines, and
- * `extra` are its other changes, after the folders.
+ * 0.5.0's rules, the owner's folders are yet to be made, the template's `preferences.md` is moved
+ * (R173), `.gitignore` lacks 0.5.0's lines, and `extra` are its other changes, after the move.
  */
 function plan0003(home: string, extra: string[] = []): string[] {
   const config = realpathSync(layout({ HOME: home }).configRoot);
@@ -57,6 +57,7 @@ function plan0003(home: string, extra: string[] = []): string[] {
     "  merge .claude/settings.json",
     "  write memory/",
     ...["memory", "waivers", "waivers/sample-app", "gate"].map((f) => `  write ${config}/${f}/`),
+    "  move preferences.md -> memory/imported-preferences.md",
     ...extra,
     "  add-lines .gitignore",
     ...quality0003.notes.map((n) => `note: ${n}`),
@@ -185,6 +186,10 @@ test("0001 applied twice changes nothing the second time, and its dry run change
     assert.equal(readFileSync(join(w.ws, rel), "utf8"), readFileSync(join(root, "templates/workspace", rel), "utf8"), rel);
   }
   assert.equal(settingsOf(w).permissions.defaultMode, "acceptEdits", "set, since it was absent");
+  // The template's preferences.md, with no entry, is moved and nothing is imported (R173).
+  assert.equal(existsSync(join(w.ws, "preferences.md")), false);
+  assert.ok(existsSync(join(w.ws, "memory/imported-preferences.md")));
+  assert.equal(existsSync(join(w.ws, "memory/memory.md")), false, "no store written");
   assert.equal(w.git("status", "--porcelain"), "", "everything is committed");
   assert.deepEqual(w.git("log", "--format=%s").split("\n"), [`upgrade: unrecorded → ${v}`, "setup: factory created"]);
   const l1 = listing(w.ws);

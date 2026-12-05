@@ -358,6 +358,24 @@ function checkScenarioFormat(file: string, text: string): void {
   }
 }
 
+/** Adds a hidden memory entry's `body` to `set`: its finding ids, less `set.allow`, and its prose shingles, as a review's. */
+function addHiddenBody(set: PatternSet, body: string): void {
+  for (const id of allMatches(FINDING_ID, body)) addSeq(set.findingIds, tokens(id), set.allow);
+  for (const piece of prosePieces(body)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
+}
+
+/**
+ * `set` with `bodies` added as hidden memory entries' bodies are (`loadPatterns`), less
+ * `guard.allow` (`set.allow`): what 0003's import judges an entry against when others of the same
+ * import are hidden, as `add` would judge it against them in the store.
+ */
+export function withHiddenBodies(set: PatternSet, bodies: readonly string[]): PatternSet {
+  let out: PatternSet = { ...set, findingIds: [...set.findingIds], reportShingles: new Set(set.reportShingles) };
+  for (const body of bodies) addHiddenBody(out, body);
+  for (const a of set.allow) out = withoutShingles(out, a);
+  return out;
+}
+
 /** `set` without the shingles that occur in `text` (an allowed entry). */
 export function withoutShingles(set: PatternSet, text: string): PatternSet {
   const known = shingles(tokens(text));
@@ -390,8 +408,13 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  * - the finding ids and prose shingles of every hidden entry's body in the workspace's memory store
  *   (`memory/memory.md`), active or retired, never an open entry's (spec 5.3.5 point 2): read as a
  *   review's prose is, less nothing, since an entry has no run or base. A store that can't be read
- *   is refused as `readStore` refuses it (`memory-unreadable`, `bad-memory`, 65)
- * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
+ *   is refused as `readStore` refuses it (`memory-unreadable`, `bad-memory`, 65). `memory: false`
+ *   leaves the store out: 0003's import decides its entries' clearance with the store empty, and
+ *   0003 deriving them again, from the moved file, beside the store the import wrote
+ *   (`checkImportLeft`), must judge them as the import did, not by their own bodies in that store
+ * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's; with
+ *   `workspaceRoles`, the workspace's less the files it `drop`s, and its `add` texts read as more
+ *   (0003's dry run: the role files as its step 1 leaves them)
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
  *
@@ -403,7 +426,7 @@ export function loadPatterns(
   workspace: string,
   c: Effective,
   env: NodeJS.ProcessEnv = process.env,
-  o: { writeCache?: boolean } = {},
+  o: { writeCache?: boolean; memory?: boolean; workspaceRoles?: { drop: string[]; add: string[] } } = {},
 ): PatternSet {
   const allowed = listSetting(c, "guard.allow");
   const allow = new Set(allowed.map((a) => tokens(a).join(" ")).filter((a) => a !== ""));
@@ -478,13 +501,18 @@ export function loadPatterns(
   // The memory's hidden bodies, active or retired, as a review's prose (spec 5.3.5 point 2). An entry
   // has no run and no base, so nothing is let through for one, and nothing is cached.
   const store = workspaceStore(realpathSync(workspace));
-  for (const e of readStore(store.dir, store.label, store.root).entries.values()) {
-    if (e.clearance !== "hidden") continue;
-    for (const id of allMatches(FINDING_ID, e.body)) addSeq(set.findingIds, tokens(id), allow);
-    for (const piece of prosePieces(e.body)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
+  for (const e of o.memory === false ? [] : readStore(store.dir, store.label, store.root).entries.values()) {
+    if (e.clearance === "hidden") addHiddenBody(set, e.body);
   }
-  for (const file of [...markdownFiles(PLUGIN_ROLES, true), ...markdownFiles(join(workspace, "roles"), true)]) {
-    const text = readFileSync(file, "utf8");
+  const drop = new Set(o.workspaceRoles?.drop ?? []);
+  const roleTexts = [
+    ...markdownFiles(PLUGIN_ROLES, true).map((file) => readFileSync(file, "utf8")),
+    ...markdownFiles(join(workspace, "roles"), true)
+      .filter((file) => !drop.has(file))
+      .map((file) => readFileSync(file, "utf8")),
+    ...(o.workspaceRoles?.add ?? []),
+  ];
+  for (const text of roleTexts) {
     for (const piece of prosePieces(text)) for (const x of shingles(tokens(piece))) set.roleShingles.add(x);
   }
   let out = set;
