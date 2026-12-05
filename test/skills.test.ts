@@ -672,6 +672,7 @@ test("the old check-in wording is gone: no line says there is no check-in at off
       "nothing is scheduled",
       "**No check-in.**",
       "At no point is there a check-in",
+      "only tells you what finished",
     ]) {
       assert.ok(!text.includes(gone), `${name} still says ${gone}`);
     }
