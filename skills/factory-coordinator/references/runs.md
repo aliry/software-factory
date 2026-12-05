@@ -95,7 +95,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 - **The check-in** lasts while any run is live or limit-stopped, at both settings of `auto-resume` ([the coordinator skill](../SKILL.md), step 4):
   - Starting a run makes it when CronList shows none for this workspace.
   - At each fire it runs the briefing and handles what "Needs attention" lists, silent runs included ([supervision.md](supervision.md)).
-  - At `on` it also restarts limit-stopped runs whose reset has passed, and continues the work.
+  - At `on` it also restarts limit-stopped runs whose reset has passed or that moved, and continues the work.
   - At `off` it handles each flagged run as this file says, recovering a stuck run of the same task included, starts, restarts or continues nothing else, and tells the owner in one line what it found and did.
   - Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
 - A notice can be lost: a session can end, or the run can outlast the session. The briefing covers that, and the check-in too. A run that is still `running` with its process gone shows up as "process gone".
