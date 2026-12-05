@@ -393,6 +393,8 @@ function loggedIn(o: AlternativesOptions, engine: Engine): boolean {
     return engine.ready(o.l, { ...o.io.env, ...(path !== undefined ? { PATH: path } : {}) }).state === "ok";
   }
   if (engine.name !== "claude") return true;
+  // Never reached today: Claude is the one engine that shares the coordinator's subscription, and
+  // the shared engine is never an alternative. Kept for a second such engine, with Claude then one.
   if (o.dryRun) return o.file?.loggedIn.includes(engine.name) === true;
   return workerLoggedIn(o.l, o.io.env) === "ok";
 }
