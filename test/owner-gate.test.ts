@@ -29,26 +29,19 @@ import {
   tokenName,
   whoCalls,
 } from "../src/lib/owner-gate.ts";
-import type { Approver, GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
+import type { Approver, GateIo, Proc } from "../src/lib/owner-gate.ts";
+import { FakeTty, gateTables, proc, psText } from "./helpers/gate-fakes.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const NOW = 1_800_000_000;
 const HOME = "/fake-owner-root";
 const ALL: Approver[] = ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "sandbox", "permission-prompt-tool"];
 
-const p = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
+const p = proc;
 
 // The process table in the forms Q33's chain records (docs/verified-cli.md, Q33; Q19): the session's
 // Claude Code process, the Bash tool's shell (`zsh -c -l …`), and the tool, the factory's node.
-const LAUNCHD = p(1, 0, "??", 99999, "/sbin/launchd");
-const TERMINAL = p(400, 1, "??", 9000, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-const LOGIN = p(450, 400, "ttys003", 8000, "login -pf someone");
-const ZSH = p(500, 450, "ttys003", 8000, "-zsh");
-const CLAUDE = p(800, 500, "ttys003", 600, "claude");
-const SHELL = p(900, 800, "ttys003", 1, "/bin/zsh -c -l source ~/.claude/shell-snapshots/snapshot-zsh.sh && eval 'factory-bar waive x' < /dev/null");
-const SELF = p(950, 900, "ttys003", 0, "node /opt/plugin/src/bar/cli.ts waive x");
-const BASE = [LAUNCHD, TERMINAL, LOGIN, ZSH, CLAUDE];
-const DIRECT = [...BASE, SHELL, SELF];
+const { LAUNCHD, TERMINAL, LOGIN, ZSH, CLAUDE, SHELL, SELF, BASE, direct: DIRECT } = gateTables("factory-bar waive x", "node /opt/plugin/src/bar/cli.ts waive x");
 const LEASE = { pid: 800, start: NOW - 600 };
 
 /** `table` with `procs` put in place of the rows of the same pid, or added. */
@@ -61,19 +54,6 @@ function with_(table: Proc[], ...procs: Proc[]): Proc[] {
 function wrapped(...between: string[]): Proc[] {
   const rows = between.map((c, k) => p(930 + k, k === 0 ? 900 : 930 + k - 1, "ttys003", 0, c));
   return [...BASE, SHELL, ...rows, { ...SELF, ppid: rows.at(-1)?.pid ?? 900 }];
-}
-
-function etime(s: number): string {
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const hms = `${two(h)}:${two(m)}:${two(s % 60)}`;
-  return d > 0 ? `${d}-${hms}` : h > 0 ? hms : `${two(m)}:${two(s % 60)}`;
-}
-
-function psText(table: Proc[]): string {
-  return `${table.map((x) => `${String(x.pid).padStart(5)} ${String(x.ppid).padStart(5)} ${x.tty.padEnd(8)} ${etime(x.etimeS).padStart(11)} ${x.command}`).join("\n")}\n`;
 }
 
 function workspaceWith(t: Parameters<typeof tempDir>[0], lease: string | null = `session: abc\npid: ${LEASE.pid}\nstart: ${LEASE.start}\nsince: 2027-01-15 08:00\n`): string {
@@ -107,26 +87,6 @@ function leaveToken(ws: string, atMs: number, words: readonly string[] = ARGV): 
   const file = join(gateDirOf(ws), tokenName(ws, words));
   writeFileSync(file, String(atMs));
   return file;
-}
-
-class FakeTty implements TtyIo {
-  out = "";
-  closed = false;
-  reads = 0;
-  answer: string | undefined;
-  constructor(answer: string | undefined) {
-    this.answer = answer;
-  }
-  write(s: string): void {
-    this.out += s;
-  }
-  readLine(): string | undefined {
-    this.reads++;
-    return this.answer;
-  }
-  close(): void {
-    this.closed = true;
-  }
 }
 
 interface Gate {

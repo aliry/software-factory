@@ -24,6 +24,7 @@ import { parsePatch } from "../src/guard/patch.ts";
 import { BASE_TEXT_CAP, BLOB_CAP, baseText } from "../src/guard/repo.ts";
 import { runBin } from "./helpers/cli.ts";
 import { plantRepo, recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { eventBlock } from "./helpers/memory-blocks.ts";
 import { gitEnv, tempHome, tempRepo } from "./helpers/tmp.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1279,8 +1280,8 @@ test("the base is read once per report: the next guard run reads the cache", (t)
 
 /** An add block as the tool writes it, a lesson of `clearance`, for every role. */
 function lessonBlock(id: string, clearance: "open" | "hidden", body: string): string {
-  const fields = ["kind: lesson", "roles: all", "tags: none", "source: coordinator (inferred from r0001)", "from: r0001", `clearance: ${clearance}`, "measure: m", "baseline: b", "replaces: none"];
-  return `\n## ${id} · add · 2026-12-01\n${fields.map((f) => `- ${f}\n`).join("")}\n${body}\n`;
+  const fields = { kind: "lesson", roles: "all", tags: "none", source: "coordinator (inferred from r0001)", from: "r0001", clearance, measure: "m", baseline: "b", replaces: "none" };
+  return eventBlock(id, "add", "2026-12-01", fields, body);
 }
 
 const HIDDEN_ACTIVE = "When the exporter writes a notes archive it must refuse any path that climbs out through parent segments, as SEC-notesexport-1 showed.";

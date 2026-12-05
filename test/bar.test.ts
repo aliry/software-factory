@@ -10,13 +10,14 @@ import { appendWaiver } from "../src/bar/waivers.ts";
 import { recordProject } from "../src/config/repo-record.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { GATE_TAIL, tokenName } from "../src/lib/owner-gate.ts";
-import type { GateIo, Proc, TtyIo } from "../src/lib/owner-gate.ts";
+import type { GateIo, Proc } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { barFixture, mergeRun, writeRun } from "./helpers/bar-records.ts";
 import type { BarFixture } from "./helpers/bar-records.ts";
 import { runBin } from "./helpers/cli.ts";
 import { recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { FakeTty, gateTables, psText } from "./helpers/gate-fakes.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 /*
@@ -98,41 +99,9 @@ function nothingWritten(w: W, ledger = "# Progress\n"): void {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The gate's fakes, as test/owner-gate.test.ts builds them
+// The gate's fakes (test/helpers/gate-fakes.ts)
 
-const p = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
-const LAUNCHD = p(1, 0, "??", 99999, "/sbin/launchd");
-const TERMINAL = p(400, 1, "??", 9000, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-const LOGIN = p(450, 400, "ttys003", 8000, "login -pf someone");
-const ZSH = p(500, 450, "ttys003", 8000, "-zsh");
-const CLAUDE = p(800, 500, "ttys003", 600, "claude");
-const SHELL = p(900, 800, "ttys003", 1, "/bin/zsh -c -l source ~/.claude/shell-snapshots/snapshot-zsh.sh && eval 'factory-bar waive x' < /dev/null");
-const SELF = p(950, 900, "ttys003", 0, "node /opt/plugin/src/bar/cli.ts waive x");
-const BASE = [LAUNCHD, TERMINAL, LOGIN, ZSH, CLAUDE];
-const DIRECT = [...BASE, SHELL, SELF];
-const OWN_TERMINAL = [LAUNCHD, TERMINAL, LOGIN, ZSH, { ...SELF, ppid: 500 }];
-const WRAPPED = [...BASE, SHELL, p(930, 900, "ttys003", 0, "timeout 30 factory-bar waive x"), { ...SELF, ppid: 930 }];
-
-function psText(table: Proc[]): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const etime = (s: number): string => `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
-  return `${table.map((x) => `${x.pid} ${x.ppid} ${x.tty} ${etime(x.etimeS)} ${x.command}`).join("\n")}\n`;
-}
-
-class FakeTty implements TtyIo {
-  out = "";
-  answer: string;
-  constructor(answer: string) {
-    this.answer = answer;
-  }
-  write(s: string): void {
-    this.out += s;
-  }
-  readLine(): string | undefined {
-    return this.answer;
-  }
-  close(): void {}
-}
+const { direct: DIRECT, ownTerminal: OWN_TERMINAL, wrapped: WRAPPED } = gateTables("factory-bar waive x", "node /opt/plugin/src/bar/cli.ts waive x");
 
 interface Called {
   code: number;
@@ -140,7 +109,7 @@ interface Called {
   stderr: string;
 }
 
-/** `main` in this process from the workspace, the lease naming CLAUDE, the clock at `nowMs`. */
+/** `main` in this process from the workspace, the lease naming the Claude Code process (800), the clock at `nowMs`. */
 function inProcess(w: W, argv: string[], g: { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number } = {}): Called {
   const nowMs = g.nowMs ?? 1_800_000_000_400;
   const nowS = Math.floor(nowMs / 1000);

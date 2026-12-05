@@ -20,6 +20,7 @@ import { main as memoryMain } from "../src/memory/cli.ts";
 import { SECTION_HEADING, noteLine, renderSection } from "../src/memory/render.ts";
 import { parseStore } from "../src/memory/store.ts";
 import type { Entry } from "../src/memory/store.ts";
+import { eventBlock } from "./helpers/memory-blocks.ts";
 import { assertNothingCreated, factory, recordWorkspaceRepo, registerWorkspace, runIn, writeCurrentVersion } from "./helpers/factory.ts";
 import { gitEnv, tempDir, tempHome, tempRepo } from "./helpers/tmp.ts";
 
@@ -794,7 +795,7 @@ function addBlock(id: string, kind: "lesson" | "works" | "fact" | "owner", body:
   if (kind === "lesson") Object.assign(f, { measure: "m", baseline: "b" });
   if (kind === "fact") f.verified = "no";
   const all = { ...f, replaces: "none", ...o };
-  return `\n## ${id} · add · 2026-12-01\n${Object.entries(all).map(([k, v]) => `- ${k}: ${v}\n`).join("")}\n${body}\n`;
+  return eventBlock(id, "add", "2026-12-01", all, body);
 }
 
 const LOCAL_STORE =

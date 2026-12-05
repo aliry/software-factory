@@ -9,7 +9,7 @@ import { knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { GATE_TAIL, HOOK_SHIPPED, tokenName } from "../src/lib/owner-gate.ts";
-import type { Proc, TtyIo } from "../src/lib/owner-gate.ts";
+import type { Proc } from "../src/lib/owner-gate.ts";
 import { layout } from "../src/lib/paths.ts";
 import { USAGE, main, parseMemoryArgs } from "../src/memory/cli.ts";
 import type { MemoryIo } from "../src/memory/cli.ts";
@@ -21,6 +21,8 @@ import { barFixture, writeRun } from "./helpers/bar-records.ts";
 import type { BarFixture } from "./helpers/bar-records.ts";
 import { runBin } from "./helpers/cli.ts";
 import { recordWorkspaceRepo, registerWorkspace, writeCurrentVersion } from "./helpers/factory.ts";
+import { FakeTty, gateTables, psText } from "./helpers/gate-fakes.ts";
+import { eventBlock } from "./helpers/memory-blocks.ts";
 import { tempDir } from "./helpers/tmp.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -730,10 +732,7 @@ test("add prints an open lesson's line", (t) => {
 // Rendering into briefs (spec 5.3.3, 5.3.6; S49, S50; call 10; 10.1 #10): brief and --append.
 
 /** An event's block as the tools write it: `fields` in order, an add's body after a blank line. */
-function block(id: string, event: "add" | "verify" | "retire", date: string, fields: Record<string, string>, body = ""): string {
-  const lines = Object.entries(fields).map(([k, v]) => `- ${k}: ${v}\n`).join("");
-  return `\n## ${id} · ${event} · ${date}\n${lines}${event === "add" ? `\n${body}\n` : ""}`;
-}
+const block = eventBlock;
 
 const storeText = (...blocks: string[]): string => `# Memory\n${blocks.join("")}`;
 
@@ -982,41 +981,7 @@ test("brief --append: the section after the brief; again, one section, fresh; a 
 // what is refused before the gate runs `bin/factory-memory` as a child; every call that reaches
 // `gatedWrite` runs `main` in this process with a fake `GateIo`.
 
-const gp = (pid: number, ppid: number, tty: string, etimeS: number, command: string): Proc => ({ pid, ppid, tty, etimeS, command });
-const G_LAUNCHD = gp(1, 0, "??", 99999, "/sbin/launchd");
-const G_TERMINAL = gp(400, 1, "??", 9000, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
-const G_LOGIN = gp(450, 400, "ttys003", 8000, "login -pf someone");
-const G_ZSH = gp(500, 450, "ttys003", 8000, "-zsh");
-const G_CLAUDE = gp(800, 500, "ttys003", 600, "claude");
-const G_SHELL = gp(900, 800, "ttys003", 1, "/bin/zsh -c -l source ~/.claude/shell-snapshots/snapshot-zsh.sh && eval 'factory-memory owner add x' < /dev/null");
-const G_SELF = gp(950, 900, "ttys003", 0, "node /opt/plugin/src/memory/cli.ts owner add x");
-const G_BASE = [G_LAUNCHD, G_TERMINAL, G_LOGIN, G_ZSH, G_CLAUDE];
-const G_DIRECT = [...G_BASE, G_SHELL, G_SELF];
-const G_OWN_TERMINAL = [G_LAUNCHD, G_TERMINAL, G_LOGIN, G_ZSH, { ...G_SELF, ppid: 500 }];
-const G_WRAPPED = [...G_BASE, G_SHELL, gp(930, 900, "ttys003", 0, "timeout 30 factory-memory owner add x"), { ...G_SELF, ppid: 930 }];
-
-function psText(table: Proc[]): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  const etime = (s: number): string => `${two(Math.floor(s / 3600))}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}`;
-  return `${table.map((x) => `${x.pid} ${x.ppid} ${x.tty} ${etime(x.etimeS)} ${x.command}`).join("\n")}\n`;
-}
-
-class FakeTty implements TtyIo {
-  out = "";
-  asked = 0;
-  answer: string;
-  constructor(answer: string) {
-    this.answer = answer;
-  }
-  write(s: string): void {
-    this.out += s;
-  }
-  readLine(): string | undefined {
-    this.asked++;
-    return this.answer;
-  }
-  close(): void {}
-}
+const { direct: G_DIRECT, ownTerminal: G_OWN_TERMINAL, wrapped: G_WRAPPED } = gateTables("factory-memory owner add x", "node /opt/plugin/src/memory/cli.ts owner add x");
 
 type Gate = { table?: Proc[]; tty?: FakeTty; hookShipped?: boolean; nowMs?: number; lockWaitMs?: number; faultAt?: "temp-written"; beforeLock?: () => void };
 
@@ -1069,7 +1034,13 @@ const SAID = "keep the build fast";
 const ownerAdd = (extra: string[] = [], body = "Keep the build under a minute."): string[] => ["owner", "add", "--roles", "all", "--said", SAID, ...extra, "--body", body];
 
 const CONFIRMED_BLOCK = (id: string, replaces = "none"): string =>
-  `\n## ${id} · add · 2026-12-10\n- kind: owner\n- roles: all\n- tags: none\n- source: owner (said "${SAID}")\n- from: none\n- clearance: open\n- status: confirmed\n- said: "${SAID}"\n- replaces: ${replaces}\n\nKeep the build under a minute.\n`;
+  eventBlock(
+    id,
+    "add",
+    "2026-12-10",
+    { kind: "owner", roles: "all", tags: "none", source: `owner (said "${SAID}")`, from: "none", clearance: "open", status: "confirmed", said: `"${SAID}"`, replaces },
+    "Keep the build under a minute.",
+  );
 
 test("owner: refused before the gate as a child (64), nothing written: the gated subcommand not first, owner alone, --said's length, an option given twice", (t) => {
   const m = seeded(t);
@@ -1147,7 +1118,7 @@ test("owner add: what is refused is refused before the owner is asked", (t) => {
   gateRefused(m, ownerAdd(["--replaces", "mem-99"]), "memory-unknown", 65, g);
   gateRefused(m, ownerAdd(["--replaces", "shared-1"]), "memory-unknown", 65, g);
   gateRefused(m, ownerAdd([], "Ask for a security review before the design is final."), "memory-leak", 65, g);
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
   assert.equal(tty.out, "");
 });
 
@@ -1221,7 +1192,7 @@ test("owner add --replaces naming the other store's id is memory-unknown before 
   // Its own store's id is looked up there, which is read.
   gateRefused(m, ownerAdd(["--replaces", "mem-1"]), "bad-memory", 65, g);
   gateRefused(m, ownerAdd(["--shared", "--replaces", "shared-1"]), "bad-memory", 65, g);
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
 });
 
 test("owner add --replaces a confirmed owner entry revises it (spec 6.4): the add and the retire in one write", (t) => {
@@ -1269,7 +1240,7 @@ test("owner add --shared: shared-1 in the owner's store under its lock; open onl
   const tty = new FakeTty("y");
   gateRefused(m, ownerAdd(["--shared"], "Never repeat SEC-notesexport-1."), "memory-hidden-shared", 65, { table: G_OWN_TERMINAL, tty, hookShipped: false });
   gateRefused(m, ownerAdd(["--shared"], "Ask for a security review before the design is final."), "memory-leak", 65, { table: G_OWN_TERMINAL, tty, hookShipped: false });
-  assert.equal(tty.asked, 0);
+  assert.equal(tty.reads, 0);
   // --replaces names an entry of the store written: a local one isn't the shared store's.
   gateRefused(m, ownerAdd(["--shared", "--replaces", "mem-1"]), "memory-unknown", 65, { hookShipped: false });
   // A confirmed shared entry is revised by replacing it: shared-2, and shared-1 retired, in one write.
@@ -1310,7 +1281,7 @@ test("owner retire: a confirmed, imported or shared entry, through the gate; a l
   gateRefused(m, ["owner", "retire", "mem-2", ...said], "memory-retired", 65, g);
   gateRefused(m, ["owner", "retire", "mem-1", ...said], "memory-retired", 65, g);
   gateRefused(m, ["owner", "retire", "mem-99", ...said], "memory-unknown", 65, g);
-  assert.equal(g.tty?.asked, 0);
+  assert.equal(g.tty?.reads, 0);
 });
 
 test("owner: the shared store's folder as a link is memory-unreadable", (t) => {
