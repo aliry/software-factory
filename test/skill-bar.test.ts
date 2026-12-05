@@ -243,6 +243,12 @@ test("learning.md: waivers, owner entries, budgets, the reserve and the pace key
   for (const phrase of ["`memory.brief-entries`", "`stall.minutes`", "`roles.<role>.stall-minutes`", "`no alternative`", "`guard.allow` for a retired hidden entry"]) {
     assert.ok(small.includes(phrase), `learning.md's small changes don't say: ${phrase}`);
   }
+  const retro = learning.slice(learning.indexOf("## The retrospective"), learning.indexOf("## Stages"));
+  assert.ok(
+    retro.includes("A waiver is never a retrospective's change: only the owner raises one, for one work"),
+    "learning.md's retrospective doesn't say a waiver is never its change (S41)",
+  );
+  assert.equal(retro.includes("a waiver,"), false, "learning.md's retrospective lists a waiver as a change to take to the owner (S41)");
   for (const gone of ["## Preferences", "narrowed: a lower effort", "What it turns off", "the `tool` shape keeps scenarios off", "notify-only", "Overriding a plugin role"]) {
     assert.equal(learning.includes(gone), false, `learning.md still says ${gone}`);
   }

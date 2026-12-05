@@ -180,7 +180,7 @@ After the milestone's summary ([milestones.md](milestones.md)), and with no run 
 - **A reviewer is never narrowed:** a reviewer that finds nothing is evidence the work was good.
 - **A pattern becomes a lesson** in memory: one root cause found in two works, or in three tasks of one work, or an escaped bug a brief could have prevented, written in your words, with its measure and baseline, for the role that made the mistake ([memory.md](memory.md)). A lesson due for its measure gets its outcome here.
 - **Small changes** follow the autonomy setting, as decisions ("Who approves", above).
-- **Bigger changes always go to the owner:** a waiver, adding a role, less owner involvement, or a new stage. No change removes a check.
+- **Bigger changes always go to the owner:** adding a role, less owner involvement, or a new stage. No change removes a check. A waiver is never a retrospective's change: only the owner raises one, for one work ([quality-bar.md](quality-bar.md), Waivers).
 - **Recording:** every change is an entry in `factory-changes.md`, and the workspace is committed, so it can be undone with git. The next milestone summary names the changes.
 - **Ledger the retrospective,** even with no change: `M2: retrospective`, with what changed and what went to the owner in the result line. Then the next milestone, or after the last one, the final review.
 
