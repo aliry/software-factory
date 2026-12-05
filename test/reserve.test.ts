@@ -624,6 +624,21 @@ describe("a worker's readings (fix 1)", () => {
     assert.equal(file.readAt, new Date(t0 + 200_000).toISOString());
   });
 
+  test("a reading takes the event the runner parsed, so a line is parsed once (final fix wave)", (t) => {
+    const runs = tempDir(t);
+    const r = new WorkerReadings(runs, "r0001", 80);
+    const parse = JSON.parse;
+    let parsed = 0;
+    JSON.parse = (...a: Parameters<typeof JSON.parse>): unknown => (parsed++, parse(...a));
+    try {
+      r.line(parse(eventLine(reading(0.5))) as unknown, Date.now());
+    } finally {
+      JSON.parse = parse;
+    }
+    assert.equal(parsed, 0, "the reading parsed the line again");
+    assert.equal((readReserve(runs)?.reading as RateLimitReading).fiveHour.utilization, 0.5);
+  });
+
   test("a write that fails leaves the reading unwritten, so the run's end writes it (final fix wave)", (t) => {
     const runs = tempDir(t);
     mkdirSync(join(runs, "reserve.json", "in-the-way"), { recursive: true });

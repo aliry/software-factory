@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
-import { RATE_LIMIT_STATUSES, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
+import { RATE_LIMIT_STATUSES, rateLimitOf, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
 import type { ClaudeAccountIo, RateLimitReading, Window } from "../engines/claude.ts";
 import type { Engine } from "../engines/engine.ts";
 import { reserveSettings, roleBudget } from "../config/resolve.ts";
@@ -789,10 +789,11 @@ export class WorkerReadings {
     this.#line = line;
   }
 
-  line(text: string, atMs: number): void {
+  /** One event of the worker's log, `parseLine`'s value or its line's text, read at `atMs`. */
+  line(event: unknown, atMs: number): void {
     let got: RateLimitReading | "unknown" | undefined;
     try {
-      got = readRateLimit(text);
+      got = rateLimitOf(event);
     } catch {
       return;
     }

@@ -8,6 +8,7 @@ import { closeRun, dropRun } from "./close.ts";
 import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
+import { parseLine } from "../engines/claude.ts";
 import type { BudgetUnit, Engine, LoginStep, Meter } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import type { Collected } from "./collect.ts";
@@ -87,10 +88,12 @@ function metered(
   let checked = false;
   let broken = false;
   const onLine = (line: string, atMs: number): void => {
-    readings?.line(line, atMs);
+    // Parsed once for the readings and the meter both, when there are readings.
+    const event = readings !== undefined ? parseLine(line.trim()) : line;
+    readings?.line(event, atMs);
     if (broken) return;
     try {
-      meter.line(line);
+      meter.line(event);
       if (budget === undefined || checked) return;
       const total = meter.total()[budget.unit] ?? 0;
       if (total < budget.cap) return;

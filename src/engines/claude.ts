@@ -417,8 +417,14 @@ function windowOf(v: unknown): Window | undefined {
  * gives those fields alone.
  */
 export function readRateLimit(line: string): RateLimitReading | "unknown" | undefined {
-  const e = parseLine(line.trim());
-  if (e?.type !== "rate_limit_event") return undefined;
+  return rateLimitOf(parseLine(line.trim()));
+}
+
+/** `readRateLimit` of a line already parsed (`parseLine`'s value, or a line's text). */
+export function rateLimitOf(event: unknown): RateLimitReading | "unknown" | undefined {
+  const e = typeof event === "string" ? parseLine(event.trim()) : event;
+  if (!isObject(e)) return undefined;
+  if (e.type !== "rate_limit_event") return undefined;
   const info = rateLimitInfo(e);
   if (info === undefined || !knownStatus(info.status)) return "unknown";
   const windows = info.unifiedWindows;
