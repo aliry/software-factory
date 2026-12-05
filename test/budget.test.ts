@@ -51,10 +51,31 @@ function budgeted(t: Parameters<typeof factory>[0], b: FakeBehavior, role = "bui
 /** Over the budget at the second message (2000184 in all), then one more message. */
 const OVER = [msg("msg_1", 1_000_000), msg("msg_2", 1_000_184), msg("msg_3", 500_000)];
 
+const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The stand-in's `shell`, which it runs once it has committed and written its record: it writes
+ * `usage` to the worker's log as the stand-in's own `assistant` lines would be, ignoring SIGTERM as
+ * the stand-in does. The budget's SIGTERM goes to the worker's whole group, so a budget crossed
+ * while the stand-in still commits would kill its `git add` or `git commit`, and the stand-in with
+ * it (no commit, no record), whenever the runner reads the line sooner than the stand-in reaches git.
+ */
+function usageAfterCommit(usage: Usage[]): string {
+  const lines = usage.map((u) =>
+    JSON.stringify({
+      type: "assistant",
+      message: { id: u.id, type: "message", role: "assistant", content: [{ type: "text", text: "Working." }], usage: u.usage },
+      parent_tool_use_id: u.parent_tool_use_id ?? null,
+      session_id: "fake-session-0001",
+    }),
+  );
+  return `trap '' TERM; printf '%s\\n' ${lines.map(shQuote).join(" ")}`;
+}
+
 test("a worker past its budget is stopped: reason budget, exit 4, the stderr line, the branch back, budget and spent in the record", darwin, async (t) => {
-  // The stand-in ignores SIGTERM, so it commits before it ends: the branch comes back.
-  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true });
-  const r = await runIn(f, "builder", [], { engines: [claudeWith(OVER), copilotEngine] });
+  // The stand-in commits before the line that crosses the budget, and ignores SIGTERM: the branch comes back.
+  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, shell: usageAfterCommit(OVER) });
+  const r = await runIn(f, "builder", [], { engines: [claudeWith([]), copilotEngine] });
   assert.equal(r.code, 4, r.stderr);
   assert.match(r.stderr, /^factory-run: r0001: budget spent: 2000184 of 2000000 tokens$/m);
   const rec = record(f, "r0001");
@@ -66,9 +87,9 @@ test("a worker past its budget is stopped: reason budget, exit 4, the stderr lin
 });
 
 test("a subagent's tokens push a run over its budget", darwin, async (t) => {
-  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true });
   const usage = [msg("msg_1", 1_500_000), msg("msg_sub", 600_000, true)];
-  const r = await runIn(f, "builder", [], { engines: [claudeWith(usage), copilotEngine] });
+  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, shell: usageAfterCommit(usage) });
+  const r = await runIn(f, "builder", [], { engines: [claudeWith([]), copilotEngine] });
   assert.equal(r.code, 4, r.stderr);
   assert.match(r.stderr, /budget spent: 2100000 of 2000000 tokens/);
   assert.deepEqual([record(f, "r0001").reason, record(f, "r0001").spent], ["budget", { tokens: 2_100_000 }]);
@@ -136,9 +157,10 @@ test("a worker that ignores the budget's SIGTERM is killed after the grace", { .
     mkdirSync(gateDir, { recursive: true });
     writeFileSync(gate, "");
   });
-  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, waitFor: gate });
+  // The stand-in has committed and written its record before the line that crosses the budget.
+  const f = budgeted(t, { commit: COMMIT, ignoreTerm: true, waitFor: gate, shell: usageAfterCommit(OVER) });
   const started = Date.now();
-  const r = await runIn(f, "builder", [], { engines: [claudeWith(OVER), copilotEngine] });
+  const r = await runIn(f, "builder", [], { engines: [claudeWith([]), copilotEngine] });
   assert.equal(r.code, 4, r.stderr);
   assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
   assert.equal(record(f, "r0001").reason, "budget");
