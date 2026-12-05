@@ -704,7 +704,11 @@ describe("the four tests and usage-reserved (fix 1)", () => {
     assert.match((await dryLine(fullName)).line, /no alternative \(copilot: roles\.builder\.model \(.+\) isn't in its table\)$/);
     const fable = world(t, { lines: ["engines.copilot.fable: available"] });
     seed(fable, { reading: reading(0.9), readAt: ago(1) });
-    assert.match((await dryLine(fable, [], "security-reviewer")).line, /no alternative \(copilot: .+ isn't in its table\)$/);
+    assert.match((await dryLine(fable, [], "security-reviewer")).line, /no alternative \(copilot: engines\.copilot\.fable \(project\) isn't in its table\)$/);
+    assert.equal((await runIn(fable.f, "security-reviewer")).code, 0);
+    const failed = fileOf(fable)?.roles["security-reviewer"];
+    assert.ok(failed !== undefined && "failed" in failed, JSON.stringify(failed));
+    assert.deepEqual([failed.failed.copilot?.key, failed.failed.copilot?.source], ["engines.copilot.fable", "project"]);
   });
 
   // A Copilot table line below its model's floor is `bad-config`: no run ever moves to one.
@@ -750,6 +754,26 @@ describe("the reading, the record and the verdict (fix 1)", () => {
     assert.equal(readingRuns(w), 1, "the unknown reading stood");
     assert.equal(record(w.f, "r0002").engine, "copilot");
     assert.equal(record(w.f, "r0002").reserve?.reason, "unknown");
+  });
+
+  test("a busy runs' lock never holds up the write after a reading run: it gives up at once", async (t) => {
+    const w = world(t, {
+      claude: { rateLimit: { info: info(reading(0.9, 0.2)) }, shell: MARK },
+      table: ["engines.copilot.models.sonnet: claude-sonnet-5.5"],
+      profile: ["engines.claude.account: shared"],
+      workersDir: true,
+      noCommit: true,
+    });
+    mkdirSync(w.runs, { recursive: true });
+    writeFileSync(join(w.runs, ".lock"), `${process.pid}\n`);
+    t.after(() => rmSync(join(w.runs, ".lock"), { force: true }));
+    const started = Date.now();
+    const r = await runIn(w.f, "builder", ["--model", "opus"]);
+    const took = Date.now() - started;
+    assert.equal(r.code, 65, r.stderr);
+    assert.match(r.stderr, /factory-run: usage-reserved: .*five-hour 90%/);
+    assert.equal(readingRuns(w), 1);
+    assert.ok(took < 10_000, `the start waited ${took} ms at the runs' lock after its reading run`);
   });
 
   test("the reading run runs outside the runs' lock: another start claims meanwhile", async (t) => {

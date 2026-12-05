@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { RATE_LIMIT_STATUSES, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
 import type { ClaudeAccountIo, RateLimitReading, Window } from "../engines/claude.ts";
 import type { Engine } from "../engines/engine.ts";
-import { reserveSettings, roleBudget } from "../config/resolve.ts";
+import { FABLE_MODEL, reserveSettings, roleBudget } from "../config/resolve.ts";
 import type { Budget, Effective, Effort } from "../config/resolve.ts";
 import { toFactoryError } from "../lib/errors.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -347,6 +347,10 @@ function modelFailure(c: Effective, args: RunArgs, role: string, engine: Engine,
     return { test: "model", key, source: c.values.get(key)?.source ?? "defaults" };
   }
   if (args.model !== undefined) return { test: "model", key: "--model", source: "command line" };
+  const fable = `engines.${engine.name}.fable`;
+  const kept = c.values.get(fable);
+  // The engine's line keeping Fable there is what left the role's Fable model unmapped.
+  if (FABLE_MODEL.test(model) && kept !== undefined && kept.value !== "none") return { test: "model", key: fable, source: kept.source };
   const key = `roles.${role}.model`;
   return { test: "model", key, source: c.values.get(key)?.source ?? "defaults" };
 }
@@ -534,7 +538,7 @@ export function failedText(engine: string, t: FailedTest, valueOf: (key: string)
       const key = t.key ?? "model";
       const what = key.endsWith("effort")
         ? "isn't taken there"
-        : key.startsWith("engines.")
+        : /^engines\.[^.]+\.models\./.test(key)
           ? "is below the floor there"
           : "isn't in its table";
       return `${head}${key} (${t.source ?? "?"}) ${what}`;
@@ -650,7 +654,7 @@ export interface DecideOptions {
  * reads or writes the reserve, or runs `claude`): the line (`off` writes only that); the sharing
  * (`separate` writes its verdict and stops; under `auto`, the verdict on file under 10 minutes old,
  * else the compare); the four tests per engine; then, only with an alternative, the reading (the
- * file's, else a reading run, outside the runs' lock, its reading written as it ends, under the lock,
+ * file's, else a reading run, outside the runs' lock, its reading written as it ends, under the lock (one try, no wait),
  * if newer). Past the line, or unknown, the run moves.
  * A dry run reads the file alone: no `claude`, nothing written. `usage-reserved` (65) when the
  * role's own model has an alternative but `--model` or `--effort` has none.
@@ -719,8 +723,9 @@ export function decide(o: DecideOptions): PlanReserve | undefined {
     const got = { reading, readAt, readFrom: "reading-run" };
     fresh = got;
     // Written at once, under the lock, if newer: a start refused after it still keeps its reading.
+    // One try, never a wait: a stop is not heard while this start is synchronous.
     try {
-      writeReserve(o.runsDir, (f) => withReading(f, got, at));
+      writeReserve(o.runsDir, (f) => withReading(f, got, at), 0);
     } catch {
       // Not written now: the claim writes it with the rest.
     }
