@@ -157,7 +157,7 @@ export function workBranches(u: UpgradeContext, who: string): WorkBranch[] {
     const counted = git.read(repo, ["rev-list", "--count", "--end-of-options", ref, `^refs/heads/${main}`]);
     const said = counted.stdout.trim();
     if (counted.status !== 0 || !/^\d+$/.test(said)) {
-      throw gitFailed(`git can't count the commits of ${ref} that ${main} lacks`, counted);
+      throw gitFailed(`git can't count the commits of ${ref} that ${escapeControls(main)} lacks`, counted);
     }
     const ahead = Number(said);
     const slug = ref.slice(WORK.length);
@@ -168,14 +168,24 @@ export function workBranches(u: UpgradeContext, who: string): WorkBranch[] {
 }
 
 /**
- * What a migration says of `w`, a work in flight against `main` (escaped): land it under `version`,
- * the release before the migration's, or stop it. A branch whose name `WORK_SLUG` refuses has no
- * `STATUS.md` to stop it.
+ * The advice to land a work under `version`, the release the workspace was last upgraded by (the
+ * one before the migration's); undefined, or no release's number, names it by what it is.
  */
-export function inFlightLine(w: WorkBranch, main: string, version: string): string {
+export function landUnder(version: string | undefined): string {
+  const named = version !== undefined && /^\d+\.\d+\.\d+$/.test(version);
+  return named
+    ? `land it under ${version} (install ${version} again; no upgrade commit was made)`
+    : "land it under the release this workspace was last upgraded by (install it again; no upgrade commit was made)";
+}
+
+/**
+ * What a migration says of `w`, a work in flight against `main` (escaped): land it under `version`
+ * (`landUnder`), or stop it. A branch whose name `WORK_SLUG` refuses has no `STATUS.md` to stop it.
+ */
+export function inFlightLine(w: WorkBranch, main: string, version: string | undefined): string {
   const name = escapeControls(w.ref.slice("refs/heads/".length));
   const slug = w.ref.slice(WORK.length);
-  const land = `land it under ${version} (install ${version} again; no upgrade commit was made)`;
+  const land = landUnder(version);
   if (!WORK_SLUG.test(slug)) {
     const why = "and its name holds no work's slug, so no `STATUS.md` can mark it stopped";
     return `\`${name}\` has commits \`${main}\` lacks, ${why}: ${land}, then upgrade`;

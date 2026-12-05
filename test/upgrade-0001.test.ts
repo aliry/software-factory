@@ -220,7 +220,7 @@ test("on a 0.1.0 workspace, 0002 is refused work-in-flight for a work branch wit
       `migration ${merge0002.id}: ${merge0002.summary}`,
       `refused: work-in-flight: ${why.slice(`migration ${merge0002.id}: `.length)}`,
       `migration ${quality0003.id}: ${quality0003.summary}`,
-      `refused: work-in-flight: ${why.slice(`migration ${merge0002.id}: `.length).replaceAll("0.3.0", "0.4.0")}`,
+      `refused: work-in-flight: ${why.slice(`migration ${merge0002.id}: `.length).replace("land it under 0.3.0 (install 0.3.0 again;", "land it under the release this workspace was last upgraded by (install it again;")}`,
       "",
     ].join("\n"),
   );

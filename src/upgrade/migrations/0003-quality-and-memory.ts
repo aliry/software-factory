@@ -29,7 +29,8 @@ import { canonicalLoose, realpathLoose } from "../../lib/paths.ts";
 import { WORK_SLUG } from "../../run/args.ts";
 import { isStopped, readStatus } from "../../work/status-file.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
-import { coordinatorPaths, inFlightLine, mainBranchOf, productRepo, projectName, refuse, workBranches } from "../product.ts";
+import { coordinatorPaths, inFlightLine, landUnder, mainBranchOf, productRepo, projectName, refuse, workBranches } from "../product.ts";
+import { readFactoryVersion } from "../state.ts";
 import { ARCHITECT_040, BUILDER_040 } from "../texts-0.4.0.ts";
 import { METRICS_0_1, METRICS_HEADER, METRICS_HEADER_0_1 } from "./0001-coordinator-settings.ts";
 
@@ -50,7 +51,6 @@ const FACTORY_MD = "factory.md";
 const CHANGES = "factory-changes.md";
 const CHECK_IN_IDLE = "check-in-idle";
 const WHO = "0003";
-const BEFORE = "0.4.0";
 
 /**
  * `metrics.md`'s table header from 0.5.0: 0001's, with `lessons applied` and
@@ -58,7 +58,6 @@ const BEFORE = "0.4.0";
  */
 export const METRICS_HEADER_050 =
   "| milestone or work | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | worker time | lessons applied | stalled / budget / steered / continued | date |";
-const METRICS_SEPARATOR_050 = `|${"---|".repeat(12)}`;
 /** A Markdown table's separator line, of any width. */
 const SEPARATOR = /^\|(?:\s*:?-+:?\s*\|)+\s*$/;
 
@@ -137,6 +136,7 @@ function writeWs(u: UpgradeContext, rel: string, text: string, code = LINKED): v
   const path = join(u.workspace, rel);
   const tmp = tempOf(path);
   try {
+    // `wx` makes the temp file or fails: a link put at its name since `checkWritable` is never followed.
     writeFileSync(tmp, text, { flag: "wx" });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST") {
@@ -147,6 +147,7 @@ function writeWs(u: UpgradeContext, rel: string, text: string, code = LINKED): v
   try {
     renameSync(tmp, path);
   } catch (e) {
+    // Belt and braces: the temp file is this run's own, so this matters only in a race or a failed rename.
     rmSync(tmp, { force: true });
     throw e;
   }
@@ -159,6 +160,7 @@ function appendWs(u: UpgradeContext, rel: string, text: string): void {
   const refused = (what: string): FactoryError => new FactoryError(LINKED, `${path} is ${what}, where the upgrade writes; it writes none through it`, 65);
   let fd: number;
   try {
+    // `O_NOFOLLOW`: a link put at the name since `checkWritable` fails the open (ELOOP), never followed.
     fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o644);
   } catch (e) {
     const errno = (e as NodeJS.ErrnoException).code ?? "unknown";
@@ -238,11 +240,35 @@ export function compromiseLines(text: string, keys: string[]): { line: number; k
   return out;
 }
 
+/** An effective pair's sources, `model: <source>; effort: <source>`, read back. */
+const PAIR = /^model: (.+); effort: (.+)$/;
+/** A source that is the project's `factory.md`: a plain line, or a stage line, of it. */
+const PROJECT_SOURCE = /^(?:project|stage:([^@]+)@project)$/;
+
+/**
+ * The keys of the project's lines an effective pair `c` stands on (ruling: remove what the project
+ * set): for its model and its effort, each whose source is the project's, both the plain line and the
+ * stage line (of the source's stage, or the current one) the project may set, so a line the stage line
+ * hid can't raise the pair again. None when `c` isn't a pair or neither line is the project's.
+ */
+function pairKeys(u: UpgradeContext, c: Compromise): string[] {
+  const sources = PAIR.exec(c.source);
+  if (sources === null) return [];
+  const current = u.c.layers.project.entries.get("stage")?.trim();
+  const keys: string[] = [];
+  for (const [attr, source] of [["model", sources[1] ?? ""], ["effort", sources[2] ?? ""]] as const) {
+    const m = PROJECT_SOURCE.exec(source);
+    if (m === null) continue;
+    keys.push(`${c.key}.${attr}`);
+    const stage = m[1] ?? current;
+    if (stage !== undefined && stage !== "") keys.push(`stages.${stage}.${c.key}.${attr}`);
+  }
+  return keys;
+}
+
 /** What step 1 does to `factory.md`: the new text and the lines it removes, each as the dry run shows it; none to remove, nothing. */
 function factoryMdPlan(u: UpgradeContext): { text: string; removed: { line: number; shown: string }[] } | undefined {
-  const keys = compromises(u)
-    .filter((c) => c.source === "project")
-    .map((c) => c.key);
+  const keys = compromises(u).flatMap((c) => (c.source === "project" ? [c.key] : pairKeys(u, c)));
   const text = wsText(u, FACTORY_MD);
   if (text === undefined || keys.length === 0) return undefined;
   const found = compromiseLines(text, keys);
@@ -259,7 +285,8 @@ function compromiseEntry(removed: { line: number; shown: string }[]): string {
   return (
     `\n## ${today()} — standing compromises removed by the 0.5.0 upgrade\n` +
     `- what: removed from factory.md: ${listed}\n` +
-    `- why: ${COMPROMISE_WHY}\n`
+    `- why: ${COMPROMISE_WHY}\n` +
+    `- approved by: the owner, ${today()} (the upgrade's dry run)\n`
   );
 }
 
@@ -272,7 +299,7 @@ function compromiseNotes(u: UpgradeContext): string[] {
         `the profile's ${escapeControls(c.key)}: ${escapeControls(c.value)} is a standing compromise 0003 leaves, ` +
           `since the profile is yours: ${"every run is `bad-config` until you remove it from your profile"}`,
       );
-    } else if (c.source.includes(";")) {
+    } else if (PAIR.test(c.source) && pairKeys(u, c).length === 0) {
       notes.push(
         `${escapeControls(c.text.slice("standing-compromise: ".length))}: 0003 removes no line for it; every run is ` +
           "`bad-config` until the role's model or effort line is changed",
@@ -440,6 +467,8 @@ interface Folder {
   root: string;
   code: string;
   shown: string;
+  /** A folder there already, empty, that this run takes as its own: set to 0700 as one it made. */
+  adopt?: true;
 }
 
 /** The workspace's `memory/`, and the config folder's `memory/`, `waivers/`, `waivers/<project>/` and `gate/`, walked from its real path. */
@@ -480,11 +509,24 @@ function listedWorkspaces(u: UpgradeContext): string[] {
  * Refuses before anything is written: a folder 0003 makes, or one on the way to it, that is a link
  * or not a folder (`checkDir`, its reader's code); `waivers/<project>` there as anything but an
  * empty folder, which an earlier run of 0003 left (`waivers-exist`); and a project name another
- * listed workspace records (`waivers-exist`): their waivers would be one folder. Returns the folders
- * still to make.
+ * listed workspace records (`waivers-exist`): their waivers would be one folder; and a workspace
+ * `memory/` that holds anything (`memory-exists`): 0003 never takes a store it didn't make as the
+ * owner's (ruling: fail closed). Returns the folders still to make, and an empty workspace
+ * `memory/` there already, not 0700, to set to 0700.
  */
 function checkFolders(u: UpgradeContext): Folder[] {
-  const missing = foldersOf(u).filter((f) => !checkDir(f.path, f.root, f.code));
+  const [memory, ...others] = foldersOf(u);
+  const missing = others.filter((f) => !checkDir(f.path, f.root, f.code));
+  if (memory !== undefined && !checkDir(memory.path, memory.root, memory.code)) missing.unshift(memory);
+  else if (memory !== undefined) {
+    if (readdirSync(memory.path).length > 0) {
+      throw refuse(
+        "memory-exists",
+        `${memory.shown} already holds files 0003 didn't make: move it aside (it is not read as the owner's), then run the upgrade again`,
+      );
+    }
+    if ((lstatSync(memory.path).mode & 0o777) !== OWNED_MODE) missing.unshift({ ...memory, adopt: true });
+  }
   const project = projectName(u).project;
   const waivers = waiversDir({ configRoot: realpathLoose(u.l.configRoot) }, project);
   if (!missing.some((f) => f.path === waivers) && readdirSync(waivers).length > 0) {
@@ -506,11 +548,12 @@ function checkFolders(u: UpgradeContext): Folder[] {
 
 /**
  * Makes `path` mode 0700 (spec 5.2, 5.3.1, 5.4), as `factory-init` makes it: `mkdir`, then `lstat`,
- * a link or anything but a folder refused with `code`; only a folder this run made is set to 0700,
- * whatever the umask, through a descriptor opened without following a link and checked to be the
- * folder the `lstat` saw. A folder there already is kept as it is.
+ * a link or anything but a folder refused with `code`; a folder this run made, or one `adopt` takes
+ * (`checkFolders` found it empty), is set to 0700, whatever the umask, through a descriptor opened
+ * without following a link and checked to be the folder the `lstat` saw. Any other folder there
+ * already is kept as it is.
  */
-function makeOwned(path: string, code: string): void {
+function makeOwned(path: string, code: string, adopt = false): void {
   let made = true;
   try {
     mkdirSync(path, { mode: OWNED_MODE });
@@ -522,16 +565,17 @@ function makeOwned(path: string, code: string): void {
   const notOwned = (what: string): FactoryError =>
     new FactoryError(code, `${path} is ${what}, where the factory keeps its own records; it makes none through it`, 65);
   if (!st.isDirectory()) throw notOwned(st.isSymbolicLink() ? "a link" : "not a folder");
-  if (!made) return;
+  if (!made && !adopt) return;
+  const gone = made ? "no longer the folder this run made" : "no longer the empty folder this run checked";
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   } catch {
-    throw notOwned("no longer the folder this run made");
+    throw notOwned(gone);
   }
   try {
     const open = fstatSync(fd);
-    if (open.dev !== st.dev || open.ino !== st.ino) throw notOwned("no longer the folder this run made");
+    if (open.dev !== st.dev || open.ino !== st.ino) throw notOwned(gone);
     fchmodSync(fd, OWNED_MODE);
   } finally {
     closeSync(fd);
@@ -540,20 +584,20 @@ function makeOwned(path: string, code: string): void {
 
 // Step 5: metrics.md.
 
-/** `row`, a table row, with `cells` `—` cells put before its last cell; unchanged when it doesn't end in `|`. */
-function withCells(row: string, cells: number): string {
+/** `row`, a table row, with `cells` cells of `filler` put before its last cell; unchanged when it doesn't end in `|`. */
+function withCells(row: string, cells: number, filler = " — "): string {
   const [body, end] = splitEnd(row);
   const trimmed = body.trimEnd();
   if (!trimmed.endsWith("|")) return row;
   const k = trimmed.lastIndexOf("|", trimmed.length - 2);
   if (k < 0) return row;
-  return `${trimmed.slice(0, k + 1)}${" — |".repeat(cells)}${trimmed.slice(k + 1)}${body.slice(trimmed.length)}${end}`;
+  return `${trimmed.slice(0, k + 1)}${`${filler}|`.repeat(cells)}${trimmed.slice(k + 1)}${body.slice(trimmed.length)}${end}`;
 }
 
 /**
  * `text` with each `METRICS_HEADER` line (0001's, which 0002 keeps) rewritten as `METRICS_HEADER_050`,
- * the separator under it widened to twelve cells, and two `—` cells put in each row of its table
- * before the date (R181); undefined when it holds none.
+ * two `---` cells put in the separator under it, and two `—` cells in each row of its table, before
+ * the last cell, the date (R181), so a separator's alignment is kept; undefined when it holds none.
  */
 function metricsRewritten(text: string): string | undefined {
   const lines = text.split("\n");
@@ -565,7 +609,7 @@ function metricsRewritten(text: string): string | undefined {
     lines[i] = `${METRICS_HEADER_050}${end}`;
     let j = i + 1;
     const [next, nextEnd] = splitEnd(lines[j] ?? "");
-    if (SEPARATOR.test(next)) lines[j++] = `${METRICS_SEPARATOR_050}${nextEnd}`;
+    if (SEPARATOR.test(next)) lines[j++] = `${withCells(next, 2, "---")}${nextEnd}`;
     for (; j < lines.length && splitEnd(lines[j] ?? "")[0].trimStart().startsWith("|"); j++) {
       lines[j] = withCells(lines[j] ?? "", 2);
     }
@@ -674,13 +718,17 @@ const migration: Migration = {
    * `stopped:` line, and a `STATUS.md` with an approved change note or a promoted plan, no
    * `stopped:` line, no work branch at all, and no `merge: work/<slug> fast-forwarded` in
    * `ledger/progress.md`, the entry each landing writes (the owner deletes a landed branch, as
-   * 0.4.0's end-of-work message tells them to). A ledger that can't be read is `work-in-flight`.
+   * 0.4.0's end-of-work message tells them to); a branch with no commits the main branch lacks counts
+   * as none. A ledger that can't be read is `work-in-flight`. Each is to be landed under the release
+   * the workspace was last upgraded by (`factory-version`), since no upgrade commit was made.
    */
   blockedByWork(u) {
-    const branches = workBranches(u, WHO);
+    const ahead = workBranches(u, WHO).filter((b) => b.ahead > 0);
     const main = escapeControls(mainBranchOf(u, WHO));
-    const lines = branches.filter((b) => b.ahead > 0 && !b.stopped).map((b) => inFlightLine(b, main, BEFORE));
-    const named = new Set(branches.map((b) => b.ref.slice("refs/heads/work/".length)));
+    const recorded = readFactoryVersion(u.workspace);
+    const version = recorded?.upgradedBy ?? recorded?.madeBy;
+    const lines = ahead.filter((b) => !b.stopped).map((b) => inFlightLine(b, main, version));
+    const named = new Set(ahead.map((b) => b.ref.slice("refs/heads/work/".length)));
     let ledger: string | undefined;
     for (const slug of proposalSlugs(u.workspace)) {
       if (named.has(slug)) continue;
@@ -692,8 +740,7 @@ const migration: Migration = {
       if (ledgerLanded(ledger, slug)) continue;
       lines.push(
         `\`proposals/${slug}/STATUS.md\` has an approved change note or a promoted plan, no \`stopped:\` line and no ` +
-          `\`work/${slug}\` branch: land it under ${BEFORE} (install ${BEFORE} again; no upgrade commit was made), ` +
-          "or mark it stopped, then upgrade",
+          `\`work/${slug}\` branch with commits \`${main}\` lacks: ${landUnder(version)}, or mark it stopped, then upgrade`,
       );
     }
     return lines;
@@ -740,11 +787,11 @@ const migration: Migration = {
   },
 
   apply(u) {
-    // Every refusal first, so a link where a folder goes stops the migration before it writes anything.
-    mkdirSync(u.l.configRoot, { recursive: true });
+    // Every refusal first, so a link where a folder goes stops the migration before it makes or writes anything.
     const folders = checkFolders(u);
     checkWrites(u);
     const settings = settingsPlan(u);
+    mkdirSync(u.l.configRoot, { recursive: true });
 
     const factoryMd = factoryMdPlan(u);
     if (factoryMd !== undefined) {
@@ -764,7 +811,7 @@ const migration: Migration = {
       mkdirSync(dirname(join(u.workspace, SETTINGS)), { recursive: true });
       writeWs(u, SETTINGS, settings.text, "settings-unreadable");
     }
-    for (const f of folders) makeOwned(f.path, f.code);
+    for (const f of folders) makeOwned(f.path, f.code, f.adopt === true);
     const metrics = metricsPlan(u).text;
     if (metrics !== undefined) writeWs(u, METRICS, metrics);
     const ignore = ignoredAdded(wsText(u, GITIGNORE) ?? "");

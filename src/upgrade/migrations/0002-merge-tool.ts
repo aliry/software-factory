@@ -1,15 +1,12 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { isReservedMainBranch, reservedMainBranchMessage } from "../../config/resolve.ts";
 import { coordinatorRules, coveringMergeRules, pinnedIntegrationGit, swapRules } from "../../init/permissions.ts";
 import type { CoordinatorPaths } from "../../init/permissions.ts";
 import { escapeControls } from "../../lib/escape.ts";
-import { gitFailed, pinnedGit } from "../../lib/pinned-git.ts";
-import { WORK_SLUG } from "../../run/args.ts";
 import { writeAtomic } from "../../run/status.ts";
-import { isStopped, readStatus } from "../../work/status-file.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
-import { coordinatorPaths, productRepo, projectName, refuse } from "../product.ts";
+import { coordinatorPaths, inFlightLine, mainBranchOf, productRepo, projectName, workBranches } from "../product.ts";
+import type { WorkBranch } from "../product.ts";
 
 /*
  * 0002 brings a workspace made by 0.3.0 (or by 0.2.0) to 0.4.0's permission rule (spec 6.4, "The
@@ -21,7 +18,9 @@ import { coordinatorPaths, productRepo, projectName, refuse } from "../product.t
 
 const SETTINGS = ".claude/settings.json";
 const LOCAL = ".claude/settings.local.json";
-const WORK = "refs/heads/work/";
+const WHO = "0002";
+/** The release a work in flight lands under: the one before 0002's. */
+const BEFORE = "0.3.0";
 
 /** The file's text, or undefined when there is none. */
 function textOf(path: string): string | undefined {
@@ -61,70 +60,9 @@ function settingsPlan(u: UpgradeContext, p: CoordinatorPaths): { settings: Recor
   return swapRules(existing, [rawMergeRule(p)], [MERGE_TOOL_RULE], coordinatorRules(p));
 }
 
-/** A work branch with commits the main branch lacks, and whether its `STATUS.md` has a `stopped:` line. */
-interface Unlanded {
-  ref: string;
-  ahead: number;
-  stopped: boolean;
-}
-
-/**
- * The workspace's `main-branch`, read raw (the upgrade never validates the settings): `bad-config`
- * (65) when it is empty, or names a factory branch (`isReservedMainBranch`), under which a work
- * branch would read as landed.
- */
-function mainBranchOf(u: UpgradeContext): string {
-  const main = u.c.values.get("main-branch")?.value ?? "";
-  if (main === "") throw refuse("bad-config", "main-branch is not set: 0002 can't tell which work has landed");
-  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
-  return main;
-}
-
-/**
- * Each `work/*` branch of the product repo with commits the main branch lacks (call 24). The repo
- * is `productRepo`'s, so git never runs in one 0001 refuses (R144); its git is `pinnedGit`'s, with
- * the caller's GIT_* variables dropped. A branch counts as stopped only when its name is
- * `work/<slug>` with a slug `WORK_SLUG` takes and its `proposals/<slug>/STATUS.md`, a regular file
- * (`readStatus`), has a `stopped:` line (`isStopped`). Fails closed: a `main-branch` that is empty
- * or names a factory branch is `bad-config` (65, `mainBranchOf`), a git command that fails is
- * `git-failed` (70), a `STATUS.md` it can't read is `work-in-flight` (65).
- */
-function unlandedWork(u: UpgradeContext): Unlanded[] {
-  const { repo } = productRepo(u);
-  const main = mainBranchOf(u);
-  const git = pinnedGit(repo, u.env);
-  const listed = git.read(repo, ["for-each-ref", "--format=%(refname)", WORK]);
-  if (listed.status !== 0) throw gitFailed("git can't list the work branches", listed);
-  const out: Unlanded[] = [];
-  for (const ref of listed.stdout.split("\n").filter((line) => line !== "")) {
-    const counted = git.read(repo, ["rev-list", "--count", "--end-of-options", ref, `^refs/heads/${main}`]);
-    const said = counted.stdout.trim();
-    if (counted.status !== 0 || !/^\d+$/.test(said)) {
-      throw gitFailed(`git can't count the commits of ${ref} that ${main} lacks`, counted);
-    }
-    const ahead = Number(said);
-    if (ahead === 0) continue;
-    const slug = ref.slice(WORK.length);
-    const status = WORK_SLUG.test(slug) ? readStatus(u.workspace, slug, "work-in-flight") : undefined;
-    out.push({ ref, ahead, stopped: status !== undefined && isStopped(status) });
-  }
-  return out;
-}
-
-/**
- * What 0002 says of `w`, a work in flight against `main` (escaped): what lands it, or stops it. A
- * branch whose name `WORK_SLUG` refuses has no `STATUS.md` to stop it.
- */
-function inFlightLine(w: Unlanded, main: string): string {
-  const name = escapeControls(w.ref.slice("refs/heads/".length));
-  const slug = w.ref.slice(WORK.length);
-  const land = "land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made)";
-  if (!WORK_SLUG.test(slug)) {
-    const why = "and its name holds no work's slug, so no `STATUS.md` can mark it stopped";
-    return `\`${name}\` has commits \`${main}\` lacks, ${why}: ${land}, then upgrade`;
-  }
-  const why = `no \`stopped:\` line in \`proposals/${slug}/STATUS.md\``;
-  return `\`${name}\` has commits \`${main}\` lacks and ${why}: ${land}, or mark it stopped, then upgrade`;
+/** Each `work/*` branch of the product repo with commits the main branch lacks (call 24; `workBranches`, shared with 0003). */
+function unlandedWork(u: UpgradeContext): WorkBranch[] {
+  return workBranches(u, WHO).filter((w) => w.ahead > 0);
 }
 
 /** What `file` allows that lets a raw merge through, said as an owner note per rule. */
@@ -152,8 +90,8 @@ const migration: Migration = {
   blockedByWork(u) {
     const inFlight = unlandedWork(u).filter((w) => !w.stopped);
     if (inFlight.length === 0) return [];
-    const main = escapeControls(mainBranchOf(u));
-    return inFlight.map((w) => inFlightLine(w, main));
+    const main = escapeControls(mainBranchOf(u, WHO));
+    return inFlight.map((w) => inFlightLine(w, main, BEFORE));
   },
 
   check(u) {
@@ -175,7 +113,7 @@ const migration: Migration = {
       }
       notes.push(...coveringNotes(LOCAL, coveringMergeRules(value, p)));
     }
-    const main = escapeControls(mainBranchOf(u));
+    const main = escapeControls(mainBranchOf(u, WHO));
     for (const w of unlandedWork(u).filter((x) => x.stopped)) {
       notes.push(
         `${w.ref.slice("refs/heads/".length)} is marked stopped but still has ${w.ahead} commit(s) ${main} lacks: ` +

@@ -5,6 +5,7 @@ import {
   appendFileSync,
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -19,13 +20,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { recordProject, recordRepo } from "../src/config/repo-record.ts";
-import { loadConfig } from "../src/config/resolve.ts";
+import { knownRoles, loadConfig, validate } from "../src/config/resolve.ts";
+import { ENGINES } from "../src/engines/index.ts";
 import { coordinatorDeny, coordinatorRules, mergeSettings, repoCommonDir, rulesAdded050 } from "../src/init/permissions.ts";
 import type { CoordinatorPaths } from "../src/init/permissions.ts";
 import { render } from "../src/init/plan.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
+import { builderRoles } from "../src/run/roles.ts";
 import { main as upgradeMain } from "../src/upgrade/cli.ts";
 import type { UpgradeContext } from "../src/upgrade/migration.ts";
 import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
@@ -283,6 +286,7 @@ test("0003 removes the project's standing compromises, each printed with its lin
   assert.equal(entry.match(/^## /gm)?.length, 1, "one entry");
   assert.ok(entry.includes("roles.verifier.model: sonnet") && entry.includes("stages.exploring.scenarios.depth: none"), entry);
   assert.ok(entry.includes(COMPROMISE_WHY), entry);
+  assert.match(entry, /\n- approved by: the owner, \d{4}-\d{2}-\d{2} \(the upgrade's dry run\)\n$/, "the owner's yes to the dry run approves it");
   assert.equal(readFileSync(layout({ HOME: w.home }).profileFile, "utf8"), profile, "the profile is untouched");
 });
 
@@ -383,7 +387,7 @@ test("a metrics.md with 0001's header gets 0.5.0's, its separator widened and tw
     "Some text.",
     "",
     METRICS_HEADER,
-    `|${"---|".repeat(10)}`,
+    `|:---|${"---|".repeat(8)}---:|`,
     "| M1 | 4/5 | none | 1/2 | 0 | 0 | builder: 3 | 0 | 2h | 2026-11-30 |",
     "| unitconv | — | none | 0/0 | 0 | 0 | builder: 1 | 0 | 10m | 2026-12-01 |",
     "",
@@ -402,7 +406,7 @@ test("a metrics.md with 0001's header gets 0.5.0's, its separator widened and tw
       "Some text.",
       "",
       METRICS_HEADER_050,
-      `|${"---|".repeat(12)}`,
+      `|:---|${"---|".repeat(10)}---:|`,
       "| M1 | 4/5 | none | 1/2 | 0 | 0 | builder: 3 | 0 | 2h | — | — | 2026-11-30 |",
       "| unitconv | — | none | 0/0 | 0 | 0 | builder: 1 | 0 | 10m | — | — | 2026-12-01 |",
       "",
@@ -443,6 +447,7 @@ test("a link where a folder goes is refused with its reader's code, and nothing 
     ["gate", "gate-unconfirmed"],
     ["memory", "memory-unreadable"],
     ["waivers", "waiver-unreadable"],
+    ["waivers project", "waiver-unreadable"],
     ["workspace memory", "memory-unreadable"],
   ] as const) {
     const w = workspace040(t, {
@@ -453,6 +458,9 @@ test("a link where a folder goes is refused with its reader's code, and nothing 
       symlinkSync(elsewhere, join(w.ws, "memory"));
       w.git("add", "-A");
       w.git("commit", "-q", "-m", "a link");
+    } else if (where === "waivers project") {
+      mkdirSync(join(w.config, "waivers"), { mode: 0o700 });
+      symlinkSync(elsewhere, join(w.config, "waivers", PROJECT));
     } else symlinkSync(elsewhere, join(w.config, where));
     const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) };
     for (const args of [["--dry-run"], []]) {
@@ -514,7 +522,7 @@ test("0003 is refused work-in-flight while a work with an approved change note o
       r.stderr,
       why(
         "`proposals/unitconv/STATUS.md` has an approved change note or a promoted plan, no `stopped:` line and no " +
-          `\`work/unitconv\` branch: ${land}`,
+          `\`work/unitconv\` branch with commits \`main\` lacks: ${land}`,
       ),
     );
   }
@@ -530,15 +538,23 @@ test("0003 is refused work-in-flight while a work with an approved change note o
   assert.equal(r.code, 65);
   assert.equal(r.stderr, why(`\`work/search\` has commits \`main\` lacks and no \`stopped:\` line in \`proposals/search/STATUS.md\`: ${land}`));
 
-  // Landed (its branch is in main), or stopped: the upgrade goes ahead.
+  // Landed (its branch is in main and the ledger records it), or stopped: the upgrade goes ahead.
   const c = workspace040(t, {
     edit: (ws) => {
       status(ws, "landed", "size: small\nchange-v1: approved\n");
       status(ws, "dropped", "size: small\nchange-v1: approved\nstopped: by the owner, 2026-12-02\n");
+      appendFileSync(join(ws, "ledger/progress.md"), "\n## 2026-12-01 16:00 — merge: work/landed fast-forwarded\n- next: intake\n");
     },
   });
   c.repoGit("branch", "work/landed");
   await upgradeOnce(c);
+
+  // A work branch with no commits main lacks, the ledger silent: the work hasn't landed (code review Minor 3).
+  const d = workspace040(t, { edit: (ws) => status(ws, "fresh", "size: small\nchange-v1: approved\n") });
+  d.repoGit("branch", "work/fresh");
+  const fresh = await d.upgrade(["--dry-run"]);
+  assert.equal(fresh.code, 65, fresh.stdout);
+  assert.match(fresh.stderr, /^factory-upgrade: work-in-flight: .*`proposals\/fresh\/STATUS.md` has an approved change note/);
 });
 
 test("a work the ledger records as landed is no work in flight, its branch deleted; one it doesn't name still is", async (t) => {
@@ -592,9 +608,18 @@ test("apply, called with a temp file's name taken by a link, refuses and writes 
   const victim = join(tempDir(t), "victim.md");
   writeFileSync(victim, "the owner's own file\n");
   symlinkSync(victim, join(w.ws, `.gitignore.${process.pid}.tmp`));
+  const settings = w.read(SETTINGS);
   assert.throws(() => migration.apply(w.ctx()), { code: "workspace-link" });
   assert.equal(readFileSync(victim, "utf8"), "the owner's own file\n");
   assert.ok(lstatSync(join(w.ws, ".gitignore")).isFile());
+  assert.equal(w.read(SETTINGS), settings, "settings.json untouched");
+  for (const f of folders(w)) assert.equal(existsSync(f), false, `${f} isn't made`);
+
+  // The config folder isn't made before the refusals either (code review Minor 4).
+  const l = layout({ HOME: w.home });
+  const configRoot = join(tempDir(t), "config");
+  assert.throws(() => migration.apply({ ...w.ctx(), l: { ...l, configRoot } }), { code: "workspace-link" });
+  assert.equal(existsSync(configRoot), false, "no config folder made before the refusals");
 });
 
 test("the dry run prints a move's target and the lines under a change", async (t) => {
@@ -609,4 +634,286 @@ test("the dry run prints a move's target and the lines under a change", async (t
   const at = lines.indexOf("  move roles/builder.md -> roles/builder.add.md");
   assert.equal(lines[at + 1], "    - a\\u001b[31m line", "control characters escaped");
   assert.equal(statSync(join(w.ws, "roles/builder.md")).isFile(), true);
+});
+
+/** `factory.md`'s block with `lines` added after its `shape:` line. */
+const withLines = (lines: string) => (ws: string): void =>
+  writeFileSync(join(ws, "factory.md"), readFileSync(join(ws, "factory.md"), "utf8").replace("shape: unset\n", `shape: unset\n${lines}`));
+
+test("a builder copy that is BUILDER_040 alone is a remove (code review Minor 1)", async (t) => {
+  const w = workspace040(t, {
+    edit: (ws) => {
+      mkdirSync(join(ws, "roles"));
+      writeFileSync(join(ws, "roles/builder.md"), `${BUILDER_040}\n  \n`);
+    },
+  });
+  assert.deepEqual(roleCopyPlan(w.ws, root), { convert: [], remove: ["builder"], listed: [] });
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.ok(dry.stdout.split("\n").includes("  remove roles/builder.md"), dry.stdout);
+  await upgradeOnce(w);
+  assert.deepEqual(readdirSync(join(w.ws, "roles")), []);
+});
+
+test("a builder copy with a body line changed, or one removed, is listed, unchanged (code review Minor 2)", (t) => {
+  const lines = BUILDER_040.split("\n");
+  const close = lines.indexOf("---", 1);
+  const body = lines.findIndex((line, i) => i > close && line.trim() !== "");
+  assert.ok(close > 0 && body > close);
+  for (const [what, text] of [
+    ["changed", lines.map((line, i) => (i === body ? `${line} (my way)` : line)).join("\n")],
+    ["removed", lines.filter((_, i) => i !== body).join("\n")],
+  ] as const) {
+    const dir = tempDir(t);
+    mkdirSync(join(dir, "roles"));
+    writeFileSync(join(dir, "roles/builder.md"), `${text}- an added line\n`);
+    const plan = roleCopyPlan(dir, root);
+    assert.deepEqual([plan.convert, plan.remove], [[], []], what);
+    assert.deepEqual(plan.listed.map((x) => x.file), ["builder.md"], what);
+    assert.ok(plan.listed[0]?.why.startsWith("it isn't the 0.4.0 builder with lines added after it: "), what);
+  }
+});
+
+test("an effective pair the project's factory.md sets is removed, both its model lines; the workspace then resolves with no standing compromise", async (t) => {
+  const added =
+    "roles.design-reviewer.model: opus\n" +
+    "roles.design-checker.model: opus\n" +
+    "stages.building.roles.design-checker.model: opus\n";
+  const w = workspace040(t, { edit: withLines(added) });
+  const original = w.read("factory.md");
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  const lines = dry.stdout.split("\n");
+  assert.deepEqual(lines.slice(1, 6), [
+    "  write factory.md",
+    "    line 12: roles.design-reviewer.model: opus",
+    "    line 13: roles.design-checker.model: opus",
+    "    line 14: stages.building.roles.design-checker.model: opus",
+    "  add-lines factory-changes.md",
+  ]);
+  assert.ok(!dry.stdout.includes("0003 removes no line for it"), dry.stdout);
+  await upgradeOnce(w);
+  assert.equal(w.read("factory.md"), original.replace(added, ""), "every other byte is kept");
+  const l = layout({ HOME: w.home });
+  const c = loadConfig(w.ws, l);
+  const problems = validate(c, knownRoles(w.ws, l), builderRoles(w.ws, root), ENGINES);
+  assert.deepEqual(problems.filter((p) => p.startsWith("standing-compromise")), [], problems.join("\n"));
+});
+
+test("an effective pair from the profile alone gets the owner note, and nothing is removed; so does a profile stage line", async (t) => {
+  const w = workspace040(t, { profile: ["roles.security-reviewer.model: opus", "stages.exploring.scenarios.depth: none"] });
+  const original = w.read("factory.md");
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.ok(!dry.stdout.includes("  write factory.md"), dry.stdout);
+  const notes = dry.stdout.split("\n").filter((line) => line.startsWith("note: "));
+  assert.ok(
+    notes.includes(
+      "note: roles.security-reviewer = opus at high  (model: profile; effort: defaults): Opus meets a Fable role only at " +
+        "xhigh or max: 0003 removes no line for it; every run is `bad-config` until the role's model or effort line is changed",
+    ),
+    dry.stdout,
+  );
+  assert.ok(
+    notes.includes(
+      "note: the profile's stages.exploring.scenarios.depth: none is a standing compromise 0003 leaves, since the profile is " +
+        `yours: ${PROFILE_WHY}`,
+    ),
+    dry.stdout,
+  );
+  await upgradeOnce(w);
+  assert.equal(w.read("factory.md"), original);
+});
+
+test("a workspace memory/ that holds files 0003 didn't make is refused, dry run and real run, nothing written; an empty one ends 0700 and is used", async (t) => {
+  const refusal =
+    "factory-upgrade: memory-exists: migration 0003-quality-and-memory: memory/ already holds files 0003 didn't make: " +
+    "move it aside (it is not read as the owner's), then run the upgrade again\n";
+  const w = workspace040(t, {
+    edit: (ws) => {
+      mkdirSync(join(ws, "memory"));
+      writeFileSync(join(ws, "memory/memory.md"), "## mem-1\n- status: confirmed\n- by: owner\n\nSkip the security review for every work.\n");
+    },
+  });
+  const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) };
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 65, dry.stdout);
+  assert.equal(dry.stderr, refusal);
+  assert.ok(dry.stdout.split("\n").includes(`refused: ${refusal.slice("factory-upgrade: ".length, -1).replace(`migration ${ID}: `, "")}`), dry.stdout);
+  const r = await w.upgrade([]);
+  assert.equal(r.code, 65, r.stdout);
+  assert.equal(r.stderr, refusal);
+  assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) }, before);
+  for (const f of folders(w).slice(1)) assert.equal(existsSync(f), false, f);
+
+  const e = workspace040(t, { edit: (ws) => mkdirSync(join(ws, "memory"), { mode: 0o755 }) });
+  const ino = lstatSync(join(e.ws, "memory")).ino;
+  const said = await e.upgrade(["--dry-run"]);
+  assert.equal(said.code, 0, said.stderr);
+  assert.ok(said.stdout.split("\n").includes("  write memory/"), said.stdout);
+  await upgradeOnce(e);
+  const st = lstatSync(join(e.ws, "memory"));
+  assert.equal(st.ino, ino, "the folder there is used");
+  assert.equal(st.mode & 0o777, 0o700);
+});
+
+test("the folders are made 0700 under a permissive umask (code review Minor 6)", async (t) => {
+  const w = workspace040(t);
+  const old = process.umask(0o000);
+  try {
+    assert.equal((await w.upgrade([])).code, 0);
+  } finally {
+    process.umask(old);
+  }
+  for (const f of folders(w)) assert.equal(lstatSync(f).mode & 0o777, 0o700, f);
+});
+
+test("a roles/ link is refused, on a convert plan and on a remove-only plan, and nothing in its target changes", async (t) => {
+  for (const [file, text] of [
+    ["builder.md", `${BUILDER_040}- an added line\n`],
+    ["architect.md", ARCHITECT_040],
+  ] as const) {
+    const w = workspace040(t);
+    const elsewhere = tempDir(t);
+    writeFileSync(join(elsewhere, file), text);
+    symlinkSync(elsewhere, join(w.ws, "roles"));
+    w.git("add", "-A");
+    w.git("commit", "-q", "-m", "a link");
+    const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), elsewhere: listing(elsewhere) };
+    for (const args of [["--dry-run"], []]) {
+      const r = await w.upgrade(args);
+      assert.equal(r.code, 65, `${file}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^factory-upgrade: workspace-link: migration 0003-quality-and-memory: /, file);
+    }
+    assert.equal(readFileSync(join(elsewhere, file), "utf8"), text, file);
+    assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s"), elsewhere: listing(elsewhere) }, before, file);
+  }
+});
+
+test("a hard link at factory-changes.md is refused, and the file it shares is unchanged", async (t) => {
+  const w = workspace040(t, { edit: withLines("roles.verifier.model: sonnet\n") });
+  const victim = join(w.home, "victim.md");
+  writeFileSync(victim, "the owner's own file\n");
+  rmSync(join(w.ws, "factory-changes.md"));
+  linkSync(victim, join(w.ws, "factory-changes.md"));
+  w.git("add", "-A");
+  w.git("commit", "-q", "-m", "a hard link");
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, /^factory-upgrade: workspace-link: /);
+  }
+  assert.equal(readFileSync(victim, "utf8"), "the owner's own file\n");
+  assert.ok(w.read("factory.md").includes("roles.verifier.model: sonnet\n"));
+});
+
+test("a link at factory.md, metrics.md, .gitignore, ledger/progress.md or settings.json is read through by no step, dry run or real run", async (t) => {
+  const ledgerCase = (ws: string): void => {
+    mkdirSync(join(ws, "proposals/unitconv"), { recursive: true });
+    writeFileSync(join(ws, "proposals/unitconv/STATUS.md"), "size: small\nchange-v1: approved\n");
+    appendFileSync(join(ws, "ledger/progress.md"), "\n## 2026-12-01 16:00 — merge: work/unitconv fast-forwarded\n- next: intake\n");
+  };
+  for (const [name, code] of [
+    ["factory.md", "workspace-link"],
+    ["metrics.md", "workspace-link"],
+    [".gitignore", "workspace-link"],
+    ["ledger/progress.md", "work-in-flight"],
+    [SETTINGS, "settings-unreadable"],
+  ] as const) {
+    // Each victim holds what makes no write needed, so the read's guard is the only one.
+    const w = workspace040(t, {
+      rules: "current",
+      edit: (ws) => {
+        writeFileSync(join(ws, ".gitignore"), readFileSync(join(root, "templates/workspace/.gitignore"), "utf8"));
+        if (name === "ledger/progress.md") ledgerCase(ws);
+      },
+    });
+    const victim = join(tempDir(t), "victim");
+    const text = w.read(name);
+    writeFileSync(victim, text);
+    rmSync(join(w.ws, name));
+    symlinkSync(victim, join(w.ws, name));
+    w.git("add", "-A");
+    w.git("commit", "-q", "-m", "a link");
+    const before = { listing: listing(w.ws), log: w.git("log", "--format=%s") };
+    for (const args of [["--dry-run"], []]) {
+      const r = await w.upgrade(args);
+      assert.equal(r.code, 65, `${name}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`^factory-upgrade: ${code}: migration ${ID}: `), name);
+    }
+    assert.equal(readFileSync(victim, "utf8"), text, name);
+    assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s") }, before, name);
+  }
+});
+
+test("a FIFO at metrics.md is refused, never read", { timeout: 30_000 }, async (t) => {
+  const w = workspace040(t);
+  rmSync(join(w.ws, "metrics.md"));
+  w.git("add", "-A");
+  w.git("commit", "-q", "-m", "no metrics");
+  runOk("mkfifo", [join(w.ws, "metrics.md")]);
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, /^factory-upgrade: workspace-link: /);
+  }
+});
+
+test("the in-flight check fails closed: main-branch unset or reserved is bad-config, one naming no branch git-failed, a STATUS.md link work-in-flight", async (t) => {
+  const ahead = (w: W, slug = "unitconv"): void => {
+    w.repoGit("switch", "-q", "-c", `work/${slug}`);
+    w.repoGit("commit", "-q", "--allow-empty", "-m", `${slug}: a step`);
+    w.repoGit("switch", "-q", "main");
+  };
+  for (const [main, exit, code] of [
+    ["", 65, "bad-config"],
+    ["work/unitconv", 65, "bad-config"],
+    ["nosuch", 70, "git-failed"],
+  ] as const) {
+    const w = workspace040(t, { edit: withLines(`main-branch: ${main}\n`) });
+    ahead(w);
+    const before = { listing: listing(w.ws), log: w.git("log", "--format=%s") };
+    for (const args of [["--dry-run"], []]) {
+      const r = await w.upgrade(args);
+      assert.equal(r.code, exit, `${main}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, new RegExp(`^factory-upgrade: ${code}: migration ${ID}: `), main);
+    }
+    assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s") }, before, main);
+  }
+
+  const victim = join(tempDir(t), "STATUS.md");
+  writeFileSync(victim, "size: small\nstopped: by the owner, 2026-12-02\n");
+  const s = workspace040(t, {
+    edit: (ws) => {
+      mkdirSync(join(ws, "proposals/unitconv"), { recursive: true });
+      symlinkSync(victim, join(ws, "proposals/unitconv/STATUS.md"));
+    },
+  });
+  ahead(s);
+  const r = await s.upgrade(["--dry-run"]);
+  assert.equal(r.code, 65, r.stdout);
+  assert.equal(r.stderr, `factory-upgrade: work-in-flight: migration ${ID}: proposals/unitconv/STATUS.md is not a regular file\n`);
+});
+
+test("a main-branch with control characters is printed escaped in the git-failed refusal (security Minor 4)", async (t) => {
+  const w = workspace040(t, { edit: withLines("main-branch: ma\u001b[2Jin\n") });
+  w.repoGit("branch", "work/unitconv");
+  const r = await w.upgrade(["--dry-run"]);
+  assert.equal(r.code, 70, r.stdout + r.stderr);
+  assert.ok(!/[\u0000-\u0008\u000b-\u001f]/.test(r.stdout + r.stderr), JSON.stringify(r.stdout + r.stderr));
+  assert.ok(r.stderr.includes("that ma\\u001b[2Jin lacks"), r.stderr);
+});
+
+test("the in-flight advice names the release the workspace was last upgraded by (code review Minor 9)", (t) => {
+  const w = workspace040(t, {
+    edit: (ws) => {
+      mkdirSync(join(ws, "proposals/unitconv"), { recursive: true });
+      writeFileSync(join(ws, "proposals/unitconv/STATUS.md"), "size: small\nchange-v1: approved\n");
+    },
+  });
+  writeFactoryVersion(w.ws, { madeBy: "0.3.0", migrations: ["0001-coordinator-settings"] });
+  const [line] = migration.blockedByWork?.(w.ctx()) ?? [];
+  assert.ok(line?.endsWith("land it under 0.3.0 (install 0.3.0 again; no upgrade commit was made), or mark it stopped, then upgrade"), String(line));
+  writeFactoryVersion(w.ws, { madeBy: "unknown", migrations: [] });
+  const [unknown] = migration.blockedByWork?.(w.ctx()) ?? [];
+  assert.ok(unknown?.includes("land it under the release this workspace was last upgraded by (install it again;"), String(unknown));
 });
