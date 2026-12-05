@@ -18,7 +18,7 @@ What a work must have run before it lands is fixed by its lane. `factory-land` a
 
 | Lane | Shown by any of | Must have run, each a counted run of the work |
 |---|---|---|
-| Full | a promoted plan or design; a design-reviewer run; any run with a milestone; any design-checker, architecture-reviewer, scenario-writer, verifier or final-reviewer run | the design check, the design review, and the design security review while `security.review-designs` is `true`; for each milestone, the architecture review, the security review (when a builder run of that milestone changed code), the scenario writer and the verifier, each with `--milestone`; a task review of every merged builder run; the final review |
+| Full | a promoted plan or design; a design-reviewer run; any run with a milestone; any design-checker, architecture-reviewer, scenario-writer, verifier or final-reviewer run | the design check, the design review, and the design security review while `security.review-designs` is `true`; for each milestone, the architecture review, the security review (unless every merged builder run of that milestone changed only docs and tests), the scenario writer and the verifier, each with `--milestone`; a task review of every merged builder run; the final review |
 | Light | an approved change note; a merged builder run | a task review at each merged builder run's head; one security review with no milestone, at a base that holds every merged head that changed code; one suite run with no milestone |
 | Survey | the slug `onboarding`, or a re-survey's | the survey review, at every size |
 | None | nothing above | nothing, and no change outside the promotion paths |
