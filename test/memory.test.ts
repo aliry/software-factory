@@ -711,6 +711,14 @@ test("memory-leak: an open body with a brief phrase, a finding id or a review's 
   assert.equal(ok(a, open("Ask for a security review before the design is final.")), "mem-5 added: lesson, open, for architect\n");
 });
 
+test("an open add whose body quotes a hidden entry of the store is refused memory-leak (security Minor 5)", (t) => {
+  const m = cleared(t);
+  const words = "Rotate the signing keys every ninety days and keep each old key for one more week.";
+  assert.match(ok(m, ["add", ...LESSON, "--from", "r0007", "--body", words]), /, hidden, /);
+  const r = refused(m, ["add", ...LESSON, "--from", "r0008", "--body", `Remember: ${words}`], "memory-leak", 65);
+  assert.ok(r.stderr.includes("a hidden review's wording"), r.stderr);
+});
+
 test("add prints an open lesson's line", (t) => {
   const m = mem(t);
   writeRun(m.workspace, { id: "r0001", role: "architect", clearance: "open" });

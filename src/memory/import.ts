@@ -1,7 +1,9 @@
 import type { Effective } from "../config/resolve.ts";
 import { FactoryError } from "../lib/errors.ts";
 import { escapeControls } from "../lib/escape.ts";
-import { clearanceOf, leakCheck, parseFrom } from "./clearance.ts";
+import type { PatternSet } from "../guard/patterns.ts";
+import { withHiddenBodies } from "../guard/patterns.ts";
+import { clearanceOf, leakCheckIn, leakSet, parseFrom } from "./clearance.ts";
 import { BODY_CONTROL, BODY_MAX, VALUE_CONTROL, isDate, nextId } from "./store.ts";
 import type { Entry, MemEvent } from "./store.ts";
 
@@ -49,9 +51,10 @@ function replacesKey(v: string): string | undefined {
 /**
  * The entries of a `preferences.md`, in order, and those it can't import with why: a heading that
  * isn't `## <date> — <title>`, none or both of `said:` and `inferred from:`, a field twice, a stage
- * that isn't a tag's name, a control character, or a body (or words) over 600 bytes. Text before the
- * first `## ` heading is the file's introduction. The body is the text under the heading that
- * isn't a field line, else the title.
+ * that isn't a tag's name, a control character, a body (or words) over 600 bytes, or a body that is
+ * a title starting `## `, which a store's body can't hold. Text before the first `## ` heading is
+ * the file's introduction. The body is the text under the heading that isn't a field line, else
+ * the title.
  */
 export function parsePreferences(text: string): { prefs: Pref[]; skipped: { heading: string; why: string }[] } {
   const prefs: Pref[] = [];
@@ -96,6 +99,7 @@ export function parsePreferences(text: string): { prefs: Pref[]; skipped: { head
     else if (stage !== "all" && !STAGE.test(stage)) skip(`\`stage: ${escapeControls(stage)}\` is not a stage's name`);
     else if (Buffer.byteLength(pref.body) > BODY_MAX) skip(`its body is over ${BODY_MAX} bytes`);
     else if (said !== undefined && Buffer.byteLength(wordsOf(said)) > BODY_MAX) skip(`its words are over ${BODY_MAX} bytes`);
+    else if (pref.body.startsWith("## ")) skip("its body, its title, starts with `## `, which a store's body can't");
     else if (BODY_CONTROL.test(pref.body) || [title, ...fields.values(), wordsOf(said ?? "")].some((v) => VALUE_CONTROL.test(v))) skip("it holds a control character");
     else {
       if (said !== undefined) pref.said = wordsOf(said);
@@ -112,34 +116,59 @@ export function parsePreferences(text: string): { prefs: Pref[]; skipped: { head
  * The store events importing `prefs` appends, the adds in order then the retires: each an owner
  * entry for `roles: all`, `from: memory/imported-preferences.md`; `said:` gives `status: imported`
  * and those words as `said`, `inferred from:` `status: tentative`; `stage: <s>` the tag
- * `stage-<s>`, `all` none. Clearance is decided as `add` decides it, and an open body `leakCheck`
- * refuses is `hidden` instead; its set leaves the store out, as the import writes only into an
- * empty store, so 0003 deriving the events again from the moved file, the import's store there
- * (`checkImportLeft`), gets what the import got. `replaces:` retires the last earlier imported entry of that date and
+ * `stage-<s>`, `all` none. `replaces:` retires the last earlier imported entry of that date and
  * title (once: one already replaced is named, not retired again); one naming none imports with
  * `replaces: none`. The add at index i is `prefs[i]`'s.
+ *
+ * Clearance is decided as `add` decides it: `clearanceOf`, and an open body `leakCheck` refuses is
+ * `hidden` instead. The set is built once per call (`leakSet`), and only when an entry is open by
+ * its source. It leaves the store out: the import writes only into an empty store, and 0003
+ * deriving the events again from the moved file, beside the store the import wrote
+ * (`checkImportLeft`), must get what the import got, not judge an entry by its own body there. As
+ * `add` would judge an entry against the hidden ones already in the store, each open body is judged
+ * against this import's hidden bodies too, again until none turns hidden. `workspaceRoles` stands
+ * for the workspace's role files (`loadPatterns`): 0003's step 1 changes them before the import.
  */
 export function importEvents(
   prefs: Pref[],
-  o: { workspace: string; c: Effective; env: NodeJS.ProcessEnv; entries: Map<string, Entry>; date: string },
+  o: {
+    workspace: string;
+    c: Effective;
+    env: NodeJS.ProcessEnv;
+    entries: Map<string, Entry>;
+    date: string;
+    workspaceRoles?: { drop: string[]; add: string[] };
+  },
 ): MemEvent[] {
+  const from = parseFrom(IMPORTED_FROM, o.workspace);
+  const hidden = prefs.map((p) => clearanceOf({ from, body: p.body, workspace: o.workspace, entries: o.entries }) === "hidden");
+  let base: PatternSet | undefined;
+  for (let turned = true; turned; ) {
+    turned = false;
+    if (hidden.every((h) => h)) break;
+    base ??= leakSet(o.workspace, o.c, o.env, { memory: false, ...(o.workspaceRoles === undefined ? {} : { workspaceRoles: o.workspaceRoles }) });
+    const set = withHiddenBodies(
+      base,
+      prefs.filter((_, i) => hidden[i]).map((p) => p.body),
+    );
+    prefs.forEach((p, i) => {
+      if (hidden[i]) return;
+      try {
+        leakCheckIn(p.body, set);
+      } catch (e) {
+        if (!(e instanceof FactoryError) || e.code !== "memory-leak") throw e;
+        hidden[i] = true;
+        turned = true;
+      }
+    });
+  }
   const adds: MemEvent[] = [];
   const retires: MemEvent[] = [];
   const byKey = new Map<string, string>();
   const retired = new Set<string>();
   let next = Number(nextId(o.entries, "mem").slice("mem-".length));
-  const from = parseFrom(IMPORTED_FROM, o.workspace);
-  for (const p of prefs) {
+  prefs.forEach((p, i) => {
     const id = `mem-${next++}`;
-    let clearance = clearanceOf({ from, body: p.body, workspace: o.workspace, entries: o.entries });
-    if (clearance === "open") {
-      try {
-        leakCheck(p.body, o.workspace, o.c, o.env, { memory: false });
-      } catch (e) {
-        if (!(e instanceof FactoryError) || e.code !== "memory-leak") throw e;
-        clearance = "hidden";
-      }
-    }
     const target = p.replaces === undefined ? undefined : byKey.get(replacesKey(p.replaces) ?? "");
     const fields = new Map<string, string>([
       ["kind", "owner"],
@@ -147,7 +176,7 @@ export function importEvents(
       ["tags", p.stage === "all" ? "none" : `stage-${p.stage}`],
       ["source", p.said !== undefined ? IMPORTED_SOURCE : `owner (inferred from ${p.inferredFrom ?? ""})`],
       ["from", IMPORTED_FROM],
-      ["clearance", clearance],
+      ["clearance", hidden[i] === true ? "hidden" : "open"],
       ["status", p.said !== undefined ? "imported" : "tentative"],
     ]);
     if (p.said !== undefined) fields.set("said", JSON.stringify(p.said));
@@ -158,6 +187,6 @@ export function importEvents(
       retires.push({ id: target, event: "retire", date: o.date, fields: new Map([["why", `replaced by ${id}`]]), body: "" });
     }
     byKey.set(key(p.date, p.title), id);
-  }
+  });
   return [...adds, ...retires];
 }
