@@ -98,7 +98,7 @@ Take the decision's id (The decision log, below), and make its folder at once, s
 mkdir -p reviews/decisions/<decision-id>
 ```
 
-Ledger the board's start with the id, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned; the memory section comes in the brief (`factory-memory brief --role board-<seat>`), so each seat's brief ends with its own notes. Every seat gets the same brief and the same inputs.
+Ledger the board's start with the id, and write the brief, one copy per seat's role, `briefs/decision-<decision-id>-<seat>.md`, as `briefs/decision-D0007-product.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned; the memory section comes in the brief, rendered into each copy with `factory-memory brief --role board-<seat>` before any seat starts, so each seat's brief ends with its own notes. Every seat gets the same brief body and the same inputs; the copies differ only in their notes. Seats 4 and 5 of a five-seat board take their role's copy.
 
 ### 2. Round 1
 
@@ -115,7 +115,7 @@ Each report gives any option the seat added, its position from its angle, its vo
 A unanimous round 1 that added no option decides: go to the tally. Otherwise there is a round 2. An option added in round 1 forces round 2, even after a unanimous round 1, so every seat sees the new option, votes among all of them, and ranks them all.
 
 - **Relabel first.** A seat labels an option it adds with the next free letter, so two seats can add different options under the same letter. Give every added option a label of its own, in letters after the brief's last option, in order of the round-1 run id of the seat that added it, and note which seat's letter became which label. Never count the votes for two added options as one: from round 1's votes on, a vote for an added option counts under its own new label.
-- **The round-2 brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each added option under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo.
+- **The round-2 brief,** `briefs/decision-<decision-id>-<seat>-r2.md`, one copy per seat's role as in round 1, each with its seat's notes, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each added option under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo.
 - **The inputs** are round 1's, and every round-1 report as filed, each seat's own included. Start every seat again, at once, at round 1's base, and file each report as in round 1.
 - **Pair each round-2 run with its seat.** At five seats, two seats of one role differ only by their model. Ledger each round-2 run with the round-1 run it continues, as `r0047 board-risk continues r0043`, and start it with that seat's model and effort; its votes and ranks go in the row named by that round-1 run.
 
@@ -168,7 +168,7 @@ Write the decision's line in `ledger/rulings.md`, with `board` as who, the winni
   ```
 
 - **The class** is `minor`, `major` or `floor`, and **who** is `owner`, `coordinator` or `board`.
-- **The options and reasons:** a minor decision's why names the main option not taken. An owner's decision points to its question's ledger entry, which holds the options. A board's decision has its brief in `briefs/`, with the options' text, and its folder, `reviews/decisions/<decision-id>/`, with each seat's reports and `tally.md`.
+- **The options and reasons:** a minor decision's why names the main option not taken. An owner's decision points to its question's ledger entry, which holds the options. A board's decision has its briefs in `briefs/`, with the options' text, and its folder, `reviews/decisions/<decision-id>/`, with each seat's reports and `tally.md`.
 - **The step's ledger entry** names its decisions' ids in its result line, which ties the two records together.
 - **The owner's own decisions are logged too:** their answers to questions, the windows they open, and their yes on a floor item. Each gets an id and a line with `owner` as who, classed as any other, and a yes on a floor item as `floor`.
 - **Older `Ruling:` lines** stay as they are, as history, read as unclassified.

@@ -49,8 +49,8 @@ factory-run verifier --brief <brief> --base <base> --milestone <milestone> --wor
 factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input <path>
 
 # A decision board's seat, at the work branch's head; seats 4 and 5 take the second form (decisions.md)
-factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug>
-factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh
+factory-run board-product --brief briefs/decision-<decision-id>-product.md --base work/<slug> --work <slug>
+factory-run board-risk --brief briefs/decision-<decision-id>-risk.md --base work/<slug> --work <slug> --model opus --effort xhigh
 
 # Small work: the change note at the main branch, then the task, its review, its security review and the suite run, with no --milestone
 factory-run architect --brief briefs/<slug>-change.md --base <main-branch> --work <slug>
@@ -63,7 +63,7 @@ factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <sl
 factory-run builder --brief <brief> --base <base> --work <slug> --spike
 ```
 
-- **A decision board's seats** ([decisions.md](decisions.md)): each of `board-product`, `board-architecture` and `board-risk` runs the first form, on its role's own model and effort. Seats 4 and 5 of a five-seat board, a second `board-risk` and a second `board-architecture`, run the second form, with `--model opus --effort xhigh`. Within a milestone, every seat's run adds `--milestone <milestone>`. Each also takes the proposal file and the filed reports concerned, one `--input` each. Round 2's runs take `briefs/decision-<decision-id>-r2.md` and round 1's base, and each pairs with its round-1 seat, with that seat's model and effort.
+- **A decision board's seats** ([decisions.md](decisions.md)): each of `board-product`, `board-architecture` and `board-risk` runs the first form with its own copy of the brief, `briefs/decision-<decision-id>-<seat>.md`, on its role's own model and effort. Seats 4 and 5 of a five-seat board, a second `board-risk` and a second `board-architecture`, run the second form, with `--model opus --effort xhigh`. Within a milestone, every seat's run adds `--milestone <milestone>`. Each also takes the proposal file and the filed reports concerned, one `--input` each. Round 2's runs take their seat's `briefs/decision-<decision-id>-<seat>-r2.md` and round 1's base, and each pairs with its round-1 seat, with that seat's model and effort.
 - **Inputs, by role:**
   - architect: none for a draft, a survey or a change note; the draft for a revision; for the survey's revision, both survey drafts and the baseline's report
   - design checker and design reviewer: the draft; for the reviewer's re-review, both versions; for the survey review, both survey drafts
