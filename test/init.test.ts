@@ -29,6 +29,7 @@ import { parseInitArgs } from "../src/init/cli.ts";
 import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
+import { makeOwned } from "../src/lib/owned.ts";
 import { superpowersInstalled, toolChecks } from "../src/init/checks.ts";
 import { VERIFIED_CLAUDE, workerLoggedIn } from "../src/engines/claude.ts";
 import { VERIFIED_COPILOT, copilotProgram } from "../src/engines/copilot.ts";
@@ -1644,4 +1645,27 @@ test("repo-not-top names --scope and the command", (t) => {
   const q = init(e, ["app", "--repo", join(spaced, "my app")]);
   assert.equal(q.status, 65, q.stderr);
   assert.ok(q.stderr.includes(`factory-init app --repo '${spaced}' --scope 'my app'\n`), q.stderr);
+});
+
+test("makeOwned, which factory-init and migration 0003 share: a failed mkdir is mkdir-failed, a link the reader's code, an adopted folder set to 0700", (t) => {
+  const dir = tempDir(t);
+  const shut = join(dir, "shut");
+  mkdirSync(shut, { mode: 0o500 });
+  assert.throws(() => makeOwned(join(shut, "memory"), join(shut, "memory"), { code: "memory-unreadable" }), (e: unknown) => {
+    assert.ok(e instanceof FactoryError);
+    assert.equal(e.code, "mkdir-failed");
+    assert.match(e.message, /\/shut\/memory: EACCES$/);
+    return true;
+  });
+  chmodSync(shut, 0o700);
+  const link = join(dir, "link");
+  symlinkSync(dir, link);
+  assert.throws(() => makeOwned(link, link, { code: "memory-unreadable" }), (e: unknown) => e instanceof FactoryError && e.code === "memory-unreadable" && e.exitCode === 65 && e.message.includes("is a link"));
+  const kept = join(dir, "kept");
+  mkdirSync(kept, { mode: 0o755 });
+  chmodSync(kept, 0o755);
+  makeOwned(kept, kept, { code: "memory-unreadable" });
+  assert.equal(statSync(kept).mode & 0o777, 0o755);
+  makeOwned(kept, kept, { code: "memory-unreadable", adopt: true });
+  assert.equal(statSync(kept).mode & 0o777, 0o700);
 });

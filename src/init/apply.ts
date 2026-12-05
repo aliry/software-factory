@@ -3,14 +3,9 @@ import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
-  closeSync,
-  constants,
   existsSync,
-  fchmodSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -22,6 +17,7 @@ import {
 import { basename, dirname, join, relative } from "node:path";
 import { PROJECT_KEY, REPO_KEY } from "../config/repo-record.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
+import { makeOwned } from "../lib/owned.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 import type { Action, Owned } from "./plan.ts";
 
@@ -74,54 +70,6 @@ function fsStep<T>(what: string, path: string, step: () => T): T {
     return step();
   } catch (e) {
     throw new FactoryError(`${what}-failed`, `${what} ${path}: ${errnoCode(e)}`);
-  }
-}
-
-/** A protected folder's mode: the owner's alone. */
-const OWNED_MODE = 0o700;
-
-function notOwned(code: string, path: string, what: string): FactoryError {
-  return new FactoryError(code, `${path} is ${what}, where the factory keeps its own records; it makes none through it`, 65);
-}
-
-/**
- * Makes the protected folder `path` (at `at`, its staged place when in a staged root) with
- * `mkdirSync(at, { mode: 0o700 })`, then `lstat`s it: a link or anything but a folder there is
- * refused with `owned.code` (65), its reader's code. A folder there already (one made since the
- * plan) is kept as it is, never re-moded, unless `owned.fresh` refuses it. Only a folder this run
- * made is set to 0700, whatever the umask, through a descriptor opened without following a link and
- * checked to be the folder the `lstat` saw. `onMade` runs as soon as the mkdir succeeds, so an undo
- * removes it whatever fails after.
- */
-function makeOwned(path: string, at: string, owned: Owned, onMade: () => void): void {
-  let madeHere = true;
-  try {
-    mkdirSync(at, { mode: OWNED_MODE });
-  } catch (e) {
-    if (errnoCode(e) !== "EEXIST") throw new FactoryError("mkdir-failed", `mkdir ${path}: ${errnoCode(e)}`);
-    madeHere = false;
-  }
-  if (madeHere) onMade();
-  const st = fsStep("mkdir", path, () => lstatSync(at));
-  if (!st.isDirectory()) throw notOwned(owned.code, path, st.isSymbolicLink() ? "a link" : "not a folder");
-  if (!madeHere) {
-    if (owned.fresh !== undefined) throw new FactoryError(owned.fresh.code, owned.fresh.message, 65);
-    return;
-  }
-  let fd: number;
-  try {
-    fd = openSync(at, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  } catch (e) {
-    const errno = errnoCode(e);
-    if (errno === "ELOOP" || errno === "ENOTDIR") throw notOwned(owned.code, path, "no longer the folder this run made");
-    throw new FactoryError("chmod-failed", `chmod ${path}: ${errno}`);
-  }
-  try {
-    const open = fstatSync(fd);
-    if (open.dev !== st.dev || open.ino !== st.ino) throw notOwned(owned.code, path, "no longer the folder this run made");
-    fsStep("chmod", path, () => fchmodSync(fd, OWNED_MODE));
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -231,10 +179,10 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
         const owned = a.owned;
         if (root === undefined) {
           mkdirs(dirname(a.path));
-          makeOwned(a.path, a.path, owned, () => made.push({ kind: "dir", path: a.path }));
+          makeOwned(a.path, a.path, { ...owned, onMade: () => made.push({ kind: "dir", path: a.path }) });
         } else {
           // In the stage, which an undo removes whole.
-          makeOwned(a.path, join(stageOf(root), relative(root, a.path)), owned, () => {});
+          makeOwned(a.path, join(stageOf(root), relative(root, a.path)), owned);
         }
       } else if (a.kind === "mkdir") {
         if (root === undefined) mkdirs(a.path);
