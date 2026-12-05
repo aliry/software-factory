@@ -19,10 +19,17 @@ export interface UpgradeContext {
   env: NodeJS.ProcessEnv;
 }
 
-/** One path a migration would change, and how: the dry run prints them. */
+/**
+ * One path a migration would change, and how: the dry run prints them, a `move` with its target
+ * (`  move <path> -> <to>`, R172), and each of `lines`, escaped by the migration, under it.
+ */
 export interface Change {
-  how: "write" | "merge" | "add-lines";
+  how: "write" | "merge" | "add-lines" | "move" | "remove";
   path: string;
+  /** A `move`'s target. */
+  to?: string;
+  /** What the dry run shows under the change: the lines a move keeps, or a write removes. */
+  lines?: readonly string[];
 }
 
 export interface Migration {

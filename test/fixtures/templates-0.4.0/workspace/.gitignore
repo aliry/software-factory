@@ -1,0 +1,16 @@
+# Text a worker chose: its transcript, its stderr and the runner's failure messages.
+runs/*/log.jsonl
+runs/*/stderr.log
+runs/*/failure.log
+
+# The guard's cache: each filed report's runs that its run's base holds.
+.cache/
+
+# The live coordinator session (factory-briefing --hook takes it), and its temp file while it is written.
+coordinator.lease*
+
+# The runs' lock, which a run and factory-upgrade hold, and its temp files while a runner takes it.
+runs/.lock*
+
+# The local deploys' output (factory-deploy): what the product's own commands printed.
+runs/deploy-*.log
