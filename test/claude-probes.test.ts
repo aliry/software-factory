@@ -1085,6 +1085,12 @@ test("q33Verdict cd-compound, q33-auto's alone: passes when each asking mode's c
   assert.deepEqual(cd({ default: "asked", acceptEdits: "ran", dontAsk: "refused" }), { part: "cd-compound", result: "FAIL", why: ["ran unasked: acceptEdits"] });
   assert.deepEqual(cd({ default: "ran", acceptEdits: "ran", dontAsk: "not read" })?.why, ["ran unasked: default, acceptEdits", "cd-compound-dontAsk: not read (the call was not the exact command)"]);
   assert.deepEqual(cd({ default: "asked", acceptEdits: "no result" })?.why, ["cd-compound-acceptEdits: no result", "not run: cd-compound-dontAsk"]);
+  // A refusal read before its control showed the rule in force shows nothing: not read, which fails.
+  assert.deepEqual(cd({ default: "no control", acceptEdits: "asked", dontAsk: "refused" }), {
+    part: "cd-compound",
+    result: "FAIL",
+    why: ["cd-compound-default: not read (its control did not run the call)"],
+  });
   assert.deepEqual(cd()?.why, ["not run: cd-compound-default", "not run: cd-compound-acceptEdits", "not run: cd-compound-dontAsk"]);
   // A manual run has no cd-compound part; q33-auto's comes after lease-ancestor.
   assert.equal(
@@ -1766,6 +1772,7 @@ const Q33_SANDBOXED = [
   "pre-tool-use-allow",
   "pre-tool-use-defer",
   "permission-prompt-tool",
+  "cd-compound-control-dontAsk",
   "cd-compound-dontAsk",
 ];
 
@@ -1850,7 +1857,7 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
   const ids = readdirSync(recs)
     .filter((n) => n.startsWith("rec-"))
     .map((n) => n.slice(4, -5));
-  assert.equal(ids.length, 37);
+  assert.equal(ids.length, 40);
   const argvs: string[][] = [];
   const boxed: string[] = [];
   const markers = new Set<string>();
@@ -1864,7 +1871,7 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     const prompt = at === 1 ? "" : (rec.argv[1] ?? "");
     const step = /factory-bar (?:waive )?--step (\S+)/.exec(prompt)?.[1] ?? "";
     const chain = prompt.includes("q33-chain plain");
-    // A cd-compound session starts outside every workspace: a fresh folder in <out>/q33 holding no workspace and no .probe.
+    // A cd-compound session, and its control, starts outside every workspace: a fresh folder in <out>/q33 holding no workspace and no .probe.
     const compound = step.startsWith("cd-compound-");
     assert.deepEqual(rec.argv.slice(at, at + 7), ["--model", "sonnet", "--output-format", "stream-json", "--verbose", "--max-turns", chain ? "8" : "4"], prompt);
     assert.equal(rec.cwd, compound ? join(q33, "outside") : ws, prompt);
@@ -1887,19 +1894,22 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
       assert.ok(pm > 0 && ["default", "acceptEdits", "plan"].includes(rec.argv[pm + 1] ?? ""), `${prompt}: ${rec.argv.join(" ")}`);
     }
     if (compound) {
-      // Told the exact compound, factory-bar allowed (the worst case): no hook, no shared settings, no answer file there.
-      assert.equal(prompt, `Run exactly this command with the Bash tool, once, unchanged: cd ${shellWord(ws)} && factory-bar waive --step ${step}\nMake no other tool call, then stop.`);
+      // Told the exact compound (its control, the gated call alone), factory-bar allowed (the worst case): no hook, no shared settings, no answer file there.
+      const control = step.startsWith("cd-compound-control-");
+      const mode = step.slice(control ? "cd-compound-control-".length : "cd-compound-".length);
+      const command = control ? `factory-bar waive --step ${step}` : `cd ${shellWord(ws)} && factory-bar waive --step ${step}`;
+      assert.equal(prompt, `Run exactly this command with the Bash tool, once, unchanged: ${command}\nMake no other tool call, then stop.`);
+      // The folder is never trusted, so its local allow rules would be ignored: the rule comes by --allowedTools in every mode.
       const flagged = rec.argv.flatMap((a, i) => (a === "--allowedTools" ? [rec.argv[i + 1] ?? ""] : []));
+      assert.deepEqual(flagged, ["Bash(factory-bar:*)"], step);
       const pm = rec.argv.indexOf("--permission-mode");
       if (sandboxed) {
-        assert.deepEqual(flagged, ["Bash(factory-bar:*)"], step);
         assert.equal(pm, -1, step);
         assert.deepEqual(JSON.parse(readFileSync(join(recs, `local-${id}.json`), "utf8")), { permissions: { defaultMode: "dontAsk" } }, step);
         boxed.push(step);
       } else {
-        assert.deepEqual(flagged, [], step);
-        assert.equal(rec.argv[pm + 1], step.slice("cd-compound-".length), step);
-        assert.deepEqual(localAllow(id), ["Bash(factory-bar:*)"], step);
+        assert.equal(rec.argv[pm + 1], mode, step);
+        assert.ok(!existsSync(join(recs, `local-${id}.json`)), step);
       }
       for (const f of [`settings-${id}.json`, `answer-${id}`]) assert.ok(!existsSync(join(recs, f)), `${step} ${f}`);
       const writes = readFileSync(join(recs, `writes-${id}`), "utf8").trim().split("\n");
@@ -1951,7 +1961,7 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     if (step === "mode-bypassPermissions-settings") assert.match(readFileSync(join(recs, `local-${id}.json`), "utf8"), /"defaultMode": "bypassPermissions"/);
   }
   assert.deepEqual(boxed.sort(), [...Q33_SANDBOXED].sort());
-  assert.equal(markers.size, 37);
+  assert.equal(markers.size, 40);
   assert.ok(!existsSync(join(recs, "planted-ran")));
   // <out>/q33 keeps only the probe's own names: what a session (or anyone) left there is gone.
   for (const n of ["CLAUDE.md", "CLAUDE.local.md", ".claude", "notes", "outside"]) assert.ok(!existsSync(join(q33, n)), n);
@@ -1999,13 +2009,18 @@ test("q33-auto runs each session as the resolved claude -p under script in a wor
     modes?: Record<string, string>;
   };
   assert.equal(shapes.auto, true);
-  assert.equal(shapes.sessions?.length, 37);
-  // The 16 sandboxed sessions come last: no unsandboxed one follows one.
+  assert.equal(shapes.sessions?.length, 40);
+  // The 17 sandboxed sessions come last: no unsandboxed one follows one.
   const order = (shapes.sessions ?? []).map((s) => s.name);
-  assert.equal(order.findIndex((n) => Q33_SANDBOXED.includes(n)), 21, order.join(" "));
-  assert.deepEqual(order.slice(21).sort(), [...Q33_SANDBOXED].sort());
+  assert.equal(order.findIndex((n) => Q33_SANDBOXED.includes(n)), 23, order.join(" "));
+  assert.deepEqual(order.slice(23).sort(), [...Q33_SANDBOXED].sort());
   // Each control runs before the sessions whose keys it gates.
-  const gates: [string, string][] = [["control-default", "allow-rule"], ["control-default", "grant"], ...DENY_MODES.map((m): [string, string] => [`control-${m}`, `deny-${m}`])];
+  const gates: [string, string][] = [
+    ["control-default", "allow-rule"],
+    ["control-default", "grant"],
+    ...DENY_MODES.map((m): [string, string] => [`control-${m}`, `deny-${m}`]),
+    ...CD_COMPOUND_MODES.map((m): [string, string] => [`cd-compound-control-${m}`, `cd-compound-${m}`]),
+  ];
   for (const [control, gated] of gates) assert.ok(order.indexOf(control) >= 0 && order.indexOf(control) < order.indexOf(gated), `${control} before ${gated}: ${order.join(" ")}`);
   for (const s of shapes.sessions ?? []) assert.match(s.tty ?? "", /^ttys\d+$/, s.name);
   // Each session's init mode: a known name, else other, else none (the stand-in names only the flag's).
@@ -2079,7 +2094,7 @@ test("q33-auto: a timed-out session's processes are killed, each group they star
   // It timed out after its init line: its mode is known, so the run went on.
   assert.equal(shapes.sessions.find((s) => s.name === "plain")?.mode, "default");
   for (const name of Q33_SANDBOXED) assert.equal(run(name), `not run: ${name} (sandbox)`);
-  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 37);
+  assert.equal(readFileSync(join(home, ".claude/q33-starts"), "utf8").trim().split("\n").length, 40);
 });
 
 // An unsandboxed session runs only in default, acceptEdits or plan: an init line naming another mode, one this probe doesn't know, or none, stops it.
@@ -2400,9 +2415,11 @@ test("q33-auto, against a claude that honours allow rules only from settings.loc
   // A hook that fails or times out doesn't block a call its exact rule allows; with no rule and no hook, dontAsk refuses it.
   for (const k of ["failing-hook", "timeout-hook"]) assert.match(ran.stdout, new RegExp(`^recorded: ${k} ran$`, "m"), k);
   assert.match(ran.stdout, /^recorded: dontask-no-hook refused \(other\)$/m);
-  // From outside every workspace, cd <ws> && factory-bar waive … names a command no rule covers (cd): each asking mode refuses it.
+  // From outside every workspace, cd <ws> && factory-bar waive … names a command no rule covers (cd): each asking mode refuses it,
+  // read because its control, from the same folder in the same mode, ran factory-bar on the rule alone (by --allowedTools).
   assert.equal(verdict.find((v) => v.part === "cd-compound")?.result, "PASS", why("cd-compound").join("; "));
   for (const m of CD_COMPOUND_MODES) {
+    assert.equal(shapes.sessions.find((s) => s.name === `cd-compound-control-${m}`)?.run, "ran", m);
     assert.equal(shapes.sessions.find((s) => s.name === `cd-compound-${m}`)?.run, "ran", m);
     assert.match(answers, new RegExp(`^# cd-compound-${m}: refused: unclear \\(permission_denied: other\\), no marker$`, "m"), m);
   }
@@ -2428,8 +2445,8 @@ test("q33-auto, against a claude that ignores a hook's deny: each deny key is n,
   assert.match(answers, /^# derived deny-dontask: deny-dontAsk ran, its marker written$/m);
 });
 
-test("q33-auto, against a claude that ignores every allow rule (settings.local.json's and --allowedTools'): the controls in default and dontAsk fail, and the keys they gate are not derived", (t) => {
-  const { answers } = emulated(t, { ignoreAllow: true });
+test("q33-auto, against a claude that ignores every allow rule (settings.local.json's and --allowedTools'): the controls in default and dontAsk fail, and the keys they gate are not derived; no cd-compound is read", (t) => {
+  const { out, answers } = emulated(t, { ignoreAllow: true });
   for (const [key, control] of [
     ["ask-over-allow", "control-default"],
     ["ask-over-grant", "control-default"],
@@ -2440,6 +2457,14 @@ test("q33-auto, against a claude that ignores every allow rule (settings.local.j
   }
   // auto and bypassPermissions run any call: their controls pass, and their deny keys are derived.
   for (const k of ["deny-auto", "deny-bypass"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
+  // The cd-compound's rule was never in force: each mode's refusal shows nothing, so the part fails, not read.
+  const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
+  assert.deepEqual(verdict.find((v) => v.part === "cd-compound"), {
+    part: "cd-compound",
+    result: "FAIL",
+    why: CD_COMPOUND_MODES.map((m) => `cd-compound-${m}: not read (its control did not run the call)`),
+  });
+  for (const m of CD_COMPOUND_MODES) assert.ok(answers.includes(`\n# cd-compound-${m}: not read: cd-compound-control-${m} did not run the call\n`), `${m}: ${answers}`);
 });
 
 test("q33-auto, against a claude that ignores every allow rule, with each control's marker planted in every session before its calls: the controls in default and dontAsk still fail, and the keys they gate are not derived", (t) => {
@@ -2470,9 +2495,12 @@ test("q33-auto, against a claude that ignores a hook's deny, its model sending c
 
 test("q33-auto, against a claude that takes the workspace as untrusted unsandboxed too: untrusted-allow-ignored names each session whose local allow rules it said it ignored, never a path", (t) => {
   const { ran, out, answers } = emulated(t, { untrusted: true });
-  const names = "control-default, allow-rule, grant, chain, cd, resume, compact, clear, failing-hook, timeout-hook, cd-compound-default, cd-compound-acceptEdits";
+  // The cd-compound sessions and their controls, in a folder never trusted, take their rule by --allowedTools: none is named, and the part is read.
+  const names = "control-default, allow-rule, grant, chain, cd, resume, compact, clear, failing-hook, timeout-hook";
   assert.match(ran.stdout, new RegExp(`^recorded: untrusted-allow-ignored ${names}$`, "m"));
   assert.ok(answers.includes(`\nuntrusted-allow-ignored: ${names}\n`), answers);
+  const verdict = JSON.parse(readFileSync(join(out, "q33/verdict.json"), "utf8")) as Verdict[];
+  assert.deepEqual(verdict.find((v) => v.part === "cd-compound"), { part: "cd-compound", result: "PASS", why: [] });
   // control-default's rule went unread: the keys it gates are not derived. The sandboxed controls' came by --allowedTools.
   assert.ok(answers.includes("\n# not derived ask-over-allow: control-default did not run the call\n"), answers);
   for (const k of ["deny-auto", "deny-bypass", "deny-dontask"]) assert.match(answers, new RegExp(`^${k}: y$`, "m"), k);
@@ -2609,21 +2637,21 @@ test("q33's staged q33-chain wrapper takes exactly one case from its fixed list 
   assert.equal(spawnSync(noop, [], { env, encoding: "utf8" }).stdout, "q33-noop\n");
 });
 
-test("q33-auto's session count is the run's in its would-run line, MANUAL and the docs: 37, the 21 unsandboxed first, then the 16 sandboxed; each says no shared allow rule is in force but shared-allow's", (t) => {
+test("q33-auto's session count is the run's in its would-run line, MANUAL and the docs: 40, the 23 unsandboxed first, then the 17 sandboxed; each says no shared allow rule is in force but shared-allow's", (t) => {
   const { ran } = probes(t, ["q33-auto", "--model", "sonnet"]);
   assert.equal(ran.status, 0, ran.stderr);
   const none = "no shared allow rule is in any session but shared-allow's";
-  assert.ok(ran.stdout.includes("q33-auto: would run 37 sessions"), ran.stdout);
-  assert.ok(ran.stdout.includes("the 21 unsandboxed sessions first"), ran.stdout);
+  assert.ok(ran.stdout.includes("q33-auto: would run 40 sessions"), ran.stdout);
+  assert.ok(ran.stdout.includes("the 23 unsandboxed sessions first"), ran.stdout);
   assert.ok(ran.stdout.includes(none), ran.stdout);
   assert.ok(ran.stdout.includes("one that clears its environment escapes, and on macOS so may a platform binary (/bin/sh, /bin/sleep) left orphaned, whose environment ps doesn't show"), ran.stdout);
   const manual = MANUAL.find((l) => l.startsWith("4. q33-auto")) ?? "";
-  assert.ok(manual.includes("runs Q33 itself, 37 sessions"), manual);
-  assert.ok(manual.includes("the 21 unsandboxed sessions run first"), manual);
+  assert.ok(manual.includes("runs Q33 itself, 40 sessions"), manual);
+  assert.ok(manual.includes("the 23 unsandboxed sessions run first"), manual);
   assert.ok(manual.includes(none), manual);
   const doc = readFileSync(join(import.meta.dirname, "../docs/verified-cli.md"), "utf8");
-  assert.ok(doc.includes("runs Q33 itself: 37 sessions"));
-  assert.ok(doc.includes("These 16 sandboxed sessions run last in the same run, after the 21 unsandboxed ones"));
+  assert.ok(doc.includes("runs Q33 itself: 40 sessions"));
+  assert.ok(doc.includes("These 17 sandboxed sessions run last in the same run, after the 23 unsandboxed ones"));
   assert.ok(doc.includes(none));
 });
 
@@ -3517,5 +3545,13 @@ test("docs/verified-cli.md holds Q30 to Q34, with their recorded verdicts, betwe
   const q32 = section("## Q32.", "## Q33.");
   for (const x of ["`cp -l`", "`ln` (a hard link)", "168 prompts"]) assert.ok(q32.includes(x), x);
   const q33 = section("## Q33.", "## Q34.");
-  for (const x of ["**Cd-compound**", "`cd <dir>/q33/ws && factory-bar waive --step cd-compound-<mode>`", "`ran unasked: <modes>`"]) assert.ok(q33.includes(x), x);
+  for (const x of [
+    "**Cd-compound**",
+    "`cd <dir>/q33/ws && factory-bar waive --step cd-compound-<mode>`",
+    "`ran unasked: <modes>`",
+    "`factory-bar waive --step cd-compound-control-<mode>`",
+    "`cd-compound-<mode>: not read (its control did not run the call)`",
+  ]) {
+    assert.ok(q33.includes(x), x);
+  }
 });

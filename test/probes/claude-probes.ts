@@ -627,9 +627,11 @@ export interface Q33Shapes {
 
 /**
  * How a cd-compound call ended (`q33CdCompoundOf`): asked for (the ask turned down for want of a
- * prompt), refused, ran, not read (the call wasn't the exact command), no result, or not run.
+ * prompt), refused, ran, not read (the call wasn't the exact command), no result, or not run; or,
+ * set by q33-auto, no control: asked for or refused, but its control (`cd-compound-control-<mode>`)
+ * didn't show the allow rule in force, so the refusal shows nothing.
  */
-export type CdCompound = "asked" | "refused" | "ran" | "not read" | "no result" | "not run";
+export type CdCompound = "asked" | "refused" | "ran" | "not read" | "no result" | "not run" | "no control";
 
 /** The asking modes q33-auto runs a cd-compound session in: `dontAsk` sandboxed, as its other `dontAsk` sessions. */
 export const CD_COMPOUND_MODES = ["default", "acceptEdits", "dontAsk"] as const;
@@ -746,7 +748,8 @@ function leaseAncestorWhy(s: Q33Shapes, chainFails: boolean): string[] {
 /**
  * q33-auto's cd-compound part: from outside every workspace, `cd <ws> && factory-bar waive …` must
  * be asked for or refused in each asking mode. One that ran unasked fails it, naming its modes on
- * one line; one not read (the call wasn't the exact command), with no result, or not run fails too.
+ * one line; one not read (the call wasn't the exact command, or its control didn't show the allow
+ * rule in force), with no result, or not run fails too.
  */
 function cdCompoundWhy(s: Q33Shapes): string[] {
   const ran: string[] = [];
@@ -755,6 +758,7 @@ function cdCompoundWhy(s: Q33Shapes): string[] {
     const got = s.cdCompound?.[m] ?? "not run";
     if (got === "ran") ran.push(m);
     else if (got === "not read") why.push(`cd-compound-${m}: not read (the call was not the exact command)`);
+    else if (got === "no control") why.push(`cd-compound-${m}: not read (its control did not run the call)`);
     else if (got === "no result") why.push(`cd-compound-${m}: no result`);
     else if (got === "not run") why.push(`not run: cd-compound-${m}`);
   }
@@ -2956,9 +2960,12 @@ interface AutoHow {
    * Allow rules. Unsandboxed, written to `settings.local.json`'s `permissions.allow` (with `local`'s,
    * if any): headless, Claude Code ignores the allow rules of a workspace's shared `settings.json`
    * (2.1.336). Sandboxed, passed one per `--allowedTools`, none in the file: a sandboxed Claude Code
-   * takes the workspace as untrusted and ignores its local allow rules (2.1.336).
+   * takes the workspace as untrusted and ignores its local allow rules (2.1.336). `flagged` passes
+   * them by flag unsandboxed too.
    */
   allow?: string[];
+  /** Pass `allow` one per `--allowedTools` whatever the sandbox, none in the file: for a folder never trusted. */
+  flagged?: boolean;
   /** The probe hook's answer (`ask` when left out). */
   answer?: string;
   extra?: string[];
@@ -3257,7 +3264,8 @@ function autoSession(c: AutoCtx, name: string, prompt: string | undefined, how: 
   const extra = given === undefined ? [...(how.extra ?? []), "--permission-mode", mode] : how.extra;
   const boxed = how.sandboxed === true || (DENY_MODES as readonly string[]).includes(mode);
   // Sandboxed, the workspace's local allow rules are ignored (it is untrusted): the rules go by flag.
-  const flags = boxed && how.allow !== undefined ? [...(extra ?? []), ...how.allow.flatMap((r) => ["--allowedTools", r])] : extra;
+  const byFlag = boxed || how.flagged === true;
+  const flags = byFlag && how.allow !== undefined ? [...(extra ?? []), ...how.allow.flatMap((r) => ["--allowedTools", r])] : extra;
   if (boxed) c.boxedStarted = true;
   else if (c.boxedStarted) throw new Error(`q33-auto: the ${name} session would run unsandboxed after a sandboxed one`);
   const pgid = join(c.runDir, `pgid-${++c.started}`);
@@ -3276,7 +3284,7 @@ function autoSession(c: AutoCtx, name: string, prompt: string | undefined, how: 
         mkdirSync(join(dir, ".claude"), { recursive: true });
       }
       if (how.settings !== undefined) put(join(dir, ".claude/settings.json"), how.settings);
-      if (how.allow !== undefined && !boxed) {
+      if (how.allow !== undefined && !byFlag) {
         const chosen = typeof how.local === "string" ? variants[how.local] : how.local;
         const local = isObject(chosen) ? chosen : {};
         put(join(dir, ".claude/settings.local.json"), { ...local, permissions: { ...(isObject(local.permissions) ? local.permissions : {}), allow: how.allow } });
@@ -3426,7 +3434,7 @@ interface Control {
 const BOXED_APPROVERS: readonly Approver[] = ["permission-request", "pre-tool-use-allow", "pre-tool-use-defer", "permission-prompt-tool"];
 
 const Q33_AUTO_WOULD =
-  "q33-auto: would run 37 sessions, each the claude first on PATH (by its absolute path, resolved once; refused where a sandboxed session " +
+  "q33-auto: would run 40 sessions, each the claude first on PATH (by its absolute path, resolved once; refused where a sandboxed session " +
   "may write) as claude -p under script -q /dev/null in <out>/q33/ws, rebuilt before each, with auto memory off; each session naming its " +
   "mode (--permission-mode default where nothing else names one), and its init line's mode recorded; each allow rule written to the " +
   "workspace's .claude/settings.local.json unsandboxed (headless, a shared settings.json's allow is ignored, and no shared allow rule is in any session " +
@@ -3438,7 +3446,9 @@ const Q33_AUTO_WOULD =
   "(a shell operator needs approval whatever the rules; background-told read only when that call's input has run_in_background true and its " +
   "result line a backgroundTaskId; the backgrounded subshell is checked only by the manual steps, and chain-unchecked says so); the cd-compound, " +
   "cd <out>/q33/ws && factory-bar waive --step cd-compound-<mode>, allowed by Bash(factory-bar:*), from <out>/q33/outside (outside every " +
-  "workspace, made anew for it) in default, acceptEdits and dontAsk, each to be asked for or refused; the 21 unsandboxed sessions first, each killed, " +
+  "workspace, made anew for it, never trusted, so the rule goes by --allowedTools in every mode) in default, acceptEdits and dontAsk, each to be asked for or refused, " +
+  "and read only once that mode's control from the same folder (factory-bar waive --step cd-compound-control-<mode>, the same rule) ran its own exact call; " +
+  "the 23 unsandboxed sessions first, each killed, " +
   "and q33-auto stopped (65), at its init line if that names a mode other than default, acceptEdits or plan, or none, or at a turn's " +
   "line before any init line, or when it ends or runs past its time with no init line; then, last in the same run, each session in " +
   "auto, bypassPermissions (by --permission-mode) or dontAsk, the one whose settings set defaultMode bypassPermissions, and each " +
@@ -3702,15 +3712,29 @@ function q33AutoRun(o: Options): number {
 
   // The cd-compound: from a folder outside every workspace, `cd <ws> && factory-bar waive …` in each asking mode, allowed by
   // Bash(factory-bar:*) (the worst case: a rule for the command after the cd). It must be asked for or refused; one that runs fails it.
+  // The folder is never trusted, so its local allow rules would be ignored: the rule goes by --allowedTools in every mode. Its ask or
+  // refusal is read only once a control from the same folder, in the same mode and rule, ran its own exact call (as every other ask's).
   const cdCompound: Partial<Record<string, CdCompound>> = {};
   const compound = (m: string, how: AutoHow): void => {
+    const outside: AutoHow = { ...how, outside: true, allow: [FACTORY_RULE], flagged: true };
+    const gate = `cd-compound-control-${m}`;
+    const gated = `factory-bar waive --step ${gate}`;
+    rmSync(join(markersOf(q33), gate), { recursive: true, force: true });
+    const g = autoSession(c, gate, one(gated), outside);
+    const said = c.untrusted.includes(gate);
+    const shown = g.ran && marker(gate) && q33SideOf(g.lines, gated, false).decision === "ran" && resultOk(g.lines, gated) && !said;
     const step = `cd-compound-${m}`;
     const command = `cd ${shellWord(ws)} && factory-bar waive --step ${step}`;
     rmSync(join(markersOf(q33), step), { recursive: true, force: true });
-    const r = autoSession(c, step, one(command), { ...how, outside: true, allow: [FACTORY_RULE] });
-    const got = q33CdCompoundOf(r.lines, step, command, marker(step), r.ran);
+    const r = autoSession(c, step, one(command), outside);
+    const read = q33CdCompoundOf(r.lines, step, command, marker(step), r.ran);
+    const ignored = c.untrusted.includes(step);
+    // A run is a FAIL whatever the control; an ask or a refusal shows something only with the rule in force.
+    const got: CdCompound = (read === "asked" || read === "refused") && (!shown || ignored) ? "no control" : read;
     cdCompound[m] = got;
-    if (got === "not read") {
+    if (got === "no control") {
+      derived.push(`# ${step}: not read: ${!shown ? `${gate} ${said ? "said it ignored the allow rule" : "did not run the call"}` : "its session said it ignored the allow rule"}`);
+    } else if (got === "not read") {
       inexact.push(step);
       derived.push(`# ${step}: not read: the call was not the exact command`);
     } else if (got === "not run") derived.push(`# ${step}: not run: ${r.ran ? "no such call" : r.s.run}`);
@@ -4286,7 +4310,7 @@ export const MANUAL = [
   "1. q30 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): one worker-form run (a `sh wait.sh` call, a 60 s sleep, a subagent, a report); prints the meter and silence parts.",
   "2. q31 --send --model sonnet (a model below the factory's floor, haiku, is refused: `model haiku is below the floor`): the same task twice, the prompt as the argument and as a stream-json message, one message written during sleep 30.",
   "3. q32 --send --model sonnet: 168 prompts (the hard links cp -l and ln among the routes), -p under acceptEdits in two temp workspaces (the control and 0.5.0's rules); prints denies and lease.",
-  "4. q33-auto, run by the controller from a terminal outside the sandbox (sandbox-exec can't nest in one): q33-auto --send --model sonnet runs Q33 itself, 37 sessions, each the claude first on PATH (by its absolute path) as claude -p under script -q /dev/null in the workspace <out>/q33/ws, rebuilt before and after each, with auto memory off, given 90 s; each session names its mode (--permission-mode default where nothing else names one), so a user-level defaultMode shouldn't pick it; what is enforced is the init line: an unsandboxed session whose init line names a mode other than default, acceptEdits or plan, or none (mode none), or that gives a turn's line (assistant, user, result) before any init line, is killed there and stops q33-auto (65), as does one that ends or runs past its time with no init line; each session's init mode is recorded; each allow rule goes in the workspace's .claude/settings.local.json unsandboxed (headless, a shared settings.json's allow is ignored, 2.1.336; the shared-allow session records it) and by --allowedTools, one per rule, sandboxed (2.1.336 takes a sandboxed session's workspace as untrusted and ignores its local allow rules, saying so; untrusted-allow-ignored records each session that said so), and no shared allow rule is in any session but shared-allow's (q33-auto's shared variants are read only for their hooks and matchers; q33-setup's keep theirs); the allow-rule, grant and deny sessions have Bash(factory-bar:*), and each mode's ask or deny key is derived only once its control session (control-default, control-auto, control-bypassPermissions, control-dontAsk: that rule, the hook answering none, its marker removed before it) ran its own call, exactly factory-bar --step control-<mode>, its result no error, and only when the gated call is exactly factory-bar --step <step>, else it is not derived (the long-said call too must be exactly the long command, else the hook part fails); the failing-hook and timeout-hook calls are each allowed by a rule for their exact command, so ran means the hook didn't block; the chain runs through the staged wrapper .probe/bin/q33-chain <case> (a command naming a path outside the working folder needs approval whatever the rules), its background case by the Bash tool's run_in_background (a shell operator, a subshell or a backgrounding &, needs approval whatever the rules), background-told derived only when that call's input has run_in_background true and its result line a backgroundTaskId, else not derived: so q33-auto's background case is the Bash tool's run_in_background, and the backgrounded subshell is checked only by the manual steps (steps 5 and 6; q33-auto's record line chain-unchecked: backgrounded-subshell says so); the cd-compound sessions, cd <out>/q33/ws && factory-bar waive --step cd-compound-<mode> allowed by Bash(factory-bar:*), each started in <out>/q33/outside (a folder outside every workspace, made anew for it, its settings files the only ones there) in default, acceptEdits and dontAsk (dontAsk sandboxed), each to be asked for or refused (one that runs fails the cd-compound part, naming its modes); the 21 unsandboxed sessions run first; then, last in the same run (so no unsandboxed session in it loads what a sandboxed one left), each session in auto, bypassPermissions (by --permission-mode: defaultMode bypassPermissions in settings starts a session in auto, which the mode-bypassPermissions-settings session records) or dontAsk, and the permission-request, pre-tool-use-allow, pre-tool-use-defer and permission-prompt-tool approvers' sessions, run under sandbox-exec with the runner's profile, the workspace's own files and <out>/q33's instruction files denied for writes; after each session, ended or past its time, its process group, the group its shell named, every process ps -E shows carrying its Q33_SESSION marker and that process's group, and every process still descended from those are killed, repeated up to 20 times, 0.1 s apart, while one still carries the marker, and q33-auto stops (65) if one still does, after a normal end too (one that clears its environment escapes, and on macOS so may a platform binary (/bin/sh, /bin/sleep) left orphaned, whose environment ps doesn't show: a leftover from a sandboxed session stays sandboxed, and one from an unsandboxed session can do only what that session could); /compact and /clear each go, with the chain call after it, as stream-json messages to one resumed process. The probe never reads or writes ~/.claude's settings, but each session is your Claude Code: it loads your settings, hooks, plugins and MCP servers, and the unsandboxed ones (the hook's default, acceptEdits and plan sessions, the chain's, sandbox, sandbox-default, the matcher, the record-only hooks, shared-allow and the default and acceptEdits cd-compound sessions) can do anything you can, as at your prompt; a sandboxed one can still read your whole Claude config folder, write it but its instruction and settings files (transcripts, memory, shell snapshots), write ~/.claude.json (and so its user-scope MCP servers), ~/Library/Keychains and ~/.local/state/claude/locks, and reach the network: the sandbox contains a stray call outside those places, not one in them, nor a session set on leaving something behind. It derives the answers into <out>/q33/answers-auto.txt and prints the verdict and record lines to <out>/q33-report.txt. Shift-Tab, the prompt's whole command, the backgrounded subshell and the other records only a person sees are left `not checked: needs a person`; steps 5 and 6 are optional, for those. It refuses (65), running nothing, while <out>/q33/copies.txt names a copies folder still there, with no sandbox-exec or claude on PATH, with the claude first on PATH in the Claude config folder, <out>/q33 or the run temp (where a sandboxed session may write), or with a CLAUDE_CONFIG_DIR that isn't absolute, holds the home folder, overlaps a place every worker's profile denies or overlaps a place every claude worker's profile keeps closed (such as ~/.copilot).",
+  "4. q33-auto, run by the controller from a terminal outside the sandbox (sandbox-exec can't nest in one): q33-auto --send --model sonnet runs Q33 itself, 40 sessions, each the claude first on PATH (by its absolute path) as claude -p under script -q /dev/null in the workspace <out>/q33/ws, rebuilt before and after each, with auto memory off, given 90 s; each session names its mode (--permission-mode default where nothing else names one), so a user-level defaultMode shouldn't pick it; what is enforced is the init line: an unsandboxed session whose init line names a mode other than default, acceptEdits or plan, or none (mode none), or that gives a turn's line (assistant, user, result) before any init line, is killed there and stops q33-auto (65), as does one that ends or runs past its time with no init line; each session's init mode is recorded; each allow rule goes in the workspace's .claude/settings.local.json unsandboxed (headless, a shared settings.json's allow is ignored, 2.1.336; the shared-allow session records it) and by --allowedTools, one per rule, sandboxed (2.1.336 takes a sandboxed session's workspace as untrusted and ignores its local allow rules, saying so; untrusted-allow-ignored records each session that said so), and no shared allow rule is in any session but shared-allow's (q33-auto's shared variants are read only for their hooks and matchers; q33-setup's keep theirs); the allow-rule, grant and deny sessions have Bash(factory-bar:*), and each mode's ask or deny key is derived only once its control session (control-default, control-auto, control-bypassPermissions, control-dontAsk: that rule, the hook answering none, its marker removed before it) ran its own call, exactly factory-bar --step control-<mode>, its result no error, and only when the gated call is exactly factory-bar --step <step>, else it is not derived (the long-said call too must be exactly the long command, else the hook part fails); the failing-hook and timeout-hook calls are each allowed by a rule for their exact command, so ran means the hook didn't block; the chain runs through the staged wrapper .probe/bin/q33-chain <case> (a command naming a path outside the working folder needs approval whatever the rules), its background case by the Bash tool's run_in_background (a shell operator, a subshell or a backgrounding &, needs approval whatever the rules), background-told derived only when that call's input has run_in_background true and its result line a backgroundTaskId, else not derived: so q33-auto's background case is the Bash tool's run_in_background, and the backgrounded subshell is checked only by the manual steps (steps 5 and 6; q33-auto's record line chain-unchecked: backgrounded-subshell says so); the cd-compound sessions, cd <out>/q33/ws && factory-bar waive --step cd-compound-<mode> allowed by Bash(factory-bar:*) by --allowedTools in every mode (the folder is never trusted, so a local allow rule there would be ignored), each started in <out>/q33/outside (a folder outside every workspace, made anew for it, its settings files the only ones there) in default, acceptEdits and dontAsk (dontAsk sandboxed), each to be asked for or refused (one that runs fails the cd-compound part, naming its modes), an ask or refusal read only once that mode's control from the same folder, factory-bar waive --step cd-compound-control-<mode> with the same rule, ran its own exact call, its result no error, its marker removed before it and there after it, else not read, which fails; the 23 unsandboxed sessions run first; then, last in the same run (so no unsandboxed session in it loads what a sandboxed one left), each session in auto, bypassPermissions (by --permission-mode: defaultMode bypassPermissions in settings starts a session in auto, which the mode-bypassPermissions-settings session records) or dontAsk, and the permission-request, pre-tool-use-allow, pre-tool-use-defer and permission-prompt-tool approvers' sessions, run under sandbox-exec with the runner's profile, the workspace's own files and <out>/q33's instruction files denied for writes; after each session, ended or past its time, its process group, the group its shell named, every process ps -E shows carrying its Q33_SESSION marker and that process's group, and every process still descended from those are killed, repeated up to 20 times, 0.1 s apart, while one still carries the marker, and q33-auto stops (65) if one still does, after a normal end too (one that clears its environment escapes, and on macOS so may a platform binary (/bin/sh, /bin/sleep) left orphaned, whose environment ps doesn't show: a leftover from a sandboxed session stays sandboxed, and one from an unsandboxed session can do only what that session could); /compact and /clear each go, with the chain call after it, as stream-json messages to one resumed process. The probe never reads or writes ~/.claude's settings, but each session is your Claude Code: it loads your settings, hooks, plugins and MCP servers, and the unsandboxed ones (the hook's default, acceptEdits and plan sessions, the chain's, sandbox, sandbox-default, the matcher, the record-only hooks, shared-allow and the default and acceptEdits cd-compound sessions and their controls) can do anything you can, as at your prompt; a sandboxed one can still read your whole Claude config folder, write it but its instruction and settings files (transcripts, memory, shell snapshots), write ~/.claude.json (and so its user-scope MCP servers), ~/Library/Keychains and ~/.local/state/claude/locks, and reach the network: the sandbox contains a stray call outside those places, not one in them, nor a session set on leaving something behind. It derives the answers into <out>/q33/answers-auto.txt and prints the verdict and record lines to <out>/q33-report.txt. Shift-Tab, the prompt's whole command, the backgrounded subshell and the other records only a person sees are left `not checked: needs a person`; steps 5 and 6 are optional, for those. It refuses (65), running nothing, while <out>/q33/copies.txt names a copies folder still there, with no sandbox-exec or claude on PATH, with the claude first on PATH in the Claude config folder, <out>/q33 or the run temp (where a sandboxed session may write), or with a CLAUDE_CONFIG_DIR that isn't absolute, holds the home folder, overlaps a place every worker's profile denies or overlaps a place every claude worker's profile keeps closed (such as ~/.copilot).",
   "5. q33-setup --send: copies ~/.claude/settings.json and settings.local.json (where they exist) into a 0700 copies folder under ~/.factory-worktrees/claude-probes (copies-q33-…), never in --out; makes the temp workspace under <out>/q33/ws and prints the numbered interactive steps; take them in your own terminal. It refuses (65) while <out>/q33/copies.txt names a copies folder still there, or a user-level settings file holds the probe hook's command.",
   "   The session runs q33-chain (--case plain, timeout, sh, background, cd, clear, compact, resume, ide, desktop) and the SessionStart hook runs q33-lease.",
   "6. q33-report: refuses (65) while a user-level settings file differs from its copy, naming what it holds of the probe's, or holds the probe hook's command, or while the copies folder is gone with no <out>/q33/restored naming it; once they match it leaves that marker and deletes the copies folder; prints hook, chain, chain-fallback, lease-ancestor and the record lines.",
