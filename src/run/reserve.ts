@@ -778,6 +778,7 @@ export class WorkerReadings {
   #last: { reading: RateLimitReading | "unknown"; atMs: number } | undefined;
   #writtenAtMs: number | undefined;
   #writtenFor: number | undefined;
+  #changedFor: number | undefined;
   readonly #runsDir: string;
   readonly #runId: string;
   readonly #line: number | "off";
@@ -805,12 +806,21 @@ export class WorkerReadings {
     if (this.#last !== undefined && this.#writtenFor !== this.#last.atMs) this.#write();
   }
 
-  /** The change that writes the last reading, for a write of the caller's. */
+  /**
+   * The change that writes the last reading, for a write of the caller's; the caller calls
+   * `commit` once that write has landed, so a write that fails leaves the reading to the next.
+   */
   change(f: ReserveFile | undefined): ReserveFile | undefined {
     const last = this.#last;
     if (last === undefined || this.#writtenFor === last.atMs) return f;
-    this.#writtenFor = last.atMs;
+    this.#changedFor = last.atMs;
     return withReading(f, { reading: last.reading, readAt: iso(last.atMs), readFrom: this.#runId }, this.#line);
+  }
+
+  /** The reading `change` gave is written. */
+  commit(): void {
+    if (this.#changedFor !== undefined) this.#writtenFor = this.#changedFor;
+    this.#changedFor = undefined;
   }
 
   #write(): void {
@@ -821,6 +831,7 @@ export class WorkerReadings {
       // One try, never a wait: this runs in the worker's line reader, which must not block the
       // runner (the Stopper, the time cap). A busy lock leaves the reading to the next write.
       writeReserve(this.#runsDir, (f) => this.change(f), 0);
+      this.commit();
     } catch {
       // A reading not written now: the next minute's event or the run's end writes it.
     }
@@ -864,6 +875,7 @@ export async function atRunEnd(
           },
           0,
         );
+        readings?.commit();
         return;
       } catch (e) {
         if (toFactoryError(e).code !== "lock-busy" || stopped() || Date.now() >= deadline) return;

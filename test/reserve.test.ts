@@ -624,6 +624,16 @@ describe("a worker's readings (fix 1)", () => {
     assert.equal(file.readAt, new Date(t0 + 200_000).toISOString());
   });
 
+  test("a write that fails leaves the reading unwritten, so the run's end writes it (final fix wave)", (t) => {
+    const runs = tempDir(t);
+    mkdirSync(join(runs, "reserve.json", "in-the-way"), { recursive: true });
+    const r = new WorkerReadings(runs, "r0001", 80);
+    r.line(eventLine(reading(0.5)), Date.now());
+    rmSync(join(runs, "reserve.json"), { recursive: true });
+    r.flush();
+    assert.equal(readReserve(runs)?.readFrom, "r0001", "the failed write's reading was taken as written");
+  });
+
   test("a busy runs' lock never holds up the worker's line: the reading waits for the next write", (t) => {
     const runs = tempDir(t);
     writeFileSync(join(runs, ".lock"), `${process.pid}\n`);
