@@ -637,7 +637,7 @@ function readingIoFor(
     parent: join(l.worktreesRoot, at.project),
     wrap(clone, runTmp, profileDir) {
       const r: EngineRun = { modelId: "sonnet", effort: "low", clone, runTmp, roleFile: join(clone, ".factory-input/role.md"), sessionId: randomUUID() };
-      const marker = runMarker(at.project, `r0000${process.pid}`);
+      const marker = runMarker(at.project, `reading-${process.pid}`);
       const env = workerSpawnEnv(io.env, { runTmp, runId: marker, l, engines, control: engine.controlEnv(r, l) });
       const { home, pluginRoot, factoriesRoot, worktreesRoot } = l;
       const sp: SandboxPaths = {

@@ -315,7 +315,8 @@ test("claudeWritable: the Keychains and the version locks, never the binary's fo
 test("runMarker: the run's id qualified by its project, and nothing else", () => {
   assert.equal(runMarker("demo", "r0001"), "demo.r0001");
   assert.equal(runMarker("my-app2", "r12345"), "my-app2.r12345");
-  for (const [project, id] of [["Demo", "r0001"], ["../x", "r0001"], ["demo", "0001"], ["demo", "r1"], ["", "r0001"]]) {
+  assert.equal(runMarker("demo", "reading-4242"), "demo.reading-4242", "a reading run's, outside the run ids' form");
+  for (const [project, id] of [["Demo", "r0001"], ["../x", "r0001"], ["demo", "0001"], ["demo", "r1"], ["", "r0001"], ["demo", "reading-"], ["demo", "reading-x1"]]) {
     assert.throws(() => runMarker(project!, id!), { name: "FactoryError", code: "bad-run-id" }, `${project}.${id}`);
   }
 });

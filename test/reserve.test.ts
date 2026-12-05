@@ -18,6 +18,7 @@ import {
   writeReserve,
 } from "../src/run/reserve.ts";
 import type { Exclusion, ReserveFile } from "../src/run/reserve.ts";
+import { RUN_ID_FORM } from "../src/run/args.ts";
 import type { RunRecord } from "../src/run/status.ts";
 import { factory, record, runIn, sink, until, writeToken } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
@@ -384,6 +385,9 @@ describe("the reading", () => {
     assert.equal(got.env.CLAUDE_CONFIG_DIR, w.workersDir);
     assert.equal(got.env.SECRET_TOKEN, undefined, "the owner's variables don't reach the reading run");
     assert.ok(got.env.FACTORY_RUN !== undefined, "the reading run carries a marker");
+    const [, markId] = /^[a-z0-9-]+\.(.+)$/.exec(got.env.FACTORY_RUN) ?? [];
+    assert.equal(markId, `reading-${process.pid}`, "the reading run's marker is outside the run ids' form (final fix wave)");
+    assert.equal(RUN_ID_FORM.test(markId ?? ""), false);
 
     // Under 10 minutes later, the reading on file stands: no reading run.
     const again = await runIn(w.f, "builder");
