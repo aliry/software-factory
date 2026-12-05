@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { readRegular } from "../lib/no-link.ts";
 import { pluginVersion } from "../lib/version.ts";
 
 /*
@@ -117,15 +118,79 @@ export function formatFactoryVersion(v: FactoryVersion): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Writes the workspace's `factory-version` through a temp file beside it and a rename, so a reader sees one whole file. */
-export function writeFactoryVersion(workspace: string, v: FactoryVersion): void {
-  const path = join(workspace, FACTORY_VERSION);
+/** Writes `text` to `path` through a temp file beside it and a rename, so a reader sees one whole file. */
+function writeWhole(path: string, text: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, formatFactoryVersion(v), { flag: "wx" });
+    writeFileSync(tmp, text, { flag: "wx" });
     renameSync(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/**
+ * Writes the workspace's `factory-version`, as one whole file; then drops each migration it lists
+ * from `upgrade-started` (`recordStarted`), removing that file once it names none.
+ */
+export function writeFactoryVersion(workspace: string, v: FactoryVersion): void {
+  writeWhole(join(workspace, FACTORY_VERSION), formatFactoryVersion(v));
+  const started = startedIds(workspace);
+  if (started.length === 0) return;
+  const left = started.filter((id) => !v.migrations.includes(id));
+  if (left.length === started.length) return;
+  if (left.length === 0) rmSync(join(workspace, UPGRADE_STARTED), { force: true });
+  else writeWhole(join(workspace, UPGRADE_STARTED), left.map((id) => `migration: ${id}\n`).join(""));
+}
+
+/**
+ * The workspace's record of the migrations a run started and `factory-version` doesn't list yet,
+ * one `migration: <id>` line each: written by a migration before a step a run cut short has to go
+ * on from (0003's move of `preferences.md`), and dropped once `factory-version` lists it.
+ */
+export const UPGRADE_STARTED = "upgrade-started";
+
+/**
+ * The ids `upgrade-started` names; none when it is absent, or isn't a regular file of
+ * `migration: <id>` lines alone (a link, a folder, another line): it is trusted only in its form.
+ */
+function startedIds(workspace: string): string[] {
+  let text: string | undefined;
+  try {
+    text = readRegular(join(workspace, UPGRADE_STARTED), workspace, "bad-factory-version");
+  } catch (e) {
+    if (e instanceof FactoryError) return [];
+    throw e;
+  }
+  if (text === undefined) return [];
+  const ids: string[] = [];
+  for (const line of text.split("\n")) {
+    if (line === "") continue;
+    const m = /^migration: (.*)$/.exec(line);
+    if (m?.[1] === undefined || !MIGRATION_ID.test(m[1])) return [];
+    if (!ids.includes(m[1])) ids.push(m[1]);
+  }
+  return ids;
+}
+
+/** Records in `upgrade-started` that a run of migration `id` started on the workspace. */
+export function recordStarted(workspace: string, id: string): void {
+  const ids = startedIds(workspace);
+  if (ids.includes(id)) return;
+  writeWhole(join(workspace, UPGRADE_STARTED), [...ids, id].map((x) => `migration: ${x}\n`).join(""));
+}
+
+/**
+ * Whether a run of migration `id` started on the workspace: `upgrade-started` names it, or
+ * `factory-version` lists it (a run that finished). A `factory-version` that can't be read is no.
+ */
+export function wasStarted(workspace: string, id: string): boolean {
+  if (startedIds(workspace).includes(id)) return true;
+  try {
+    return readFactoryVersion(workspace)?.migrations.includes(id) === true;
+  } catch (e) {
+    if (e instanceof FactoryError) return false;
     throw e;
   }
 }

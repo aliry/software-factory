@@ -113,7 +113,9 @@ export function parsePreferences(text: string): { prefs: Pref[]; skipped: { head
  * entry for `roles: all`, `from: memory/imported-preferences.md`; `said:` gives `status: imported`
  * and those words as `said`, `inferred from:` `status: tentative`; `stage: <s>` the tag
  * `stage-<s>`, `all` none. Clearance is decided as `add` decides it, and an open body `leakCheck`
- * refuses is `hidden` instead. `replaces:` retires the last earlier imported entry of that date and
+ * refuses is `hidden` instead; its set leaves the store out, as the import writes only into an
+ * empty store, so 0003 deriving the events again from the moved file, the import's store there
+ * (`checkImportLeft`), gets what the import got. `replaces:` retires the last earlier imported entry of that date and
  * title (once: one already replaced is named, not retired again); one naming none imports with
  * `replaces: none`. The add at index i is `prefs[i]`'s.
  */
@@ -132,7 +134,7 @@ export function importEvents(
     let clearance = clearanceOf({ from, body: p.body, workspace: o.workspace, entries: o.entries });
     if (clearance === "open") {
       try {
-        leakCheck(p.body, o.workspace, o.c, o.env);
+        leakCheck(p.body, o.workspace, o.c, o.env, { memory: false });
       } catch (e) {
         if (!(e instanceof FactoryError) || e.code !== "memory-leak") throw e;
         clearance = "hidden";

@@ -172,10 +172,11 @@ const KIND_SAID: Partial<Record<HitKind, string>> = {
  * Refuses an open entry's `body` that holds what an open brief may not (`memory-leak`, 65), naming
  * each hit's kind and line, never its text. The set is preflight's for an open brief (spec 5.3.5
  * point 3): the guard's (`loadPatterns`, no cache written), every role file's 10-word runs kept,
- * with `BRIEF_PHRASES` added, less `guard.allow`.
+ * with `BRIEF_PHRASES` added, less `guard.allow`; `memory: false` leaves the store's hidden bodies
+ * out of it (0003's import, which writes only into an empty store).
  */
-export function leakCheck(body: string, workspace: string, c: Effective, env: NodeJS.ProcessEnv): void {
-  const set = withBriefPhrases(loadPatterns(workspace, c, env, { writeCache: false }));
+export function leakCheck(body: string, workspace: string, c: Effective, env: NodeJS.ProcessEnv, o: { memory?: boolean } = {}): void {
+  const set = withBriefPhrases(loadPatterns(workspace, c, env, { writeCache: false, memory: o.memory !== false }));
   const hits = scanText(body, "memory", set);
   if (hits.length === 0) return;
   const said = hits.map((h) => `${KIND_SAID[h.kind] ?? h.kind} at line ${h.where.slice(h.where.lastIndexOf(":") + 1)}`).join(", ");

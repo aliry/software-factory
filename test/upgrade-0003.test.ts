@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import type * as Fs from "node:fs";
 import {
   appendFileSync,
   cpSync,
@@ -16,6 +17,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -39,7 +41,8 @@ import migration, {
   roleCopyPlan,
 } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
 import { main as memoryMain } from "../src/memory/cli.ts";
-import { readStore } from "../src/memory/store.ts";
+import { importEvents, parsePreferences } from "../src/memory/import.ts";
+import { parseStore, readStore } from "../src/memory/store.ts";
 import { RECORDS, writeFactoryVersion } from "../src/upgrade/state.ts";
 import { ARCHITECT_040, BUILDER_040 } from "../src/upgrade/texts-0.4.0.ts";
 import { registerWorkspace, sink } from "./helpers/factory.ts";
@@ -1036,7 +1039,8 @@ const PREF_NOTES = [
   "note: mem-5's `replaces: 2026-10-01 — no changelog` names no imported entry: it is imported, replacing none",
   "note: mem-6 is imported hidden: its body holds what an open role never gets, so only a hidden role's brief carries it",
   "note: the imported preferences are not confirmed: the owner's yes to this upgrade is consent to the import, not a " +
-    "confirmation of each; confirm one with `factory-memory owner add --replaces <id>`, or drop it with `factory-memory owner retire <id>`",
+    'confirmation of each; confirm one with `factory-memory owner add --roles all --said "<words>" --replaces <id> --body "<text>"`, ' +
+    'or drop it with `factory-memory owner retire <id> --said "<words>"`',
 ];
 
 /** `factory-memory brief --role <role>` on `w`'s workspace. */
@@ -1179,7 +1183,71 @@ test("preferences.md with memory/imported-preferences.md already there is refuse
   assert.equal(existsSync(join(w.ws, "memory/memory.md")), false);
 });
 
-test("a run cut short after the move imports from memory/imported-preferences.md; once the store holds the import there is nothing to do", (t) => {
+const STARTED = "upgrade-started";
+
+/** Makes the rename into `memory/imported-preferences.md` the last thing a run does: it moves the file, then the run dies. */
+function killAfterMove(t: TestContext): void {
+  const fs = createRequire(import.meta.url)("node:fs") as typeof Fs;
+  const real = fs.renameSync;
+  const restore = (): void => {
+    fs.renameSync = real;
+    syncBuiltinESMExports();
+  };
+  fs.renameSync = (from: Fs.PathLike, to: Fs.PathLike): void => {
+    real(from, to);
+    if (String(to).endsWith(IMPORTED)) {
+      restore();
+      throw new Error("killed after the move");
+    }
+  };
+  syncBuiltinESMExports();
+  t.after(restore);
+}
+
+test("a run killed after the move completes on the next run, and a run after that has nothing to do", async (t) => {
+  const w = workspace040(t, { edit: withPrefs(PREFERENCES) });
+  killAfterMove(t);
+  const cut = await w.upgrade([]);
+  assert.equal(cut.code, 1, cut.stdout);
+  assert.match(cut.stderr, /killed after the move; applied: none\n$/, cut.stderr);
+  assert.equal(existsSync(join(w.ws, PREFS)), false);
+  assert.equal(w.read(IMPORTED), PREFERENCES);
+  assert.equal(existsSync(join(w.ws, "memory/memory.md")), false, "cut short before the import");
+  assert.equal(w.read(STARTED), `migration: ${ID}\n`, "recorded before the move");
+
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.ok(!dry.stdout.includes("  move "), dry.stdout);
+  assert.ok(dry.stdout.includes('  add-lines memory/memory.md\n    mem-1 · imported · "use the date library we have"\n'), dry.stdout);
+  await upgradeOnce(w);
+  assert.equal(existsSync(join(w.ws, STARTED)), false, "gone once factory-version lists 0003");
+  const store = readStore(join(w.ws, "memory"), "memory");
+  assert.deepEqual([...store.entries.keys()], ["mem-1", "mem-2", "mem-3", "mem-4", "mem-5", "mem-6"]);
+  assert.equal(store.entries.get("mem-2")?.retired?.why, "replaced by mem-4");
+});
+
+test("a store write cut short names its lock and temp file in the refusal; with them removed the run goes on", async (t) => {
+  const w = workspace040(t, { edit: withPrefs(PREFERENCES) });
+  killAfterMove(t);
+  assert.equal((await w.upgrade([])).code, 1);
+  writeFileSync(join(w.ws, "memory/.lock"), "99999\n");
+  writeFileSync(join(w.ws, "memory/.memory.md.99999.tmp"), "# Memory\n");
+  const before = listing(w.ws);
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout);
+    assert.match(r.stderr, new RegExp(`^factory-upgrade: memory-exists: migration ${ID}: memory/ holds `), r.stderr);
+    assert.ok(r.stderr.includes("memory/.lock") && r.stderr.includes("memory/.memory.md.99999.tmp"), r.stderr);
+    assert.ok(r.stderr.includes("a write of the store cut short") && !r.stderr.includes("didn't make"), r.stderr);
+  }
+  assert.deepEqual(listing(w.ws), before, "nothing written");
+  rmSync(join(w.ws, "memory/.lock"));
+  rmSync(join(w.ws, "memory/.memory.md.99999.tmp"));
+  await upgradeOnce(w);
+  assert.equal(readStore(join(w.ws, "memory"), "memory").entries.size, 6);
+});
+
+test("a memory/imported-preferences.md no started run of 0003 left is refused memory-exists, dry run and real run, nothing written", async (t) => {
   const w = workspace040(t, {
     edit: (ws) => {
       rmSync(join(ws, PREFS));
@@ -1187,26 +1255,142 @@ test("a run cut short after the move imports from memory/imported-preferences.md
       writeFileSync(join(ws, IMPORTED), PREFERENCES);
     },
   });
-  const changes = migration.check(w.ctx());
-  assert.ok(changes.some((c) => c.how === "add-lines" && c.path === "memory/memory.md"), JSON.stringify(changes));
-  assert.ok(!changes.some((c) => c.how === "move"));
-  migration.apply(w.ctx());
-  const store = readStore(join(w.ws, "memory"), "memory");
-  assert.equal(store.entries.size, 6);
-  const text = store.text;
-  assert.deepEqual(migration.check(w.ctx()), []);
-  migration.apply(w.ctx());
-  assert.equal(readStore(join(w.ws, "memory"), "memory").text, text, "imported once");
-  // A memory/memory.md beside preferences.md is still one 0003 didn't make.
+  const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) };
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout);
+    assert.match(r.stderr, new RegExp(`^factory-upgrade: memory-exists: migration ${ID}: memory/ already holds files 0003 didn't make`), r.stderr);
+  }
+  assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) }, before);
+  // A record that names another migration, or isn't the record's form, is not 0003's start.
+  for (const text of ["migration: 0002-merge-tool\n", `migration: ${ID}\nstarted: yes\n`]) {
+    writeFileSync(join(w.ws, STARTED), text);
+    assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists", text);
+  }
+  writeFileSync(join(w.ws, STARTED), `migration: ${ID}\n`);
+  assert.ok(migration.check(w.ctx()).some((c) => c.how === "add-lines" && c.path === "memory/memory.md"));
+});
+
+/** mem-1's block as the import writes it from `PREFERENCES`, less its date. */
+const MEM1 =
+  "- kind: owner\n- roles: all\n- tags: none\n- source: owner (imported from preferences.md)\n" +
+  `- from: ${IMPORTED}\n- clearance: open\n- status: imported\n- said: "use the date library we have"\n- replaces: none\n\n` +
+  "Use the project's existing date library, not a new one.\n";
+
+test("a memory.md beside memory/imported-preferences.md is taken only when it is that file's import, dates aside; one field changed is refused", async (t) => {
+  const done = workspace040(t, { edit: withPrefs(PREFERENCES) });
+  await upgradeOnce(done);
+  // The same import, its dates changed: what 0003 wrote, whenever it wrote it.
+  const imported = done.read("memory/memory.md").replace(/ · \d{4}-\d{2}-\d{2}\n/g, " · 2026-01-02\n");
+  assert.ok(imported.includes(MEM1));
+  const w = workspace040(t, {
+    edit: (ws) => {
+      rmSync(join(ws, PREFS));
+      mkdirSync(join(ws, "memory"), { mode: 0o700 });
+      writeFileSync(join(ws, IMPORTED), PREFERENCES);
+      writeFileSync(join(ws, "memory/memory.md"), imported, { mode: 0o600 });
+    },
+  });
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.ok(!dry.stdout.includes("memory/memory.md") && !dry.stdout.includes("  move "), dry.stdout);
+
+  const variants: [string, string][] = [
+    ["status", MEM1.replace("- status: imported", "- status: confirmed")],
+    ["said", MEM1.replace('"use the date library we have"', '"use any date library"')],
+    ["source", MEM1.replace("- source: owner (imported from preferences.md)", "- source: owner")],
+    ["clearance", MEM1.replace("- clearance: open", "- clearance: hidden")],
+    ["roles", MEM1.replace("- roles: all", "- roles: architect")],
+    ["tags", MEM1.replace("- tags: none", "- tags: stage-building")],
+    ["from", MEM1.replace(`- from: ${IMPORTED}`, "- from: none")],
+    ["body", MEM1.replace("not a new one.", "or a new one.")],
+  ];
+  for (const [field, block] of variants) {
+    assert.notEqual(block, MEM1, field);
+    const text = imported.replace(MEM1, block);
+    assert.doesNotThrow(() => parseStore(text, "memory.md"), field);
+    writeFileSync(join(w.ws, "memory/memory.md"), text);
+    assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists", field);
+  }
+  // One event more, or one fewer, is not the import either.
+  const extra =
+    `${imported}\n## mem-7 · add · 2026-12-01\n- kind: owner\n- roles: all\n- tags: none\n- source: owner (imported from preferences.md)\n` +
+    `- from: ${IMPORTED}\n- clearance: open\n- status: imported\n- said: "more"\n- replaces: none\n\nMore.\n`;
+  const fewer = imported.slice(0, imported.lastIndexOf("\n## mem-2 · retire"));
+  for (const text of [extra, fewer]) {
+    assert.doesNotThrow(() => parseStore(text, "memory.md"));
+    writeFileSync(join(w.ws, "memory/memory.md"), text);
+    assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists");
+  }
+  writeFileSync(join(w.ws, "memory/memory.md"), imported.replace(MEM1, variants[0]?.[1] ?? ""));
+  const before = { listing: listing(w.ws), log: w.git("log", "--format=%s") };
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout);
+    assert.match(r.stderr, new RegExp(`^factory-upgrade: memory-exists: migration ${ID}: memory/ already holds files 0003 didn't make`), r.stderr);
+  }
+  assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s") }, before);
+  // The import's own store beside preferences.md is still one 0003 didn't make.
+  writeFileSync(join(w.ws, "memory/memory.md"), imported);
   writeFileSync(join(w.ws, PREFS), PREFERENCES);
   assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists");
-  rmSync(join(w.ws, PREFS));
-  // An entry the import never writes makes the store one 0003 didn't make.
-  writeFileSync(
-    join(w.ws, "memory/memory.md"),
-    `${text}\n## mem-7 · add · 2026-12-01\n- kind: works\n- roles: verifier\n- tags: none\n- source: owner\n- from: none\n- clearance: open\n- replaces: none\n\nLists first.\n`,
+});
+
+test("parsePreferences skips, with why, each entry it can't import, and reads CRLF line ends", () => {
+  const entry = (heading: string, ...lines: string[]): string => [heading, ...lines, ""].join("\n");
+  const cases: [string, string][] = [
+    [entry("## yesterday — a title", '- said: "x"'), "not a `## <date> — <title>` heading"],
+    [entry("## 2026-02-30 — a title", '- said: "x"'), "not a `## <date> — <title>` heading"],
+    [entry("## 2026-11-20 nothing between", '- said: "x"'), "not a `## <date> — <title>` heading"],
+    [entry("## 2026-11-20 — twice", '- said: "x"', '- said: "y"'), "`said:` twice"],
+    [entry("## 2026-11-20 — both", '- said: "x"', "- inferred from: a run"), "both `said:` and `inferred from:`"],
+    [entry("## 2026-11-20 — no words", '- said: ""'), "`said:` holds no words"],
+    [entry("## 2026-11-20 — no source", "- inferred from:"), "`inferred from:` names nothing"],
+    [entry("## 2026-11-20 — bad stage", '- said: "x"', "- stage: Building Now"), "`stage: building now` is not a stage's name"],
+    [entry("## 2026-11-20 — long words", `- said: "${"w".repeat(601)}"`), "its words are over 600 bytes"],
+    [entry("## 2026-11-20 — a bell", '- said: "x"', "", "ring \u0007 here"), "it holds a control character"],
+    [entry("## 2026-11-20 — a bell in the words", '- said: "x \u0007"'), "it holds a control character"],
+  ];
+  for (const [text, why] of cases) {
+    const r = parsePreferences(`# Preferences\n\nIntro text.\n\n${text}`);
+    assert.deepEqual(r.prefs, [], text);
+    assert.deepEqual(r.skipped, [{ heading: text.split("\n")[0], why }], text);
+  }
+  const crlf = parsePreferences('## 2026-11-20 — dates\r\n- said: "use dates"\r\n- stage: Building\r\n\r\nUse the date library.\r\n');
+  assert.deepEqual(crlf, {
+    prefs: [{ date: "2026-11-20", title: "dates", said: "use dates", stage: "building", body: "Use the date library." }],
+    skipped: [],
+  });
+});
+
+test("importEvents retires a replaced entry once, and a replaces: naming a later entry replaces none", (t) => {
+  const w = workspace040(t);
+  const ctx = w.ctx();
+  const { prefs } = parsePreferences(
+    [
+      "## 2026-11-20 — first",
+      '- said: "one"',
+      "- replaces: 2026-11-22 — later",
+      "## 2026-11-21 — second",
+      '- said: "two"',
+      "- replaces: 2026-11-20 — first",
+      "## 2026-11-22 — later",
+      '- said: "three"',
+      "- replaces: 2026-11-20 — FIRST",
+      "",
+    ].join("\n"),
   );
-  assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists");
+  assert.equal(prefs.length, 3);
+  const events = importEvents(prefs, { workspace: w.ws, c: ctx.c, env: w.env, entries: new Map(), date: "2026-12-04" });
+  assert.deepEqual(
+    events.map((e) => [e.id, e.event, e.fields.get("replaces") ?? e.fields.get("why")]),
+    [
+      ["mem-1", "add", "none"],
+      ["mem-2", "add", "mem-1"],
+      ["mem-3", "add", "mem-1"],
+      ["mem-1", "retire", "replaced by mem-2"],
+    ],
+  );
 });
 
 test("RECORDS holds memory/ and no longer preferences.md", () => {

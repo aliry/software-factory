@@ -28,13 +28,13 @@ import { gateDir, sharedMemoryDir, waiversDir, waiversRoot } from "../../lib/own
 import { canonicalLoose, realpathLoose } from "../../lib/paths.ts";
 import { IMPORTED_FROM, IMPORTED_SOURCE, importEvents, parsePreferences } from "../../memory/import.ts";
 import type { Pref } from "../../memory/import.ts";
-import { BadMemory, appendEvents, localDate, parseStore, readStoreText, workspaceStore } from "../../memory/store.ts";
+import { BadMemory, appendEvents, formatEvent, localDate, parseStore, readStoreText, workspaceStore } from "../../memory/store.ts";
 import type { MemEvent } from "../../memory/store.ts";
 import { WORK_SLUG } from "../../run/args.ts";
 import { isStopped, readStatus } from "../../work/status-file.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
 import { coordinatorPaths, inFlightLine, landUnder, mainBranchOf, productRepo, projectName, refuse, workBranches } from "../product.ts";
-import { readFactoryVersion } from "../state.ts";
+import { UPGRADE_STARTED, readFactoryVersion, recordStarted, wasStarted } from "../state.ts";
 import { ARCHITECT_040, BUILDER_040 } from "../texts-0.4.0.ts";
 import { METRICS_0_1, METRICS_HEADER, METRICS_HEADER_0_1 } from "./0001-coordinator-settings.ts";
 
@@ -533,8 +533,9 @@ function listedWorkspaces(u: UpgradeContext): string[] {
  * or not a folder (`checkDir`, its reader's code); `waivers/<project>` there as anything but an
  * empty folder, which an earlier run of 0003 left (`waivers-exist`); and a project name another
  * listed workspace records (`waivers-exist`): their waivers would be one folder; and a workspace
- * `memory/` that holds anything but what step 4 of a run cut short left (`importLeft`)
- * (`memory-exists`): 0003 never takes a store it didn't make as the owner's (ruling: fail closed).
+ * `memory/` that holds anything but what 0003's step 4 writes, from a run cut short or one that
+ * finished (`checkImportLeft`, `memory-exists`): 0003 never takes a store it didn't make as the
+ * owner's (ruling: fail closed).
  * Returns the folders still to make, and a workspace `memory/` there already, not 0700, to set to
  * 0700.
  */
@@ -543,12 +544,7 @@ function checkFolders(u: UpgradeContext): Folder[] {
   const missing = others.filter((f) => !checkDir(f.path, f.root, f.code));
   if (memory !== undefined && !checkDir(memory.path, memory.root, memory.code)) missing.unshift(memory);
   else if (memory !== undefined) {
-    if (!importLeft(u, memory.path)) {
-      throw refuse(
-        "memory-exists",
-        `${memory.shown} already holds files 0003 didn't make: move it aside (it is not read as the owner's), then run the upgrade again`,
-      );
-    }
+    checkImportLeft(u, memory);
     if ((lstatSync(memory.path).mode & 0o777) !== OWNED_MODE) missing.unshift({ ...memory, adopt: true });
   }
   const project = projectName(u).project;
@@ -611,34 +607,65 @@ function makeOwned(path: string, code: string, adopt = false): void {
 const PREFS = "preferences.md";
 const STORE = "memory/memory.md";
 
+/** The names a write of the store cut short leaves in its folder: the lock, its temp and takeover names, and the store's temp file. */
+const STORE_LEFTOVER = /^(?:\.lock(?:\..+)?|\.memory\.md\.\d+\.tmp)$/;
+
+/** The store's events as text, their dates aside: what `checkImportLeft` compares. */
+const undated = (events: MemEvent[]): string => events.map((e) => formatEvent({ ...e, date: "-" })).join("\n");
+
 /**
- * Whether the workspace `memory/` at `dir` holds only what 0003's step 4 writes: nothing;
- * `imported-preferences.md`; and, with that and no `preferences.md` beside it, a `memory.md` every
- * entry of which is the import's (an owner entry for all roles, from `imported-preferences.md`,
- * imported or tentative). A run cut short leaves these, and the next goes on from them.
+ * Refuses (`memory-exists`, 65) a workspace `memory/` holding anything but what 0003's step 4
+ * writes: 0003 never takes a store it didn't make as the owner's (T30's and T31's rulings: fail
+ * closed). It takes:
+ * - nothing (T30's empty folder);
+ * - `imported-preferences.md` with `preferences.md` beside it: `prefsPlan` refuses the pair,
+ *   `imported-preferences-exist`;
+ * - `imported-preferences.md` alone when a run of 0003 started on this workspace (`wasStarted`):
+ *   a run cut short after the move, or one that finished with nothing to import (R173);
+ * - `imported-preferences.md` and a `memory.md`, with no `preferences.md`, when the store's events
+ *   are exactly those `importEvents` gives the moved file again, their dates aside: the import of a
+ *   run that finished, or was cut short after it.
+ * Names a write of the store cut short leaves (its lock, a temp file) are named in the refusal,
+ * with the lock's remedy, rather than called files 0003 didn't make.
  */
-function importLeft(u: UpgradeContext, dir: string): boolean {
-  const names = readdirSync(dir);
+function checkImportLeft(u: UpgradeContext, memory: Folder): void {
+  const names = readdirSync(memory.path).sort();
   const moved = IMPORTED_FROM.slice("memory/".length);
-  if (names.some((n) => n !== moved && n !== "memory.md")) return false;
-  if (!names.includes("memory.md")) return true;
-  if (!names.includes(moved) || lstatSync(join(u.workspace, PREFS), { throwIfNoEntry: false }) !== undefined) return false;
+  const refused = (): FactoryError =>
+    refuse(
+      "memory-exists",
+      `${memory.shown} already holds files 0003 didn't make: move it aside (it is not read as the owner's), then run the upgrade again`,
+    );
+  const others = names.filter((n) => n !== moved && n !== "memory.md");
+  if (others.some((n) => !STORE_LEFTOVER.test(n))) throw refused();
+  if (others.length > 0) {
+    throw refuse(
+      "memory-exists",
+      `${memory.shown} holds ${others.map((n) => `memory/${escapeControls(n)}`).join(", ")}, left by a write of the store cut short: ` +
+        "once no factory tool is writing there, remove them (and any memory/.lock.*.takeover folder), then run the upgrade again",
+    );
+  }
+  if (!names.includes(moved)) {
+    if (names.length === 0) return;
+    throw refused();
+  }
+  const prefs = lstatSync(join(u.workspace, PREFS), { throwIfNoEntry: false }) !== undefined;
+  if (!names.includes("memory.md")) {
+    if (prefs || wasStarted(u.workspace, migration.id)) return;
+    throw refused();
+  }
+  if (prefs) throw refused();
   const store = workspaceStore(u.workspace);
-  let entries;
+  let events: MemEvent[];
   try {
-    entries = parseStore(readStoreText(store.dir, store.root), store.file).entries;
+    events = parseStore(readStoreText(store.dir, store.root), store.file).events;
   } catch (e) {
-    if (e instanceof BadMemory) return false;
+    if (e instanceof BadMemory) throw refused();
     throw e;
   }
-  return [...entries.values()].every(
-    (e) =>
-      e.kind === "owner" &&
-      e.roles.join(",") === "all" &&
-      e.from.join(",") === IMPORTED_FROM &&
-      (e.status === "imported" || e.status === "tentative") &&
-      (e.retired === undefined || e.retired.why.startsWith("replaced by mem-")),
-  );
+  const { prefs: parsed } = parsePreferences(wsText(u, IMPORTED_FROM, "memory-unreadable") ?? "");
+  const again = importEvents(parsed, { workspace: u.workspace, c: u.c, env: u.env, entries: new Map(), date: "-" });
+  if (undated(events) !== undated(again)) throw refused();
 }
 
 interface PrefsPlan {
@@ -664,6 +691,7 @@ function prefsPlan(u: UpgradeContext): PrefsPlan | undefined {
       `${IMPORTED_FROM} is there already, and so is ${PREFS}, which the upgrade moves there: move one of them aside, then upgrade`,
     );
   }
+  if (prefs !== undefined) checkWritable(u, UPGRADE_STARTED);
   const store = workspaceStore(u.workspace);
   const { entries } = parseStore(readStoreText(store.dir, store.root), store.file);
   const text = prefs ?? (entries.size === 0 ? moved : undefined);
@@ -690,7 +718,8 @@ const inferredOf = (e: MemEvent): string => /^owner \((.*)\)$/.exec(e.fields.get
 
 const CONFIRM_NOTE =
   "the imported preferences are not confirmed: the owner's yes to this upgrade is consent to the import, not a " +
-  "confirmation of each; confirm one with `factory-memory owner add --replaces <id>`, or drop it with `factory-memory owner retire <id>`";
+  'confirmation of each; confirm one with `factory-memory owner add --roles all --said "<words>" --replaces <id> --body "<text>"`, ' +
+  'or drop it with `factory-memory owner retire <id> --said "<words>"`';
 
 /**
  * Step 4's owner notes: each entry not imported, with why; each tentative one, for the coordinator
@@ -719,10 +748,12 @@ function prefsNotes(u: UpgradeContext): string[] {
 }
 
 /**
- * Step 4: moves `preferences.md` to `memory/imported-preferences.md` (when `move`), then imports
- * the moved file into the store under its lock (`appendEvents`), only while the store is empty.
- * The move first: a run cut short between the two finds the moved file and an empty store, and
- * imports it then; the other way round, it would find both and import again.
+ * Step 4: records that this run of 0003 started (`recordStarted`), moves `preferences.md` to
+ * `memory/imported-preferences.md` (when `move`), then imports the moved file into the store under
+ * its lock (`appendEvents`), only while the store is empty. The record first: without it the moved
+ * file alone is one 0003 didn't make (`checkImportLeft`). The move before the import: a run cut
+ * short between the two finds the moved file and an empty store, and imports it then; the other
+ * way round, it would find both and import again.
  */
 function importPrefs(u: UpgradeContext, move: boolean): void {
   if (move) {
@@ -730,6 +761,7 @@ function importPrefs(u: UpgradeContext, move: boolean): void {
     if (lstatSync(join(u.workspace, IMPORTED_FROM), { throwIfNoEntry: false }) !== undefined) {
       throw refuse("imported-preferences-exist", `${IMPORTED_FROM} is there already, and so is ${PREFS}: move one of them aside, then upgrade`);
     }
+    recordStarted(u.workspace, migration.id);
     renameSync(join(u.workspace, PREFS), join(u.workspace, IMPORTED_FROM));
   }
   const { prefs } = parsePreferences(wsText(u, IMPORTED_FROM, "memory-unreadable") ?? "");
@@ -862,7 +894,7 @@ function checkWrites(u: UpgradeContext): void {
 const migration: Migration = {
   id: "0003-quality-and-memory",
   introducedIn: "0.5.0",
-  summary: "the quality bar: compromises out, role copies into additions, the rules, the owner's folders and the new columns",
+  summary: "the quality bar: compromises out, role copies into additions, the rules, the owner's folders, preferences.md into memory and the new columns",
   notes: [
     "a line anywhere, the profile's included, that turns a check off or puts a library role below the plugin's " +
       "default now stops every run (bad-config) until it is removed: a compromise is now a waiver for one work",

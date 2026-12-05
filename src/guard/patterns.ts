@@ -390,7 +390,8 @@ export function withoutShingles(set: PatternSet, text: string): PatternSet {
  * - the finding ids and prose shingles of every hidden entry's body in the workspace's memory store
  *   (`memory/memory.md`), active or retired, never an open entry's (spec 5.3.5 point 2): read as a
  *   review's prose is, less nothing, since an entry has no run or base. A store that can't be read
- *   is refused as `readStore` refuses it (`memory-unreadable`, `bad-memory`, 65)
+ *   is refused as `readStore` refuses it (`memory-unreadable`, `bad-memory`, 65); `memory: false`
+ *   leaves the store out (0003's import, which writes only into an empty store)
  * - the prose shingles of the role prompts: the plugin's `roles/` and the workspace's
  *
  * Shingles found in an allowed entry are dropped. What a base holds is let through by `withBase`.
@@ -403,7 +404,7 @@ export function loadPatterns(
   workspace: string,
   c: Effective,
   env: NodeJS.ProcessEnv = process.env,
-  o: { writeCache?: boolean } = {},
+  o: { writeCache?: boolean; memory?: boolean } = {},
 ): PatternSet {
   const allowed = listSetting(c, "guard.allow");
   const allow = new Set(allowed.map((a) => tokens(a).join(" ")).filter((a) => a !== ""));
@@ -478,7 +479,7 @@ export function loadPatterns(
   // The memory's hidden bodies, active or retired, as a review's prose (spec 5.3.5 point 2). An entry
   // has no run and no base, so nothing is let through for one, and nothing is cached.
   const store = workspaceStore(realpathSync(workspace));
-  for (const e of readStore(store.dir, store.label, store.root).entries.values()) {
+  for (const e of o.memory === false ? [] : readStore(store.dir, store.label, store.root).entries.values()) {
     if (e.clearance !== "hidden") continue;
     for (const id of allMatches(FINDING_ID, e.body)) addSeq(set.findingIds, tokens(id), allow);
     for (const piece of prosePieces(e.body)) for (const x of shingles(tokens(piece))) set.reportShingles.add(x);
