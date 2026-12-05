@@ -38,7 +38,9 @@ import migration, {
   compromiseLines,
   roleCopyPlan,
 } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
-import { writeFactoryVersion } from "../src/upgrade/state.ts";
+import { main as memoryMain } from "../src/memory/cli.ts";
+import { readStore } from "../src/memory/store.ts";
+import { RECORDS, writeFactoryVersion } from "../src/upgrade/state.ts";
 import { ARCHITECT_040, BUILDER_040 } from "../src/upgrade/texts-0.4.0.ts";
 import { registerWorkspace, sink } from "./helpers/factory.ts";
 import type { Ran } from "./helpers/factory.ts";
@@ -59,6 +61,8 @@ const RESERVE_NOTE =
   "set up, where one can take them; `reserve.at: off` in the profile keeps them on Claude";
 const NOTES = migration.notes.map((n) => `note: ${n}`);
 const OWNER_RULE = "Bash(make test:*)";
+const PREFS = "preferences.md";
+const IMPORTED = "memory/imported-preferences.md";
 
 /** The regular files under `dir`, as sorted `/`-joined paths relative to it. */
 function files(dir: string, prefix = ""): string[] {
@@ -207,6 +211,7 @@ test("0003 on a plain 0.4.0 workspace: the rules merged, the folders made 0700, 
       `migration ${ID}: ${migration.summary}`,
       `  merge ${SETTINGS}`,
       ...folderLines(w),
+      `  move ${PREFS} -> ${IMPORTED}`,
       "  add-lines .gitignore",
       ...NOTES,
       `note: ${RESERVE_NOTE}`,
@@ -359,7 +364,7 @@ test("any other copy of a library role is listed with 6.4's words and left uncha
   for (const file of ["architect.md", "builder.md", "security-reviewer.md"]) {
     assert.ok(dry.stdout.split("\n").some((l) => l.startsWith(`note: roles/${file}: `) && l.endsWith(LISTED_WHY)), dry.stdout);
   }
-  assert.ok(!dry.stdout.includes("  move ") && !dry.stdout.includes("  remove roles"), dry.stdout);
+  assert.ok(!dry.stdout.includes("  move roles/") && !dry.stdout.includes("  remove roles"), dry.stdout);
   await upgradeOnce(w);
   assert.deepEqual(["builder.md", "architect.md", "security-reviewer.md"].map((f) => w.read(`roles/${f}`)), before);
 });
@@ -953,4 +958,258 @@ test("the in-flight advice names the release the workspace was last upgraded by 
   writeFactoryVersion(w.ws, { madeBy: "unknown", migrations: [] });
   const [unknown] = migration.blockedByWork?.(w.ctx()) ?? [];
   assert.ok(unknown?.includes("land it under the release this workspace was last upgraded by (install it again;"), String(unknown));
+});
+
+// Step 4: preferences.md's import (spec 5.3.4, 6.4 step 4; S46, S48; calls 28, 47; R172, R173).
+
+/** A hidden role's prompt, word for word: an open role never gets it. */
+const HIDDEN_WORDS =
+  "You review the code of one milestone once it is built. You look for security problems, run security tests, and check that the security matches the design.";
+const LONG = `${"Keep every page fast. ".repeat(30).trim()}`;
+const PREFERENCES = [
+  "# Preferences",
+  "",
+  "What the owner wants for sample-app, learned over time.",
+  "",
+  "## 2026-11-20 — use the date library",
+  '- said: "use the date library we have"',
+  "- stage: all",
+  "- status: confirmed",
+  "- replaces: none",
+  "",
+  "Use the project's existing date library, not a new one.",
+  "",
+  "## 2026-11-23 — don't ask about naming",
+  '- said: "stop asking me about names"',
+  "- stage: building",
+  "- status: confirmed",
+  "- replaces: none",
+  "",
+  "## 2026-11-24 — one commit per task",
+  "- inferred from: the owner squashing r0012's commits",
+  "- stage: all",
+  "- status: confirmed",
+  "- replaces: none",
+  "",
+  "The owner prefers one commit per task.",
+  "",
+  "## 2026-11-25 — ask about public names",
+  '- said: "ask me about public API names"',
+  "- stage: building",
+  "- status: confirmed",
+  "- replaces: 2026-11-23 — don't ask about naming",
+  "",
+  "Ask the owner about the names of public APIs; other names need no question.",
+  "",
+  "## 2026-11-26 — keep the changelog",
+  '- said: "keep a changelog"',
+  "- stage: all",
+  "- status: confirmed",
+  "- replaces: 2026-10-01 — no changelog",
+  "",
+  "Keep CHANGELOG.md up to date with each work.",
+  "",
+  "## 2026-11-27 — fast pages",
+  '- said: "fast pages"',
+  "- stage: all",
+  "",
+  LONG,
+  "",
+  "## 2026-11-28 — tabs",
+  "- stage: all",
+  "- status: tentative",
+  "",
+  "Maybe tabs.",
+  "",
+  "## 2026-11-29 — the review",
+  '- said: "review it like this"',
+  "- stage: all",
+  "",
+  HIDDEN_WORDS,
+  "",
+].join("\n");
+const KEPT = "it stays in memory/imported-preferences.md";
+const PREF_NOTES = [
+  `note: preferences.md's "## 2026-11-27 — fast pages" is not imported (its body is over 600 bytes); ${KEPT}`,
+  `note: preferences.md's "## 2026-11-28 — tabs" is not imported (neither \`said:\` nor \`inferred from:\`); ${KEPT}`,
+  "note: mem-3 is imported tentative (inferred from the owner squashing r0012's commits): the coordinator asks the owner about it at the next summary",
+  "note: mem-5's `replaces: 2026-10-01 — no changelog` names no imported entry: it is imported, replacing none",
+  "note: mem-6 is imported hidden: its body holds what an open role never gets, so only a hidden role's brief carries it",
+  "note: the imported preferences are not confirmed: the owner's yes to this upgrade is consent to the import, not a " +
+    "confirmation of each; confirm one with `factory-memory owner add --replaces <id>`, or drop it with `factory-memory owner retire <id>`",
+];
+
+/** `factory-memory brief --role <role>` on `w`'s workspace. */
+function brief(w: W, role: string): { code: number; out: string; err: string } {
+  let out = "";
+  let err = "";
+  const io = { stdout: (s: string): void => void (out += s), stderr: (s: string): void => void (err += s), now: () => new Date(2026, 11, 10, 12) };
+  const code = memoryMain(["brief", "--role", role, "--workspace", w.ws], w.env, io);
+  return { code, out, err };
+}
+
+const withPrefs = (text: string) => (ws: string): void => writeFileSync(join(ws, PREFS), text);
+
+test("0003 imports preferences.md: each entry an owner entry, listed with its words in the dry run; the file moved; the store written once", async (t) => {
+  assert.ok(Buffer.byteLength(LONG) > 600);
+  const w = workspace040(t, { edit: withPrefs(PREFERENCES) });
+  const before = listing(w.ws);
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.stderr, "");
+  assert.equal(dry.code, 0);
+  assert.equal(
+    dry.stdout,
+    [
+      `migration ${ID}: ${migration.summary}`,
+      `  merge ${SETTINGS}`,
+      ...folderLines(w),
+      `  move ${PREFS} -> ${IMPORTED}`,
+      "  add-lines memory/memory.md",
+      '    mem-1 · imported · "use the date library we have"',
+      '    mem-2 · imported · stage-building · "stop asking me about names"',
+      "    mem-3 · tentative · inferred from the owner squashing r0012's commits",
+      '    mem-4 · imported · stage-building · replaces mem-2 · "ask me about public API names"',
+      '    mem-5 · imported · "keep a changelog"',
+      '    mem-6 · imported · hidden · "review it like this"',
+      "    mem-2 · retired · replaced by mem-4",
+      "  add-lines .gitignore",
+      ...NOTES,
+      ...PREF_NOTES,
+      `note: ${RESERVE_NOTE}`,
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(listing(w.ws), before, "the dry run wrote nothing");
+
+  await upgradeOnce(w);
+  assert.equal(existsSync(join(w.ws, PREFS)), false);
+  assert.equal(w.read(IMPORTED), PREFERENCES, "moved, unchanged");
+  const store = readStore(join(w.ws, "memory"), "memory");
+  assert.equal(lstatSync(join(w.ws, "memory/memory.md")).mode & 0o777, 0o600);
+  const e = (id: string) => store.entries.get(id);
+  assert.deepEqual([...store.entries.keys()], ["mem-1", "mem-2", "mem-3", "mem-4", "mem-5", "mem-6"]);
+  for (const x of store.entries.values()) {
+    assert.equal(x.kind, "owner");
+    assert.deepEqual(x.roles, ["all"]);
+    assert.deepEqual(x.from, [IMPORTED]);
+  }
+  // A said: entry: imported, its words as said, its body the text under its heading.
+  assert.ok(
+    store.text.includes(
+      "## mem-1 · add · " +
+        `${e("mem-1")?.added}\n- kind: owner\n- roles: all\n- tags: none\n- source: owner (imported from preferences.md)\n` +
+        `- from: ${IMPORTED}\n- clearance: open\n- status: imported\n- said: "use the date library we have"\n- replaces: none\n\n` +
+        "Use the project's existing date library, not a new one.\n",
+    ),
+    store.text,
+  );
+  // One with no text under its heading takes the title; stage: building is the tag stage-building.
+  assert.equal(e("mem-2")?.body, "don't ask about naming");
+  assert.deepEqual(e("mem-2")?.tags, ["stage-building"]);
+  assert.deepEqual(e("mem-1")?.tags, []);
+  // inferred from: tentative, whatever its old status.
+  assert.equal(e("mem-3")?.status, "tentative");
+  assert.equal(e("mem-3")?.said, undefined);
+  assert.equal(e("mem-3")?.source, "owner (inferred from the owner squashing r0012's commits)");
+  // replaces: retires the entry of that date and title; one naming none imports.
+  assert.deepEqual(e("mem-2")?.retired, { date: e("mem-4")?.added, why: "replaced by mem-4" });
+  assert.ok(store.text.includes(`- said: "ask me about public API names"\n- replaces: mem-2\n`));
+  assert.equal(e("mem-5")?.retired, undefined);
+  assert.equal(e("mem-5")?.body, "Keep CHANGELOG.md up to date with each work.");
+  // A body that hits the guard set is hidden, not refused.
+  assert.equal(e("mem-6")?.clearance, "hidden");
+  assert.equal(e("mem-6")?.body, HIDDEN_WORDS);
+  for (const id of ["mem-1", "mem-2", "mem-3", "mem-4", "mem-5"]) assert.equal(e(id)?.clearance, "open", id);
+  // Neither the long entry nor the one without said: or inferred from: is imported.
+  assert.ok(![...store.entries.values()].some((x) => x.body.includes("Keep every page fast") || x.body === "Maybe tabs."));
+
+  // brief renders each imported entry with its label; the tentative one is never rendered.
+  const { code, out, err } = brief(w, "architect");
+  assert.equal(err, "");
+  assert.equal(code, 0);
+  const lines = out.split("\n");
+  for (const line of [
+    "- [mem-1 · imported preference, not confirmed] Use the project's existing date library, not a new one.",
+    "- [mem-4 · imported preference, not confirmed] Ask the owner about the names of public APIs; other names need no question.",
+    "- [mem-5 · imported preference, not confirmed] Keep CHANGELOG.md up to date with each work.",
+  ]) {
+    assert.ok(lines.includes(line), out);
+  }
+  assert.ok(!/mem-[236] /.test(out), out);
+});
+
+test("a stage: all entry has no tag, and a stage-<s> tag renders only in its stage", async (t) => {
+  const prefs = [
+    "## 2026-11-20 — everywhere",
+    '- said: "always"',
+    "- stage: all",
+    "",
+    "## 2026-11-21 — while exploring",
+    '- said: "only exploring"',
+    "- stage: exploring",
+    "",
+  ].join("\n");
+  const w = workspace040(t, { edit: withPrefs(prefs) });
+  assert.equal((await w.upgrade([])).code, 0);
+  const store = readStore(join(w.ws, "memory"), "memory");
+  assert.deepEqual(store.entries.get("mem-1")?.tags, []);
+  assert.deepEqual(store.entries.get("mem-2")?.tags, ["stage-exploring"]);
+  const b = brief(w, "builder");
+  assert.equal(b.code, 0, b.err);
+  assert.match(b.out, /^- \[mem-1 · imported preference, not confirmed\] everywhere$/m);
+  assert.doesNotMatch(b.out, /mem-2/, "the stage is building");
+});
+
+test("preferences.md with memory/imported-preferences.md already there is refused, dry run and real run, nothing written", async (t) => {
+  const w = workspace040(t, {
+    edit: (ws) => {
+      writeFileSync(join(ws, PREFS), PREFERENCES);
+      mkdirSync(join(ws, "memory"), { mode: 0o700 });
+      writeFileSync(join(ws, IMPORTED), "# Preferences\n");
+    },
+  });
+  const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) };
+  for (const args of [["--dry-run"], []]) {
+    const r = await w.upgrade(args);
+    assert.equal(r.code, 65, r.stdout);
+    assert.match(r.stderr, new RegExp(`^factory-upgrade: imported-preferences-exist: migration ${ID}: `), r.stderr);
+    assert.ok(r.stderr.includes(IMPORTED) && r.stderr.includes(PREFS), r.stderr);
+  }
+  assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s"), config: listing(w.config) }, before);
+  assert.equal(existsSync(join(w.ws, "memory/memory.md")), false);
+});
+
+test("a run cut short after the move imports from memory/imported-preferences.md; once the store holds the import there is nothing to do", (t) => {
+  const w = workspace040(t, {
+    edit: (ws) => {
+      rmSync(join(ws, PREFS));
+      mkdirSync(join(ws, "memory"), { mode: 0o700 });
+      writeFileSync(join(ws, IMPORTED), PREFERENCES);
+    },
+  });
+  const changes = migration.check(w.ctx());
+  assert.ok(changes.some((c) => c.how === "add-lines" && c.path === "memory/memory.md"), JSON.stringify(changes));
+  assert.ok(!changes.some((c) => c.how === "move"));
+  migration.apply(w.ctx());
+  const store = readStore(join(w.ws, "memory"), "memory");
+  assert.equal(store.entries.size, 6);
+  const text = store.text;
+  assert.deepEqual(migration.check(w.ctx()), []);
+  migration.apply(w.ctx());
+  assert.equal(readStore(join(w.ws, "memory"), "memory").text, text, "imported once");
+  // A memory/memory.md beside preferences.md is still one 0003 didn't make.
+  writeFileSync(join(w.ws, PREFS), PREFERENCES);
+  assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists");
+  rmSync(join(w.ws, PREFS));
+  // An entry the import never writes makes the store one 0003 didn't make.
+  writeFileSync(
+    join(w.ws, "memory/memory.md"),
+    `${text}\n## mem-7 · add · 2026-12-01\n- kind: works\n- roles: verifier\n- tags: none\n- source: owner\n- from: none\n- clearance: open\n- replaces: none\n\nLists first.\n`,
+  );
+  assert.throws(() => migration.check(w.ctx()), (e: Error & { code?: string }) => e.code === "memory-exists");
+});
+
+test("RECORDS holds memory/ and no longer preferences.md", () => {
+  assert.ok(RECORDS.includes("memory/"));
+  assert.ok(!RECORDS.includes(PREFS));
 });

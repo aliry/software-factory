@@ -17,14 +17,11 @@ const MIGRATION_ID = /^\d{4}-[a-z0-9-]+$/;
 
 /**
  * The workspace files that start as copies of `templates/workspace/` and are history from then on
- * (R87): no migration refreshes them, whatever their template becomes.
+ * (R87): no migration refreshes them, whatever their template becomes. `memory/` is the memory
+ * store's folder; `preferences.md`, from 0.5.0, is no record: 0003 imports it and moves it into
+ * `memory/` (spec 6.4 step 4).
  */
-export const RECORDS: readonly string[] = [
-  "ledger/progress.md",
-  "ledger/rulings.md",
-  "factory-changes.md",
-  "preferences.md",
-];
+export const RECORDS: readonly string[] = ["ledger/progress.md", "ledger/rulings.md", "factory-changes.md", "memory/"];
 
 /** The workspace's record of its upgrades, at its top folder. */
 export const FACTORY_VERSION = "factory-version";

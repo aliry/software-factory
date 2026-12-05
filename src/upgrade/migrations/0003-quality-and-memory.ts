@@ -26,6 +26,10 @@ import { escapeControls } from "../../lib/escape.ts";
 import { checkDir, readNoFollow, readRegular } from "../../lib/no-link.ts";
 import { gateDir, sharedMemoryDir, waiversDir, waiversRoot } from "../../lib/owner-paths.ts";
 import { canonicalLoose, realpathLoose } from "../../lib/paths.ts";
+import { IMPORTED_FROM, IMPORTED_SOURCE, importEvents, parsePreferences } from "../../memory/import.ts";
+import type { Pref } from "../../memory/import.ts";
+import { BadMemory, appendEvents, localDate, parseStore, readStoreText, workspaceStore } from "../../memory/store.ts";
+import type { MemEvent } from "../../memory/store.ts";
 import { WORK_SLUG } from "../../run/args.ts";
 import { isStopped, readStatus } from "../../work/status-file.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
@@ -37,7 +41,8 @@ import { METRICS_0_1, METRICS_HEADER, METRICS_HEADER_0_1 } from "./0001-coordina
 /*
  * 0003 brings a workspace made by 0.4.0 (or by any earlier build, after 0001 and 0002) to 0.5.0's
  * quality bar and memory (spec 6.4): the project's standing compromises out of `factory.md`, the
- * role copies that only added turned into additions, the rules, the owner's folders, `metrics.md`'s
+ * role copies that only added turned into additions, the rules, the owner's folders,
+ * `preferences.md` imported into the memory store and moved into `memory/`, `metrics.md`'s
  * two new columns, `.gitignore`'s new caches, and a leftover `check-in-idle` removed. Each step acts
  * on what the files hold, so a second run finds nothing to do. It reads the settings with
  * `loadConfig` alone, never `validate`: the problems 0.5.0's `validate` reports are what it removes.
@@ -528,16 +533,17 @@ function listedWorkspaces(u: UpgradeContext): string[] {
  * or not a folder (`checkDir`, its reader's code); `waivers/<project>` there as anything but an
  * empty folder, which an earlier run of 0003 left (`waivers-exist`); and a project name another
  * listed workspace records (`waivers-exist`): their waivers would be one folder; and a workspace
- * `memory/` that holds anything (`memory-exists`): 0003 never takes a store it didn't make as the
- * owner's (ruling: fail closed). Returns the folders still to make, and an empty workspace
- * `memory/` there already, not 0700, to set to 0700.
+ * `memory/` that holds anything but what step 4 of a run cut short left (`importLeft`)
+ * (`memory-exists`): 0003 never takes a store it didn't make as the owner's (ruling: fail closed).
+ * Returns the folders still to make, and a workspace `memory/` there already, not 0700, to set to
+ * 0700.
  */
 function checkFolders(u: UpgradeContext): Folder[] {
   const [memory, ...others] = foldersOf(u);
   const missing = others.filter((f) => !checkDir(f.path, f.root, f.code));
   if (memory !== undefined && !checkDir(memory.path, memory.root, memory.code)) missing.unshift(memory);
   else if (memory !== undefined) {
-    if (readdirSync(memory.path).length > 0) {
+    if (!importLeft(u, memory.path)) {
       throw refuse(
         "memory-exists",
         `${memory.shown} already holds files 0003 didn't make: move it aside (it is not read as the owner's), then run the upgrade again`,
@@ -598,6 +604,142 @@ function makeOwned(path: string, code: string, adopt = false): void {
   } finally {
     closeSync(fd);
   }
+}
+
+// Step 4: preferences.md's import.
+
+const PREFS = "preferences.md";
+const STORE = "memory/memory.md";
+
+/**
+ * Whether the workspace `memory/` at `dir` holds only what 0003's step 4 writes: nothing;
+ * `imported-preferences.md`; and, with that and no `preferences.md` beside it, a `memory.md` every
+ * entry of which is the import's (an owner entry for all roles, from `imported-preferences.md`,
+ * imported or tentative). A run cut short leaves these, and the next goes on from them.
+ */
+function importLeft(u: UpgradeContext, dir: string): boolean {
+  const names = readdirSync(dir);
+  const moved = IMPORTED_FROM.slice("memory/".length);
+  if (names.some((n) => n !== moved && n !== "memory.md")) return false;
+  if (!names.includes("memory.md")) return true;
+  if (!names.includes(moved) || lstatSync(join(u.workspace, PREFS), { throwIfNoEntry: false }) !== undefined) return false;
+  const store = workspaceStore(u.workspace);
+  let entries;
+  try {
+    entries = parseStore(readStoreText(store.dir, store.root), store.file).entries;
+  } catch (e) {
+    if (e instanceof BadMemory) return false;
+    throw e;
+  }
+  return [...entries.values()].every(
+    (e) =>
+      e.kind === "owner" &&
+      e.roles.join(",") === "all" &&
+      e.from.join(",") === IMPORTED_FROM &&
+      (e.status === "imported" || e.status === "tentative") &&
+      (e.retired === undefined || e.retired.why.startsWith("replaced by mem-")),
+  );
+}
+
+interface PrefsPlan {
+  /** `preferences.md` is still to move; else a run cut short moved it and imported nothing. */
+  move: boolean;
+  prefs: Pref[];
+  skipped: { heading: string; why: string }[];
+  events: MemEvent[];
+}
+
+/**
+ * What step 4 has to do, or undefined for nothing: `preferences.md` to move to
+ * `memory/imported-preferences.md` and import; or, with only the moved file and an empty store (a
+ * run cut short between the move and the import), the import alone. Both files there is
+ * `imported-preferences-exist` (65): the second would overwrite the first.
+ */
+function prefsPlan(u: UpgradeContext): PrefsPlan | undefined {
+  const prefs = wsText(u, PREFS);
+  const moved = wsText(u, IMPORTED_FROM, "memory-unreadable");
+  if (prefs !== undefined && moved !== undefined) {
+    throw refuse(
+      "imported-preferences-exist",
+      `${IMPORTED_FROM} is there already, and so is ${PREFS}, which the upgrade moves there: move one of them aside, then upgrade`,
+    );
+  }
+  const store = workspaceStore(u.workspace);
+  const { entries } = parseStore(readStoreText(store.dir, store.root), store.file);
+  const text = prefs ?? (entries.size === 0 ? moved : undefined);
+  if (text === undefined) return undefined;
+  const { prefs: parsed, skipped } = parsePreferences(text);
+  const events = importEvents(parsed, { workspace: u.workspace, c: u.c, env: u.env, entries, date: localDate(new Date()) });
+  return { move: prefs !== undefined, prefs: parsed, skipped, events };
+}
+
+/** An event's line in the dry run: an add's id, status, clearance if hidden, tags, target and words; a retire's why. */
+function eventLine(e: MemEvent): string {
+  const f = e.fields;
+  if (e.event !== "add") return escapeControls(`${e.id} · retired · ${f.get("why") ?? ""}`);
+  const parts = [e.id, f.get("status") ?? ""];
+  if (f.get("clearance") === "hidden") parts.push("hidden");
+  if (f.get("tags") !== "none") parts.push(f.get("tags") ?? "");
+  if (f.get("replaces") !== "none") parts.push(`replaces ${f.get("replaces") ?? ""}`);
+  parts.push(f.get("said") ?? inferredOf(e));
+  return escapeControls(parts.join(" · "));
+}
+
+/** `inferred from <what>`, from a tentative entry's source. */
+const inferredOf = (e: MemEvent): string => /^owner \((.*)\)$/.exec(e.fields.get("source") ?? "")?.[1] ?? "";
+
+const CONFIRM_NOTE =
+  "the imported preferences are not confirmed: the owner's yes to this upgrade is consent to the import, not a " +
+  "confirmation of each; confirm one with `factory-memory owner add --replaces <id>`, or drop it with `factory-memory owner retire <id>`";
+
+/**
+ * Step 4's owner notes: each entry not imported, with why; each tentative one, for the coordinator
+ * to ask about at the next summary; each `replaces:` naming no imported entry; each imported
+ * hidden; and, when any is imported, that the import confirms none.
+ */
+function prefsNotes(u: UpgradeContext): string[] {
+  const plan = prefsPlan(u);
+  if (plan === undefined) return [];
+  const notes = plan.skipped.map((s) => `${PREFS}'s "${escapeControls(s.heading)}" is not imported (${s.why}); it stays in ${IMPORTED_FROM}`);
+  const adds = plan.events.filter((e) => e.event === "add");
+  adds.forEach((e, i) => {
+    const replaces = plan.prefs[i]?.replaces;
+    if (e.fields.get("status") === "tentative") {
+      notes.push(`${e.id} is imported tentative (${escapeControls(inferredOf(e))}): the coordinator asks the owner about it at the next summary`);
+    }
+    if (replaces !== undefined && e.fields.get("replaces") === "none") {
+      notes.push(`${e.id}'s \`replaces: ${escapeControls(replaces)}\` names no imported entry: it is imported, replacing none`);
+    }
+    if (e.fields.get("clearance") === "hidden") {
+      notes.push(`${e.id} is imported hidden: its body holds what an open role never gets, so only a hidden role's brief carries it`);
+    }
+  });
+  if (adds.some((e) => e.fields.get("source") === IMPORTED_SOURCE)) notes.push(CONFIRM_NOTE);
+  return notes;
+}
+
+/**
+ * Step 4: moves `preferences.md` to `memory/imported-preferences.md` (when `move`), then imports
+ * the moved file into the store under its lock (`appendEvents`), only while the store is empty.
+ * The move first: a run cut short between the two finds the moved file and an empty store, and
+ * imports it then; the other way round, it would find both and import again.
+ */
+function importPrefs(u: UpgradeContext, move: boolean): void {
+  if (move) {
+    if (wsText(u, PREFS) === undefined) return;
+    if (lstatSync(join(u.workspace, IMPORTED_FROM), { throwIfNoEntry: false }) !== undefined) {
+      throw refuse("imported-preferences-exist", `${IMPORTED_FROM} is there already, and so is ${PREFS}: move one of them aside, then upgrade`);
+    }
+    renameSync(join(u.workspace, PREFS), join(u.workspace, IMPORTED_FROM));
+  }
+  const { prefs } = parsePreferences(wsText(u, IMPORTED_FROM, "memory-unreadable") ?? "");
+  // R173: nothing to import writes no store.
+  if (prefs.length === 0) return;
+  const store = workspaceStore(u.workspace);
+  const date = localDate(new Date());
+  appendEvents(store.dir, store.label, (entries) => (entries.size > 0 ? [] : importEvents(prefs, { workspace: u.workspace, c: u.c, env: u.env, entries, date })), {
+    root: store.root,
+  });
 }
 
 // Step 5: metrics.md.
@@ -781,6 +923,9 @@ const migration: Migration = {
     for (const name of roles.remove) changes.push({ how: "remove", path: `roles/${name}.md` });
     if (settingsPlan(u).changed) changes.push({ how: "merge", path: SETTINGS });
     for (const f of checkFolders(u)) changes.push({ how: "write", path: f.shown });
+    const prefs = prefsPlan(u);
+    if (prefs?.move === true) changes.push({ how: "move", path: PREFS, to: IMPORTED_FROM });
+    if (prefs !== undefined && prefs.events.length > 0) changes.push({ how: "add-lines", path: STORE, lines: prefs.events.map(eventLine) });
     const metrics = metricsPlan(u);
     if (metrics.text !== undefined || metrics.pending === true) changes.push({ how: "write", path: METRICS });
     if (ignoredAdded(wsText(u, GITIGNORE) ?? "") !== undefined) {
@@ -794,6 +939,7 @@ const migration: Migration = {
     const notes = compromiseNotes(u);
     for (const x of roleCopyPlan(u.workspace, u.pluginRoot).listed) notes.push(`roles/${escapeControls(x.file)}: ${x.why}`);
     notes.push(...gateNotes(u));
+    notes.push(...prefsNotes(u));
     const metrics = metricsPlan(u).note;
     if (metrics !== undefined) notes.push(metrics);
     if (existsSync(join(u.pluginRoot, "src/run/reserve.ts"))) notes.push(RESERVE_NOTE);
@@ -808,6 +954,7 @@ const migration: Migration = {
     // Every refusal first, so a link where a folder goes stops the migration before it makes or writes anything.
     const folders = checkFolders(u);
     checkWrites(u);
+    const prefs = prefsPlan(u);
     const settings = settingsPlan(u);
     mkdirSync(u.l.configRoot, { recursive: true });
 
@@ -817,7 +964,6 @@ const migration: Migration = {
       appendWs(u, CHANGES, compromiseEntry(factoryMd.removed));
       writeWs(u, FACTORY_MD, factoryMd.text);
     }
-    // Step 4, preferences.md's import, goes here (Task 31).
     const roles = roleCopyPlan(u.workspace, u.pluginRoot);
     for (const c of roles.convert) {
       // The additions first: a run cut short leaves both, and the next finds the copy's lines there and removes it.
@@ -830,6 +976,7 @@ const migration: Migration = {
       writeWs(u, SETTINGS, settings.text, "settings-unreadable");
     }
     for (const f of folders) makeOwned(f.path, f.code, f.adopt === true);
+    if (prefs !== undefined) importPrefs(u, prefs.move);
     const metrics = metricsPlan(u).text;
     if (metrics !== undefined) writeWs(u, METRICS, metrics);
     const ignore = ignoredAdded(wsText(u, GITIGNORE) ?? "");
