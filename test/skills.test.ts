@@ -1096,7 +1096,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "command-line harness",
       // A raise of the time cap is the owner's (R94), and the factory's design states a rough cost (spec 9.1, R75).
       "timeout.minutes",
-      "4 runs, plus 2 per fix round",
+      "5 runs, plus 2 per fix round",
       // The remote proposed once, at the factory's design, and the owner's list of private ones (Task 35).
       "push.private-remotes",
       "gh repo view",
@@ -3342,4 +3342,26 @@ test("the changelog's 0.4.0 section starts with its Upgrade line and names each 
 test("design.md's section 15 points to the parallel workers' design as item 12", () => {
   const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
   assert.match(changes, /^12\. \*\*Parallel workers \(2026-11-30\)\.\*\* \[2026-11-30-parallel-workers\.md\]\(2026-11-30-parallel-workers\.md\)/m);
+});
+
+/** The body of each fenced `sh` block of `text`. */
+function shBlocks(text: string): string[] {
+  return [...text.matchAll(/^\s*```sh\n([\s\S]*?)^\s*```/gm)].map((m) => m[1] ?? "");
+}
+
+test("no sh block runs an owner-gated command, and no allow rule covers one (S62)", () => {
+  const files = ["SKILL.md", ...readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`)];
+  for (const rel of files) {
+    for (const block of shBlocks(coordinatorFile(rel))) {
+      assert.doesNotMatch(block, /factory-bar waive|factory-memory owner/, `${rel} has a gated command in an sh block`);
+    }
+  }
+  const rules = coordinatorRules({ workspace: "/samples/workspace", repo: "/samples/repo", integration: "/samples/worktrees/sample-app/integration", hooks: "/samples/repo/.git/hooks" });
+  for (const cmd of ['factory-bar waive samplework security-review --said "skip it"', 'factory-memory owner add --roles all --said "x" --body "x"']) {
+    assert.equal(
+      rules.some((r) => ruleCovers(r, cmd)),
+      false,
+      `an allow rule covers the gated ${cmd}`,
+    );
+  }
 });

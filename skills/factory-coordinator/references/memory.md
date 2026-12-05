@@ -46,7 +46,7 @@ Clearance follows the sources you name: name every source, a hidden review inclu
 
 - **An open rewrite.** A lesson drawn from a hidden review reaches an open role only by an open rewrite, `factory-memory add --open-rewrite-of <hidden-id> …`, that names a practice, never a scenario, a finding, a place in the code, or what a hidden check looks for. "A design that adds sign-in states how long a session lives" passes; "the security reviewer flags sessions with no expiry" fails.
 - **A `memory-leak` is fixed by writing less,** never by rewording until it passes. A paraphrase the guard can't see is still a leak.
-- **A retired hidden entry stays in the guard.** An open brief it blocks is fixed by the phrase in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md)).
+- **A retired hidden entry stays in the guard.** An open brief it blocks is fixed by the phrase in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md)). The entry lets its words through from every hidden source, not only from that entry: each run of ten words it holds, wherever a scenario, a review, another hidden entry or a role prompt holds it too, and a hidden phrase or id that is the entry itself.
 
 ## Briefs
 
