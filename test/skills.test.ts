@@ -3001,21 +3001,24 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(c17.includes(`Re-run it after a Copilot CLI upgrade, before a Copilot role runs on the new version; a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
 
-test("0.4.0 is released: the changelog dates it, starting with its Upgrade line for 0002-merge-tool, and the README's Status names it, with the trial the owner's", () => {
+test("0.5.0 is released: the changelog dates it, starting with its Upgrade line for 0003-quality-and-memory, and the README's Status names it, with the trial the owner's", () => {
   const changelog = readRepo("CHANGELOG.md");
-  const heading = /^## 0\.4\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
-  assert.ok(heading, "the changelog has no `## 0.4.0 (<YYYY-MM-DD>)` heading");
+  const heading = /^## 0\.5\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
+  assert.ok(heading, "the changelog has no `## 0.5.0 (<YYYY-MM-DD>)` heading");
+  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
   const section = sectionOf(changelog, heading[0]).trimStart();
-  assert.ok(section.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
-  assert.ok((section.split("\n")[0] ?? "").includes("`0002-merge-tool`"), "the 0.4.0 Upgrade line doesn't name 0002-merge-tool");
+  assert.ok(section.startsWith("- **Upgrade**"), "the 0.5.0 section doesn't start with its Upgrade line");
+  const upgrade = section.split("\n")[0] ?? "";
+  assert.ok(upgrade.includes("`0003-quality-and-memory`"), "the 0.5.0 Upgrade line doesn't name 0003-quality-and-memory");
+  for (const stricter of ["`security.review-docs-and-tests: true`", "`builders.truth-edits: refuse`", "`parallel.start: wave`"]) {
+    assert.ok(upgrade.includes(stricter), `the 0.5.0 Upgrade line doesn't name a default that now checks less, with its stricter setting ${stricter} (CONTRIBUTING, Making a release, step 3)`);
+  }
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts", "0003-quality-and-memory.ts"], "a migration other than 0001, 0002 and 0003 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
-  assert.ok(status.startsWith("Version 0.4.0."), "the README's Status doesn't start `Version 0.4.0.`");
-  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.4.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
-  assert.equal(status.includes("0.3.0 is a release candidate"), false, "the README's Status still names 0.3.0 as a release candidate");
-  assert.ok(status.includes("0.4.0: the same plan run under `parallel.mode: auto` and under `off` as the control, with a short Copilot leg, workers on GitHub's Copilot CLI."), "the README's Status doesn't say what the owner's trial runs");
-  assert.ok(status.includes("The end-to-end trial's kit, with its Copilot leg, is in [trial/](trial/runbook.md); the parallel run and its control are set up as the parallel workers' design, section 10.4, describes ([docs/design/2026-11-30-parallel-workers.md](docs/design/2026-11-30-parallel-workers.md))."), "the README's Status doesn't point to the trial kit and to section 10.4 for the parallel run");
-  assert.ok(status.includes("Workers on GitHub's Copilot CLI, described below, came in 0.3.0, and parallel tasks in 0.4.0 (see the [changelog](CHANGELOG.md)); both wait for the owner's trial: no real Copilot run, and no parallel run, has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see above)."), "the README's Status doesn't say that no real Copilot run and no parallel run has gone through the factory");
+  assert.ok(status.startsWith("Version 0.5.0."), "the README's Status doesn't start `Version 0.5.0.`");
+  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.5.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
+  assert.equal(status.includes("to run on this release candidate, 0.4.0"), false, "the README's Status still names 0.4.0 as the release candidate");
+  assert.ok(status.includes("as the learning and capabilities design, section 10.4, sets it up and judges it ([docs/design/2026-12-01-learning-and-capabilities.md](docs/design/2026-12-01-learning-and-capabilities.md))"), "the README's Status doesn't point to section 10.4 for the owner's trial");
 });
 
 test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
@@ -3617,11 +3620,12 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
   ]);
 
   const changelog = readRepo("CHANGELOG.md");
-  assert.ok(/^## Unreleased$/m.test(changelog), "the changelog has no `## Unreleased`");
-  const unreleased = sectionOf(changelog, "## Unreleased").trimStart();
-  assert.ok(unreleased.startsWith("- **Upgrade**"), "Unreleased doesn't start with its Upgrade line");
+  const heading050 = /^## 0\.5\.0 \(\d{4}-\d{2}-\d{2}\)$/m.exec(changelog);
+  assert.ok(heading050, "the changelog has no `## 0.5.0 (<YYYY-MM-DD>)`");
+  const unreleased = sectionOf(changelog, heading050[0]).trimStart();
+  assert.ok(unreleased.startsWith("- **Upgrade**"), "the 0.5.0 section doesn't start with its Upgrade line");
   says("the Upgrade line", unreleased.split("\n")[0] ?? "", ["`0003-quality-and-memory`", "`work-in-flight`", "your profile"]);
-  says("Unreleased", unreleased, [
+  says("the 0.5.0 section", unreleased, [
     "`standing-compromise`",
     "`below-bar`",
     "`bar-unmet`",
