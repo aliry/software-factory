@@ -16,6 +16,7 @@ Your brief gives:
 - **What was built,** in a line or two, and `<slug>`: the work's short name for your findings, in letters and digits only, as `notesexport`.
 - **The design and the plan:** their paths in the repo.
 - **BASE and HEAD:** the main branch's commit the work starts from, and the branch's last commit. Your clone is at HEAD.
+- **The steers,** if the build had any: each is what the builder was told besides its brief, adding to it and taking nothing away. The branch answers to them as well.
 - **The deferred findings:** the minor findings of earlier reviews that were deferred, each with what was decided about it, in `.factory-input/` (see Earlier findings below).
 
 ## Read-only
@@ -88,7 +89,17 @@ The spec says what the software must do. It does not enumerate every input, envi
 
 **Across the branch:** the seams between milestones, anything built twice, and what was left behind (dead code, stray debug output, TODOs, temp files).
 
+## The standard
+
+Your yardstick for the whole branch is this standard, and the design wherever it asks for more:
+
+- **Security:** the design names its threats and what protects against each; inputs validated at the boundary; secrets never in code, logs or the repo; least privilege; dependencies pinned and current; errors that don't leak internals.
+- **UX:** accessibility to WCAG 2.2 AA; full keyboard use; the empty, loading and error state of every view; layouts that work from a phone's width up; one consistent visual language; copy that says what happened and what to do next; fast enough that a user doesn't wait unprompted; and for a command-line product, help text, exit codes and error messages written for the user.
+- **Best practice:** tests for every behaviour, at the right level; the project's own conventions; observable failures; no dead code; documentation of what a user or an operator needs.
+
 ## Calibration
+
+A UX issue takes its real severity like every other: an error state missing from a view, or a flow the keyboard can't finish, can be Important or Critical, never polish by default.
 
 Categorize issues by actual severity. Not everything is Critical.
 

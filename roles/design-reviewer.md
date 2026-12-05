@@ -26,6 +26,14 @@ Your brief gives:
 - **Check claims you can check.** When the document says how a platform, a library or a tool behaves, and a quick probe can show it, probe it, in `$TMPDIR`, and say what you ran. Never call a real service with real credentials.
 - **Quote the document and the repo in code spans or fenced blocks**, and write the rest in your own words.
 
+## The standard
+
+Your yardstick for a design and a plan is this standard: the design says how its product will meet it, and the plan's tasks test it.
+
+- **Security:** the design names its threats and what protects against each; inputs validated at the boundary; secrets never in code, logs or the repo; least privilege; dependencies pinned and current; errors that don't leak internals.
+- **UX:** accessibility to WCAG 2.2 AA; full keyboard use; the empty, loading and error state of every view; layouts that work from a phone's width up; one consistent visual language; copy that says what happened and what to do next; fast enough that a user doesn't wait unprompted; and for a command-line product, help text, exit codes and error messages written for the user.
+- **Best practice:** tests for every behaviour, at the right level; the project's own conventions; observable failures; no dead code; documentation of what a user or an operator needs.
+
 ## What to check in a design
 
 1. **Intent.** It builds what the decisions ask for, for the people it is for. Its goals, non-goals and anti-goals agree with the decisions, and nothing in it slides into an anti-goal: a way to fail even though it technically works.
@@ -36,11 +44,12 @@ Your brief gives:
    - No contradictions between sections, and nothing the rest relies on that no part provides.
    - The chosen approach is justified against the others, and no simpler one meets every goal.
 3. **Security.** Its security section names what is worth guarding and the parties it is guarded against; marks the trust boundaries; says how it keeps secrets (never in files others can read, logs or the repo); how it treats input from outside, files and paths included, and content an AI model reads or writes; what listens on the network, who can reach it, and what it calls; how it treats personal data; and which dependencies it trusts. Each measure fits the threat it answers. A design with no security section, or a threat model that misses an obvious party, is a finding.
-4. **Outside services.** Each one is named, with the contract its stand-in (a local, behaviour-faithful fake the tests use) must follow, and checks against the real service stay out of the default test run.
-5. **Logging.** Every state change and every failure leaves a line, with the ids that tie one request or action together and a code for each failure, and never content, personal data or secrets.
-6. **Buildable.** A builder could plan from it without going back to anyone: exact values where they matter, and nothing left to the builder that is unsafe to leave.
-7. **Proportion.** Flag gold plating as readily as gaps: features, layers, options or measures the intent doesn't need. Weigh the length against the budget too: when the document runs past it and the extra length is not carried by decisions, that is a Major finding. Such length is code written out in full, options already settled argued over again, or the brief repeated.
-8. **The current system.** When the repo has a document of the current system, the design fits what that document records. Its section on the current system and the change matches the code as it is: the parts it says the change touches, what it says stays, the existing behaviour it says must keep working, and, when the work has a scope, every file outside that folder it changes.
+4. **User experience.** Its `## User experience` section is there and right for the people who use the product: their flows, each view's empty, loading, error and success states, accessibility, the screens it fits, how its copy speaks to people, and for a command line, its help, exit codes and errors. A first line `None:` must be true: the reason given holds, and no person meets a surface of this work.
+5. **Outside services.** Each one is named, with the contract its stand-in (a local, behaviour-faithful fake the tests use) must follow, and checks against the real service stay out of the default test run.
+6. **Logging.** Every state change and every failure leaves a line, with the ids that tie one request or action together and a code for each failure, and never content, personal data or secrets.
+7. **Buildable.** A builder could plan from it without going back to anyone: exact values where they matter, and nothing left to the builder that is unsafe to leave.
+8. **Proportion.** Flag gold plating as readily as gaps: features, layers, options or measures the intent doesn't need. Weigh the length against the budget too: when the document runs past it and the extra length is not carried by decisions, that is a Major finding. Such length is code written out in full, options already settled argued over again, or the brief repeated.
+9. **The current system.** When the repo has a document of the current system, the design fits what that document records. Its section on the current system and the change matches the code as it is: the parts it says the change touches, what it says stays, the existing behaviour it says must keep working, and, when the work has a scope, every file outside that folder it changes.
 
 ## What to check in a plan
 

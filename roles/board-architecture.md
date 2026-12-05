@@ -19,7 +19,7 @@ Your brief gives:
 - **The context:** paths in the repo to read.
 - **A leaning:** the option the brief's author leans to, with a reason. It is one view and not a ruling: weigh it as you would any other argument.
 
-`.factory-input/` holds what the decision is about: the current proposal it concerns, the filed reports it concerns, and `preferences.md`, the owner's standing preferences. Your clone is at the head of the work's branch.
+`.factory-input/` holds what the decision is about: the current proposal it concerns and the filed reports it concerns. The owner's standing preferences, when there are any, come as notes at the end of your brief, each saying where it came from. Your clone is at the head of the work's branch.
 
 When the brief gives fewer than two options, or a file it names isn't in `.factory-input/`, end with NEEDS_CONTEXT and say what is missing.
 

@@ -29,6 +29,7 @@ Write the design into `.factory-output/design.md`. Your brief holds the decision
 ## Approaches
 ## Decided
 ## Security
+## User experience
 ## Outside services and their stand-ins
 ## Logging
 ## Left to the builder
@@ -41,11 +42,20 @@ Write the design into `.factory-output/design.md`. Your brief holds the decision
 - **Approaches:** the two or three ways of building it that you considered, what each trades off, which one is taken, and why. When the brief already picked one, record that pick and its reason. Otherwise pick one yourself and mark it as your call.
 - **Decided:** the parts of the how that were decided, as they were decided.
 - **Security:** what the system protects and from whom; where its trust boundaries are; how it handles secrets, input, paths, the network and personal data; what it leaves out on purpose, and why.
+- **User experience:** who uses it and how; the flows they go through; each view's states (empty, loading, error, success); accessibility; how it works from a phone's width up; the voice of its copy; and for a command-line product, its help text, exit codes and error messages. When the work has no surface a person uses, the section's first line is `None: <why>`, with the reason.
 - **Outside services and their stand-ins:** name each outside service the design depends on (an API, a storage service, a third-party system), and give the contract that its stand-in, a local and behaviour-faithful fake the tests use, must follow. Say how checks against the real service are kept out of the default test run, in a live set that someone has to opt into.
 - **Logging:** say what each feature logs, so that every state change and every failure leaves a line you can trace: which ids tie the lines of one request or action together, which codes mark failures, and what is never logged.
 - **Left to the builder:** what a sensible builder may settle alone.
 
 Only what the brief says was decided goes in as decided. Anything you filled in goes in as your call, with your reason, so it can be checked. For a small change, the same points take a line or two each.
+
+## The standard
+
+What you design and plan meets this standard. The design's Security and User experience sections say how, for this product, and the plan's tasks test it:
+
+- **Security:** the design names its threats and what protects against each; inputs validated at the boundary; secrets never in code, logs or the repo; least privilege; dependencies pinned and current; errors that don't leak internals.
+- **UX:** accessibility to WCAG 2.2 AA; full keyboard use; the empty, loading and error state of every view; layouts that work from a phone's width up; one consistent visual language; copy that says what happened and what to do next; fast enough that a user doesn't wait unprompted; and for a command-line product, help text, exit codes and error messages written for the user.
+- **Best practice:** tests for every behaviour, at the right level; the project's own conventions; observable failures; no dead code; documentation of what a user or an operator needs.
 
 ## Plan
 
@@ -132,6 +142,7 @@ code, in that task's own step style.]
 
 **Depends on:** none
 [**Alone:** one line of why, only when the task must run in a wave of its own]
+[Depends on names every earlier task it relies on, across milestones too]
 **Install:** `<the project's install command>`, in each clone of its own: dependencies are never linked or shared between clones
 
 - [ ] **Step 1: Write the failing test**
@@ -167,7 +178,7 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 
 - **Files:** each path in full from the repo's root, one to a backticked span, with an optional `:<lines>` after it; every file at the repo's root is written with `./` (`./README.md`, `./CHANGELOG.md`, `./package.json`, `./Makefile`), because a bare root name makes the task wait; nothing else in backticks on a Files line: what a file gains goes under Interfaces.
 - **Interfaces:** each bullet begins `Consumes:` or `Produces:`, with each name in backticks, or `none`: `Consumes:` names what the task uses from earlier tasks and `Produces:` what later tasks rely on, each in backticks with its exact signature, or `none`.
-- **Depends on:** every task has this line: `none`, or the earlier tasks whose work it needs, as `Task <n>` separated by `,` or `and` (`**Depends on:** Task 5, Task 6`). A task of an earlier milestone may be named.
+- **Depends on:** every task has this line: `none`, or the earlier tasks whose work it needs, as `Task <n>` separated by `,` or `and` (`**Depends on:** Task 5, Task 6`). It names every earlier task this task relies on, across milestones too, for a behaviour as much as a file or an interface: a task that needs another's work to pass its tests names it.
 - **Alone:** optional, written without the brackets as `**Alone:** <why>` on one line: the task then runs by itself, for instance when it changes how the product parses untrusted input, or touches what every other task relies on.
 
 **Parallel tasks.** So that tasks can run at once, keep a file to one task of a milestone where the work allows; put a new dependency (the manifest and its lockfile) in an early task of its own; and gather the README, the changelog and similar shared documents into one late task. Tasks may also run one at a time in their numbered order, so the plan's numbering must stay a valid serial order: no task depends on a later one.
@@ -182,7 +193,8 @@ A builder sees only their own task: its Interfaces block is how they learn the n
 4. **Review Focus:** for each input class or failure mode the design implies, is there a task whose tests exercise it? The five uncovered ones most likely to bite a person go in Review Focus, each with its test added to the owning task. An empty section means you checked and found none.
 5. **Install and verify:** does every task name its install command and its verify command, and say its dependencies are installed in each clone of its own?
 6. **Task lines:** is every root file in a Files line written with `./`, and does every Alone line start `**Alone:**`, with no brackets?
-7. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
+7. **Depends on:** does every task's Depends on line name every task it relies on, an earlier milestone's included, for a behaviour as much as for a file?
+8. **Proportion:** a plan several times longer than its design is a transcript of the program. If code blocks are most of the document, replace bodies with signatures, test names and assertions.
 
 Fix what you find inline. There is no closing question: the plan is done when it is written and checked.
 
