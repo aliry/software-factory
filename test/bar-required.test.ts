@@ -1074,7 +1074,7 @@ describe("docs and tests only, per milestone (full lane)", () => {
     const promoted = f.commit(`work/${f.slug}`, { "docs/plans/notesexport.md": PLAN2 }, "docs: notesexport plan");
     f.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
     writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), PLAN2);
-    const m1Files = o.m1Docs === true ? { "docs/m1.md": "m1\n" } : { "src/a.ts": "export {};\n" };
+    const m1Files: Record<string, string> = o.m1Docs === true ? { "docs/m1.md": "m1\n" } : { "src/a.ts": "export {};\n" };
     const h1 = builtWith(f, "r0001", m1Files, { base: mainSha(f), milestone: "M1" });
     check(f, "r0002", "task-reviewer", { base: h1, milestone: "M1" });
     if (o.m2Docs) {
