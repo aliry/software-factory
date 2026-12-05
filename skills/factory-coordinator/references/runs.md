@@ -90,11 +90,12 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
 - Meanwhile, do other work, or end your turn. Completion notices are the signal: a live run is never polled, by a check-in or otherwise.
-- **The check-in** exists only while work is in flight (`factory-config get auto-resume`; [the coordinator skill](../SKILL.md), step 4):
-  - Starting a run makes it when CronList shows none of that kind for this workspace. A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.
-  - At `on` it acts: it handles what the briefing lists, restarts limit-stopped runs whose reset has passed, and continues the work. Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
-  - At `off` it only notifies, while any run is live: it runs the briefing, ledgers what ended, and tells the owner in one line what finished and what it would do next, and starts, restarts or continues nothing. Once no run is live, delete it with CronDelete.
-  - Each counts its idle fires in `check-in-idle`, and deletes itself at 3.
+- **The check-in** lasts while any run is live or limit-stopped, at both settings of `auto-resume` ([the coordinator skill](../SKILL.md), step 4):
+  - Starting a run makes it when CronList shows none for this workspace.
+  - At each fire it runs the briefing and handles what "Needs attention" lists, silent runs included ([supervision.md](supervision.md)).
+  - At `on` it also restarts limit-stopped runs whose reset has passed, and continues the work.
+  - At `off` it handles each flagged run as this file says, recovering a stuck run of the same task included, starts, restarts or continues nothing else, and tells the owner in one line what it found and did.
+  - Once no run is live or limit-stopped, as when the factory waits on the owner or the work is done, delete it with CronDelete.
 - A notice can be lost: a session can end, or the run can outlast the session. The briefing covers that, and the check-in too. A run that is still `running` with its process gone shows up as "process gone".
 
 ## Runs the briefing lists
@@ -265,7 +266,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 ### At `auto-resume: off`
 
-Nothing spends the owner's usage pool without them. No one-shot, and the check-in only notifies: it tells the owner what ended, and restarts nothing.
+No new work spends the owner's usage pool without them. No one-shot at the reset: the check-in still watches the live runs, and restarts nothing a usage limit stopped.
 
 - **Report the stop to the owner at once:** the run, its role, its reset time in local time (or "unknown"), and that nothing restarts until they say so.
 - **Start no new run on that engine** until their go, since that engine's runs share the limit, and let the runs still going end.
@@ -292,7 +293,7 @@ The run's `--work`, `--milestone` and `--task` go on the new run too, those it h
 
 ## stopped, and "process gone"
 
-A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
+A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at a check-in, for a flagged run (the coordinator skill, step 4); at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
 
 - **`stopped`** (exit 4): read `reason` in `run.json`.
   - **A signal:** a stop you sent ("Stopping a live run", below) is handled as its ledger entry says: a run you stopped for running past its time limit, as after a timeout; one whose work is no longer wanted, closed as `abandoned`. Any other signal: start it again ("Starting a run again", above).
