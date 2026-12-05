@@ -30,7 +30,7 @@ export interface HookIo {
 
 export type HookAnswer = { decision: "deny" | "ask" | "none"; token?: string };
 
-/** The most of the input either half reads; more, naming a gated tool, is the fixed deny. */
+/** The most of the input either half reads; more, whose first 64 KiB names a gated tool, is the fixed deny. */
 export const INPUT_MAX = 64 * 1024;
 
 const GATED_TEXT = /factory-(?:bar|memory|gate)/;
