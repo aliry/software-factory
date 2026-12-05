@@ -710,6 +710,57 @@ test("(a): a fresh token is gate-unconfirmed, and spent, when the tool's cwd hol
   }
 });
 
+test("(a): a fresh token is gate-unconfirmed, and spent, when the tool's cwd is inside another workspace", (t) => {
+  const ws = workspaceWith(t);
+  const other = workspaceWith(t, null);
+  writeFileSync(join(other, "factory-version"), "version: 0.5.0\n");
+  mkdirSync(join(other, "ledger"));
+  for (const cwd of [other, join(other, "ledger")]) {
+    const o = gate(ws, { cwd });
+    unconfirmed(o);
+    assert.ok(o.message?.includes("working folder"), o.message ?? "");
+    assert.deepEqual(readdirSync(gateDirOf(ws)), [], cwd);
+  }
+});
+
+test("(a): a tool cwd the workspace walk can't read (a file, not a folder) takes no token in spendToken and is gate-unconfirmed in gatedWrite, never a raw error", (t) => {
+  const ws = workspaceWith(t);
+  const file = join(ws, "notes.txt");
+  writeFileSync(file, "x\n");
+  const kept = leaveToken(ws, NOW * 1000 + 400);
+  assert.deepEqual(spendToken(ARGV, directIo(ws, { cwd: file })), { argv: ARGV });
+  assert.equal(existsSync(kept), true);
+  const o = gate(ws, { cwd: file, token: false });
+  unconfirmed(o);
+  assert.ok(o.message?.includes("working folder"), o.message ?? "");
+  assert.deepEqual(readdirSync(gateDirOf(ws)), []);
+});
+
+test("(a): a factory-version that is a link doesn't make a workspace, so a cwd under it takes no token", (t) => {
+  const ws = workspaceWith(t);
+  const fake = workspaceWith(t, null);
+  const io = directIo(ws, { cwd: fake, home: homeOf(fake) });
+  symlinkSync(join(ws, "factory-version"), join(fake, "factory-version"));
+  const kept = leaveToken(fake, NOW * 1000 + 400);
+  assert.deepEqual(spendToken(ARGV, io), { argv: ARGV });
+  assert.equal(existsSync(kept), true);
+});
+
+test("tokenName: keyed to the workspace's real path and to the command's word boundaries", (t) => {
+  const ws = workspaceWith(t, null);
+  const other = workspaceWith(t, null);
+  const via = join(workspaceWith(t, null), "link");
+  symlinkSync(ws, via);
+  assert.match(tokenName(ws, ARGV), /^[0-9a-f]{64}$/);
+  assert.equal(tokenName(via, ARGV), tokenName(ws, ARGV));
+  assert.notEqual(tokenName(other, ARGV), tokenName(ws, ARGV));
+  const said = (...rest: string[]): string => tokenName(ws, ["factory-bar", "waive", "--said", ...rest]);
+  assert.notEqual(said("a b"), said("a", "b"));
+  assert.notEqual(said("ab"), said("a", "b"));
+  assert.notEqual(said("a\tb"), said("a", "b"));
+  assert.notEqual(tokenName(ws, ["factory-bar", "waive"]), tokenName(ws, ["factory-bar", "waive", ""]));
+});
+
 test("(a): the terminal path and hookShipped false take no token", (t) => {
   const ws = workspaceWith(t);
   writes(gate(ws, { token: false, hookShipped: false }));

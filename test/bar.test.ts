@@ -520,6 +520,33 @@ describe("waive through the gate, in this process", () => {
     assert.equal(r.stdout, `waived: security-review ("${WORDS}")\n`);
   });
 
+  test("one clock read: the block shown, the block written and the ledger line carry one stamp", (t) => {
+    const w = work(t);
+    const RealDate = globalThis.Date;
+    let reads = 0;
+    // Each clock read is 61 minutes after the last, so a second read shows in the stamp.
+    class Clock extends RealDate {
+      constructor(...args: unknown[]) {
+        if (args.length === 0) super(RealDate.UTC(2027, 0, 15, 9, 0) + reads++ * 61 * 60_000);
+        else super(...(args as [string]));
+      }
+    }
+    globalThis.Date = Clock as DateConstructor;
+    t.after(() => {
+      globalThis.Date = RealDate;
+    });
+    const tty = new FakeTty("y");
+    const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty, hookShipped: false });
+    globalThis.Date = RealDate;
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(reads >= 1);
+    const stamp = /## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · waive/;
+    const shown = stamp.exec(tty.out)?.[1];
+    assert.ok(shown !== undefined, tty.out);
+    assert.equal(stamp.exec(readFileSync(w.waivers, "utf8"))?.[1], shown);
+    assert.equal(/^## (\S+ \S+) — waiver: /m.exec(readFileSync(w.ledger, "utf8"))?.[1], shown);
+  });
+
   test("answering N writes nothing (gate-declined)", (t) => {
     const w = work(t);
     const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("N"), hookShipped: false });

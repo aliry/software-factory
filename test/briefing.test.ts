@@ -30,6 +30,8 @@ import { tempDir } from "./helpers/tmp.ts";
 import { CHECK_ITEMS, formatWaiverBlock } from "../src/bar/waivers.ts";
 import type { WaiverEvent } from "../src/bar/waivers.ts";
 import { EFFORTS, ROLES } from "../src/config/resolve.ts";
+import type { RateLimitReading } from "../src/engines/claude.ts";
+import { pastLine } from "../src/run/reserve.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const script = join(root, "bin/factory-briefing");
@@ -1793,6 +1795,17 @@ test("the reserve's line names the first window past the line, five-hour first; 
   for (const [r, want] of cases) {
     writeReserve(ws, reserveFile({ reading: r }));
     assert.deepEqual(reserveLines(ws), want === "" ? [] : [`${SUBSCRIPTION} ${want} (read 6 min ago): ${MOVES}`], want);
+  }
+});
+
+test("the briefing and the runner's pastLine agree at the line, to the last digit of a reading", (t) => {
+  const ws = workspace(t);
+  for (const u of [0.5699, 0.56995, 0.569999999999, 0.57, 0.57001, 1e-7]) {
+    const r = { status: "allowed", fiveHour: windowOf(u), sevenDay: windowOf(u) };
+    writeReserve(ws, reserveFile({ reading: r, line: u === 1e-7 ? 1 : 57 }));
+    const past = pastLine(r as unknown as RateLimitReading, u === 1e-7 ? 1 : 57, Date.now()) !== undefined;
+    assert.equal(reserveLines(ws).length === 1, past, String(u));
+    assert.equal(past, u >= 0.57, String(u));
   }
 });
 

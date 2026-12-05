@@ -736,6 +736,19 @@ describe("docs and tests only (spec 5.7 item 5; S43, S68; R185 to R192, R196)", 
     assert.deepEqual(s.notRequired, []);
   });
 
+  test("a docs-only run whose merge commit is missing from the repo keeps the review", (t) => {
+    const f = fixture(t);
+    f.status("size: small\nchange-v1: approved\n");
+    const r = check(f, "r0001", "builder", { task: "1" });
+    const head = f.commit(r.branch, { "docs/a.md": "a\n" }, "r0001: its work", r.base);
+    writeRun(f.workspace, { ...r, head, merged: NO_SHA, fetched: true });
+    check(f, "r0002", "task-reviewer", { base: head });
+    check(f, "r0003", "builder", { task: "suite" });
+    const s = state(f);
+    assert.ok(names(s.missing).includes("security review r0001"), names(s.missing).join(", "));
+    assert.deepEqual(s.notRequired, []);
+  });
+
   test("a failed git diff is ancestry-unknown, never a pass", (t) => {
     const f = docsWork(t);
     const g: PinnedGit = {
@@ -823,6 +836,55 @@ describe("instruction links (R196; review D, d3; amendment T42 e1)", () => {
     linkOn(f, `work/${f.slug}`, "CLAUDE.md", "/etc/x");
     assert.deepEqual(names(state(f).missing), ["security review r0001"]);
   });
+
+  test("a link at the first run's base alone, gone by a later run's base and the tip, keeps it", (t) => {
+    const f = fixture(t);
+    atStart(f, () => guide(f));
+    f.status("size: small\nchange-v1: approved\n");
+    const a = builtWith(f, "r0001", { "docs/agent-guide.md": "changed\n" });
+    check(f, "r0002", "task-reviewer", { base: a });
+    f.git("checkout", "-q", `work/${f.slug}`);
+    f.git("rm", "-q", "CLAUDE.md");
+    f.git("commit", "-q", "-m", "no link");
+    const b = builtWith(f, "r0003", { "docs/b.md": "b\n" });
+    check(f, "r0004", "task-reviewer", { base: b });
+    check(f, "r0005", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0001"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  test("a first run whose base the repo lacks reads as an unfollowed link: every merged head is needed", (t) => {
+    const f = fixture(t);
+    f.status("size: small\nchange-v1: approved\n");
+    const a = builtWith(f, "r0001", { "docs/a.md": "a\n" });
+    writeRun(f.workspace, { ...JSON.parse(readFileSync(join(f.workspace, "runs", "r0001", "run.json"), "utf8")), base: NO_SHA });
+    check(f, "r0002", "task-reviewer", { base: a });
+    check(f, "r0003", "security-reviewer");
+    const b = builtWith(f, "r0004", { "docs/b.md": "b\n" });
+    check(f, "r0005", "task-reviewer", { base: b });
+    check(f, "r0006", "builder", { task: "suite" });
+    const s = state(f);
+    assert.deepEqual(names(s.missing), ["security review r0004"]);
+    assert.deepEqual(s.notRequired, []);
+  });
+
+  for (const [folder, target] of [
+    ["Docs/L", "docs/l/guide.md"],
+    ["docs/l", "Docs/L/guide.md"],
+  ] as const) {
+    test(`with ${folder} a link to ../src and CLAUDE.md a link to ${target}, a docs-only range keeps it (a link matched lowercased)`, (t) => {
+      const f = fixture(t);
+      atStart(f, () => {
+        linkOn(f, "main", folder, "../src");
+        linkOn(f, "main", "CLAUDE.md", target);
+      });
+      onlyRun(f, { "docs/a.md": "a\n" });
+      const s = state(f);
+      assert.deepEqual(names(s.missing), ["security review r0001"]);
+      assert.deepEqual(s.notRequired, []);
+    });
+  }
 
   test("with CLAUDE.md a link to AGENTS.md only, a run changing only docs/a.md is lifted as before", (t) => {
     const f = fixture(t);
@@ -1007,12 +1069,13 @@ describe("docs and tests only, per milestone (full lane)", () => {
   ];
 
   /** A full work of two milestones: M1's builder changed code; M2's, when `m2Docs`, only a doc. Every check but `omit`'s and M2's security review. */
-  function twoMilestones(t: TestContext, o: { m2Docs: boolean; omit?: string }): BarFixture {
+  function twoMilestones(t: TestContext, o: { m2Docs: boolean; m1Docs?: boolean; omit?: string }): BarFixture {
     const f = fixture(t);
     const promoted = f.commit(`work/${f.slug}`, { "docs/plans/notesexport.md": PLAN2 }, "docs: notesexport plan");
     f.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
     writeFileSync(join(f.workspace, "proposals", f.slug, "plan-v1.md"), PLAN2);
-    const h1 = builtWith(f, "r0001", { "src/a.ts": "export {};\n" }, { base: mainSha(f), milestone: "M1" });
+    const m1Files: Record<string, string> = o.m1Docs === true ? { "docs/m1.md": "m1\n" } : { "src/a.ts": "export {};\n" };
+    const h1 = builtWith(f, "r0001", m1Files, { base: mainSha(f), milestone: "M1" });
     check(f, "r0002", "task-reviewer", { base: h1, milestone: "M1" });
     if (o.m2Docs) {
       const h2 = builtWith(f, "r0003", { "docs/a.md": "a\n", "docs/b.md": "b\n" }, { milestone: "M2", task: "2" });
@@ -1056,6 +1119,12 @@ describe("docs and tests only, per milestone (full lane)", () => {
     const s = state(twoMilestones(t, { m2Docs: true, omit: "design security review" }));
     assert.deepEqual(names(s.missing), ["design security review"]);
     assert.deepEqual(names(s.notRequired), ["security review M2"]);
+  });
+
+  test("the design security review is never lifted, even when every merged run changed only docs", (t) => {
+    const s = state(twoMilestones(t, { m1Docs: true, m2Docs: true, omit: "design security review" }));
+    assert.deepEqual(names(s.missing), ["design security review"]);
+    assert.deepEqual(names(s.notRequired), ["security review M1", "security review M2"]);
   });
 });
 

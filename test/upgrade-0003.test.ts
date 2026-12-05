@@ -28,6 +28,8 @@ import { ENGINES } from "../src/engines/index.ts";
 import { coordinatorDeny, coordinatorRules, mergeSettings, repoCommonDir, rulesAdded050 } from "../src/init/permissions.ts";
 import type { CoordinatorPaths } from "../src/init/permissions.ts";
 import { render } from "../src/init/plan.ts";
+import { FactoryError } from "../src/lib/errors.ts";
+import { makeOwned } from "../src/lib/owned.ts";
 import { layout } from "../src/lib/paths.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { pluginVersion } from "../src/lib/version.ts";
@@ -964,6 +966,140 @@ test("the in-flight advice names the release the workspace was last upgraded by 
   writeFactoryVersion(w.ws, { madeBy: "unknown", migrations: [] });
   const [unknown] = migration.blockedByWork?.(w.ctx()) ?? [];
   assert.ok(unknown?.includes("land it under the release this workspace was last upgraded by (install it again;"), String(unknown));
+});
+
+/** A character `escapeControls` escapes, a newline aside: what nothing printed to the owner holds raw. */
+const RAW_CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
+test("the in-flight refusal prints a bidi or C1 main-branch and work branch escaped, and no proposals/ folder WORK_SLUG refuses (security Minor 1)", async (t) => {
+  const main = "ma\u202ein";
+  const w = workspace040(t, {
+    edit: (ws) => {
+      withLines(`main-branch: ${main}\n`)(ws);
+      mkdirSync(join(ws, "proposals", "ab\u001b[2J"), { recursive: true });
+      writeFileSync(join(ws, "proposals", "ab\u001b[2J", "STATUS.md"), "size: small\nchange-v1: approved\n");
+    },
+  });
+  w.repoGit("branch", main);
+  for (const branch of ["work/unitconv", "work/x\u202ey", "work/c\u009by"]) {
+    w.repoGit("switch", "-q", "-c", branch, main);
+    w.repoGit("commit", "-q", "--allow-empty", "-m", "a step");
+  }
+  w.repoGit("switch", "-q", "main");
+  const r = await w.upgrade(["--dry-run"]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.match(r.stderr, /^factory-upgrade: work-in-flight: /);
+  assert.ok(!RAW_CONTROL.test(r.stdout + r.stderr), JSON.stringify(r.stdout + r.stderr));
+  for (const shown of ["`ma\\u202ein` lacks", "`work/unitconv` has", "`work/x\\u202ey` has", "`work/c\\u009by` has"]) {
+    assert.ok(r.stderr.includes(shown), `${shown}: ${r.stderr}`);
+  }
+  assert.ok(!r.stderr.includes("proposals/ab"), r.stderr);
+});
+
+test("a design-reviewer copy that starts with the 0.4.0 builder is listed, not converted; a builder copy that is a link is listed, not read (security Minor 2)", (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "roles"));
+  writeFileSync(join(dir, "roles/design-reviewer.md"), `${BUILDER_040}- an added line\n`);
+  const elsewhere = join(tempDir(t), "builder.md");
+  writeFileSync(elsewhere, `${BUILDER_040}- an added line\n`);
+  symlinkSync(elsewhere, join(dir, "roles/builder.md"));
+  const plan = roleCopyPlan(dir, root);
+  assert.deepEqual([plan.convert, plan.remove], [[], []]);
+  assert.deepEqual(plan.listed.map((x) => x.file), ["builder.md", "design-reviewer.md"]);
+  const [link, reviewer] = plan.listed.map((x) => x.why);
+  assert.ok(link?.includes("is a link"), String(link));
+  assert.ok(reviewer?.startsWith("a workspace can't replace a library role: "), String(reviewer));
+});
+
+test("a role file's name, a deny rule and a removed factory.md line are printed escaped (security Minor 2)", async (t) => {
+  const line = "roles.verifier.model: \u000b\u2028sonnet";
+  const rule = "Edit(//else\u001b[2Jwhere/gate/**)";
+  const w = workspace040(t, {
+    edit: (ws) => {
+      withLines(`${line}\n`)(ws);
+      mkdirSync(join(ws, "roles"));
+      writeFileSync(join(ws, "roles/builder.md"), "# my builder\n");
+      linkSync(join(ws, "roles/builder.md"), join(ws, "roles/\u001b[2J.md"));
+      const settings = JSON.parse(readFileSync(join(ws, SETTINGS), "utf8")) as { permissions: { deny: string[] } };
+      settings.permissions.deny.push(rule);
+      writeFileSync(join(ws, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
+    },
+  });
+  const notes = migration.ownerNotes(w.ctx());
+  assert.ok(!RAW_CONTROL.test(notes.join("\n")), JSON.stringify(notes));
+  assert.ok(notes.some((n) => n.startsWith("roles/\\u001b[2J.md: ")), notes.join("\n"));
+  assert.ok(notes.some((n) => n.includes("denies Edit(//else\\u001b[2Jwhere/gate/**), ")), notes.join("\n"));
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.ok(!RAW_CONTROL.test(dry.stdout + dry.stderr), JSON.stringify(dry.stdout + dry.stderr));
+  const at = w.read("factory.md").split("\n").indexOf(line) + 1;
+  assert.ok(dry.stdout.split("\n").includes(`    line ${at}: roles.verifier.model: \\u000b\\u2028sonnet`), dry.stdout);
+});
+
+test("makeOwned refuses a link or a file where its folder goes (security Minor 2)", (t) => {
+  const dir = tempDir(t);
+  symlinkSync(tempDir(t), join(dir, "gate"));
+  writeFileSync(join(dir, "memory"), "");
+  for (const [name, what] of [["gate", "a link"], ["memory", "not a folder"]] as const) {
+    const path = join(dir, name);
+    assert.throws(
+      () => makeOwned(path, path, { code: "owned-test" }),
+      (e: unknown) => e instanceof FactoryError && e.code === "owned-test" && e.message.startsWith(`${path} is ${what}, `),
+      name,
+    );
+  }
+});
+
+test("apply refuses a link where a folder goes, or at a write's temp name, before it writes anything (security Minor 2)", (t) => {
+  const metrics = ["# Metrics", "", METRICS_HEADER, `|:---|${"---|".repeat(8)}---:|`, ""].join("\n");
+  const edit = (ws: string): void => {
+    withLines("roles.verifier.model: sonnet\n")(ws);
+    mkdirSync(join(ws, "roles"));
+    writeFileSync(join(ws, "roles/builder.md"), `${BUILDER_040}- an added line\n`);
+    writeFileSync(join(ws, "metrics.md"), metrics);
+  };
+  for (const [where, code] of [
+    ["gate", "gate-unconfirmed"],
+    ["roles/builder.add.md", "workspace-link"],
+    [SETTINGS, "settings-unreadable"],
+    ["metrics.md", "workspace-link"],
+  ] as const) {
+    const w = workspace040(t, { edit });
+    const elsewhere = tempDir(t);
+    const victim = join(elsewhere, "victim.md");
+    writeFileSync(victim, "the owner's own file\n");
+    if (where === "gate") symlinkSync(elsewhere, join(w.config, "gate"));
+    else symlinkSync(victim, join(w.ws, `${where}.${process.pid}.tmp`));
+    const before = { ws: listing(w.ws), config: listing(w.config), elsewhere: listing(elsewhere) };
+    assert.throws(() => migration.apply(w.ctx()), { code }, where);
+    assert.deepEqual({ ws: listing(w.ws), config: listing(w.config), elsewhere: listing(elsewhere) }, before, where);
+  }
+});
+
+test("apply's append to factory-changes.md follows no link put there after its check (security Minor 2)", (t) => {
+  const w = workspace040(t, { edit: withLines("roles.verifier.model: sonnet\n") });
+  const victim = join(tempDir(t), "victim.md");
+  writeFileSync(victim, "the owner's own file\n");
+  const factoryMd = w.read("factory.md");
+  const fs = createRequire(import.meta.url)("node:fs") as typeof Fs;
+  const real = fs.openSync;
+  const restore = (): void => {
+    fs.openSync = real;
+    syncBuiltinESMExports();
+  };
+  fs.openSync = ((path: Fs.PathLike, flags: Fs.OpenMode, mode?: Fs.Mode | null): number => {
+    if (String(path).endsWith("/factory-changes.md") && typeof flags === "number" && (flags & fs.constants.O_APPEND) !== 0) {
+      restore();
+      rmSync(path);
+      symlinkSync(victim, path);
+    }
+    return real(path, flags, mode);
+  }) as typeof Fs.openSync;
+  syncBuiltinESMExports();
+  t.after(restore);
+  assert.throws(() => migration.apply(w.ctx()), { code: "workspace-link" });
+  assert.equal(readFileSync(victim, "utf8"), "the owner's own file\n");
+  assert.equal(w.read("factory.md"), factoryMd);
 });
 
 // Step 4: preferences.md's import (spec 5.3.4, 6.4 step 4; S46, S48; calls 28, 47; R172, R173).

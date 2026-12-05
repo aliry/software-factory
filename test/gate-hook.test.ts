@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { FIXED_DENY, hookAnswer, hookOutput, namesGated, plainWords } from "../src/gate/hook.ts";
@@ -208,6 +208,20 @@ test("a gated input whose cwd doesn't resolve (a missing folder; a relative path
   assert.deepEqual(tokens(h), []);
 });
 
+test("hookAnswer: a relative cwd is deny even when it resolves from the hook's own working folder; a folder whose factory-version is a link is no workspace", (t) => {
+  const ws = workspace(t);
+  const h = home(t);
+  const io: HookIo = { home: h, nowMs: () => Date.now() };
+  const rel = relative(process.cwd(), join(ws, "ledger"));
+  assert.ok(!isAbsolute(rel) && existsSync(rel), rel);
+  assert.deepEqual(hookAnswer(input(ALONE, "default", rel), io), { decision: "deny" });
+  assert.equal(hookOutput(input(ALONE, "default", rel), io), FIXED_DENY);
+  const fake = tempDir(t);
+  symlinkSync(join(ws, "factory-version"), join(fake, "factory-version"));
+  assert.deepEqual(hookAnswer(input(ALONE, "default", fake), io), { decision: "none" });
+  assert.deepEqual(tokens(h), []);
+});
+
 test('a gated input with a second "cwd" key, nested before or after the top-level one, is the fixed deny with no token and no node; "cwd" inside a string passes', (t) => {
   const ws = workspace(t);
   const outside = tempDir(t);
@@ -333,6 +347,12 @@ test("namesGated finds a gated tool anywhere: at the start, after &&, in $( ), b
   for (const c of ["ls -la", "git status", "factory-run --status", "npm test", "factory-bar show", "factory-memory list --role coordinator"]) assert.equal(namesGated(c), false, c);
 });
 
+test("namesGated: a first word that is an Object.prototype name is no gated tool, so its ungated-looking second word exempts nothing", () => {
+  for (const first of ["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"]) {
+    for (const c of [`${first} show factory-bar waive x`, `${first} list factory-memory owner add`]) assert.equal(namesGated(c), true, c);
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // Word splitting (Review Focus 4): the hook's words are the argv the Bash tool's shell hands the tool.
 
@@ -349,6 +369,9 @@ const ACCEPTED = [
   "factory-bar  waive\tw i --said 'line one\nline two'",
   "factory-memory owner add --roles builder,architect --said 'a=b ~x {a,b} *' --body y",
   "factory-bar waive w i 'a'=ls",
+  "factory-bar waive w i --said 'a' 'b'",
+  "factory-bar waive w i --said 'a'b'c'",
+  "factory-bar waive w i --said 'a'\"b\"'c'",
 ];
 
 const REFUSED = [
