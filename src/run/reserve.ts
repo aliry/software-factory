@@ -252,10 +252,20 @@ export function withReading(
 export function pastLine(r: RateLimitReading | "unknown" | undefined, at: number, _nowMs: number): ReserveReason | undefined {
   if (r === undefined || r === "unknown") return "unknown";
   if (r.status === "rejected" || r.fiveHour.status === "rejected" || r.sevenDay.status === "rejected") return "rejected";
-  // In whole hundredths, as the briefing reads it: 0.57 * 100 is 56.99… in floating point.
-  if (Math.round(r.fiveHour.utilization * 10_000) >= at * 100) return "five-hour";
-  if (Math.round(r.sevenDay.utilization * 10_000) >= at * 100) return "weekly";
+  if (wholePercent(r.fiveHour.utilization) >= at) return "five-hour";
+  if (wholePercent(r.sevenDay.utilization) >= at) return "weekly";
   return undefined;
+}
+
+/**
+ * A utilization in whole percent, floored digit by digit from the number as the reserve file holds
+ * it, as the briefing's `utilization_pct` reads it (0.57 * 100 is 56.99… in floating point, and
+ * 0.56995 is 56): `1` or more is 100; `0.<digits>` their first two; anything else (`1e-7`) 0.
+ */
+function wholePercent(u: number): number {
+  if (u >= 1) return 100;
+  const m = /^0\.(\d+)$/.exec(String(u));
+  return m === null ? 0 : Number(`${m[1] ?? ""}0`.slice(0, 2));
 }
 
 /**

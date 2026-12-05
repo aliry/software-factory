@@ -132,6 +132,13 @@ describe("the line and the windows", () => {
     assert.equal(pastLine(reading(0.57), 57, now), "five-hour");
     assert.equal(pastLine(reading(0.1, 0.58), 58, now), "weekly");
     assert.equal(pastLine(reading(0.5699, 0.5699), 57, now), undefined);
+    // The briefing floors digit by digit: 0.56995 and 0.569999999999 are 56, under 57; 0.57001 is past.
+    assert.equal(pastLine(reading(0.56995, 0.56995), 57, now), undefined);
+    assert.equal(pastLine(reading(0.569999999999, 0.569999999999), 57, now), undefined);
+    assert.equal(pastLine(reading(0.1, 0.57001), 57, now), "weekly");
+    assert.equal(pastLine(reading(1, 0.1), 100, now), "five-hour");
+    assert.equal(pastLine(reading(0.99999, 0.1), 100, now), undefined);
+    assert.equal(pastLine(reading(1e-7, 1e-7), 1, now), undefined);
     assert.equal(pastLine(reading(0.1, 0.1, { status: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.1, 0.1, { fiveStatus: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.35, 0.1, { status: "allowed_warning" }), 80, now), undefined);
