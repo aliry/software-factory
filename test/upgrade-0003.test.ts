@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -537,6 +539,62 @@ test("0003 is refused work-in-flight while a work with an approved change note o
   });
   c.repoGit("branch", "work/landed");
   await upgradeOnce(c);
+});
+
+test("a work the ledger records as landed is no work in flight, its branch deleted; one it doesn't name still is", async (t) => {
+  const landed = (slug: string) => (ws: string): void => {
+    mkdirSync(join(ws, "proposals", "unitconv"), { recursive: true });
+    writeFileSync(join(ws, "proposals", "unitconv", "STATUS.md"), "size: small\nchange-v1: approved\n");
+    appendFileSync(
+      join(ws, "ledger/progress.md"),
+      `\n## 2026-12-01 16:00 — merge: work/${slug} fast-forwarded\n- run: none\n- result: main at 1a2b3c4\n- next: intake\n`,
+    );
+  };
+  await upgradeOnce(workspace040(t, { edit: landed("unitconv") }));
+
+  const other = workspace040(t, { edit: landed("unitconv2") });
+  const r = await other.upgrade(["--dry-run"]);
+  assert.equal(r.code, 65, r.stdout);
+  assert.match(r.stderr, /^factory-upgrade: work-in-flight: .*`proposals\/unitconv\/STATUS.md`/);
+});
+
+test("the upgrade writes through no link in the workspace: at a temp file's name, at factory-changes.md or at a folder; the target is unchanged", async (t) => {
+  const compromise = (ws: string): void =>
+    writeFileSync(join(ws, "factory.md"), readFileSync(join(ws, "factory.md"), "utf8").replace("shape: unset\n", "shape: unset\nroles.verifier.model: sonnet\n"));
+  for (const name of [`.gitignore.${process.pid}.tmp`, `factory.md.${process.pid}.tmp`, "factory-changes.md", ".claude"]) {
+    const w = workspace040(t, { edit: compromise });
+    const elsewhere = tempDir(t);
+    const victim = join(elsewhere, "victim.md");
+    writeFileSync(victim, "the owner's own file\n");
+    if (name === ".claude") {
+      cpSync(join(w.ws, SETTINGS), join(elsewhere, "settings.json"));
+      rmSync(join(w.ws, ".claude"), { recursive: true });
+      symlinkSync(elsewhere, join(w.ws, ".claude"));
+    } else {
+      rmSync(join(w.ws, name), { force: true });
+      symlinkSync(victim, join(w.ws, name));
+    }
+    w.git("add", "-A");
+    w.git("commit", "-q", "-m", "a link");
+    const before = { listing: listing(w.ws), log: w.git("log", "--format=%s"), elsewhere: listing(elsewhere) };
+    for (const args of [["--dry-run"], []]) {
+      const r = await w.upgrade(args);
+      assert.equal(r.code, 65, `${name}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /^factory-upgrade: (workspace-link|settings-unreadable): migration 0003-quality-and-memory: /, name);
+    }
+    assert.equal(readFileSync(victim, "utf8"), "the owner's own file\n", name);
+    assert.deepEqual({ listing: listing(w.ws), log: w.git("log", "--format=%s"), elsewhere: listing(elsewhere) }, before, name);
+  }
+});
+
+test("apply, called with a temp file's name taken by a link, refuses and writes nothing through it", (t) => {
+  const w = workspace040(t);
+  const victim = join(tempDir(t), "victim.md");
+  writeFileSync(victim, "the owner's own file\n");
+  symlinkSync(victim, join(w.ws, `.gitignore.${process.pid}.tmp`));
+  assert.throws(() => migration.apply(w.ctx()), { code: "workspace-link" });
+  assert.equal(readFileSync(victim, "utf8"), "the owner's own file\n");
+  assert.ok(lstatSync(join(w.ws, ".gitignore")).isFile());
 });
 
 test("the dry run prints a move's target and the lines under a change", async (t) => {

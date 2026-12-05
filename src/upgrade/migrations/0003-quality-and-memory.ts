@@ -1,5 +1,4 @@
 import {
-  appendFileSync,
   closeSync,
   constants,
   existsSync,
@@ -10,8 +9,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
@@ -21,11 +23,10 @@ import { mergeSettings, rulesAdded050 } from "../../init/permissions.ts";
 import type { CoordinatorPaths } from "../../init/permissions.ts";
 import { FactoryError } from "../../lib/errors.ts";
 import { escapeControls } from "../../lib/escape.ts";
-import { checkDir, readNoFollow } from "../../lib/no-link.ts";
+import { checkDir, readNoFollow, readRegular } from "../../lib/no-link.ts";
 import { gateDir, sharedMemoryDir, waiversDir, waiversRoot } from "../../lib/owner-paths.ts";
 import { canonicalLoose, realpathLoose } from "../../lib/paths.ts";
 import { WORK_SLUG } from "../../run/args.ts";
-import { writeAtomic } from "../../run/status.ts";
 import { isStopped, readStatus } from "../../work/status-file.ts";
 import type { Change, Migration, UpgradeContext } from "../migration.ts";
 import { coordinatorPaths, inFlightLine, mainBranchOf, productRepo, projectName, refuse, workBranches } from "../product.ts";
@@ -89,14 +90,86 @@ export const RESERVE_NOTE =
 /** The most an additions file may hold, in bytes, as the runner reads it. */
 const ADDITIONS_MAX = 16 * 1024;
 const OWNED_MODE = 0o700;
+/** The code of a workspace file 0003 reads or writes that is a link, or sits under one (65). */
+const LINKED = "workspace-link";
+const LEDGER = "ledger/progress.md";
 
-/** The file's text, or undefined when there is none. */
+/** The plugin's own file's text, or undefined when there is none. */
 function textOf(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw e;
+  }
+}
+
+/*
+ * The workspace's files. The coordinator writes the workspace root unasked, so a link it put there,
+ * at a file's name, at a folder's or at the temp name a write goes through, would have this owner's
+ * run read or write any file the owner can: each is refused, never followed.
+ */
+
+/** The text of the workspace's `rel`, a regular file with one name under folders alone; undefined when there is none. */
+function wsText(u: UpgradeContext, rel: string, code = LINKED): string | undefined {
+  return readRegular(join(u.workspace, rel), u.workspace, code);
+}
+
+/** The temp file a write of `path` goes through. */
+const tempOf = (path: string): string => `${path}.${process.pid}.tmp`;
+
+/** Refuses (`code`, 65) a write of the workspace's `rel` that would go through a link: at it, a folder above it, or its temp name. */
+function checkWritable(u: UpgradeContext, rel: string, code = LINKED): void {
+  const path = join(u.workspace, rel);
+  checkDir(dirname(path), u.workspace, code);
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (st !== undefined && (!st.isFile() || st.nlink !== 1)) {
+    throw new FactoryError(code, `${path} is ${st.isSymbolicLink() ? "a link" : "not a file with one name"}, where the upgrade writes; it writes none through it`, 65);
+  }
+  if (lstatSync(tempOf(path), { throwIfNoEntry: false }) !== undefined) {
+    throw new FactoryError(code, `${tempOf(path)} is there already, where the upgrade writes its temp file: move it away, then upgrade`, 65);
+  }
+}
+
+/** Writes the workspace's `rel` through a temp file it makes (`wx`, so a link there is never followed) and a rename. */
+function writeWs(u: UpgradeContext, rel: string, text: string, code = LINKED): void {
+  checkWritable(u, rel, code);
+  const path = join(u.workspace, rel);
+  const tmp = tempOf(path);
+  try {
+    writeFileSync(tmp, text, { flag: "wx" });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new FactoryError(code, `${tmp} is there already, where the upgrade writes its temp file: move it away, then upgrade`, 65);
+    }
+    throw e;
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** Appends `text` to the workspace's `rel`, opened without following a link; anything but a regular file with one name is refused. */
+function appendWs(u: UpgradeContext, rel: string, text: string): void {
+  checkWritable(u, rel);
+  const path = join(u.workspace, rel);
+  const refused = (what: string): FactoryError => new FactoryError(LINKED, `${path} is ${what}, where the upgrade writes; it writes none through it`, 65);
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o644);
+  } catch (e) {
+    const errno = (e as NodeJS.ErrnoException).code ?? "unknown";
+    throw refused(errno === "ELOOP" ? "a link" : `a file it can't write (${errno})`);
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) throw refused("not a file with one name");
+    writeFileSync(fd, text);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -170,7 +243,7 @@ function factoryMdPlan(u: UpgradeContext): { text: string; removed: { line: numb
   const keys = compromises(u)
     .filter((c) => c.source === "project")
     .map((c) => c.key);
-  const text = textOf(join(u.workspace, FACTORY_MD));
+  const text = wsText(u, FACTORY_MD);
   if (text === undefined || keys.length === 0) return undefined;
   const found = compromiseLines(text, keys);
   if (found.length === 0) return undefined;
@@ -336,7 +409,7 @@ function pathsOf(u: UpgradeContext): CoordinatorPaths & { config: string } {
 /** The workspace's settings with 0.5.0's rules merged in (`mergeSettings`, which only adds; R154). */
 function settingsPlan(u: UpgradeContext): { text: string; changed: boolean; settings: Record<string, unknown> } {
   const added = rulesAdded050(pathsOf(u));
-  const existing = textOf(join(u.workspace, SETTINGS)) ?? "{}";
+  const existing = wsText(u, SETTINGS, "settings-unreadable") ?? "{}";
   const { settings, changed } = mergeSettings(existing, added.allow, [], added.deny);
   return { text: `${JSON.stringify(settings, null, 2)}\n`, changed, settings };
 }
@@ -507,7 +580,7 @@ function metricsRewritten(text: string): string | undefined {
  * copy, 0.1.0's (which 0001 replaces), and one with 0.5.0's header are left.
  */
 function metricsPlan(u: UpgradeContext): { text?: string; pending?: true; note?: string } {
-  const text = textOf(join(u.workspace, METRICS));
+  const text = wsText(u, METRICS);
   if (text === undefined || text === METRICS_0_1) return {};
   const template = textOf(join(u.pluginRoot, "templates/workspace", METRICS));
   if (text === template) return {};
@@ -557,6 +630,31 @@ function proposalSlugs(workspace: string): string[] {
   return names.filter((n) => WORK_SLUG.test(n)).sort();
 }
 
+/** Whether the ledger records `slug`'s landing: the entry `merge: work/<slug> fast-forwarded` final-and-merge.md writes. */
+function ledgerLanded(ledger: string, slug: string): boolean {
+  const entry = `merge: work/${slug} fast-forwarded`;
+  return ledger.split("\n").some((line) => {
+    const at = splitEnd(line)[0].indexOf(entry);
+    if (at < 0) return false;
+    const after = splitEnd(line)[0].slice(at + entry.length);
+    return after === "" || /^\s/.test(after);
+  });
+}
+
+/** Refuses, before anything is written, a write of this run that would go through a link (`checkWritable`). */
+function checkWrites(u: UpgradeContext): void {
+  if (factoryMdPlan(u) !== undefined) {
+    checkWritable(u, CHANGES);
+    checkWritable(u, FACTORY_MD);
+  }
+  const roles = roleCopyPlan(u.workspace, u.pluginRoot);
+  if (roles.convert.length + roles.remove.length > 0) checkDir(join(u.workspace, "roles"), u.workspace, LINKED);
+  for (const c of roles.convert) checkWritable(u, `roles/${c.name}.add.md`);
+  if (settingsPlan(u).changed) checkWritable(u, SETTINGS, "settings-unreadable");
+  if (metricsPlan(u).text !== undefined) checkWritable(u, METRICS);
+  if (ignoredAdded(wsText(u, GITIGNORE) ?? "") !== undefined) checkWritable(u, GITIGNORE);
+}
+
 const migration: Migration = {
   id: "0003-quality-and-memory",
   introducedIn: "0.5.0",
@@ -574,19 +672,24 @@ const migration: Migration = {
    * Any work with an approved change note or a promoted plan that hasn't landed (spec 6.4,
    * `work-in-flight` as 0002): a `work/*` branch with commits the main branch lacks and no
    * `stopped:` line, and a `STATUS.md` with an approved change note or a promoted plan, no
-   * `stopped:` line, and no work branch at all, since nothing shows it landed.
+   * `stopped:` line, no work branch at all, and no `merge: work/<slug> fast-forwarded` in
+   * `ledger/progress.md`, the entry each landing writes (the owner deletes a landed branch, as
+   * 0.4.0's end-of-work message tells them to). A ledger that can't be read is `work-in-flight`.
    */
   blockedByWork(u) {
     const branches = workBranches(u, WHO);
     const main = escapeControls(mainBranchOf(u, WHO));
     const lines = branches.filter((b) => b.ahead > 0 && !b.stopped).map((b) => inFlightLine(b, main, BEFORE));
     const named = new Set(branches.map((b) => b.ref.slice("refs/heads/work/".length)));
+    let ledger: string | undefined;
     for (const slug of proposalSlugs(u.workspace)) {
       if (named.has(slug)) continue;
       const status = readStatus(u.workspace, slug, "work-in-flight");
       if (status === undefined || isStopped(status)) continue;
       const lines_ = status.split("\n").map((line) => splitEnd(line)[0]);
       if (!lines_.some((line) => APPROVED.test(line) || PROMOTED.test(line))) continue;
+      ledger ??= wsText(u, LEDGER, "work-in-flight") ?? "";
+      if (ledgerLanded(ledger, slug)) continue;
       lines.push(
         `\`proposals/${slug}/STATUS.md\` has an approved change note or a promoted plan, no \`stopped:\` line and no ` +
           `\`work/${slug}\` branch: land it under ${BEFORE} (install ${BEFORE} again; no upgrade commit was made), ` +
@@ -597,6 +700,7 @@ const migration: Migration = {
   },
 
   check(u) {
+    checkWrites(u);
     const changes: Change[] = [];
     const factoryMd = factoryMdPlan(u);
     if (factoryMd !== undefined) {
@@ -614,7 +718,7 @@ const migration: Migration = {
     for (const f of checkFolders(u)) changes.push({ how: "write", path: f.shown });
     const metrics = metricsPlan(u);
     if (metrics.text !== undefined || metrics.pending === true) changes.push({ how: "write", path: METRICS });
-    if (ignoredAdded(textOf(join(u.workspace, GITIGNORE)) ?? "") !== undefined) {
+    if (ignoredAdded(wsText(u, GITIGNORE) ?? "") !== undefined) {
       changes.push({ how: "add-lines", path: GITIGNORE });
     }
     if (idleLeft(u.workspace)) changes.push({ how: "remove", path: CHECK_IN_IDLE });
@@ -639,31 +743,32 @@ const migration: Migration = {
     // Every refusal first, so a link where a folder goes stops the migration before it writes anything.
     mkdirSync(u.l.configRoot, { recursive: true });
     const folders = checkFolders(u);
+    checkWrites(u);
     const settings = settingsPlan(u);
 
     const factoryMd = factoryMdPlan(u);
     if (factoryMd !== undefined) {
       // The record first: a run cut short between the two writes repeats an entry, and never loses one.
-      appendFileSync(join(u.workspace, CHANGES), compromiseEntry(factoryMd.removed));
-      writeAtomic(join(u.workspace, FACTORY_MD), factoryMd.text);
+      appendWs(u, CHANGES, compromiseEntry(factoryMd.removed));
+      writeWs(u, FACTORY_MD, factoryMd.text);
     }
     // Step 4, preferences.md's import, goes here (Task 31).
     const roles = roleCopyPlan(u.workspace, u.pluginRoot);
     for (const c of roles.convert) {
       // The additions first: a run cut short leaves both, and the next finds the copy's lines there and removes it.
-      writeAtomic(join(u.workspace, "roles", `${c.name}.add.md`), c.added);
+      writeWs(u, `roles/${c.name}.add.md`, c.added);
       unlinkSync(join(u.workspace, "roles", `${c.name}.md`));
     }
     for (const name of roles.remove) unlinkSync(join(u.workspace, "roles", `${name}.md`));
     if (settings.changed) {
       mkdirSync(dirname(join(u.workspace, SETTINGS)), { recursive: true });
-      writeAtomic(join(u.workspace, SETTINGS), settings.text);
+      writeWs(u, SETTINGS, settings.text, "settings-unreadable");
     }
     for (const f of folders) makeOwned(f.path, f.code);
     const metrics = metricsPlan(u).text;
-    if (metrics !== undefined) writeAtomic(join(u.workspace, METRICS), metrics);
-    const ignore = ignoredAdded(textOf(join(u.workspace, GITIGNORE)) ?? "");
-    if (ignore !== undefined) writeAtomic(join(u.workspace, GITIGNORE), ignore);
+    if (metrics !== undefined) writeWs(u, METRICS, metrics);
+    const ignore = ignoredAdded(wsText(u, GITIGNORE) ?? "");
+    if (ignore !== undefined) writeWs(u, GITIGNORE, ignore);
     if (idleLeft(u.workspace)) unlinkSync(join(u.workspace, CHECK_IN_IDLE));
     return [];
   },
