@@ -1,6 +1,6 @@
 # Briefs: what each worker is told
 
-A worker knows only its role prompt, its brief and its inputs. The brief is the one place you choose what it learns, so write it as a recipe: the parts below, in order, and nothing else.
+A worker knows only its role prompt, its brief and its inputs. The brief is the one place you choose what it learns, so write it as a recipe: the parts below, in order, and nothing else, then the memory's notes at its end ("The memory's notes", below).
 
 ## Where briefs live
 
@@ -23,6 +23,7 @@ For every role:
 - **rejected or superseded proposals**
 - **the workspace's path**, or any mention of the workspace
 - **this skill's words**
+- **an owner's waiver's words**, which are the owner's, never a worker's
 
 Some of this is for open roles only: a hidden reviewer's own re-review brief carries its own findings, with their ids.
 
@@ -80,6 +81,8 @@ In this order:
 Nothing else: no history of earlier tasks, and no other task's text. A stand-in builder's brief is the same, plus the contract of the service it stands in for.
 
 Every builder's brief, in both modes, also says:
+
+- **`Truth edits: refused`,** on a line of its own, when `factory-config get builders.truth-edits` prints `refuse`: the builder then changes nothing outside its task's Files list, and reports NEEDS_CONTEXT naming a line its change made false. At `allow`, the default, the brief says nothing of it, and the role's own rule holds: a doc or test line its change made false is corrected and named under `Truth edits:` in its report.
 
 - **This line, word for word:** "Never read, fetch or merge another task's `factory/*` or `spike/*` branch, other than the commits this brief names, and never copy from one. If your task needs a sibling's code, stop and report it as a missing edge." A branch that takes another run's commits is refused at its merge (`sibling-ancestor`), so the task is held or rebuilt.
 - **Other builders may share the machine,** so a test that fails on time and passes when run again alone goes under `Flaky` in the report, never under the failures and never fixed by a longer timeout.
@@ -141,7 +144,7 @@ The verifier runs the product. Its brief says nothing about how the product is b
 
 ## The decision board
 
-Every seat of one board gets the same brief, `briefs/decision-<decision-id>.md`, and the same inputs ([decisions.md](decisions.md)). The seats are hidden roles, so the brief may name the findings the decision is about, with their ids. In this order:
+Every seat of one board gets the same brief body and the same inputs ([decisions.md](decisions.md)), in a copy of its own per seat's role, `briefs/decision-<decision-id>-<seat>.md`, as `briefs/decision-D0007-risk.md`; the copies differ only in their notes, and seats 4 and 5 of a five-seat board take their role's copy. The seats are hidden roles, so the brief may name the findings the decision is about, with their ids. In this order:
 
 1. **The decision's id,** as `D0007`.
 2. **The question,** in your own words. A board that takes several findings of one review asks one question per finding, each under its finding's id.
@@ -150,11 +153,24 @@ Every seat of one board gets the same brief, `briefs/decision-<decision-id>.md`,
 5. **The context,** as paths in the repo: the design, the plan, and the files the decision touches.
 6. **Your leaning,** with its reason.
 
-The inputs are the one current proposal file concerned, the filed reports concerned, as `reviews/<m>/<run-id>-<role>.md`, and `preferences.md`. `--base` is the work branch's head ([runs.md](runs.md)).
+The inputs are the one current proposal file concerned and the filed reports concerned, as `reviews/<m>/<run-id>-<role>.md`. What the owner wants reaches each seat as the memory's notes, rendered into its own copy with `--role board-<seat>` ("The memory's notes", below), never as a file. Render every copy before any seat starts, since the seats start at once. `--base` is the work branch's head ([runs.md](runs.md)).
 
-**Round 2's brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each option added in round 1 under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo. Its inputs are round 1's, and every round-1 report as filed.
+**Round 2's brief,** `briefs/decision-<decision-id>-<seat>-r2.md`, one copy per seat's role as in round 1, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each option added in round 1 under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo. Its inputs are round 1's, and every round-1 report as filed.
 
 The board's outcome reaches an open role (a builder, the architect) only as a decision in your own words, like any other: never an option's words from a seat's report.
+
+## The memory's notes
+
+After a brief is written and before its run, render the memory's notes into it, at the brief's end ([memory.md](memory.md), Briefs):
+
+```sh
+factory-memory brief --role <role> --work <slug> --tags <tags> --append briefs/<file>
+```
+
+- **The tags** are the work's and the task's subject (`auth`, `ui`, `export`). A decision board seat takes `--role board-<seat>`, into its own copy, as `factory-memory brief --role board-<seat> --work <slug> --tags <tags> --append briefs/decision-<decision-id>-<seat>.md`: the owner's entries reach that seat in its notes.
+- **Read the section once** before the run. A note that doesn't fit the task may be dropped from the brief, never edited: preflight refuses a changed or invented note line (`memory-edited`). A brief that needs none may go without the section.
+- **A continue's brief** gets the section again: `--append` into a brief that already holds it replaces it with a fresh rendering.
+- **A `brief-leak` in the section** is a note that holds hidden material: [guard-hits.md](guard-hits.md), "A hit in the memory's notes, or in a steer".
 
 ## The toolchain check
 

@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatLessons } from "../src/metrics/cli.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COORDINATOR = "skills/factory-coordinator";
@@ -342,5 +343,263 @@ test("learning.md and memory.md: guard.allow's carve-out as withoutShingles appl
   ruledIn("references/memory.md", "## Clearance", [
     "**A retired hidden entry stays in the guard.**",
     "The entry lets its words through from every hidden source, not only from that entry: each run of ten words it holds, wherever a scenario, a review, another hidden entry or a role prompt holds it too, and a hidden phrase or id that is the entry itself.",
+  ]);
+});
+
+test("the standard's three lists are the same bytes in quality-bar.md as in roles/builder.md", () => {
+  const block = (text: string, where: string): string => {
+    const [first, , third] = STANDARD as [string, string, string];
+    const start = text.indexOf(first);
+    const last = text.indexOf(third, start);
+    assert.ok(start >= 0 && last > start, `${where} has no standard's lists`);
+    const end = text.indexOf("\n", last);
+    return text.slice(start, end < 0 ? undefined : end);
+  };
+  assert.equal(
+    block(skillFile("references/quality-bar.md"), "quality-bar.md"),
+    block(readFileSync(join(root, "roles/builder.md"), "utf8"), "roles/builder.md"),
+  );
+});
+
+test("milestones.md: --milestone and --task on every builder run, triage at the bar, eager start and docs and tests (spec 9; 5.7 items 1, 4, 5)", () => {
+  const ms = "references/milestones.md";
+  ruled(ms, [
+    "**Every builder run names `--milestone <m>` and `--task`**",
+    "a merged full-lane builder run without one is `bar-unmet` until after the final review",
+    "The bar finds a builder run's task review by the review's base, the builder's head",
+    "the landing refuses `in-work` while a task is still in work",
+  ]);
+  ruledIn(ms, "## Triage", [
+    "A real finding at an owner's severity is fixed, or goes to the owner (`ask the owner`): never `won't fix`, never parked at the fix-round cap, and never deferred past the work",
+    "**Rulings at once.**",
+    "rule on each at once, record each ruling, and run no fix round for them",
+  ]);
+  ruledIn(ms, "## Parallel tasks", [
+    "`parallel.start: eager`",
+    "factory-plan graph --work <slug>",
+    "the quiet suite run is at the milestone's last head",
+    "after each merge and its passed suite run, run `factory-plan graph --work <slug>` again",
+  ]);
+  ruledIn(ms, "## Milestone checks", [
+    "**A milestone whose builder runs changed only docs and tests** needs no security review",
+    "`factory-bar show --work <slug>` prints it",
+    "`security.review-docs-and-tests`",
+  ]);
+  ruledIn(ms, "## The retrospective", ["[learning.md](learning.md)"]);
+});
+
+test("small-work.md: the security review after the task review, its records, the suite run after a fix (spec 7.2; 5.7 items 1, 5)", () => {
+  const sw = "references/small-work.md";
+  ruledIn(sw, "## 4. The task", [
+    "once the task review approves",
+    "with no milestone",
+    "factory-run security-reviewer --brief briefs/<slug>-security.md --base factory/<run-id> --work <slug> --input proposals/<slug>/change-v<n>.md",
+    "`reviews/work-<slug>/<run-id>-security-reviewer.md`",
+    "`SEC-<slug>-<n>`",
+    "the builder, the task re-review, and the security reviewer's scoped re-review at the new head",
+    "rule on each at once and run no fix round for them",
+    "every path the work's builder runs changed is a doc or a test",
+    "(`security review: not required: docs and tests only (<n> paths)`)",
+  ]);
+  ruledIn(sw, "## 5. One suite run", ["a scoped security re-review and a fresh suite run at `work/<slug>`"]);
+  ruledIn(sw, "## 6. The merge", ["its own task review, then, after its merge, a scoped security re-review and a fresh suite run at `work/<slug>`"]);
+  ruledIn(sw, "## The records", ["`reviews/work-<slug>/`"]);
+  ruled(sw, ["five runs", "Propose no waiver"]);
+});
+
+test("final-and-merge.md and onboarding.md: a bar-unmet landing is mended by running the check (spec 9)", () => {
+  ruled("references/final-and-merge.md", [
+    "`bar-unmet`: the landing names what is missing. Run it",
+    "never propose a waiver",
+    "keeps its task review, which the landing counts",
+    "A real finding at an owner's severity is fixed, or goes to the owner",
+  ]);
+  ruled("references/onboarding.md", ["The survey is reviewed at every size", "`bar-unmet`"]);
+  assert.equal(skillFile("references/onboarding.md").includes("Without a design reviewer"), false, "onboarding.md still skips the survey review");
+});
+
+test("guard-hits.md: a brief-leak in the memory's notes, and a steer-leak (spec 9)", () => {
+  ruledIn("references/guard-hits.md", "## A hit in the memory's notes, or in a steer", [
+    "drop the note from the brief",
+    "retire it and tell the owner",
+    "the phrase goes in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md))",
+    "`steer-leak`",
+    "never reword it until it passes",
+  ]);
+});
+
+test("briefs.md: the memory's notes, a waiver's words, truth edits refused (spec 9; 5.7 item 2)", () => {
+  const br = "references/briefs.md";
+  ruledIn(br, "## The memory's notes", [
+    "factory-memory brief --role <role> --work <slug> --tags <tags> --append briefs/<file>",
+    "at the brief's end",
+    "`--role board-<seat>`",
+    "`memory-edited`",
+  ]);
+  ruledIn(br, "## What a brief never holds", ["**an owner's waiver's words**"]);
+  ruledIn(br, "## The builder", ["`Truth edits: refused`", "factory-config get builders.truth-edits"]);
+});
+
+test("parallel.md: the eager start under parallel.start: eager, and the wave at wave (S70)", () => {
+  ruledIn("references/parallel.md", "## The build: eager start", [
+    "factory-config get parallel.start",
+    "factory-plan graph --work <slug>",
+    "After each merge, once its suite run has passed, run `factory-plan graph --work <slug>` again",
+    "with no live line",
+    "`line base`",
+    "`sibling-base` stands",
+    "an `Alone` task still runs alone",
+    "no task of a later milestone starts while one is open",
+    "the milestone's last head",
+    "**`wave`:** as before",
+  ]);
+});
+
+test("runs.md: the continue, the budget stop, the new refusals and the reserve's lines (spec 9; 5.6.7)", () => {
+  const runs = "references/runs.md";
+  ruled(runs, [
+    "factory-run security-reviewer --brief briefs/<slug>-security.md --base factory/<run-id> --work <slug> --input proposals/<slug>/change-v<n>.md",
+    "factory-run <role> --brief <file> --continues <old-run-id>",
+    "reason `budget`",
+  ]);
+  ruledIn(runs, "## Starting a run again", ["no `--base`, `--work`, `--milestone` or `--task`", "NEEDS_CONTEXT or BLOCKED"]);
+  ruledIn(runs, "## After a budget stop", ["Continue it once, with what remains", "never raise the budget"]);
+  ruledIn(runs, "## Stopping a live run", ["after a peek", "`late` or refused", "a continue"]);
+  // Layout: the continue's flags are a paragraph of their own, the failed list is one list, and the
+  // stop's general rules are a paragraph of their own, never part of the steer's bullet.
+  ruledIn(runs, "## Starting a run again", ["as a reviewer.\n\nThe run's `--work`, `--milestone` and `--task` go on the new run too"]);
+  ruledIn(runs, "## failed", ['"The reserve").\n- **`nested-sandbox`:**']);
+  ruledIn(runs, "## Stopping a live run", [
+    "\n\nNever stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.\n",
+  ]);
+  const steerBullet = slice(runs, "- **A steer that was `late` or refused**").split("\n")[0] as string;
+  assert.ok(!steerBullet.includes("Never stop a run"), "runs.md's steer bullet holds the stop's general rules");
+  ruledIn(runs, "## Reading a run", ["`reserve`", "Never read a live run's log"]);
+  ruledIn(runs, "## Running in the background", ["while another run is live, run `factory-briefing`"]);
+  ruledIn(runs, "## Refusals: exit 65", [
+    "`below-bar`",
+    "`standing-compromise`",
+    "`continue-mismatch`",
+    "`already-continued`",
+    "`usage-reserved`",
+    "`reserve-outside-profile`",
+    "`budget-outside-profile`",
+    "`budget-unmetered`",
+    "`steer-leak`",
+  ]);
+  ruledIn(runs, "### The other tools' refusals", ["`bar-unmet`", "`bad-waiver-item`", "`memory-leak`", "`memory-edited`"]);
+  // The reserve's three rules and the moved timeout (spec 9; 10.1 #20; the controller's ruling, Minor 5).
+  const sup = '[supervision.md](supervision.md), "The reserve"';
+  ruledIn(runs, "### At `auto-resume: on`", [
+    "**A moved run** (its record has `reserve`) is started again at once, with no one-shot check-in at the reset",
+    sup,
+  ]);
+  ruledIn(runs, "### At `auto-resume: off`", [
+    "**A moved run's stop** (its record has `reserve`) is reported, each one, and started again at the owner's go, with no reset to wait for",
+    "\"Start no new run on that engine\" still holds for the roles whose own engine it is",
+    sup,
+  ]);
+  ruledIn(runs, "## failed", [
+    "**A moved run** (its record has `reserve`) that ends `not-logged-in` is started again at once, at `auto-resume: on` (at `off`, at the owner's go)",
+    "besides the login step for the owner",
+    "**A moved run** that ends `engine-login-failed` is started again at once, at `auto-resume: on` (at `off`, at the owner's go); the same failure twice in a task still goes to the owner",
+    sup,
+  ]);
+  ruledIn(runs, "## After a timeout", [
+    "**A moved run** (its record has `reserve`) with a limit message goes to the owner",
+    "`reserve.engines` and `reserve.at` are theirs to change",
+    "isn't started again until their go",
+  ]);
+  ruled(runs, ["A task review of a steered builder takes its steers as inputs"]);
+});
+
+test("every 0.5.0 code a reference names is a tool's code under src/", () => {
+  const CODES = [
+    "standing-compromise",
+    "below-bar",
+    "bar-unmet",
+    "bad-waiver-item",
+    "memory-leak",
+    "memory-edited",
+    "budget-outside-profile",
+    "budget-unmetered",
+    "continue-mismatch",
+    "already-continued",
+    "run-not-live",
+    "steer-leak",
+    "steer-role",
+    "steer-engine",
+    "steer-late",
+    "steer-cap",
+    "steer-too-long",
+    "bad-steer",
+    "usage-reserved",
+    "reserve-outside-profile",
+  ];
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(join(dir, e.name)) : e.name.endsWith(".ts") ? [join(dir, e.name)] : [],
+    );
+  const src = walk(join(root, "src")).map((f) => readFileSync(f, "utf8")).join("\n");
+  const refs = [skillFile("SKILL.md"), ...readdirSync(join(root, COORDINATOR, "references")).map((f) => skillFile(`references/${f}`))].join("\n");
+  let named = 0;
+  for (const code of CODES) {
+    if (!refs.includes(`\`${code}\``)) continue;
+    named++;
+    assert.ok(src.includes(code), `a reference names \`${code}\`, which no tool under src/ has`);
+  }
+  assert.equal(named, CODES.length, `the references name only ${named} of the ${CODES.length} codes`);
+});
+
+test("no file under skills/, roles/ or templates/ names preferences.md, but the migration's notes", () => {
+  // ledger.md's note on migration 0003 is the one mention 10.1 #20 allows (the controller's ruling, T33 Important 1).
+  const allowed = ["migration 0003 imported the old `preferences.md`"];
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
+  for (const top of ["skills", "roles", "templates"]) {
+    for (const file of walk(join(root, top))) {
+      const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.includes("preferences.md"));
+      for (const line of lines) {
+        assert.ok(allowed.some((a) => line.includes(a)), `${file.slice(root.length + 1)} still names preferences.md: ${line.slice(0, 120)}`);
+      }
+    }
+  }
+  ruled("references/ledger.md", [allowed[0] as string]);
+  // What each kind became, and where the old file is kept (spec 6.4 step 4; src/memory/import.ts).
+  ruledIn("references/ledger.md", "## `memory/memory.md`", [
+    "each `said:` entry as an imported preference, not confirmed",
+    "each `inferred from:` entry as `tentative`, never rendered",
+    "an entry that didn't parse, or was over 600 bytes, wasn't imported",
+    "The old file is kept as `memory/imported-preferences.md`",
+  ]);
+  ruled("references/memory.md", ["what an upgrade imported from the 0.4.0 file"]);
+});
+
+test("ledger.md, design-phase.md and decisions.md: the memory, waivers, stalls and steers (spec 9)", () => {
+  ruledIn("references/ledger.md", "## `memory/memory.md`", ["written only by `factory-memory`", "Commit it with the ledger"]);
+  ruled("references/ledger.md", [
+    'waiver: <slug> <items> "<words>"',
+    "`~/.config/software-factory/waivers/<project>/<slug>.md`",
+    "`<run-id> stalled: <what>`",
+    "`<run-id> steered: <why>`",
+    "`runs/<id>/steer/`",
+    "`lessons applied`",
+    "`stalled / budget / steered / continued`",
+  ]);
+  // The example row's `lessons applied` cell is the tool's own line, less its label (R181).
+  const lessons = formatLessons({ byRole: [["architect", ["mem-7"]], ["builder", ["mem-4"]]], unreadable: 0 });
+  const m1 = skillFile("references/ledger.md").split("\n").find((l) => l.startsWith("| M1 |"));
+  assert.ok(m1?.includes(` | ${lessons.replace("lessons applied: ", "")} | `), `ledger.md's M1 row doesn't hold: ${lessons}`);
+  ruled("references/design-phase.md", [
+    "answered by the intake, the repo, the memory or the settings",
+    "`## User experience`",
+    "a step of its own while `security.review-designs` is `true`",
+    "**A design that defers part of the bar**",
+  ]);
+  ruled("references/decisions.md", [
+    "answer what the design, the intake and the memory answer",
+    "the owner's entries in its notes",
+    "never accepts a real one",
+    "never rules on a waiver",
   ]);
 });

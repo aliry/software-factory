@@ -24,7 +24,7 @@ When this factory has no final reviewer, there is no review and no fix wave. The
 
 Into `reviews/final/triage.md`, with the same table as a milestone's ([ledger.md](ledger.md)):
 
-- **Critical and Important issues:** fix now, unless one is wrong (`won't fix`, as a decision) or needs the owner.
+- **Critical and Important issues:** fix now, unless one is wrong (`won't fix`, as a decision) or needs the owner. A real finding at an owner's severity is fixed, or goes to the owner: never `won't fix`, never parked at the fix-round cap, and never deferred past the work ([quality-bar.md](quality-bar.md), Severities and triage). When every open one is tagged `needs-ruling`, rule on each at once, with no fix round for them.
 - **Minor issues:** fix now, unless you park one with a decision.
 - **Deferred findings it marked "must fix before merge":** fix now. Those it marked "can wait" stay deferred, with where they will be picked up.
 - **Its "Declined to Judge" lines:** decide each, one decision each, or take it to the owner.
@@ -99,8 +99,8 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    ```
 
    It prints `up to date` when the work branch already holds the main branch, or the merge it made. It refuses `not-on-main` when the main checkout isn't on the main branch: tell the owner, who switches it back, then run it again. A `bad-config` means `main-branch` names a `factory/`, `spike/` or `work/` branch: the owner's to fix.
-   - **On a conflict,** `merge-conflict`: nothing is written, so there is nothing to undo. Give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then its branch merges by `factory-merge <run-id>` ([milestones.md](milestones.md)), then the suite run below. A guard hit in the owner's own commits is theirs: tell them.
-   - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task with its task review, or the owner's.
+   - **On a conflict,** `merge-conflict`: nothing is written, so there is nothing to undo. Give a builder the task at `--base work/<slug>`: merge the main branch's head (its full sha) into its branch, resolve the conflicts so that the design and the plan still hold, and run the full suite. Its resolution is new code: it gets a full task review, with fix rounds as for any task, then its branch merges by `factory-merge <run-id>` ([milestones.md](milestones.md)), then the suite run below. The conflict builder keeps its task review, which the landing counts: every merged builder head needs one. At small work's lane, its merge is followed by a scoped security re-review as well ([small-work.md](small-work.md)). A guard hit in the owner's own commits is theirs: tell them.
+   - **Then a builder run re-runs the suite** at the work branch's new head, and reports. Its brief asks it to run the full suite and the checks the repo's `CLAUDE.md` names, to change nothing, and to report each command and its result. It names the baseline's tests as such, each by its name in the list, so the report says of each whether it still fails or can't run as it did there. It commits nothing, so no branch comes back. Its report is the merge's evidence now. A failure outside the baseline's tests, as the gate reads them, is a fix task, or the owner's; the fix task keeps its task review, which the landing counts, as every merged builder head's.
 
      ```sh
      factory-run builder --brief briefs/<slug>-merge-check.md --base work/<slug> --work <slug>
@@ -121,6 +121,7 @@ Merge with no run going: the merge changes the main checkout, which a run going 
    - `in-work`: a run's head is on the work branch with no merge of its own; another merge brought it in. Nothing lands: it stops the work as an `unrecorded-merge` does, and with no merge of the head to adopt, it is the owner's. Tell them, naming the run and its task, and ledger it.
    - `run-live`: a run may still be going. Wait for it, or stop it ([runs.md](runs.md)), then step 1.
    - `guard-hit`: it names how many hits and their kinds. `factory-guard <main-branch>..work/<slug>` lists them, to handle as [guard-hits.md](guard-hits.md) says.
+   - `bar-unmet`: the landing names what is missing. Run it: a check that didn't run, didn't finish, or ran at a head the work has since moved past, then step 1 again (`factory-bar show --work <slug>` prints the bar and what it has counted); never propose a waiver: a waiver is the owner's to raise, in their words, and never yours to suggest ([quality-bar.md](quality-bar.md), Waivers).
    - Anything else, a git failure included: read the error, and decide nothing.
 
    Never another kind of merge here, and never a `git merge` of your own onto the main branch.

@@ -68,6 +68,15 @@ Read each hit's kind and the place it names. Rebuilding the branch is step 7 of 
   - **Otherwise** it is a leak: rebuild the branch without it, and find how it got there, as for a `guard-value`. When there is no base to read (no run record, or a base git can't read), the test can't tell: bring the hit to the owner as it stands.
 - **Any other hit:** rebuild the branch without it.
 
+## A hit in the memory's notes, or in a steer
+
+**A `brief-leak` whose hit is in the brief's memory section** (the notes `factory-memory brief` rendered at its end, [briefs.md](briefs.md)) is a note that holds hidden material. Preflight refuses it, and the run doesn't start. First find the note: the refusal names where.
+- **A note this task can do without:** drop the note from the brief, never edit it (an edited note is `memory-edited`), and start the run again.
+- **A note that is an open rewrite of hidden material:** retire it and tell the owner, since it can reach every later brief: `factory-memory retire <id> --why "<why>"`, then render the section again.
+- **A retired hidden entry blocking an open text that is truly open:** the phrase goes in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md)).
+
+**A `steer-leak`:** `factory-run --steer` refused the message, since it holds hidden material ([supervision.md](supervision.md), Steering). Write it again without that material, from what you knew before the run; never reword it until it passes. When the run needs what the hidden text holds, it isn't a steer: stop the run, and continue it with a brief that passes.
+
 ## `scenario-in-base`
 
 At `scenarios/<m>.md <SC-id>`: the repo already holds that scenario's id or one of its guard values at the range's base, so it protects nothing. The guard reports it on every run until it is dealt with. First find which. This lists the files that hold the id at `<base>`, the commit before `..` in the guard's range, and prints nothing when it is a guard value:

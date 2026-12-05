@@ -7,6 +7,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 - **`M1`, `M2`, …** in the plan's order. An id is never used twice in the workspace: `reviews/<m>/`, `scenarios/<m>.md` and the metrics are keyed by it. So a later piece of work goes on counting: after `M3`, its plan's first milestone is `M4`.
 - **Never `design` or `final`:** those folders of `reviews/` hold the reviews that have no milestone, and the runner refuses both as milestone ids.
 - **Every run of the milestone passes `--milestone <m>`**, the scenario writer's, the checks' and the fixes' included, and `--work <slug>`, as every run of the work does: `factory-metrics` counts the runs by both.
+- **Every builder run names `--milestone <m>` and `--task`** (`--task <n>`, or `--task F<n>` for a fix task). `--milestone` places the run under its milestone's checks: a merged full-lane builder run without one is `bar-unmet` until after the final review ([quality-bar.md](quality-bar.md)). The bar finds a builder run's task review by the review's base, the builder's head. `--task` gives the run's task, which the work's state and the merge read, and the landing refuses `in-work` while a task is still in work.
 
 ## Starting a milestone
 
@@ -93,6 +94,8 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 
 When `factory-config get parallel.mode` prints `auto`, a milestone's tasks run in waves, up to `parallel.builders` builders at once, as [parallel.md](parallel.md) says. At `off`, the default, the runner holds committing runs to one at a time, and the tasks go one by one as above.
 
+**When a wave's task starts.** `factory-config get parallel.start` says. At `wave`, a wave starts once the one before it is merged, as before. At `parallel.start: eager`, the default, after each merge and its passed suite run, run `factory-plan graph --work <slug>` again, and start each task it lists in wave 1 that has no live line, at the work branch's head, recorded as its `line base`; `sibling-base`, a task's `**Alone:**` line and the milestone barrier still hold ([parallel.md](parallel.md), "The build: eager start"). Either way, the quiet suite run is at the milestone's last head, once every task is merged, before the milestone checks.
+
 ## The owner's own commits
 
 The owner's own commit on the work branch is a step without a run: ledger it with its sha. It is a change like any other: the milestone's checks at the new head cover it, it gets no task review of its own, and a finding against it is triaged like any other. It is `ask the owner` only when the owner said the change is a decision of theirs.
@@ -109,6 +112,7 @@ factory-run verifier --brief <brief> --base <head> --milestone <milestone> --wor
 
 - **Briefs** per [briefs.md](briefs.md). `earlier-ARCH.md` and `earlier-SEC.md` are passed only when there are earlier findings of that kind; without any, pass none, and the brief says so. The verifier gets every scenario file so far, each `scenarios/<m>-existing.md` included.
 - **File each report as soon as its run ends,** as `reviews/<m>/<run-id>-<role>.md`, the verifier's results included.
+- **A milestone whose builder runs changed only docs and tests** needs no security review: the bar decides it from the paths the milestone's builder runs changed, never from your word, and `factory-bar show --work <slug>` prints it (`security review <m>: not required: docs and tests only (<n> paths)`). Skip the security reviewer then, unless `security.review-docs-and-tests` is `true` (`factory-config get security.review-docs-and-tests`). The summary says why it didn't run.
 
 ## Triage
 
@@ -130,6 +134,8 @@ Into `reviews/<m>/triage.md`, one row per finding ([ledger.md](ledger.md)):
   Its results decide the first run's rows, and its own ids for the same scenarios take the same decisions. New-behaviour scenarios, those of `scenarios/<m>.md`, never get the base re-run: what this work added is this work's to fix, as above.
 - **A test the baseline lists,** failing or not running as it did there, isn't new breakage, and is never triaged as one. The baseline's tests are the entries of the "Test baseline" section of `<promote.design-dir>/current-system.md` that the main branch's list also holds ([final-and-merge.md](final-and-merge.md), the merge gate); workers report them under a heading of their own, `Baseline`. An entry the work added to that list, or reworded, is a new failure, triaged like any other. A listed test that now fails another way, a new failure, or a test that ran at the baseline and now can't, is a finding like any other. With no baseline (the repo had no onboarding), every test counts.
 - **A finding that questions what the owner decided:** `ask the owner`, always.
+- **A real finding at an owner's severity is fixed, or goes to the owner (`ask the owner`): never `won't fix`, never parked at the fix-round cap, and never deferred past the work.** You may rule a finding wrong, with a reason, as a ruling; a real one stays the owner's to let through ([quality-bar.md](quality-bar.md), Severities and triage).
+- **Rulings at once.** A finding tagged `needs-ruling` is one no builder can fix: a conflict between the design, the plan and a ruling, or a fix the task's rules forbid. When every open finding at an owner's severity of a review is tagged `needs-ruling`, rule on each at once, record each ruling, and run no fix round for them. A ruling that the finding is real still sends it to the owner, as above.
 - **Each `won't fix`,** and each deferral the design doesn't make itself, is a ruling.
 
 The verifier's `Satisfaction:` line is the milestone's score.
@@ -175,7 +181,7 @@ Tell the owner, in a few lines:
 - the decisions made since the last summary, each with its id, its class and who made it, a board's with its tally and dissent
 - the factory changes since the last summary (`factory-changes.md`)
 - the merged `factory/*` branches this milestone's tasks left, as one command for the owner to run when they are back, `git -C <repo> branch -d <names>`, which refuses any that isn't merged (step 6 doesn't delete them)
-- any tentative preference to confirm ([learning.md](learning.md))
+- any tentative owner entry or imported preference to confirm ([memory.md](memory.md))
 
 It follows `gates.milestone-summary`: at `wait`, wait for the owner's reply before the next milestone; at `inform`, send it and go on. Ledger it.
 
