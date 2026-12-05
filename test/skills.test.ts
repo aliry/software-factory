@@ -3394,6 +3394,18 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     for (const anchor of anchors) assert.ok(body.includes(anchor), `${where} doesn't say ${anchor}`);
   };
   const readme = readRepo("README.md");
+  // Which engines flag silence, meter and take a steer, from each engine's shipped constants.
+  const named = (e: (typeof ENGINES)[number]): string => e.name.charAt(0).toUpperCase() + e.name.slice(1);
+  const names = (pick: (e: (typeof ENGINES)[number]) => boolean): string => ENGINES.filter(pick).map(named).join(" and ");
+  const silent = names((e) => e.stallMeaningful);
+  const metered = names((e) => e.metered.length > 0);
+  const steered = names((e) => e.steerable);
+  assert.ok(silent && metered && steered, "an engine fact names no engine; rewrite the anchors below");
+  const silenceLine =
+    ENGINES.length === 2 && ENGINES.every((e) => e.stallMeaningful)
+      ? `Silence is flagged on both engines, ${silent}`
+      : `Silence is flagged only on ${silent}`;
+  const unmetered = ENGINES.filter((e) => e.metered.length === 0).map((e) => `${named(e)} meters nothing yet`);
 
   const how = under(readme, "## How it works");
   says("How it works", how, [
@@ -3408,42 +3420,43 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     // Learning, rewritten for the memory.
     "**Learning and memory.**",
     "four kinds: `owner`, `lesson`, `works` and `fact`",
-    "two stores",
+    "There are two stores, append-only and written only through `factory-memory`",
     "The shared store holds only your own entries, and only your prompt writes it",
     "Lessons are followed",
     "Nothing in memory grants",
     // A live run (5.6).
     "**A live run.**",
-    "Silence is flagged on both engines, Claude and Copilot",
+    silenceLine,
     "The flag stops nothing",
     "`factory-run --peek`",
     "never reads a live run's log",
     "A budget is yours, set in your profile, in the engine's units, and none is set by default",
-    "Only Claude's runs are metered, in tokens",
+    `Only ${metered}'s runs are metered`,
+    ...unmetered,
     "`factory-run --steer`",
-    "one way",
-    "never a check",
-    "Only Claude's runs take a steer",
+    "one way, to the roles that make and never a check",
+    `Only ${steered}'s runs take a steer`,
     "`--continues`",
     // The reserve (5.6.7).
     "**The coordinator's reserve.**",
     "keeps back the last 20% of the coordinator's Claude subscription for the coordinator",
-    "only new runs",
+    "it moves only new runs",
     "an engine you set up, that is logged in",
     "at or above its floor",
-    "hold its budget",
-    "it does nothing",
+    "can hold its budget",
+    "Where you have set up no other subscription, it does nothing",
     "Live runs go on to the limit",
     "several runs may start on one reading",
     "a role with nowhere to go keeps starting on Claude",
     "about 18,000 input tokens",
+    "the probe's four runs together, two reading runs and two worker runs, moved the five-hour window one point",
     "two `claude auth status` calls, at most once per 10 minutes under `auto`",
     // The pace defaults (5.7).
     "**The pace defaults.**",
-    "Rulings at once",
-    "Truth edits",
-    "Owner steps early",
-    "The eager start",
+    "Rulings at once: when every open finding",
+    "Truth edits: a builder may correct a doc or test line its own change made false",
+    "Owner steps early: the coordinator asks you for each step that is yours",
+    "The eager start: under `parallel.mode: auto`, a task starts as soon as",
     "under `parallel.mode: auto`",
     "No security review of a range of docs and tests only",
     "by file type as well as name and place",
@@ -3464,6 +3477,7 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
   assert.ok(!flat(how).includes("adds a security review of every design"), "How it works still says only critical has a design's security review");
   assert.ok(!flat(how).includes("turn some of those off"), "How it works still says a shape turns checks off");
   assert.ok(!flat(how).includes("in `preferences.md`"), "How it works still keeps preferences in preferences.md");
+  assert.ok(!flat(how).includes("4 output tokens, one point of the five-hour window"), "How it works still credits the reading run with the whole rise");
 
   says("The tools", under(readme, "## The tools"), [
     "`usage-reserved`",
@@ -3496,9 +3510,10 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`reserve.engines`",
     "`engines.claude.account`",
     "`reserve-outside-profile`",
-    "set `separate`",
-    "a cloud provider",
-    "used to its limit",
+    "a worker's rewrite of the workers' Claude folder changes what `claude auth status` prints there, so `auto` counts as shared",
+    "set `separate` when the workers log in to another Claude account",
+    "when the coordinator or the workers run on a cloud provider",
+    "the workers' account is used to its limit",
     "`builders.truth-edits`",
     "`parallel.start`",
     "`security.review-docs-and-tests`",
@@ -3540,6 +3555,7 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`ln -s`",
     "`python3 -c`",
     "a hard `ln`",
+    "Probe Q32 (Claude Code 2.1.335; its hard-link routes, 2.1.336)",
     "as direct writes to decline",
     "one small shell on every Bash call of every session that loads the plugin",
     "starts node only in a factory workspace for a gated command",
@@ -3570,11 +3586,11 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "**Some controls are prose.**",
     "**A retired hidden entry stays in the guard set.**",
     "**Role files can contradict the plugin.**",
-    "**A subagent's silence and spend.**",
+    "**A subagent's silence and spend.** Probe Q30 found a subagent's messages reach the stream (Claude Code 2.1.336); if a later version stops sending them",
     "**`bar-unmet` checks that the checks ran.**",
     "**A shared owner entry reaches every factory.**",
     "**A budget holds per run.**",
-    "**A budget is overshot.**",
+    "**A budget is overshot.** By what a worker spends between two usage events, plus the 10 seconds a stop gives it, and a line over 1 MiB counts only in the final account.",
     "**A busy loop isn't silence.**",
     "**A stop loses uncommitted work.**",
     "**A steer's weight is its words.**",
@@ -3594,6 +3610,7 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "that head's suite run passed. The quiet suite run is at the milestone's last head.",
   ]);
   assert.ok(!flat(security).includes("once more at each wave's end, with no other builder live"), "S33 still has a wave's end under every start");
+  assert.ok(!flat(readme).includes("can't tell another account from the same one"), "the README still overstates Q34's account finding");
   says("Workers on Copilot", under(readme, "### Workers on Copilot"), [
     "gives the reserve somewhere to move runs",
     "a budget in a unit Copilot doesn't meter keeps that role's runs on Claude",
@@ -3635,8 +3652,10 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`--permission-prompt-tool`",
     "`--settings`",
     "can't waive or record a statement",
-    "Silence is flagged on both engines, Claude and Copilot",
-    "only Claude's runs are metered and take a steer",
+    silenceLine,
+    metered === steered
+      ? `only ${metered}'s runs are metered and take a steer`
+      : `only ${metered}'s runs are metered, and only ${steered}'s take a steer`,
     "`--steer`",
     "`reserve.at`",
     "`reserve.engines`",
@@ -3653,6 +3672,14 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "a range whose every builder run changed only docs and tests lands with no security review",
     "a builder may correct a doc or test line its change made false, named in its report",
   ]);
+
+  const costs = flat(sectionOf(readRepo("docs/design/2026-12-01-learning-and-capabilities.md"), "### 7.10"));
+  says("spec 7.10", costs, [
+    "what it spends is Q34(a)'s record of its `usage` (2026-12-03, Claude Code 2.1.335): about 18,000 input tokens, all but 2 of them cache",
+    "and 4 output",
+  ]);
+  assert.ok(!costs.includes("written here when the probe runs"), "spec 7.10's reading run still waits for its probe");
+  assert.ok(!costs.includes("a five-minute cache is written, not read"), "spec 7.10's reading run still says its cache isn't read");
 
   const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
   assert.match(changes, /^13\. \*\*Learning and capabilities \(2026-12-01\)\.\*\* \[2026-12-01-learning-and-capabilities\.md\]\(2026-12-01-learning-and-capabilities\.md\)/m);
