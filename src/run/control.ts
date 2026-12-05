@@ -86,9 +86,10 @@ function setting(c: Effective, key: string): string {
 /**
  * Run `id`'s folder and record, when its runner is shown `alive` (`runnerLiveness`); else the
  * refusals `--stop` and `--peek` share (65): `workspace-unregistered`, `unknown-run`,
- * `bad-run-record` and `run-not-live`, whose `unverified` message ends with `byHand`.
+ * `bad-run-record` and `run-not-live`, whose `unverified` message ends with `byHand`. Shared with
+ * `--steer` (steer.ts), which also takes the workspace's settings, `c`.
  */
-function liveRun(workspace: string, id: string, io: RunIo, byHand: string): { runDir: string; r: RunRecord } {
+export function liveRun(workspace: string, id: string, io: RunIo, byHand: string): { runDir: string; r: RunRecord; c: Effective } {
   const l = layout(io.env);
   const c = loadConfig(workspace, l);
   checkRegistered(c.workspace, l);
@@ -107,7 +108,7 @@ function liveRun(workspace: string, id: string, io: RunIo, byHand: string): { ru
   if (liveness === "unverified") {
     throw refuse("run-not-live", `run ${r.id}'s pid ${r.pid} is alive and can't be shown to be its runner: ${byHand}`);
   }
-  return { runDir, r };
+  return { runDir, r, c };
 }
 
 /**

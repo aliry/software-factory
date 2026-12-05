@@ -114,6 +114,16 @@ test("the shipped constants are what the records allow (milestone 0's gate)", ()
   assert.deepEqual([claudeEngine.stallMeaningful, claudeEngine.metered, copilotEngine.stallMeaningful, copilotEngine.metered], [true, ["tokens"], true, []]);
 });
 
+test("steerable says no more than Q31's and C22's steering verdicts, as shipped (5.6.4)", () => {
+  const q31 = verdictParts(DOC, "Q31");
+  const c22 = verdictParts(DOC, "C22");
+  assert.ok(q31.has("steering") && c22.has("steering"), "Q31's and C22's verdict blocks name steering");
+  if (claudeEngine.steerable) assert.equal(q31.get("steering")?.pass, true, "Claude is steerable only with Q31 steering PASS");
+  if (copilotEngine.steerable) assert.equal(c22.get("steering")?.pass, true, "Copilot is steerable only with C22 steering PASS");
+  // As recorded on 2026-12-03.
+  assert.deepEqual([claudeEngine.steerable, copilotEngine.steerable], [true, false]);
+});
+
 /** The text after `- <part>: ` for each line of `probe`'s verdict block, by part (R148's record lines among them). */
 function verdictLines(doc: string, probe: string): Map<string, string> {
   const out = new Map<string, string>();

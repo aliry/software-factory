@@ -316,12 +316,12 @@ describe("parsePeekArgs", () => {
   });
 });
 
-describe("the --steer pin (R161, until Task 28)", () => {
-  test("factory-run --steer r0001 --message m.md is a usage error (64) naming --steer", async (t: TestContext) => {
-    const f = factory(t);
-    const r = await peek(f, ["--steer", "r0001", "--message", "m.md"]);
-    assert.equal(r.code, 64, r.stderr);
-    assert.match(r.stderr, /^factory-run: .*--steer/);
-    assert.equal(r.stdout, "");
+describe("parseSteerArgs (R161's pin gone with Task 28)", () => {
+  test("--steer parses, its message and workspace made absolute", () => {
+    assert.deepEqual(parseFactoryRunArgs(["--steer", "r0007", "--message", "m.md", "--workspace", "ws"], "/samples"), {
+      steer: "r0007",
+      message: "/samples/m.md",
+      workspace: "/samples/ws",
+    });
   });
 });

@@ -33,6 +33,11 @@ export interface EngineRun {
   /** The role prompt's file in the clone. */
   roleFile: string;
   sessionId: string;
+  /**
+   * A steerable run's (spec 5.6.4): the prompt goes on the worker's standard input, never as an
+   * argument. Absent or false for every other run.
+   */
+  steered?: boolean;
 }
 
 /** A file the engine puts in place before the worker starts. */
@@ -139,6 +144,11 @@ export interface Engine {
    * something (spec 5.6.2): `true` only on its probe's `silence` PASS (Q30, C21; R149).
    */
   readonly stallMeaningful: boolean;
+  /**
+   * Whether a run of a role that makes can be steered through its standard input (spec 5.6.4):
+   * `true` only on its probe's `steering` PASS (Q31, C22; R149).
+   */
+  readonly steerable: boolean;
   /** The units its meter counts while a run runs: only those its probe's `meter` PASS names (R149). */
   readonly metered: readonly BudgetUnit[];
   /** A fresh meter for one run. */

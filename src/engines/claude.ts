@@ -17,9 +17,11 @@ export type { ClaudeAccountIo } from "./engine.ts";
  * The `claude` arguments for a worker. The role prompt goes in by file (verified Q5), and R5's
  * permission flags work under `-p` (verified Q7). The model must be at the floor or above (R10):
  * anything else throws `model-below-floor` (exit 65), and `--fallback-model` is never passed.
- * The effort always goes in, and must be a known one (`bad-effort`, exit 65).
+ * The effort always goes in, and must be a known one (`bad-effort`, exit 65). A steered run's
+ * (spec 5.6.4) takes `--input-format stream-json` where `BRIEF_PROMPT` was: its prompt comes on
+ * its standard input, as Q31 ran it.
  */
-export function claudeArgs(o: { model: string; effort: string; promptFile: string }): string[] {
+export function claudeArgs(o: { model: string; effort: string; promptFile: string; steered?: boolean }): string[] {
   if (!ALLOWED_MODEL.test(o.model)) {
     throw new FactoryError("model-below-floor", `model ${o.model} is below the floor`, 65);
   }
@@ -45,7 +47,7 @@ export function claudeArgs(o: { model: string; effort: string; promptFile: strin
     "--output-format",
     "stream-json",
     "--verbose",
-    BRIEF_PROMPT,
+    ...(o.steered === true ? ["--input-format", "stream-json"] : [BRIEF_PROMPT]),
   ];
 }
 
@@ -507,7 +509,7 @@ export const claudeEngine: Engine = {
   modelId: (_c, model) => model,
   floorHolds: (_model, id) => ALLOWED_MODEL.test(id),
   effortsFor: () => EFFORTS,
-  args: (r) => claudeArgs({ model: r.modelId, effort: r.effort, promptFile: r.roleFile }),
+  args: (r) => claudeArgs({ model: r.modelId, effort: r.effort, promptFile: r.roleFile, steered: r.steered === true }),
   stage: () => [],
   controlEnv: (r, l) => ({
     CLAUDE_CONFIG_DIR: l.workerClaudeDir,
@@ -534,6 +536,8 @@ export const claudeEngine: Engine = {
   sharesCoordinator: claudeSharesCoordinator,
   // Q30: meter and silence PASS (2026-12-03, docs/verified-cli.md).
   stallMeaningful: true,
+  // Q31: steering PASS (2026-12-03, docs/verified-cli.md).
+  steerable: true,
   metered: ["tokens"],
   meter: claudeMeter,
   finalAccount: claudeFinalAccount,

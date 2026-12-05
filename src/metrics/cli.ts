@@ -247,7 +247,7 @@ export function tallyBy(runs: RunRecord[], key: (r: RunRecord) => string | undef
   return [...groups.entries()].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : byId(a, b)));
 }
 
-/** A run's supervision, from its record alone (spec 5.6.6): never a log, a steer or a report. */
+/** A run's supervision, from its record alone (spec 5.6.6): never a log, a steer's text or a report. */
 export interface Supervision {
   runs: number;
   /** Stopped at the time cap (`reason: timeout`). */
@@ -258,6 +258,12 @@ export interface Supervision {
   signal: number;
   /** `longestSilenceS` at least `stallMinutes` × 60; a record without `stallMinutes` never is. */
   stalled: number;
+  /** A run with at least one steer `sent` (spec 5.6.4). */
+  steered: number;
+  /** The steers its records hold, by outcome: `sent`, `late` and `refused` (an `unsent` one is none). */
+  steersSent: number;
+  steersLate: number;
+  steersRefused: number;
   /** A run some record `continues`. */
   continued: number;
   /** A run moved off the coordinator's subscription past its reserve (a `reserve` in its record; spec 5.6.7). */
@@ -282,6 +288,13 @@ function stalled(r: RunRecord): boolean {
   );
 }
 
+/** How many of `r`'s recorded steers ended `outcome`; a record whose `steers` isn't a list holds none. */
+function steersOf(r: RunRecord, outcome: string): number {
+  const steers: unknown = r.steers;
+  if (!Array.isArray(steers)) return 0;
+  return steers.filter((x: unknown) => typeof x === "object" && x !== null && (x as Record<string, unknown>).outcome === outcome).length;
+}
+
 /** What `r` spent in `unit`, when its record holds a figure. */
 function spentIn(r: RunRecord, unit: BudgetUnit): number | undefined {
   const spent: unknown = r.spent;
@@ -293,7 +306,10 @@ function spentIn(r: RunRecord, unit: BudgetUnit): number | undefined {
 function noSupervision(): Supervision {
   const spent = {} as Record<BudgetUnit, number[]>;
   for (const unit of BUDGET_UNITS) spent[unit] = [];
-  return { runs: 0, cap: 0, budget: 0, signal: 0, stalled: 0, continued: 0, moved: 0, spent, silenceS: [] };
+  return {
+    runs: 0, cap: 0, budget: 0, signal: 0, stalled: 0, steered: 0, steersSent: 0, steersLate: 0, steersRefused: 0,
+    continued: 0, moved: 0, spent, silenceS: [],
+  };
 }
 
 /** Adds `r` to `s`; `continued` holds the ids some record continues (`continuedIds`). */
@@ -305,6 +321,11 @@ function addSupervision(s: Supervision, r: RunRecord, continued: Set<string>): v
     else if (typeof r.reason === "string" && /^SIG[A-Z0-9]+$/.test(r.reason)) s.signal++;
   }
   if (stalled(r)) s.stalled++;
+  const sent = steersOf(r, "sent");
+  if (sent > 0) s.steered++;
+  s.steersSent += sent;
+  s.steersLate += steersOf(r, "late");
+  s.steersRefused += steersOf(r, "refused");
   if (continued.has(r.id)) s.continued++;
   if (r.reserve !== undefined) s.moved++;
   if (r.state !== "done") return;
@@ -367,12 +388,12 @@ function largest(ns: number[]): number | undefined {
  * maximum over no `done` run, or of a unit no `done` run spent, is `—`.
  */
 export function supervisionTable(rows: [string, string, Supervision][]): string[] {
-  const header = ["role", "engine", "runs", "cap", "budget", "signal", "stalled", "continued", "moved"];
+  const header = ["role", "engine", "runs", "cap", "budget", "signal", "stalled", "steered", "steers sent", "steers late", "steers refused", "continued", "moved"];
   for (const unit of BUDGET_UNITS) header.push(`done ${unit} median`, `done ${unit} max`);
   header.push("done silence s median", "done silence s max");
   const cells = [header];
   for (const [role, engine, s] of rows) {
-    const row = [role, engine, ...[s.runs, s.cap, s.budget, s.signal, s.stalled, s.continued, s.moved].map(String)];
+    const row = [role, engine, ...[s.runs, s.cap, s.budget, s.signal, s.stalled, s.steered, s.steersSent, s.steersLate, s.steersRefused, s.continued, s.moved].map(String)];
     for (const unit of BUDGET_UNITS) row.push(figure(median(s.spent[unit])), figure(largest(s.spent[unit])));
     row.push(figure(median(s.silenceS)), figure(largest(s.silenceS)));
     cells.push(row);
@@ -381,9 +402,9 @@ export function supervisionTable(rows: [string, string, Supervision][]): string[
   return cells.map((row) => row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join("  ").trimEnd());
 }
 
-/** `supervision: <n> stalled, <n> budget-stopped, 0 steered, <n> continued` (R165: no run is steered before Task 28). */
+/** `supervision: <n> stalled, <n> budget-stopped, <n> steered, <n> continued`. */
 export function formatSupervision(s: Supervision): string {
-  return `supervision: ${s.stalled} stalled, ${s.budget} budget-stopped, 0 steered, ${s.continued} continued`;
+  return `supervision: ${s.stalled} stalled, ${s.budget} budget-stopped, ${s.steered} steered, ${s.continued} continued`;
 }
 
 /** `<h>h<mm>m`, to the nearest minute. */

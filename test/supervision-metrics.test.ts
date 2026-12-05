@@ -56,6 +56,10 @@ const HEADER = [
   "budget",
   "signal",
   "stalled",
+  "steered",
+  "steers sent",
+  "steers late",
+  "steers refused",
   "continued",
   "moved",
   "done tokens median",
@@ -109,9 +113,9 @@ test("--supervision --work: a row per role and engine, counted from the records"
   assert.deepEqual(table(r.stdout), [
     HEADER,
     // r0001..r0010; stalled r0001 and r0004; continued r0004 and r0005; tokens over done r0001, r0002, r0003, r0010.
-    ["builder", "claude", "10", "1", "1", "2", "2", "2", "0", "2000", "4000", "—", "—", "900", "5000"],
-    ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0", "—", "—", "4.5", "6", "15", "20"],
-    ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0", "—", "—", "—", "—", "—", "—"],
+    ["builder", "claude", "10", "1", "1", "2", "2", "0", "0", "0", "0", "2", "0", "2000", "4000", "—", "—", "900", "5000"],
+    ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "—", "—", "4.5", "6", "15", "20"],
+    ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "—", "—", "—", "—", "—", "—"],
   ]);
   // The columns line up: every row is as wide as the header at each cell's start.
   const lines = r.stdout.split("\n").filter((l) => l !== "");
@@ -124,13 +128,13 @@ test("--supervision without --work counts every run; no runs prints no runs", (t
   const rows = table(metrics(t, ["--supervision", "--workspace", ws]).stdout);
   assert.deepEqual(rows[0], HEADER);
   assert.deepEqual(
-    rows.map((row) => row.slice(0, 9)),
+    rows.map((row) => row.slice(0, 13)),
     [
-      HEADER.slice(0, 9),
-      ["architect", "claude", "1", "0", "0", "0", "1", "0", "0"],
-      ["builder", "claude", "11", "1", "1", "2", "2", "2", "0"],
-      ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0"],
-      ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0"],
+      HEADER.slice(0, 13),
+      ["architect", "claude", "1", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0"],
+      ["builder", "claude", "11", "1", "1", "2", "2", "0", "0", "0", "0", "2", "0"],
+      ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
+      ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"],
     ],
   );
   const empty = workspace(t);
@@ -160,7 +164,7 @@ test("--supervision counts the runs moved off the reserve per role, under the en
   addRun(ws, "r0006", { work: "alpha", role: "architect" });
   // The reserve's own file is never read for the count.
   writeFileSync(join(ws, "runs/reserve.json"), '{"line": 80}\n');
-  const moved = (out: string): string[][] => table(out).map((row) => row.slice(0, 3).concat(row[8] ?? ""));
+  const moved = (out: string): string[][] => table(out).map((row) => row.slice(0, 3).concat(row[12] ?? ""));
   const expected = [
     ["role", "engine", "runs", "moved"],
     ["architect", "claude", "1", "0"],
@@ -187,9 +191,36 @@ test("--supervision: an unreadable record is still reported, a bad figure counts
   const lines = r.stdout.split("\n");
   assert.deepEqual(table(lines.slice(0, 2).join("\n")), [
     HEADER,
-    ["builder", "claude", "2", "0", "0", "0", "1", "0", "0", "—", "—", "—", "—", "950", "1000"],
+    ["builder", "claude", "2", "0", "0", "0", "1", "0", "0", "0", "0", "0", "0", "—", "—", "—", "—", "950", "1000"],
   ]);
   assert.equal(lines.slice(2).join("\n"), "unreadable records (all milestones): 1\n");
+});
+
+test("--supervision counts the runs steered and their steers sent, late and refused; --work the runs steered", (t) => {
+  const ws = workspace(t);
+  const steer = (n: number, outcome: string, code?: string): object => ({
+    n,
+    at: "2026-11-22T10:05:00.000Z",
+    bytes: 120,
+    sha256: "a".repeat(64),
+    outcome,
+    ...(code === undefined ? {} : { code }),
+  });
+  addRun(ws, "r0001", { work: "alpha", steerable: true, steers: [steer(1, "sent"), steer(2, "refused", "steer-leak"), steer(3, "sent")] });
+  addRun(ws, "r0002", { work: "alpha", steerable: true, steers: [steer(1, "late")] });
+  addRun(ws, "r0003", { work: "alpha", steerable: true, steers: [steer(1, "unsent")] });
+  addRun(ws, "r0004", { work: "alpha", role: "architect", steerable: true, steers: [steer(1, "sent")] });
+  // A bad `steers` counts as none.
+  addRun(ws, "r0005", { work: "alpha", steerable: true, steers: "sent" });
+  addRun(ws, "r0006", { work: "alpha", steerable: true, steers: [null, 7, "sent"] });
+  const rows = table(metrics(t, ["--supervision", "--work", "alpha", "--workspace", ws]).stdout).map((row) => row.slice(0, 11));
+  assert.deepEqual(rows, [
+    HEADER.slice(0, 11),
+    ["architect", "claude", "1", "0", "0", "0", "0", "1", "1", "0", "0"],
+    ["builder", "claude", "5", "0", "0", "0", "0", "1", "2", "1", "1"],
+  ]);
+  const work = metrics(t, ["--work", "alpha", "--workspace", ws]);
+  assert.ok(work.stdout.endsWith("\nsupervision: 0 stalled, 0 budget-stopped, 2 steered, 0 continued\n"), work.stdout);
 });
 
 test("--work adds the supervision: line after lessons applied", (t) => {

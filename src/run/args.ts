@@ -10,6 +10,7 @@ export const USAGE = [
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
   "usage: factory-run --peek <run-id> [--workspace <dir>]",
+  "usage: factory-run --steer <run-id> --message <file> [--workspace <dir>]",
   "usage: factory-run --leftovers [--workspace <dir>]",
   "usage: factory-run --tasks <slug> [--workspace <dir>]",
   "usage: factory-run --drop <run-id> [--workspace <dir>]",
@@ -66,6 +67,16 @@ export interface StopArgs {
 export interface PeekArgs {
   /** The run to look at. */
   peek: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --steer`: a message for a live, steerable run (spec 5.6.4). */
+export interface SteerArgs {
+  /** The run to steer. */
+  steer: string;
+  /** The message's file, absolute. */
+  message: string;
   /** Absolute; the current folder when not given. */
   workspace: string;
 }
@@ -293,6 +304,29 @@ export function parsePeekArgs(argv: string[], cwd: string): PeekArgs {
 }
 
 /**
+ * Parses `factory-run --steer <run-id> --message <file> [--workspace <dir>]`, with the message and
+ * the workspace made absolute against `cwd`. Throws `usage` (exit 64).
+ */
+export function parseSteerArgs(argv: string[], cwd: string): SteerArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { steer: { type: "string" }, message: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.steer === undefined || !RUN_ID_FORM.test(v.steer)) throw usage(`--steer must name a run, as r0001: ${v.steer}`);
+  if (v.message === undefined || v.message === "") throw usage("--steer needs --message <file>");
+  return { steer: v.steer, message: resolve(cwd, v.message), workspace: resolve(cwd, v.workspace ?? ".") };
+}
+
+/**
  * Parses `factory-run --leftovers [--workspace <dir>]`, with the workspace made absolute against
  * `cwd`. Throws `usage` (exit 64).
  */
@@ -362,17 +396,19 @@ const hasOption = (argv: string[], name: string): boolean =>
   argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
 
 /**
- * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), a peek (`--peek`), the
- * leftovers (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`) or a run. Each of the first six
- * stands alone, with only `--workspace`. Throws `usage` (exit 64).
+ * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), a peek (`--peek`), a
+ * steer (`--steer`), the leftovers (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`)
+ * or a run. Each of the first seven stands alone, with only `--workspace` (and a steer's
+ * `--message`). Throws `usage` (exit 64).
  */
 export function parseFactoryRunArgs(
   argv: string[],
   cwd: string,
-): RunArgs | CloseArgs | StopArgs | PeekArgs | LeftoversArgs | TasksArgs | DropArgs {
+): RunArgs | CloseArgs | StopArgs | PeekArgs | SteerArgs | LeftoversArgs | TasksArgs | DropArgs {
   if (hasOption(argv, "close")) return parseCloseArgs(argv, cwd);
   if (hasOption(argv, "stop")) return parseStopArgs(argv, cwd);
   if (hasOption(argv, "peek")) return parsePeekArgs(argv, cwd);
+  if (hasOption(argv, "steer")) return parseSteerArgs(argv, cwd);
   if (hasOption(argv, "leftovers")) return parseLeftoversArgs(argv, cwd);
   if (hasOption(argv, "tasks")) return parseTasksArgs(argv, cwd);
   if (hasOption(argv, "drop")) return parseDropArgs(argv, cwd);

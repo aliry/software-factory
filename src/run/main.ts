@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
-import type { CloseArgs, DropArgs, LeftoversArgs, PeekArgs, RunArgs, StopArgs, TasksArgs } from "./args.ts";
+import type { CloseArgs, DropArgs, LeftoversArgs, PeekArgs, RunArgs, SteerArgs, StopArgs, TasksArgs } from "./args.ts";
 import { closeRun, dropRun } from "./close.ts";
 import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
@@ -24,7 +24,10 @@ import { readRunTemp } from "./runtemp.ts";
 import { listTasks } from "./tasks.ts";
 import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
-import type { RunRecord } from "./status.ts";
+import type { RunRecord, Steer } from "./status.ts";
+import { relay, steerableRun, steerRun } from "./steer.ts";
+import type { Relay } from "./steer.ts";
+import type { Writable } from "node:stream";
 import { HURRY_STEP_MS, STOP_SIGNALS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
@@ -46,6 +49,7 @@ function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
     engine: plan.engine.name,
     ...(plan.engineModel !== plan.model ? { engineModel: plan.engineModel } : {}),
     ...(plan.fableFallback ? { fableFallback: true as const } : {}),
+    ...(steerableRun(plan.role, plan.engine) ? { steerable: true as const } : {}),
     timeoutMinutes: plan.timeoutMinutes,
     ...(plan.engine.stallMeaningful ? { stallMinutes: plan.stall.minutes } : {}),
     ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
@@ -202,6 +206,15 @@ async function claimed(
 
   /** True once the run holds its places in the worktrees: what is there is the run's. */
   let owned = false;
+  /** A steerable run's relay, once its worker started, and what forgets its stop listener. */
+  let steered: Relay | undefined;
+  let forgetSteer = (): void => undefined;
+  /** The final record's `steers`, when the run had a relay and its folder holds any. */
+  const steers = (): { steers?: Steer[] } => {
+    if (steered === undefined) return {};
+    const all = steered.steers();
+    return all.length > 0 ? { steers: all } : {};
+  };
   let worker: Worker | undefined;
   let gone: WorkerGone | undefined;
   const kept = (): { kept?: string[] } => {
@@ -355,17 +368,42 @@ async function claimed(
     } catch (e) {
       return refused(e, setupGone);
     }
+    // A steerable run's input (spec 5.6.4): the relay, a timer that the worker's exit or a stop clears.
+    const steering = steerableRun(plan.role, plan.engine)
+      ? {
+          input: (stdin: Writable): void => {
+            steered = relay({
+              runDir: p.runDir,
+              id: p.id,
+              stdin,
+              open: plan.role.clearance === "open",
+              set: plan.set,
+              note: (text) => r.note(text),
+              ...(io.steerLookMs !== undefined ? { everyMs: io.steerLookMs } : {}),
+            });
+            forgetSteer = stopper.onStop(() => steered?.close());
+          },
+          onHead: (head: string): void => steered?.head(head),
+        }
+      : {};
     try {
       worker = await runWorker(argv, {
         ...sandbox,
         cwd: p.clone,
         runDir: p.runDir,
         onStart: (pgid) => stopper.started(pgid),
-        onExit: () => stopper.exited(),
+        onExit: () => {
+          steered?.close();
+          stopper.exited();
+        },
         onLine,
+        ...steering,
       });
     } catch (e) {
+      steered?.close();
       return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), setupGone);
+    } finally {
+      forgetSteer();
     }
     if (worker.pid === undefined) {
       await worker.drain();
@@ -437,6 +475,7 @@ async function claimed(
         ...(outputErrors.length > 0 ? { outputErrors } : {}),
         longestSilenceS: worker.longestSilenceS,
         ...spent(usage),
+        ...steers(),
         integrity,
         ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
@@ -465,6 +504,7 @@ async function claimed(
         reason: err.code,
         failure: err.code,
         ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS, ...spent(usage) } : {}),
+        ...steers(),
         ...kept(),
       },
       1,
@@ -507,7 +547,9 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
  * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
  * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--peek`, it prints
- * a live run's last events without their text (`peekRun`): 0, 64 a usage error, 65 refused. With `--leftovers`, it
+ * a live run's last events without their text (`peekRun`): 0, 64 a usage error, 65 refused. With
+ * `--steer`, it leaves a message for a live, steerable run (`steerRun`): 0 sent or waiting, 64 a
+ * usage error, 65 refused, 75 the runs' lock held too long. With `--leftovers`, it
  * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. With `--tasks`, it
  * lists a work's runs and tasks (`listTasks`): 0, 64 a usage error, 65 refused (nothing printed
  * on stdout), 70 a git failure. With `--drop`, it records a task given up on its latest run
@@ -515,7 +557,7 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let parsed: RunArgs | CloseArgs | StopArgs | PeekArgs | LeftoversArgs | TasksArgs | DropArgs;
+  let parsed: RunArgs | CloseArgs | StopArgs | PeekArgs | SteerArgs | LeftoversArgs | TasksArgs | DropArgs;
   try {
     parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
@@ -528,6 +570,7 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
       if ("close" in parsed) return closeRun(parsed, io);
       if ("drop" in parsed) return dropRun(parsed, io);
       if ("peek" in parsed) return peekRun(parsed, io);
+      if ("steer" in parsed) return await steerRun(parsed, io);
       if ("tasks" in parsed) {
         io.stdout.write(listTasks(parsed, io.env));
         return 0;
