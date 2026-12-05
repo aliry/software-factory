@@ -58,7 +58,7 @@ const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
  * `usage` to the worker's log as the stand-in's own `assistant` lines would be, ignoring SIGTERM as
  * the stand-in does. The budget's SIGTERM goes to the worker's whole group, so a budget crossed
  * while the stand-in still commits would kill its `git add` or `git commit`, and the stand-in with
- * it (no commit, no record), whenever the runner reads the line sooner than the stand-in reaches git.
+ * it (no commit, no record), whenever the runner reads that line late, while git runs.
  */
 function usageAfterCommit(usage: Usage[]): string {
   const lines = usage.map((u) =>
