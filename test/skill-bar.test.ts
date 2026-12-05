@@ -378,6 +378,7 @@ test("milestones.md: --milestone and --task on every builder run, triage at the 
     "`parallel.start: eager`",
     "factory-plan graph --work <slug>",
     "the quiet suite run is at the milestone's last head",
+    "after each merge and its passed suite run, run `factory-plan graph --work <slug>` again",
   ]);
   ruledIn(ms, "## Milestone checks", [
     "**A milestone whose builder runs changed only docs and tests** needs no security review",
@@ -421,7 +422,7 @@ test("guard-hits.md: a brief-leak in the memory's notes, and a steer-leak (spec 
   ruledIn("references/guard-hits.md", "## A hit in the memory's notes, or in a steer", [
     "drop the note from the brief",
     "retire it and tell the owner",
-    "the phrase goes in `guard.allow`",
+    "the phrase goes in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md))",
     "`steer-leak`",
     "never reword it until it passes",
   ]);
@@ -443,6 +444,7 @@ test("parallel.md: the eager start under parallel.start: eager, and the wave at 
   ruledIn("references/parallel.md", "## The build: eager start", [
     "factory-config get parallel.start",
     "factory-plan graph --work <slug>",
+    "After each merge, once its suite run has passed, run `factory-plan graph --work <slug>` again",
     "with no live line",
     "`line base`",
     "`sibling-base` stands",
@@ -463,6 +465,15 @@ test("runs.md: the continue, the budget stop, the new refusals and the reserve's
   ruledIn(runs, "## Starting a run again", ["no `--base`, `--work`, `--milestone` or `--task`", "NEEDS_CONTEXT or BLOCKED"]);
   ruledIn(runs, "## After a budget stop", ["Continue it once, with what remains", "never raise the budget"]);
   ruledIn(runs, "## Stopping a live run", ["after a peek", "`late` or refused", "a continue"]);
+  // Layout: the continue's flags are a paragraph of their own, the failed list is one list, and the
+  // stop's general rules are a paragraph of their own, never part of the steer's bullet.
+  ruledIn(runs, "## Starting a run again", ["as a reviewer.\n\nThe run's `--work`, `--milestone` and `--task` go on the new run too"]);
+  ruledIn(runs, "## failed", ['"The reserve").\n- **`nested-sandbox`:**']);
+  ruledIn(runs, "## Stopping a live run", [
+    "\n\nNever stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.\n",
+  ]);
+  const steerBullet = slice(runs, "- **A steer that was `late` or refused**").split("\n")[0] as string;
+  assert.ok(!steerBullet.includes("Never stop a run"), "runs.md's steer bullet holds the stop's general rules");
   ruledIn(runs, "## Reading a run", ["`reserve`", "Never read a live run's log"]);
   ruledIn(runs, "## Running in the background", ["while another run is live, run `factory-briefing`"]);
   ruledIn(runs, "## Refusals: exit 65", [
@@ -537,15 +548,12 @@ test("every 0.5.0 code a reference names is a tool's code under src/", () => {
     named++;
     assert.ok(src.includes(code), `a reference names \`${code}\`, which no tool under src/ has`);
   }
-  assert.ok(named >= CODES.length - 1, `the references name only ${named} of the ${CODES.length} codes`);
+  assert.equal(named, CODES.length, `the references name only ${named} of the ${CODES.length} codes`);
 });
 
 test("no file under skills/, roles/ or templates/ names preferences.md, but the migration's notes", () => {
-  // ledger.md's note on migration 0003, and memory.md's imported preference (Task 31's, outside this task's files).
-  const allowed = [
-    "migration 0003 imported the old `preferences.md`",
-    "what an upgrade brought over from `preferences.md`",
-  ];
+  // ledger.md's note on migration 0003 is the one mention 10.1 #20 allows (the controller's ruling, T33 Important 1).
+  const allowed = ["migration 0003 imported the old `preferences.md`"];
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
   for (const top of ["skills", "roles", "templates"]) {
@@ -557,6 +565,14 @@ test("no file under skills/, roles/ or templates/ names preferences.md, but the 
     }
   }
   ruled("references/ledger.md", [allowed[0] as string]);
+  // What each kind became, and where the old file is kept (spec 6.4 step 4; src/memory/import.ts).
+  ruledIn("references/ledger.md", "## `memory/memory.md`", [
+    "each `said:` entry as an imported preference, not confirmed",
+    "each `inferred from:` entry as `tentative`, never rendered",
+    "an entry that didn't parse, or was over 600 bytes, wasn't imported",
+    "The old file is kept as `memory/imported-preferences.md`",
+  ]);
+  ruled("references/memory.md", ["what an upgrade imported from the 0.4.0 file"]);
 });
 
 test("ledger.md, design-phase.md and decisions.md: the memory, waivers, stalls and steers (spec 9)", () => {

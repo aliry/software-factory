@@ -251,7 +251,6 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 - **A moved run** (its record has `reserve`) that ends `not-logged-in` is started again at once, at `auto-resume: on` (at `off`, at the owner's go), besides the login step for the owner: the start decides afresh, and the engine that refused is left out ([supervision.md](supervision.md), "The reserve").
 - **`engine-login-failed`:** a Copilot run's login step, before the worker, failed: most likely the token was refused, or the network failed; `failure.log` says what the runner saw, and `loginExit` how the step ended (`timeout`, `spawn-failed`, `signal-<SIG>` or `exit-<n>`). No worker started. Start it again once ("Starting a run again", below); the same failure twice goes to the owner, with the token step above.
 - **A moved run** that ends `engine-login-failed` is started again at once, at `auto-resume: on` (at `off`, at the owner's go); the same failure twice in a task still goes to the owner ([supervision.md](supervision.md), "The reserve").
-
 - **`nested-sandbox`:** the runner was itself inside a sandbox, so it couldn't start the worker's. Tell the owner: it is how this session's Bash tool runs, which is their setting.
 - **A model that isn't available** to the workers' account, as `stderr.log` or `failure.log` says, or a Copilot run's reason `model-unavailable` (Copilot said the model's id isn't available to its account): never retry it on another model, or on another engine, yourself. Tell the owner, with the id. For Fable, name the line that settles it for an account without it, which only they can add to their profile: `engines.claude.fable: none` (the old name `models.fable: none` still works), or `engines.copilot.fable: none` for a role on Copilot, runs every role on Fable on that engine on Opus at `xhigh`, whatever effort it had. For another model, the table line that maps it (`engines.<engine>.models.<model>`) is theirs too, in their profile.
 - **`effort-unsupported`,** as a Copilot run's reason: Copilot refused the effort for the model's id. Never answer it by moving the role to another model on your own, and never by lowering its effort: take off a `--model` or `--effort` you added (when a raise to that model is the goal, add instead an `--effort` its id takes, one no lower than the role's), and otherwise tell the owner, with the role's settings line.
@@ -300,6 +299,7 @@ A run whose worker said NEEDS_CONTEXT or BLOCKED ends `done`, so the briefing ne
 - **After NEEDS_CONTEXT or BLOCKED,** the brief also carries the answers.
 - **After a budget stop,** the brief also carries what is left of the task ("After a budget stop", below), as after a timeout.
 - **After a timeout,** the brief also carries what the run waited on ("After a timeout", below), whichever of the two above applies: added to the continue run's brief for a role that commits, and to the stopped run's own brief, otherwise unchanged, for one that doesn't, as a reviewer.
+
 The run's `--work`, `--milestone` and `--task` go on the new run too, taken from the old run's record by `--continues`, so the metrics and the task's line count it.
 
 - **Its refusals:** `continue-mismatch` (another role, or a `--work`, `--milestone` or `--task` that isn't the old run's: leave them off), `already-continued` (a run continues it already: continue the newest of the chain), and `run-live` (the old run may still live: stop it first, "Stopping a live run", below).
@@ -352,7 +352,9 @@ A run whose reason is `budget` spent its budget, the owner's cap for its role (`
 `factory-run --stop <run-id>` is the one way to stop a live run, when its work is no longer wanted, a change makes it moot ([changing-course.md](changing-course.md)), or the briefing says it is running past its time limit. A run is also stopped, then continued with a brief that holds the correction, for these ([supervision.md](supervision.md)):
 - **A silent run,** after a peek, at a second flag, or at a flag after a steer, as supervision.md says.
 - **A correction a run can't take:** a check role's run, a run of an engine that takes no steer, or one past its three steers.
-- **A steer that was `late` or refused** (`steer-late`, `steer-role`, `steer-engine`, `steer-cap`), when the run still needs what it said; each is followed by a continue. Never stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.
+- **A steer that was `late` or refused** (`steer-late`, `steer-role`, `steer-engine`, `steer-cap`), when the run still needs what it said; each is followed by a continue.
+
+Never stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.
 
 ```sh
 factory-run --stop <run-id>

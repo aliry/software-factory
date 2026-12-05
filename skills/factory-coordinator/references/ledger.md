@@ -282,7 +282,7 @@ The factory's memory: what it learned and what the owner wants, in entries writt
 
 - **The owner's entries** are theirs: a confirmed one only by `factory-memory owner add`, at their prompt, with their words in `said`. An inference of yours is `tentative`, and is never rendered into a brief until they confirm it in their words.
 - **Lessons, what works, and facts** are yours, in your own words, each with its source; `factory-memory list` and `factory-memory show <id>` read them.
-- **Before 0.5.0** the owner's wishes were kept in a file of their own: migration 0003 imported the old `preferences.md` into `memory/memory.md`, each entry as an imported preference, not confirmed, until the owner confirms it. Nothing reads or writes that file now.
+- **Before 0.5.0** the owner's wishes were kept in a file of their own: migration 0003 imported the old `preferences.md` into `memory/memory.md`: each `said:` entry as an imported preference, not confirmed until the owner confirms it; each `inferred from:` entry as `tentative`, never rendered; an entry that didn't parse, or was over 600 bytes, wasn't imported. The old file is kept as `memory/imported-preferences.md`, and nothing reads or writes it now.
 
 ## `factory-changes.md`
 

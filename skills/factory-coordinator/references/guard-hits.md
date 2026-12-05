@@ -73,7 +73,7 @@ Read each hit's kind and the place it names. Rebuilding the branch is step 7 of 
 **A `brief-leak` whose hit is in the brief's memory section** (the notes `factory-memory brief` rendered at its end, [briefs.md](briefs.md)) is a note that holds hidden material. Preflight refuses it, and the run doesn't start. First find the note: the refusal names where.
 - **A note this task can do without:** drop the note from the brief, never edit it (an edited note is `memory-edited`), and start the run again.
 - **A note that is an open rewrite of hidden material:** retire it and tell the owner, since it can reach every later brief: `factory-memory retire <id> --why "<why>"`, then render the section again.
-- **A retired hidden entry blocking an open text that is truly open:** the phrase goes in `guard.allow`, as an edit of `factory.md` the owner approves, with its `[base words]` ruling ([ledger.md](ledger.md)), as for an id below.
+- **A retired hidden entry blocking an open text that is truly open:** the phrase goes in `guard.allow`, a small change recorded in `factory-changes.md` ([learning.md](learning.md)).
 
 **A `steer-leak`:** `factory-run --steer` refused the message, since it holds hidden material ([supervision.md](supervision.md), Steering). Write it again without that material, from what you knew before the run; never reword it until it passes. When the run needs what the hidden text holds, it isn't a steer: stop the run, and continue it with a brief that passes.
 
