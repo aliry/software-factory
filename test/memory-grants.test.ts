@@ -72,8 +72,14 @@ function readsMemory(file: string): string | undefined {
     });
     if (from !== undefined) return `imports ${from}`;
   } else if (text.includes("src/memory/")) return "runs src/memory/";
+  return namesStore(text);
+}
+
+/** Why `text` names the store's path, or undefined when it doesn't: its path, a call that builds it, or its file name as a string of its own. */
+function namesStore(text: string): string | undefined {
   if (text.includes("memory/memory.md")) return "names memory/memory.md";
   if (/\bsharedMemoryFile\s*\(/.test(text)) return "calls sharedMemoryFile";
+  if (/(["'`])memory\.md\1/.test(text)) return 'names "memory.md"';
   return undefined;
 }
 
@@ -89,6 +95,11 @@ test("only the tool, migration 0003, the guard's patterns and preflight read the
   for (const rel of ["src/guard/patterns.ts", "src/run/preflight.ts", "bin/factory-memory", "src/lib/owner-paths.ts"]) {
     assert.ok(readers.some((r) => r.startsWith(`${rel}:`)), `${rel} not seen: ${readers.join("; ")}`);
   }
+  // A module that builds the store's path itself would be caught.
+  for (const built of ['join(sharedMemoryDir(l), "memory.md")', "join(ws, 'memory', 'memory.md')", "join(ws, `memory.md`)"]) {
+    assert.equal(namesStore(built), 'names "memory.md"', built);
+  }
+  assert.equal(namesStore('const doc = "memory.md is the store";'), undefined);
   // A module outside the list that imports from src/memory/ would be caught.
   assert.deepEqual(specifiers('import { readStore } from "../memory/store.ts";\nconst m = await import("../memory/render.ts");\n'), [
     "../memory/store.ts",
