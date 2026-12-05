@@ -186,7 +186,7 @@ export function pathInRange(g: PinnedGit, repo: string, main: string, slug: stri
 }
 
 /** `key`, a repo-relative folder, in the form a path in a tree takes (`docs/plans`, or `""` for the top). */
-function folderOf(c: Effective, key: string): string {
+export function folderOf(c: Effective, key: string): string {
   const dir = c.values.get(key)?.value;
   if (dir === undefined || dir === "") throw badConfig(`${key} is not set`);
   if (!isRepoRelative(dir) || /[\u0000-\u001f\u007f]/.test(dir)) {

@@ -407,14 +407,34 @@ describe("show --work", () => {
     const r = inProcess(w, waiveArgv(WORDS, "scenarios"), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
     assert.equal(r.code, 0, r.stderr);
     const lines = shown(w);
-    const writer = lines.indexOf(`scenario writer: waived ("${WORDS}")`);
-    const verifier = lines.indexOf(`verifier: waived ("${WORDS}")`);
+    const writer = lines.indexOf(`scenario writer M1: waived ("${WORDS}")`);
+    const verifier = lines.indexOf(`verifier M1: waived ("${WORDS}")`);
     assert.ok(writer > 0 && verifier === writer + 1, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("design check")) < writer, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("task review:")) > verifier, lines.join("\n"));
     assert.ok(lines.findIndex((l) => l.startsWith("final review")) > verifier, lines.join("\n"));
     assert.equal(lines.filter((l) => /^(scenario writer|verifier)( M\d+)?: missing/.test(l)).length, 0, lines.join("\n"));
     assert.equal(lines.at(-1), `waived: scenarios ("${WORDS}")`);
+  });
+
+  test("a waived check prints only where the lane needs it, once per milestone (review-1 Minor 4)", (t) => {
+    const light = work(t);
+    light.status("size: small\nchange-v1: approved\n");
+    const r = inProcess(light, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(r.code, 0, r.stderr);
+    const lightLines = shown(light);
+    assert.equal(lightLines.filter((l) => l.startsWith("security review")).length, 0, lightLines.join("\n"));
+    assert.equal(lightLines.at(-1), `waived: security-review ("${WORDS}")`);
+
+    const w = work(t);
+    const plan = "# notesexport plan\n\n## Milestone 1: one\n\n### Task 1: one\n\n## Milestone 2: two\n\n### Task 2: two\n";
+    const promoted = w.commit(`work/${SLUG}`, { "docs/plans/notesexport.md": plan }, "docs: the plan");
+    w.status(`size: large\nplan-v1: promoted ${sha7(promoted)}\n`);
+    writeFileSync(join(w.workspace, "proposals", SLUG, "plan-v1.md"), plan);
+    const waived = inProcess(w, waiveArgv(WORDS, "security-review"), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+    assert.equal(waived.code, 0, waived.stderr);
+    const lines = shown(w).filter((l) => l.startsWith("security review"));
+    assert.deepEqual(lines, [`security review M1: waived ("${WORDS}")`, `security review M2: waived ("${WORDS}")`]);
   });
 
   describe("refusals, each 65", () => {

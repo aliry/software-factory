@@ -7,6 +7,7 @@ import { FactoryError } from "../lib/errors.ts";
 import { escaped } from "../lib/escape.ts";
 import { checkDir, readRegular } from "../lib/no-link.ts";
 import { waiversDir } from "../lib/owner-paths.ts";
+import { localStamp } from "../lib/stamp.ts";
 import { realpathLoose } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { pluginVersion } from "../lib/version.ts";
@@ -203,6 +204,11 @@ export function waiverFloor(waived: ReadonlySet<string>, role: string, floor: Fl
   return { model, effort };
 }
 
+/** The owner's words as a block's `said:` line and the ledger's waiver line quote them: JSON, with U+2028 and U+2029 escaped. */
+export function quoteSaid(said: string): string {
+  return JSON.stringify(said).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
 /**
  * A block of a waivers file, as 5.2 shows it: a `waive` holds the owner's words, quoted whole, and
  * the tool's line. U+2028 and U+2029, which `JSON.stringify` leaves raw and `SAID_LINE`'s `.` never
@@ -211,8 +217,7 @@ export function waiverFloor(waived: ReadonlySet<string>, role: string, floor: Fl
 export function formatWaiverBlock(ev: WaiverEvent): string {
   const lines = [`## ${ev.at} · ${ev.kind}`, `- items: ${ev.items.join(",")}`];
   if (ev.kind === "waive") {
-    const said = JSON.stringify(ev.said ?? "").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
-    lines.push(`- said: ${said}`);
+    lines.push(`- said: ${quoteSaid(ev.said ?? "")}`);
     lines.push(`- by: factory-bar ${pluginVersion(PLUGIN_ROOT)}, at the owner's prompt`);
   }
   return `${lines.join("\n")}\n`;
@@ -232,11 +237,6 @@ function checkEvent(ev: WaiverEvent): void {
   }
   if (ev.kind === "waive") checkSaid(ev.said ?? "");
   else if (ev.said !== undefined) throw new FactoryError("usage", "a restore takes no --said", 64);
-}
-
-function stamp(d: Date): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 /**
@@ -269,7 +269,7 @@ export function appendWaiver(
   const write = (): void => {
     const old = readRegular(file, root, "waiver-unreadable");
     if (old !== undefined) parseWaivers(old, slug, file);
-    const block = formatWaiverBlock({ ...ev, at: stamp((io.now ?? (() => new Date()))()) });
+    const block = formatWaiverBlock({ ...ev, at: localStamp((io.now ?? (() => new Date()))()) });
     const text =
       old === undefined ? `# Waivers: ${slug}\n\n${block}` : `${old.endsWith("\n") ? old : `${old}\n`}\n${block}`;
     parseWaivers(text, slug, file);

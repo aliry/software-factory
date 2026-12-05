@@ -13,7 +13,7 @@ import type { RoleKind } from "../run/roles.ts";
 import type { RunRecord } from "../run/status.ts";
 import { approvedPlan } from "../work/approved.ts";
 import { batchCheck, ownCommitsByRun, readOwnCommits, readRecords } from "../work/records.ts";
-import { gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
+import { folderOf, gatherEvidence, laneOf, SURVEY_SLUG } from "./lane.ts";
 import type { Lane, LaneEvidence } from "./lane.ts";
 import { changedPaths, instructionLinks, linkedPath, pathClass, rawEntries } from "./paths.ts";
 import { readWaivers, waivedSet, waiverFloor } from "./waivers.ts";
@@ -76,6 +76,8 @@ export type BarState = {
   earlyRuns: string[];
   /** The work's waived items, each with the owner's words from the block that waived it. */
   waived: { item: string; said: string }[];
+  /** Each check the lane requires that a waived item lifted, with its milestone, and the owner's words that lifted it. */
+  waivedChecks: { check: Check; said: string }[];
   /**
    * Each security review the docs-and-tests rule lifted (spec 5.7 item 5; R190): `docs and tests only
    * (<n> paths)`, `n` the distinct paths over the range's merged builder runs.
@@ -280,14 +282,6 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
 /** A side's mode a promotion path may have: a regular file's, or none (absent). */
 const REGULAR = new Set(["100644", "100755", "000000"]);
 
-/** A repo-relative folder setting in a tree path's form (`docs/plans`, or `""` for the top); `gatherEvidence` checked it. */
-function folderOf(c: Effective, key: string): string {
-  return (c.values.get(key)?.value ?? "")
-    .split("/")
-    .filter((part) => part !== "" && part !== ".")
-    .join("/");
-}
-
 /**
  * Whether `path` is one of `slug`'s promotion paths (5.1.3): `<promote.design-dir>/<slug>*.md`,
  * `<promote.plan-dir>/<slug>.md`, and for a survey's slug `<promote.design-dir>/current-system.md`
@@ -459,7 +453,7 @@ function docsAndTests(
 }
 
 /** The waived items, each with the words of the last `waive` block that waived it. */
-function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<string>): { item: string; said: string }[] {
+export function waivedWithWords(events: readonly WaiverEvent[], items: ReadonlySet<string>): { item: string; said: string }[] {
   return [...items].map((item) => {
     let said = "";
     for (const ev of events) {
@@ -525,10 +519,14 @@ export function barState(o: {
 
   const plan = lane === "full" ? planMilestones(o, repo, ev) : { milestones: [] };
   const pace = paceSettings(o.c);
-  const required = requirements(lane, survey, ev, o.c, runsDir, plan.milestones).filter((q) => {
+  const words = new Map(waivedWithWords(events, items).map((w) => [w.item, w.said]));
+  const required: Requirement[] = [];
+  const waivedChecks: BarState["waivedChecks"] = [];
+  for (const q of requirements(lane, survey, ev, o.c, runsDir, plan.milestones)) {
     const item = CHECKS[q.check.name]?.item;
-    return item === undefined || !items.has(item);
-  });
+    if (item !== undefined && items.has(item)) waivedChecks.push({ check: q.check, said: words.get(item) ?? "" });
+    else required.push(q);
+  }
   // At `security.review-docs-and-tests: true` nothing is lifted and every merged head counts (S43).
   const { reqs, notRequired } = pace.reviewDocsAndTests
     ? { reqs: required, notRequired: [] }
@@ -629,7 +627,7 @@ export function barState(o: {
   }
 
   const uncovered = coordinatorCommits(o, repo, runsDir, lane, ev.tip, ev.below);
-  return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: waivedWithWords(events, items), notRequired };
+  return { slug: o.slug, lane, survey, evidence, met, missing, setAside, uncovered, earlyRuns, waived: [...words].map(([item, said]) => ({ item, said })), waivedChecks, notRequired };
 }
 
 /** A check as the message names it: `security review`, `architecture review M2`, `task review of r0211`. */
