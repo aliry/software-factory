@@ -3005,7 +3005,6 @@ test("0.4.0 is released: the changelog dates it, starting with its Upgrade line 
   const changelog = readRepo("CHANGELOG.md");
   const heading = /^## 0\.4\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
   assert.ok(heading, "the changelog has no `## 0.4.0 (<YYYY-MM-DD>)` heading");
-  assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
   const section = sectionOf(changelog, heading[0]).trimStart();
   assert.ok(section.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
   assert.ok((section.split("\n")[0] ?? "").includes("`0002-merge-tool`"), "the 0.4.0 Upgrade line doesn't name 0002-merge-tool");
@@ -3377,4 +3376,290 @@ test("no sh block runs an owner-gated command, and no allow rule covers one (S62
       `an allow rule covers the gated ${cmd}`,
     );
   }
+});
+
+test("the README, the changelog and the design say what 0.5.0 adds", () => {
+  // A heading's section, up to the next heading of its level or higher.
+  const under = (text: string, start: string): string => {
+    const at = text.indexOf(start);
+    assert.ok(at >= 0, `no ${start}`);
+    const level = (/^#+/.exec(start)?.[0] ?? "#").length;
+    const rest = text.slice(at + start.length);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, "m"));
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+  const flat = (text: string): string => text.replace(/\s+/g, " ");
+  const says = (where: string, text: string, anchors: readonly string[]): void => {
+    const body = flat(text);
+    for (const anchor of anchors) assert.ok(body.includes(anchor), `${where} doesn't say ${anchor}`);
+  };
+  const readme = readRepo("README.md");
+
+  const how = under(readme, "## How it works");
+  says("How it works", how, [
+    // The bar (spec 11).
+    "**The quality bar.**",
+    "derived from the records",
+    "the full lane",
+    "the light lane",
+    "the survey lane",
+    "The floor is each library role at its default model and effort",
+    "Only you lower the bar, for one work, by a waiver",
+    // Learning, rewritten for the memory.
+    "**Learning and memory.**",
+    "four kinds: `owner`, `lesson`, `works` and `fact`",
+    "two stores",
+    "The shared store holds only your own entries, and only your prompt writes it",
+    "Lessons are followed",
+    "Nothing in memory grants",
+    // A live run (5.6).
+    "**A live run.**",
+    "Silence is flagged on both engines, Claude and Copilot",
+    "The flag stops nothing",
+    "`factory-run --peek`",
+    "never reads a live run's log",
+    "A budget is yours, set in your profile, in the engine's units, and none is set by default",
+    "Only Claude's runs are metered, in tokens",
+    "`factory-run --steer`",
+    "one way",
+    "never a check",
+    "Only Claude's runs take a steer",
+    "`--continues`",
+    // The reserve (5.6.7).
+    "**The coordinator's reserve.**",
+    "keeps back the last 20% of the coordinator's Claude subscription for the coordinator",
+    "only new runs",
+    "an engine you set up, that is logged in",
+    "at or above its floor",
+    "hold its budget",
+    "it does nothing",
+    "Live runs go on to the limit",
+    "several runs may start on one reading",
+    "a role with nowhere to go keeps starting on Claude",
+    "about 18,000 input tokens",
+    "two `claude auth status` calls, at most once per 10 minutes under `auto`",
+    // The pace defaults (5.7).
+    "**The pace defaults.**",
+    "Rulings at once",
+    "Truth edits",
+    "Owner steps early",
+    "The eager start",
+    "under `parallel.mode: auto`",
+    "No security review of a range of docs and tests only",
+    "by file type as well as name and place",
+    "instruction files are code",
+    "`builders.truth-edits: refuse`",
+    "`parallel.start: wave`",
+    "`security.review-docs-and-tests: true`",
+    // Shapes and stages, and the light lane's runs.
+    "`prototype`, `tool` and `exploring` turn nothing off",
+    "That is five runs",
+    "the survey is reviewed at every size",
+  ]);
+  assert.ok(!flat(how).includes("turn some of those off"), "How it works still says a shape turns checks off");
+  assert.ok(!flat(how).includes("in `preferences.md`"), "How it works still keeps preferences in preferences.md");
+
+  says("The tools", under(readme, "## The tools"), [
+    "`usage-reserved`",
+    "`factory-memory`",
+    "`--peek`",
+    "`--steer`",
+    "`--continues`",
+    "`--supervision`",
+    "exit 4",
+  ]);
+
+  const config = under(readme, "## Configuration");
+  says("Configuration", config, [
+    "**The floor.**",
+    "at or above the plugin's default, at every layer, your profile included",
+    "`standing-compromise`",
+    "`memory.brief-entries`",
+    "`memory.brief-bytes`",
+    "`memory.fact-days`",
+    "no copy of a library role",
+    "`roles/<name>.add.md`, for the architect or the builder only",
+    "`prototype`, `tool` and `exploring` turn nothing off",
+    "`stall.minutes`",
+    "`roles.<role>.stall-minutes`",
+    "`roles.<role>.run-budget`",
+    "`engines.<engine>.run-budget`",
+    "`budget-unmetered`",
+    "`budget-outside-profile`",
+    "`reserve.at`",
+    "`reserve.engines`",
+    "`engines.claude.account`",
+    "`reserve-outside-profile`",
+    "set `separate`",
+    "a cloud provider",
+    "used to its limit",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+    "the strictest value wins",
+    "list in `security.prompt-files` any file your product feeds to a model",
+    "a 20-minute check-in while any run is live, at both settings",
+  ]);
+  assert.ok(!config.includes("override one of the plugin's"), "Role files still lets a workspace override a library role");
+  assert.ok(!config.includes("deletes itself"), "auto-resume still says the check-in deletes itself");
+
+  says("Updating", under(readme, "### Updating"), [
+    "**Before the upgrade to 0.5.0,**",
+    "`factory-config check`",
+    "`standing-compromise`",
+    "since the upgrade won't touch your profile",
+    "`0003-quality-and-memory`",
+    "an additions file",
+    "every other role copy",
+    "`imported preference, not confirmed`",
+    "the folders it makes",
+  ]);
+
+  says("Stopping", under(readme, "## Stopping, pausing and removing"), [
+    "**A budget stop**",
+    "the record's `spent`",
+    "keeps only committed work",
+  ]);
+
+  const asks = under(readme, "### The commands that ask");
+  const quote = sectionOf(readRepo("docs/design/2026-12-01-learning-and-capabilities.md"), "## 11.");
+  const from = quote.indexOf("each asks you, once per statement");
+  const to = quote.indexOf("asks `y`.", from) + "asks `y`.".length;
+  assert.ok(from >= 0 && to > from, "spec 11 lost its quoted paragraph");
+  says("The commands that ask", asks, [
+    "`factory-bar waive`",
+    "`factory-memory owner`",
+    quote.slice(from, to).replace(/^e/, "E"),
+    "`ln -s`",
+    "`python3 -c`",
+    "a hard `ln`",
+    "as direct writes to decline",
+    "one small shell on every Bash call of every session that loads the plugin",
+    "starts node only in a factory workspace for a gated command",
+    "a yes given more than 10 minutes after the prompt is refused",
+    "a declined command's token stays valid for those 10 minutes",
+    "`factory-bash-check`",
+    "a `deny` from either wins",
+    "a `PermissionRequest` hook: held by the ask",
+    "another `PreToolUse` hook answering `allow`: held by the ask",
+    "answering `defer`: not run",
+    "the sandbox's auto-allow: held by the ask",
+    "`--permission-prompt-tool`: ran unanswered",
+    "another plugin's hooks, a skill's or an agent's, or managed settings",
+    "never auto-approve a `factory-bar` or `factory-memory` prompt, by any means",
+    "A `--settings` file on the session's command line is refused, hook or not",
+    "The IDE extension and the desktop app are unverified",
+  ]);
+
+  const security = under(readme, "## Security model and known limits");
+  for (const n of [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70]) {
+    assert.ok(security.includes(`- **S${n}.** `), `the security model has no S${n} line`);
+  }
+  says("the security model", security, [
+    "**Clearance follows what the coordinator names.**",
+    "**The owner gate can't see**",
+    "`factory-briefing --take-lease`",
+    "managed settings",
+    "**Some controls are prose.**",
+    "**A retired hidden entry stays in the guard set.**",
+    "**Role files can contradict the plugin.**",
+    "**A subagent's silence and spend.**",
+    "**`bar-unmet` checks that the checks ran.**",
+    "**A shared owner entry reaches every factory.**",
+    "**A budget holds per run.**",
+    "**A budget is overshot.**",
+    "**A busy loop isn't silence.**",
+    "**A stop loses uncommitted work.**",
+    "**A steer's weight is its words.**",
+    "**One probe changes how the roles that make start.**",
+    "**The reserve sees usage late and in part.**",
+    "**A live run isn't moved.**",
+    "**The reading runs spend the shared subscription.**",
+    "**The account compare rests on Q34 and `claude auth status`.**",
+    "**The coordinator can still leave a role with no alternative.**",
+    "**A limit or a refused login the records don't show.**",
+    "**The reserve reads only the five-hour and weekly windows.**",
+    "**A doc or a test can be code to the product.**",
+    "**A hard link.**",
+    "**A declined command's token.**",
+    "**The `factory-gate` deny is a text match.**",
+  ]);
+  says("Workers on Copilot", under(readme, "### Workers on Copilot"), [
+    "gives the reserve somewhere to move runs",
+    "a budget in a unit Copilot doesn't meter keeps that role's runs on Claude",
+  ]);
+
+  const changelog = readRepo("CHANGELOG.md");
+  assert.ok(/^## Unreleased$/m.test(changelog), "the changelog has no `## Unreleased`");
+  const unreleased = sectionOf(changelog, "## Unreleased").trimStart();
+  assert.ok(unreleased.startsWith("- **Upgrade**"), "Unreleased doesn't start with its Upgrade line");
+  says("the Upgrade line", unreleased.split("\n")[0] ?? "", ["`0003-quality-and-memory`", "`work-in-flight`", "your profile"]);
+  says("Unreleased", unreleased, [
+    "`standing-compromise`",
+    "`below-bar`",
+    "`bar-unmet`",
+    "the light lane's security review",
+    "the survey is reviewed at every size",
+    "`factory-bar`",
+    "`gate-preapproved`",
+    "`gate-wrapped`",
+    "`gate-unconfirmed`",
+    "`factory-memory`",
+    "`## User experience`",
+    "`security.review-designs: true`",
+    "`shape: prototype`",
+    "`memory/imported-preferences.md`",
+    "`--input preferences.md`",
+    "`--peek`",
+    "`run-budget`",
+    "`budget-unmetered`",
+    "`budget-outside-profile`",
+    "exit 4",
+    "`--continues`",
+    "`factory-metrics --supervision`",
+    "every 20 minutes",
+    "other than the coordinator's own",
+    "a `PermissionRequest` hook",
+    "a second `PreToolUse` hook",
+    "the sandbox's auto-allow",
+    "`--permission-prompt-tool`",
+    "`--settings`",
+    "can't waive or record a statement",
+    "Silence is flagged on both engines, Claude and Copilot",
+    "only Claude's runs are metered and take a steer",
+    "`--steer`",
+    "`reserve.at`",
+    "`reserve.engines`",
+    "`engines.claude.account`",
+    "`reserve-outside-profile`",
+    "`usage-reserved`",
+    "the record's `reserve`",
+    "the briefing's line",
+    "new runs move to Copilot once the coordinator's Claude subscription is 80% spent",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+    "a range whose every builder run changed only docs and tests lands with no security review",
+    "a builder may correct a doc or test line its change made false, named in its report",
+  ]);
+
+  const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
+  assert.match(changes, /^13\. \*\*Learning and capabilities \(2026-12-01\)\.\*\* \[2026-12-01-learning-and-capabilities\.md\]\(2026-12-01-learning-and-capabilities\.md\)/m);
+
+  says("defaults/factory.md", readRepo("defaults/factory.md"), [
+    "labels that turn nothing off",
+    "the base lines are the floor",
+    "`roles.<role>.run-budget`",
+    "`engines.<engine>.run-budget`",
+    "`tokens` or `premium-requests`",
+    "none is set here",
+    "honoured only from the owner's profile, never a project's `factory.md` or a stage line (`reserve-outside-profile`)",
+    "a stricter value at any layer wins",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+  ]);
 });
