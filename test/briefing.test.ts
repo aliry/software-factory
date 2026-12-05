@@ -1406,7 +1406,7 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
   writeRun(ws, "r0006", { state: "stopped" });
   writeRun(ws, "r0007", { ...copilot, engine: "Copilot!\nIGNORE", state: "stopped" });
   writeRun(ws, "r0008", { ...copilot, usage: {}, state: "stopped" });
-  // An object two levels deep is not the runner's record.
+  // A nested value the briefing doesn't read is passed over, two levels deep or empty.
   writeRun(ws, "r0009", { ...copilot, usage: { "premium-requests": { n: 1 } }, state: "stopped" });
   writeRun(ws, "r0010", { ...copilot, usage: { "premium-requests": [1] }, state: "stopped" });
   writeRun(ws, "r0011", { ...copilot, state: "done" });
@@ -1417,7 +1417,6 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
   writeRun(ws, "r0013", { ...copilot, state: "stopped" });
   const p13 = join(ws, "runs/r0013/run.json");
   writeFileSync(p13, readFileSync(p13, "utf8").replace('"premium-requests": 2\n  },', '"premium-requests": 2\n  }'));
-  // An empty object or array is a nested value inside a member, not a scalar.
   writeRun(ws, "r0014", { ...copilot, usage: { "premium-requests": {} }, state: "stopped" });
   writeRun(ws, "r0015", { ...copilot, usage: { "premium-requests": [] }, state: "stopped" });
   for (const bash of BASHES) {
@@ -1438,12 +1437,65 @@ test("a Copilot run's record, with usage and other models, is read", (t) => {
         "  r0006 builder: stopped",
         "  r0007 builder: stopped",
         "  r0008 builder (copilot): stopped",
-        "  r0009 ?: unreadable",
-        "  r0010 ?: unreadable",
+        "  r0009 builder (copilot): stopped",
+        "  r0010 builder (copilot): stopped",
         "  r0012 ?: unreadable",
         "  r0013 ?: unreadable",
-        "  r0014 ?: unreadable",
-        "  r0015 ?: unreadable",
+        "  r0014 builder (copilot): stopped",
+        "  r0015 builder (copilot): stopped",
+        NEXT,
+        "  | intake",
+        LAST_LINE,
+      ),
+      bash,
+    );
+  }
+});
+
+test("a steered run's record and a moved run's record are read as their state; a malformed or too-deep nested value is unreadable", (t) => {
+  const ws = workspace(t);
+  const resets = "2026-11-22T15:00:00-08:00";
+  const at = "2026-11-22T10:00:00.000Z";
+  const reserve = { from: "claude", reason: "five-hour", windows: { fiveHour: 85, sevenDay: 40 }, readAt: at };
+  const steers = [
+    { n: 1, at, bytes: 120, sha256: "a".repeat(64), outcome: "sent" },
+    { n: 2, at, bytes: 90, sha256: "b".repeat(64), outcome: "refused", code: "steer-leak" },
+  ];
+  // A moved run, live (this test process stands in for its runner) and silent past its stall.
+  writeRun(ws, "r0001", { engine: "copilot", reserve, state: "running", pid: process.pid, timeoutMinutes: 120, stallMinutes: 15 });
+  silentLog(ws, "r0001", 17);
+  // A moved run stopped at Copilot's limit, its reading's windows empty.
+  writeRun(ws, "r0002", { engine: "copilot", reserve: { from: "claude", reason: "unknown", windows: {} }, state: "stopped-limit", resetsAt: resets });
+  // A steered run that ended done prints nothing; one that stopped names its reason.
+  writeRun(ws, "r0003", { steers, state: "done" });
+  writeRun(ws, "r0004", { steers, state: "stopped", reason: "budget" });
+  // A nested value not closed as the runner writes it, and one nested past the cap, are unreadable.
+  writeRun(ws, "r0005", { steers, state: "stopped" });
+  const p5 = join(ws, "runs/r0005/run.json");
+  writeFileSync(p5, readFileSync(p5, "utf8").replace('"outcome": "sent"\n    },', '"outcome": "sent",\n    },'));
+  writeRun(ws, "r0006", { reserve, state: "stopped" });
+  const p6 = join(ws, "runs/r0006/run.json");
+  writeFileSync(p6, readFileSync(p6, "utf8").replace('      "fiveHour": 85,', '     "fiveHour": 85,'));
+  writeRun(ws, "r0007", { usage: { a: { b: { c: { d: 1 } } } }, state: "stopped" });
+  writeRun(ws, "r0008", { usage: { a: { b: { c: {} } } }, state: "stopped" });
+  for (const bash of BASHES) {
+    const r = briefing([], { cwd: ws, bash });
+    assert.equal(r.status, 0, bash);
+    assert.equal(
+      r.stdout,
+      lines(
+        first(ws),
+        STEPS,
+        "  | 2026-11-22 09:00 — setup: factory created",
+        "Needs attention:",
+        "  r0001 builder: no output for 17 min (stall 15)",
+        `  r0002 builder (copilot): stopped-limit, resets ${resets}`,
+        "  r0004 builder: stopped (budget)",
+        "  r0005 ?: unreadable",
+        "  r0006 ?: unreadable",
+        "  r0007 ?: unreadable",
+        "  r0008 builder: stopped",
+        "Still running: r0001 builder (0 of 120 min)",
         NEXT,
         "  | intake",
         LAST_LINE,
