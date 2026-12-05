@@ -127,6 +127,10 @@ describe("the line and the windows", () => {
     assert.equal(pastLine(reading(0.8), 80, now), "five-hour");
     assert.equal(pastLine(reading(0.1, 0.8), 80, now), "weekly");
     assert.equal(pastLine(reading(0.79, 0.79), 80, now), undefined);
+    // At the line in whole hundredths, as the briefing reads it: 0.57 * 100 is 56.99… in floating point.
+    assert.equal(pastLine(reading(0.57), 57, now), "five-hour");
+    assert.equal(pastLine(reading(0.1, 0.58), 58, now), "weekly");
+    assert.equal(pastLine(reading(0.5699, 0.5699), 57, now), undefined);
     assert.equal(pastLine(reading(0.1, 0.1, { status: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.1, 0.1, { fiveStatus: "rejected" }), 80, now), "rejected");
     assert.equal(pastLine(reading(0.35, 0.1, { status: "allowed_warning" }), 80, now), undefined);

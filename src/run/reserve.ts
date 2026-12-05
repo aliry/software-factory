@@ -252,8 +252,9 @@ export function withReading(
 export function pastLine(r: RateLimitReading | "unknown" | undefined, at: number, _nowMs: number): ReserveReason | undefined {
   if (r === undefined || r === "unknown") return "unknown";
   if (r.status === "rejected" || r.fiveHour.status === "rejected" || r.sevenDay.status === "rejected") return "rejected";
-  if (r.fiveHour.utilization * 100 >= at) return "five-hour";
-  if (r.sevenDay.utilization * 100 >= at) return "weekly";
+  // In whole hundredths, as the briefing reads it: 0.57 * 100 is 56.99… in floating point.
+  if (Math.round(r.fiveHour.utilization * 10_000) >= at * 100) return "five-hour";
+  if (Math.round(r.sevenDay.utilization * 10_000) >= at * 100) return "weekly";
   return undefined;
 }
 
