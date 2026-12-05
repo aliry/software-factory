@@ -441,7 +441,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const again = await runIn(f, "builder", ["--run", "r0009"]);
     assert.equal(again.code, 65);
     assert.match(again.stderr, /run-exists/);
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001", "r0002", "r0009"]);
+    // Beside the run folders, the reserve's file (spec 5.6.7): the builder is on Claude.
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001", "r0002", "r0009", "reserve.json"]);
   });
 
   test("a no-commits role that commits: no branch, fetched false", async (t) => {
@@ -2701,7 +2702,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     narrowPath(f);
     const dry = await runIn(f, "builder", ["--dry-run"]);
     assert.equal(dry.code, 0, dry.stderr);
-    assert.ok(dry.stdout.includes("\neffort: high\nengine: claude\nengine model: sonnet\nbase: "), dry.stdout);
+    const reserve = "reserve: stale (no reading on file): no alternative (copilot: no login)";
+    assert.ok(dry.stdout.includes(`\neffort: high\nengine: claude\nengine model: sonnet\n${reserve}\nbase: `), dry.stdout);
     assert.ok(!dry.stdout.includes("fable fallback"), dry.stdout);
     const r = await runIn(f, "builder");
     assert.equal(r.code, 0, r.stderr);

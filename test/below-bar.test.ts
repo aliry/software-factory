@@ -75,7 +75,7 @@ describe("below-bar", () => {
     const r = await runIn(f, "security-reviewer", run);
     assert.equal(r.code, 65, r.stderr);
     assert.equal(r.stderr, SECURITY_LOW);
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")), ["r0001"]);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).filter((n) => n !== "reserve.json"), ["r0001"]);
 
     waive(f, "notesexport", ["effort:security-reviewer=low"]);
     await passes(f, "security-reviewer", run, "r0002");

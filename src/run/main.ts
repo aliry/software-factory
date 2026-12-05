@@ -19,12 +19,13 @@ import { checkCap, checkContinue, checkPlaces, claimPlaces, claimRunId, keptPath
 import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
+import { atRunEnd, moveNote, WorkerReadings, writeReserveLocked } from "./reserve.ts";
 import { readRunTemp } from "./runtemp.ts";
 import { listTasks } from "./tasks.ts";
 import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
 import type { RunRecord } from "./status.ts";
-import { HURRY_STEP_MS, Stopper, turns } from "./stop.ts";
+import { HURRY_STEP_MS, STOP_SIGNALS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
@@ -52,6 +53,7 @@ function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
     ...(plan.work !== undefined ? { work: plan.work } : {}),
     ...(plan.task !== undefined ? { task: plan.task } : {}),
     ...(plan.continues !== undefined ? { continues: plan.continues.from } : {}),
+    ...(plan.reserve?.move !== undefined ? { reserve: plan.reserve.move.record } : {}),
     plugin,
     base: plan.base,
     branch: p.branch,
@@ -70,12 +72,18 @@ function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
  * `Stopper` for `budget` (the time cap's path), and says so on stderr when that stop is the one
  * that stands. Never throws: a line reader's callback can't fail the run.
  */
-function metered(plan: Plan, stopper: Stopper, r: RunRecorder): { meter: Meter; onLine: (line: string) => void } {
+function metered(
+  plan: Plan,
+  stopper: Stopper,
+  r: RunRecorder,
+  readings: WorkerReadings | undefined,
+): { meter: Meter; onLine: (line: string, atMs: number) => void } {
   const meter = plan.engine.meter();
   const { budget } = plan;
   let checked = false;
   let broken = false;
-  const onLine = (line: string): void => {
+  const onLine = (line: string, atMs: number): void => {
+    readings?.line(line, atMs);
     if (broken) return;
     try {
       meter.line(line);
@@ -152,13 +160,40 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
   const { p, r } = withLock(plan.runsDir, () => {
     checkContinue(plan);
     checkCap(plan);
+    // What the start learnt of the reserve, written with the claim. A refused start writes only its
+    // reading run's reading (as that run ended); a dry start writes none.
+    if (plan.reserve !== undefined) writeReserveLocked(plan.runsDir, plan.reserve.write);
     const p = place(plan, args, claimRunId(plan.runsDir, args.run));
     const r = new RunRecorder(p.runDir, firstRecord(plan, p, plugin), io);
     r.write();
     return { p, r };
   });
+  const note = plan.reserve !== undefined ? moveNote(p.id, plan.role.name, plan.reserve, plan.model, plan.effort) : undefined;
+  if (note !== undefined) io.stderr.write(note);
+  // A Claude worker's readings, where the reserve reads them (spec 5.6.7); at the end, its exclusion.
+  const reading = plan.engine.sharesCoordinator !== undefined && plan.reserve?.at !== "off" && plan.reserve?.sharing === "shared";
+  const readings = reading ? new WorkerReadings(plan.runsDir, p.id, plan.reserve?.at ?? 80) : undefined;
+  try {
+    return await claimed(plan, args, io, stopper, p, r, readings);
+  } finally {
+    // A signal (before the worker's end or after it, `late`) never waits here for the runs' lock.
+    const signalled = (): boolean => stopper.late !== undefined || stopper.hurried || STOP_SIGNALS.some((s) => s === stopper.stop?.reason);
+    await atRunEnd(plan.runsDir, r.rec, readings, signalled);
+  }
+}
+
+/** Steps 6-11 once the id is claimed and its first record written. */
+async function claimed(
+  plan: Plan,
+  args: RunArgs,
+  io: RunIo,
+  stopper: Stopper,
+  p: Placed,
+  r: RunRecorder,
+  readings: WorkerReadings | undefined,
+): Promise<number> {
   io.stdout.write(`run ${p.id} ${r.rec.role}\n`);
-  const { meter, onLine } = metered(plan, stopper, r);
+  const { meter, onLine } = metered(plan, stopper, r, readings);
   /** The final record's `spent`, once the worker ran. */
   const spent = (usage: string | undefined): { spent?: Partial<Record<BudgetUnit, number>> } => {
     const s = spentOf(plan.engine, meter, p.runDir, usage);

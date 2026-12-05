@@ -44,7 +44,7 @@ async function started(f: Factory, id: string): Promise<FakeRecord> {
 
 const runs = (f: Factory): string[] =>
   readdirSync(join(f.workspace, "runs"))
-    .filter((n) => n.startsWith("r"))
+    .filter((n) => /^r\d+$/.test(n))
     .sort();
 
 /** Starts `n` runs of `role` one after another, each once the one before has its worker. */

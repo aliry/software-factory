@@ -699,7 +699,7 @@ describe("factory-run when interrupted: fix round 2", { skip: process.platform !
       writeFileSync(go, "");
       const all = await Promise.all(runners.map((runner) => runner.done));
       assert.equal(all.filter((e) => e.code === 0).length, 3, `round ${round}`);
-      const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+      const runs = readdirSync(join(f.workspace, "runs")).filter((n) => /^r\d+$/.test(n));
       assert.deepEqual(runs.sort(), ["r0001", "r0002", "r0003"]);
     }
   });
@@ -714,7 +714,7 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
     const second = await runIn(f, "builder");
     assert.equal(second.code, 75, second.stderr);
     assert.match(second.stderr, /parallel-cap/);
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001"]);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).filter((n) => n !== "reserve.json").sort(), ["r0001"]);
     assert.equal(existsSync(f.clone("r0002")), false);
     assert.equal(hasRef(f, "refs/heads/factory/r0002"), false);
 
@@ -796,7 +796,7 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
       assert.equal(e.code, 75, e.stderr);
       assert.match(e.stderr, /parallel-cap/);
     }
-    const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+    const runs = readdirSync(join(f.workspace, "runs")).filter((n) => /^r\d+$/.test(n));
     assert.deepEqual(runs.sort(), ["r0001", "r0002"]);
     writeFileSync(go, "");
     const all = await Promise.all(runners.map((runner) => runner.done));
