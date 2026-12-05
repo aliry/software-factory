@@ -17,8 +17,9 @@ import {
 import { basename, dirname, join, relative } from "node:path";
 import { PROJECT_KEY, REPO_KEY } from "../config/repo-record.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
+import { makeOwned } from "../lib/owned.ts";
 import { ownerGitEnv } from "../run/clone.ts";
-import type { Action } from "./plan.ts";
+import type { Action, Owned } from "./plan.ts";
 
 /** `applyInit`'s failure: the cause, and each path it couldn't remove, as `<path> (<code>)`. */
 export class InitFailed extends FactoryError {
@@ -110,7 +111,8 @@ function undo(made: Made[]): string[] {
  *   the error is `interrupted`, exit 130 or 143. The flag is checked between steps, so a signal
  *   after the last one still undoes the run.
  * - A staged folder is made with a plain mkdir (the umask's mode); one renamed over an existing
- *   empty folder first takes that folder's mode.
+ *   empty folder first takes that folder's mode. A protected folder's mkdir (`owned`) is made
+ *   0700 by `makeOwned`, and refused when a link or anything but a folder is there.
  * - A `git-init-in-place` makes an existing folder of code a repo where it is (`--git-init`): it
  *   refuses (`repo-has-git`, 65) a `.git` already there, else records `<folder>/.git` for undo
  *   and runs `git init`. Its `git-commit-all` runs `git add -A` and the commit there, as the
@@ -173,7 +175,16 @@ export async function applyInit(actions: Action[], env: NodeJS.ProcessEnv = proc
     for (const a of actions) {
       if (signal !== undefined) throw interrupted(signal);
       const root = rootOf(a.path);
-      if (a.kind === "mkdir") {
+      if (a.kind === "mkdir" && a.owned !== undefined) {
+        const owned = a.owned;
+        if (root === undefined) {
+          mkdirs(dirname(a.path));
+          makeOwned(a.path, a.path, { ...owned, onMade: () => made.push({ kind: "dir", path: a.path }) });
+        } else {
+          // In the stage, which an undo removes whole.
+          makeOwned(a.path, join(stageOf(root), relative(root, a.path)), owned);
+        }
+      } else if (a.kind === "mkdir") {
         if (root === undefined) mkdirs(a.path);
         else if (a.path === root) stageOf(root);
         else fsStep("mkdir", a.path, () => mkdirSync(join(stageOf(root), relative(root, a.path))));

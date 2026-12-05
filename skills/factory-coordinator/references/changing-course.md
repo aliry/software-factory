@@ -73,7 +73,7 @@ Stopping a piece of work before its merge is the owner's call, never yours ([fin
 4. **The end-of-work message,** as [final-and-merge.md](final-and-merge.md) gives it, with what is on `work/<slug>` in place of what landed: the promoted design and plan, and the tasks merged so far, from the ledger.
 5. **The branch stays.** Deleting `work/<slug>`, or any branch that holds unmerged work, is the owner's: list it with the rest of what waits on them.
 
-Delete the check-in with CronDelete once no run is live, at either `auto-resume` value.
+Delete the check-in with CronDelete once no run is live or limit-stopped, at either `auto-resume` value.
 
 ## Pausing
 
@@ -81,6 +81,6 @@ The owner may pause the work, to pick it up in a later session:
 
 - **The runs:** let them end, or, when the owner wants them stopped now, stop them as above. A run stopped for a pause is started again when the work goes on ("Starting a run again" in [runs.md](runs.md)), and ledgered `replaced by` the new run.
 - **The ledger:** an entry `<where>: paused`, whose `next:` line says where the work picks up, since the next session resumes from it. Commit this folder.
-- **The check-in:** at either `auto-resume` value, it goes once no run is live: delete it with CronDelete. At `off` it is the notify-only one, which starts nothing.
+- **The check-in:** at either `auto-resume` value, it goes once no run is live or limit-stopped: delete it with CronDelete. At `off` it starts no new work.
 
 Then close the session.

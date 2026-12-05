@@ -1,30 +1,35 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { parseFactoryRunArgs, USAGE } from "./args.ts";
-import type { CloseArgs, DropArgs, LeftoversArgs, RunArgs, StopArgs, TasksArgs } from "./args.ts";
+import type { CloseArgs, DropArgs, LeftoversArgs, PeekArgs, RunArgs, SteerArgs, StopArgs, TasksArgs } from "./args.ts";
 import { closeRun, dropRun } from "./close.ts";
-import { leftovers, stopRun } from "./control.ts";
+import { leftovers, peekRun, stopRun } from "./control.ts";
 import { noWorkerStarted, reapMarked, reapRun, reapRunAsync, removeClone } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
-import type { LoginStep } from "../engines/engine.ts";
+import { parseLine } from "../engines/claude.ts";
+import type { BudgetUnit, Engine, LoginStep, Meter } from "../engines/engine.ts";
 import { collect, outcomeOf, reportStatus } from "./collect.ts";
 import type { Collected } from "./collect.ts";
 import { compare, mainCheckoutChanged, snapshot } from "./integrity.ts";
 import { withLock } from "./lock.ts";
 import { RunRecorder } from "./record.ts";
 import { committing } from "./roles.ts";
-import { checkCap, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
+import { checkCap, checkContinue, checkPlaces, claimPlaces, claimRunId, keptPaths, makeClone, place, prepare } from "./setup.ts";
 import { LOGIN_PROFILE_FILE, printPlan, PROFILE_FILE, writeProfile } from "./setup.ts";
 import { engineRun, sandboxFor, withoutSecrets, workerArgv } from "./setup.ts";
 import { runLoginStep } from "./login.ts";
+import { atRunEnd, moveNote, WorkerReadings, writeReserveLocked } from "./reserve.ts";
 import { readRunTemp } from "./runtemp.ts";
 import { listTasks } from "./tasks.ts";
 import type { Placed, Plan, RunIo as SetupRunIo } from "./setup.ts";
 import { nextRunId } from "./status.ts";
-import type { RunRecord } from "./status.ts";
-import { HURRY_STEP_MS, Stopper, turns } from "./stop.ts";
+import type { RunRecord, Steer } from "./status.ts";
+import { relay, steerableRun, steerRun } from "./steer.ts";
+import type { Relay } from "./steer.ts";
+import type { Writable } from "node:stream";
+import { HURRY_STEP_MS, STOP_SIGNALS, Stopper, turns } from "./stop.ts";
 import { REAP_MS, runWorker } from "./worker.ts";
 import type { Worker } from "./worker.ts";
 
@@ -33,7 +38,7 @@ export interface RunIo extends SetupRunIo {
   lockWaitMs?: number;
 }
 
-function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunRecord {
+function firstRecord(plan: Plan, p: Placed, plugin: string): RunRecord {
   return {
     id: p.id,
     role: plan.role.name,
@@ -45,10 +50,15 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     engine: plan.engine.name,
     ...(plan.engineModel !== plan.model ? { engineModel: plan.engineModel } : {}),
     ...(plan.fableFallback ? { fableFallback: true as const } : {}),
+    ...(steerableRun(plan.role, plan.engine) ? { steerable: true as const } : {}),
     timeoutMinutes: plan.timeoutMinutes,
-    ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
-    ...(args.work !== undefined ? { work: args.work } : {}),
-    ...(args.task !== undefined ? { task: args.task } : {}),
+    ...(plan.engine.stallMeaningful ? { stallMinutes: plan.stall.minutes } : {}),
+    ...(plan.budget !== undefined ? { budget: plan.budget } : {}),
+    ...(plan.milestone !== undefined ? { milestone: plan.milestone } : {}),
+    ...(plan.work !== undefined ? { work: plan.work } : {}),
+    ...(plan.task !== undefined ? { task: plan.task } : {}),
+    ...(plan.continues !== undefined ? { continues: plan.continues.from } : {}),
+    ...(plan.reserve?.move !== undefined ? { reserve: plan.reserve.move.record } : {}),
     plugin,
     base: plan.base,
     branch: p.branch,
@@ -59,6 +69,84 @@ function firstRecord(plan: Plan, args: RunArgs, p: Placed, plugin: string): RunR
     fetched: false,
     integrity: [],
   };
+}
+
+/**
+ * The run's meter, fed each line of the worker's log as it comes (`onLine`), and its budget's check
+ * after each line (spec 5.6.3, call 39): once the total reaches the budget, the run asks the
+ * `Stopper` for `budget` (the time cap's path), and says so on stderr when that stop is the one
+ * that stands. A meter that throws counts no more, and a budgeted run is then stopped the same
+ * way. Never throws: a line reader's callback can't fail the run.
+ */
+function metered(
+  plan: Plan,
+  stopper: Stopper,
+  r: RunRecorder,
+  readings: WorkerReadings | undefined,
+): { meter: Meter; onLine: (line: string, atMs: number) => void } {
+  const meter = plan.engine.meter();
+  const { budget } = plan;
+  let checked = false;
+  let broken = false;
+  const onLine = (line: string, atMs: number): void => {
+    // Parsed once for the readings and the meter both, when there are readings.
+    const event = readings !== undefined ? parseLine(line.trim()) : line;
+    readings?.line(event, atMs);
+    if (broken) return;
+    try {
+      meter.line(event);
+      if (budget === undefined || checked) return;
+      const total = meter.total()[budget.unit] ?? 0;
+      if (total < budget.cap) return;
+      checked = true;
+      stopper.budgetSpent();
+      if (stopper.stop?.state === "stopped" && stopper.stop.reason === "budget") {
+        r.note(`budget spent: ${total} of ${budget.cap} ${budget.unit}`);
+      }
+    } catch {
+      broken = true;
+      if (budget === undefined || checked) {
+        r.note("the meter failed on a line of the log: it counts no more");
+        return;
+      }
+      // A budget is never silently not held (spec 5.6.3): one the meter can't check stops the run.
+      checked = true;
+      stopper.budgetSpent();
+      r.note("the meter failed on a line of the log: the run is stopped at its budget, which it can no longer check");
+    }
+  };
+  return { meter, onLine };
+}
+
+/**
+ * What the run spent (spec 5.6.3): for every unit `engine` meters, the larger of the meter's total
+ * and the engine's final account (from the log and its usage file), so a line the meter missed
+ * still counts. Undefined when the engine meters nothing.
+ */
+function spentOf(
+  engine: Engine,
+  meter: Meter,
+  runDir: string,
+  usage: string | undefined,
+  note: (text: string) => void,
+): Partial<Record<BudgetUnit, number>> | undefined {
+  if (engine.metered.length === 0) return undefined;
+  const total = meter.total();
+  let log: string[] = [];
+  try {
+    log = readFileSync(join(runDir, "log.jsonl"), "utf8").split("\n");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") note(`the log couldn't be read for the final account: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
+  }
+  let account: Partial<Record<BudgetUnit, number>> = {};
+  try {
+    account = engine.finalAccount({ log, ...(usage !== undefined ? { usage } : {}) });
+  } catch {
+    note("the engine's final account failed: what was spent is the meter's total");
+  }
+  const spent: Partial<Record<BudgetUnit, number>> = {};
+  for (const unit of engine.metered) spent[unit] = Math.max(total[unit] ?? 0, account[unit] ?? 0);
+  return spent;
 }
 
 /** What a second signal cut short, said as it was. */
@@ -93,18 +181,62 @@ function integrityAfter(plan: Plan, io: RunIo, r: RunRecorder): { integrity: str
  * left in the worktrees (`kept`): no run stays `running`, and nothing is left unrecorded.
  */
 async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plugin: string): Promise<number> {
-  // 6. Under the runs' lock: the cap, the id, then at once its status, so no run folder is without one.
+  // 6. Under the runs' lock: a continue's run not continued already, the cap, the id, then at once
+  // its status, so no run folder is without one.
   const { p, r } = withLock(plan.runsDir, () => {
+    checkContinue(plan);
     checkCap(plan);
+    // What the start learnt of the reserve, written with the claim. A refused start writes only its
+    // reading run's reading (as that run ended); a dry start writes none.
+    if (plan.reserve !== undefined) writeReserveLocked(plan.runsDir, plan.reserve.write);
     const p = place(plan, args, claimRunId(plan.runsDir, args.run));
-    const r = new RunRecorder(p.runDir, firstRecord(plan, args, p, plugin), io);
+    const r = new RunRecorder(p.runDir, firstRecord(plan, p, plugin), io);
     r.write();
     return { p, r };
   });
+  const note = plan.reserve !== undefined ? moveNote(p.id, plan.role.name, plan.reserve, plan.model, plan.effort) : undefined;
+  if (note !== undefined) io.stderr.write(note);
+  // A Claude worker's readings, where the reserve reads them (spec 5.6.7); at the end, its exclusion.
+  const reading = plan.engine.sharesCoordinator !== undefined && plan.reserve?.at !== "off" && plan.reserve?.sharing === "shared";
+  const readings = reading ? new WorkerReadings(plan.runsDir, p.id, plan.reserve?.at ?? 80) : undefined;
+  try {
+    return await claimed(plan, args, io, stopper, p, r, readings);
+  } finally {
+    // A signal (before the worker's end or after it, `late`) never waits here for the runs' lock.
+    const signalled = (): boolean => stopper.late !== undefined || stopper.hurried || STOP_SIGNALS.some((s) => s === stopper.stop?.reason);
+    await atRunEnd(plan.runsDir, r.rec, readings, signalled);
+  }
+}
+
+/** Steps 6-11 once the id is claimed and its first record written. */
+async function claimed(
+  plan: Plan,
+  args: RunArgs,
+  io: RunIo,
+  stopper: Stopper,
+  p: Placed,
+  r: RunRecorder,
+  readings: WorkerReadings | undefined,
+): Promise<number> {
   io.stdout.write(`run ${p.id} ${r.rec.role}\n`);
+  const { meter, onLine } = metered(plan, stopper, r, readings);
+  /** The final record's `spent`, once the worker ran. */
+  const spent = (usage: string | undefined): { spent?: Partial<Record<BudgetUnit, number>> } => {
+    const s = spentOf(plan.engine, meter, p.runDir, usage, (text) => r.note(text));
+    return s === undefined ? {} : { spent: s };
+  };
 
   /** True once the run holds its places in the worktrees: what is there is the run's. */
   let owned = false;
+  /** A steerable run's relay, once its worker started, and what forgets its stop listener. */
+  let steered: Relay | undefined;
+  let forgetSteer = (): void => undefined;
+  /** The final record's `steers`, when the run had a relay and its folder holds any. */
+  const steers = (): { steers?: Steer[] } => {
+    if (steered === undefined) return {};
+    const all = steered.steers();
+    return all.length > 0 ? { steers: all } : {};
+  };
   let worker: Worker | undefined;
   let gone: WorkerGone | undefined;
   const kept = (): { kept?: string[] } => {
@@ -250,23 +382,50 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     const early = stopper.stop;
     if (early) return endStopped(early, setupGone);
 
-    // 8. The worker, in the sandbox, then the proof that nothing of it is left.
+    // 8. The worker, in the sandbox, then the proof that nothing of it is left. Its log's lines feed
+    // the meter as they come, and its budget stops it through the Stopper.
     let argv: string[];
     try {
       argv = workerArgv(plan, p, sandbox.env);
     } catch (e) {
       return refused(e, setupGone);
     }
+    // A steerable run's input (spec 5.6.4): the relay, a timer that the worker's exit or a stop clears.
+    const steering = steerableRun(plan.role, plan.engine)
+      ? {
+          input: (stdin: Writable): void => {
+            steered = relay({
+              runDir: p.runDir,
+              id: p.id,
+              stdin,
+              open: plan.role.clearance === "open",
+              set: plan.set,
+              note: (text) => r.note(text),
+              ...(io.steerLookMs !== undefined ? { everyMs: io.steerLookMs } : {}),
+            });
+            forgetSteer = stopper.onStop(() => steered?.close());
+          },
+          onHead: (head: string): void => steered?.head(head),
+        }
+      : {};
     try {
       worker = await runWorker(argv, {
         ...sandbox,
         cwd: p.clone,
         runDir: p.runDir,
         onStart: (pgid) => stopper.started(pgid),
-        onExit: () => stopper.exited(),
+        onExit: () => {
+          steered?.close();
+          stopper.exited();
+        },
+        onLine,
+        ...steering,
       });
     } catch (e) {
+      steered?.close();
       return refused(new FactoryError("spawn-failed", `the worker could not be started: ${toFactoryError(e).message}`), setupGone);
+    } finally {
+      forgetSteer();
     }
     if (worker.pid === undefined) {
       await worker.drain();
@@ -305,7 +464,7 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     if (details.otherModels !== undefined) r.note(`other models: ${details.otherModels.join(", ")}`);
 
     // 11. The clone, unless it is to be kept, then the final record. A limit stop stays one, and a
-    // stop (a signal, the time cap, or the trial's simulated limit) is one whatever the worker's log says.
+    // stop (a signal, the time cap, the budget, or the trial's simulated limit) is one whatever the worker's log says.
     // A stop that ended the wait for the runs' lock keeps the clone: its branch never came back.
     if (gone && !failure && !args.keep && !got.stopped) cleanUp(gone);
     const { integrity, mainCheckout } = integrityAfter(plan, io, r);
@@ -336,6 +495,9 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
         fetched: got.head !== undefined,
         ...(pipesCut > 0 ? { pipesCut } : {}),
         ...(outputErrors.length > 0 ? { outputErrors } : {}),
+        longestSilenceS: worker.longestSilenceS,
+        ...spent(usage),
+        ...steers(),
         integrity,
         ...(mainCheckout !== undefined ? { mainCheckout } : {}),
         ...kept(),
@@ -346,18 +508,29 @@ async function steps(plan: Plan, args: RunArgs, io: RunIo, stopper: Stopper, plu
     // Anything unforeseen: the worker's processes are still ended, the run temp emptied with the
     // proof (the worker's reap's, or, before a worker, the login's), and the clone is kept.
     const err = toFactoryError(e);
+    let usage: string | undefined;
     if (!tempRead) {
       try {
         if (worker?.pid !== undefined && !gone) gone = reapRun(worker.pid, p.marker, REAP_MS);
         const proof = worker?.pid !== undefined ? gone : loginGone;
-        if (proof) readTemp(proof);
+        if (proof) usage = readTemp(proof);
       } catch (reaping) {
         r.warn(toFactoryError(reaping));
       }
     }
     r.warn(err);
     if (r.ended) return r.end({ state: "failed" });
-    return r.end({ state: "failed", reason: err.code, failure: err.code, ...kept() }, 1);
+    return r.end(
+      {
+        state: "failed",
+        reason: err.code,
+        failure: err.code,
+        ...(worker?.pid !== undefined ? { longestSilenceS: worker.longestSilenceS, ...spent(usage) } : {}),
+        ...steers(),
+        ...kept(),
+      },
+      1,
+    );
   }
 }
 
@@ -392,10 +565,13 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * first stdout line is `run <id> <role>`, and its last `run <id>: <state>, worker <status>,
  * report runs/<id>/report.md`. Returns the exit code: 0 done, 1 failed, 2 finished but something
  * outside the run changed (the state is kept in the record), 3 stopped-limit, 4 stopped (a signal,
- * or the time cap), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
+ * the time cap, or the budget), 64 a usage error, 65 refused before start, 75 the role's parallel cap reached
  * (or the runs' lock held too long). With `--close`, it closes a run instead (`closeRun`): 0
  * closed, 64 a usage error, 65 refused, 75 the runs' lock held too long. With `--stop`, it stops
- * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--leftovers`, it
+ * a live run (`stopRun`): 0 the stop sent, 64 a usage error, 65 refused. With `--peek`, it prints
+ * a live run's last events without their text (`peekRun`): 0, 64 a usage error, 65 refused. With
+ * `--steer`, it leaves a message for a live, steerable run (`steerRun`): 0 sent or waiting, 64 a
+ * usage error, 65 refused, 75 the runs' lock held too long. With `--leftovers`, it
  * lists what runs left behind (`leftovers`): 0, 64 a usage error, 65 refused. With `--tasks`, it
  * lists a work's runs and tasks (`listTasks`): 0, 64 a usage error, 65 refused (nothing printed
  * on stdout), 70 a git failure. With `--drop`, it records a task given up on its latest run
@@ -403,7 +579,7 @@ function checkFirstPlaces(plan: Plan, args: RunArgs, io: RunIo): Placed {
  * unforeseen error is said on stderr.
  */
 export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
-  let parsed: RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs | DropArgs;
+  let parsed: RunArgs | CloseArgs | StopArgs | PeekArgs | SteerArgs | LeftoversArgs | TasksArgs | DropArgs;
   try {
     parsed = parseFactoryRunArgs(argv, io.cwd);
   } catch (e) {
@@ -415,6 +591,8 @@ export async function factoryRun(argv: string[], io: RunIo): Promise<number> {
     try {
       if ("close" in parsed) return closeRun(parsed, io);
       if ("drop" in parsed) return dropRun(parsed, io);
+      if ("peek" in parsed) return peekRun(parsed, io);
+      if ("steer" in parsed) return await steerRun(parsed, io);
       if ("tasks" in parsed) {
         io.stdout.write(listTasks(parsed, io.env));
         return 0;

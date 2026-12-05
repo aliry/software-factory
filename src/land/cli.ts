@@ -1,5 +1,7 @@
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { describeLane } from "../bar/lane.ts";
+import { barState, barUnmet, notRequiredLine } from "../bar/required.ts";
 import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
 import { isReservedMainBranch, loadConfig, PROJECT_NAME, reservedMainBranchMessage } from "../config/resolve.ts";
 import type { Effective } from "../config/resolve.ts";
@@ -99,11 +101,14 @@ export interface LandOptions {
 
 /**
  * Fast-forwards the main branch to `work/<slug>` in the main checkout, with exactly `git -C <repo>
- * -c core.hooksPath=<hooks> -c core.fsmonitor=false merge --ff-only --no-edit --no-autostash
- * --no-overwrite-ignore --end-of-options <sha>`, where `<sha>` is the commit of `work/<slug>` that
+ * -c core.hooksPath=<hooks> -c core.fsmonitor=false -c core.useReplaceRefs=false merge --ff-only
+ * --no-edit --no-autostash --no-overwrite-ignore --end-of-options <sha>`, where `<sha>` is the
+ * commit of `work/<slug>` that
  * the guard scanned, never the branch by name, which the coordinator's own git could move between
  * the scan and the merge, and `<hooks>` is the product repo's own hooks folder (`repoHooks`), with
- * the pins of `pinnedGit`. Returns the line to print. Before any git runs, the workspace must be one
+ * the pins of `pinnedGit`. Returns the lines to print: each security review the docs-and-tests rule
+ * didn't require (`security review[ M<n>]: not required: <why>`, 5.7 item 5), the lane (`lane:
+ * <describeLane>`), then the landing's line. Before any git runs, the workspace must be one
  * `factory-init` made, as `loadConfig` resolved it (`checkRegistered`, rulings S13, S15), at the
  * plugin's migrations (`checkUpgradeState`, R57), and the repo the one it recorded, whose recorded
  * path is the one git is run in (`useRecordedRepo`, S11, S12).
@@ -116,7 +121,17 @@ export interface LandOptions {
  * `not-on-main` when the main checkout isn't on the main branch; `checkout-dirty` when it has
  * anything uncommitted, untracked files included; `no-branch` when `work/<slug>` is missing;
  * `not-fast-forward` when the main branch isn't an ancestor of it; `nothing-to-land` when they are
- * the same commit; and `guard-hit` when the guard's range scan of what would land finds anything
+ * the same commit; `bar-unmet` when the work, over the range scanned and landed (`<tip> ^<old>`,
+ * which `barState` reads by sha, never `work/<slug>` or the main branch by name), doesn't meet its lane's bar (`barState`,
+ * `barUnmet`; spec 5.1.3, S42), naming what is missing (a full lane's plan it can't find is its
+ * `plan` entry), and the bar's own refusals as `barState` throws them (65: `record-unreadable`,
+ * `bad-waiver`, `waiver-unreadable`, `bad-run-record`, `ancestry-unknown`, `bad-config`,
+ * `plan-unpromoted` for a promoted plan file it can't read, and `readPlan`'s `fence-unclosed`,
+ * `task-outside-milestone`, `task-duplicate` and `no-tasks`; 70: `git-failed` for a workspace git
+ * config it can't read the recorded project from), with `git-failed` (70) when `work/<slug>` is at
+ * another commit after the bar than before it (a move and a move back between the two reads isn't
+ * seen, and changes nothing the bar judged);
+ * and `guard-hit` when the guard's range scan of what would land finds anything
  * (the merge gate's own check), naming the count and the kinds of hits only; then the check of the
  * work branch's merges over the range scanned, `<tip> ^<old>` (`workState`, spec 6.4, S31):
  * `unrecorded-merge` for a merge on its first-parent line that `factory-merge` didn't make and
@@ -188,6 +203,19 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
       if (ancestor.status !== 0) throw gitFailed(`git can't compare ${main} with ${branch}`, ancestor);
       if (old === tip) throw refuse("nothing-to-land", `${branch} is at ${main}'s head, ${old.slice(0, 7)}`);
 
+      // The bar (5.1.3, S42), in the same lock and before the guard's scan, through the same pinned git,
+      // judging `tip ^old` by sha: the range scanned and landed, whatever git does to either branch meanwhile.
+      const bar = barState({ workspace: c.workspace, slug: args.slug, c, g, main, l, tip, below: old });
+      const unmet = barUnmet(bar);
+      if (unmet !== undefined) throw refuse("bar-unmet", unmet);
+      // A defence: work/<slug> at another commit after the bar than before it lands nothing. The bar read
+      // `tip` by sha, so a move and a move back between these reads isn't seen here, and changes nothing it judged.
+      const after = commitOf(branchRef);
+      if (after !== tip) {
+        throw new FactoryError("git-failed", `${branch} moved from ${tip.slice(0, 7)} to ${after.slice(0, 7)} while the bar was read`, 70);
+      }
+      const said = [...bar.notRequired.map(notRequiredLine), `lane: ${describeLane(bar)}`];
+
       // The merge gate's own check, on exactly what would land, with the workspace as loadConfig resolved it.
       const hits = scanRange(repo, `${old}..${tip}`, loadPatterns(c.workspace, c, env), env);
       if (hits.length > 0) {
@@ -231,7 +259,7 @@ export function land(args: LandArgs, env: NodeJS.ProcessEnv = process.env, o: La
         const why = `${main} is at ${now.slice(0, 7)}, not ${branch}'s scanned ${tip.slice(0, 7)}`;
         throw new FactoryError("git-failed", why, 70);
       }
-      return `${branch}: landed on ${main}, ${old.slice(0, 7)}..${now.slice(0, 7)}`;
+      return [...said, `${branch}: landed on ${main}, ${old.slice(0, 7)}..${now.slice(0, 7)}`].join("\n");
     },
     o.lockWaitMs,
   );

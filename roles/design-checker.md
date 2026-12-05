@@ -13,6 +13,10 @@ Read the design, in `.factory-input/` (your brief names the file). Read the repo
 
 Find only the questions you'd still need answered before you could plan this well: places where you'd have to guess, and a wrong guess would matter. Skip anything the design explicitly leaves to the builder, anything you could reasonably decide yourself, and nitpicks about wording.
 
+## User experience
+
+The design has a `## User experience` section: who uses the product and how, the flows, each view's states, accessibility, the screens it fits, the copy's voice. When the work has no surface a person uses, the section's first line is `None:` with a reason instead. A section that is missing, or a `None:` with no reason or one the design itself contradicts, is a question for your list.
+
 ## Your report
 
 After the STATUS line, list the questions, ranked, most important first. For each, give the question and why its answer changes the plan. If nothing important is left, write exactly `nothing important left` instead.

@@ -91,11 +91,6 @@ export function writeToken(home: string, text = `${SYNTHETIC_TOKEN}\n`, mode = 0
 /** The test factory's project, named after this process so its run markers are no other process's. */
 export const PROJECT = `demo-${process.pid}`;
 
-export const BUILDER_ROLE =
-  "---\nname: builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
-export const VERIFIER_ROLE =
-  "---\nname: verifier\nkind: reviewer\nclearance: hidden\ncommits: false\n---\n\nYou verify.\n";
-
 export interface Factory {
   home: string;
   repo: string;
@@ -114,8 +109,8 @@ export interface Factory {
 /**
  * A temp HOME, a product repo (on main, with one commit), and a workspace at
  * `~/factories/demo` holding a minimal `factory.md`, a current `factory-version`, the ledger, a
- * brief, and the test roles `builder` (open, commits) and `verifier` (hidden, no commits). `lines`
- * go in the factory block.
+ * brief, and an empty `roles/`: a run of a library role gets the plugin's file, since a workspace
+ * copy of one is a standing compromise (R150). `lines` go in the factory block.
  */
 export function factory(
   t: TestContext,
@@ -134,8 +129,6 @@ export function factory(
   writeCurrentVersion(workspace);
   recordWorkspaceRepo(workspace, repo, gitEnv(home));
   registerWorkspace(workspace, home);
-  writeFileSync(join(workspace, "roles/builder.md"), BUILDER_ROLE);
-  writeFileSync(join(workspace, "roles/verifier.md"), VERIFIER_ROLE);
   const brief = join(workspace, "briefs/t1.md");
   writeFileSync(brief, "# Task 1\n\nAdd a synthetic greeting.\n");
   const bin = installFakeClaude(t, b);

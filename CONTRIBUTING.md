@@ -18,7 +18,7 @@ Both must pass. The tests use temp folders, a temp `HOME` and the stand-ins `cla
 - **No `any`.**
 - **No runtime dependencies.** Dev dependencies are pinned to exact versions.
 - **Each tool parses its flags with `util.parseArgs`** (`strict: true`, `allowPositionals: true`). A usage error prints the usage and exits 64. The README's usage lines must match the code, and a test checks that.
-- **`bin/` holds POSIX sh shims** that run the TypeScript entry point. The exception is `bin/factory-briefing`, which is bash 3.2.
+- **`bin/` holds POSIX sh shims** that run the TypeScript entry point. The exceptions are `bin/factory-briefing` and `bin/factory-gate`, which are bash 3.2.
 - **Logs and records carry ids, codes, counts and durations only,** never the content of briefs, reports or scenarios.
 - **Fixtures are synthetic.** No real personal data in the repo, tests or logs.
 - **Docs use they/them** for people.

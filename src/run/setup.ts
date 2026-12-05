@@ -3,28 +3,36 @@ import type { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
-import { checkRegistered, useRecordedRepo } from "../config/repo-record.ts";
+import { readWaivers, waivedSet, waiverFloor } from "../bar/waivers.ts";
+import { checkRegistered, recordedProject, useRecordedRepo } from "../config/repo-record.ts";
 import {
   ALLOWED_MODEL,
+  EFFORTS,
   FABLE_FALLBACK_EFFORT,
   FABLE_FALLBACK_MODEL,
+  FABLE_MODEL,
   fableImplements,
   fableUnavailable,
+  floorOf,
   honouredCap,
   knownRoles,
   loadConfig,
+  meetsFloor,
+  modelRank,
   parallelMode,
   roleConfig,
   tableAdvice,
   validate,
 } from "../config/resolve.ts";
-import { roleTimeout } from "../config/resolve.ts";
-import type { CapKey, Effective, Effort } from "../config/resolve.ts";
+import { roleBudget, roleStall, roleTimeout } from "../config/resolve.ts";
+import type { Budget, CapKey, Effective, Effort, Floor } from "../config/resolve.ts";
+import type { ClaudeAccountIo } from "../engines/claude.ts";
 import { engineNamed, ENGINES, profileRules } from "../engines/index.ts";
 import type { Engine, EngineRun } from "../engines/engine.ts";
 import { baseText, withBase } from "../guard/scan.ts";
 import { loadPatterns } from "../guard/patterns.ts";
-import { FactoryError } from "../lib/errors.ts";
+import type { PatternSet } from "../guard/patterns.ts";
+import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import type { Layout } from "../lib/paths.ts";
 import { pinnedGit } from "../lib/pinned-git.ts";
@@ -43,8 +51,11 @@ import {
   stageInputs,
 } from "./clone.ts";
 import type { WorkerGone } from "./clone.ts";
+import { whyRunMayLive } from "./control.ts";
 import { workerPathOf, workerSpawnEnv } from "./env.ts";
 import { runMarker, sandboxProfile } from "./profile.ts";
+import { decide, READING_CAP_MS } from "./reserve.ts";
+import type { PlanReserve, ReadingIo } from "./reserve.ts";
 import type { SandboxPaths } from "./profile.ts";
 import { snapshot, WORKER_CONFIG_LIMIT } from "./integrity.ts";
 import type { Snapshot, WorkersFolder } from "./integrity.ts";
@@ -52,6 +63,7 @@ import { openInputs, preflight } from "./preflight.ts";
 import { KINDS, builderRoles, committing, composePrompt, promptSources, resolveRole } from "./roles.ts";
 import type { RoleKind, RolePrompt } from "./roles.ts";
 import { allocateRunId, liveRuns } from "./status.ts";
+import { steerableRun } from "./steer.ts";
 import type { RunRecord } from "./status.ts";
 
 /*
@@ -104,6 +116,16 @@ export interface RunIo {
    * its last look. Nothing unless a test sets it.
    */
   faultAt?: (at: "login-reaped" | "worker-exited" | "close-scrubbed") => void;
+  /** The reserve's clock, in ms since the epoch: `Date.now` unless a test sets it. */
+  nowMs?: () => number;
+  /** What the reserve's sharing check (`sharesCoordinator`) runs `claude auth status` with: `spawnSync`'s unless a test sets it. */
+  accountIo?: ClaudeAccountIo;
+  /** How long the reserve's reading run may take, in ms: `READING_CAP_MS` unless a test sets it. */
+  readingCapMs?: number;
+  /** How often a steerable run's relay looks in its steer folder, in ms: `STEER_LOOK_MS` unless a test sets it. */
+  steerLookMs?: number;
+  /** How long `--steer` waits for the runner's mark, in ms: `STEER_WAIT_MS` unless a test sets it. */
+  steerWaitMs?: number;
 }
 
 /** Everything a run needs, settled before anything is made. */
@@ -128,10 +150,22 @@ export interface Plan {
   sessionId: string;
   /** The run's time cap in minutes (`roleTimeout`, spec 5.1). */
   timeoutMinutes: number;
+  /** The run's stall limit and its source (`roleStall`, spec 5.6.2); the record holds it only where `engine.stallMeaningful`. */
+  stall: { minutes: number; from: string };
+  /** The run's budget (`roleBudget`, spec 5.6.3), the meter stops the run at; undefined when none is set. */
+  budget: Budget | undefined;
   /** The base commit's full id. */
   base: string;
+  /** The run's milestone, work and task: as given, or, for a continue, the old run's (`continueFrom`). */
+  milestone?: string;
+  work?: string;
+  task?: string;
+  /** For a continue (`--continues`): the old run, and whether the base is its head or its base. */
+  continues?: { from: string; took: "head" | "base" };
   brief: string;
   prompt: string;
+  /** The guard's patterns an open role's brief was checked against, which its steers are too (spec 5.6.4); none for a hidden role. */
+  set?: PatternSet;
   /** As given (absolute): staged under their basenames. */
   inputs: string[];
   /** Their real paths, as `preflight` checked them: what staging copies. */
@@ -153,6 +187,8 @@ export interface Plan {
   workers: WorkersFolder | undefined;
   /** The main checkout and the workspace's control files, before anything is made (step 5). */
   before: Snapshot;
+  /** The coordinator's reserve (spec 5.6.7), for a role on the engine sharing its subscription: its line, the move, what the claim writes. */
+  reserve?: PlanReserve;
 }
 
 /**
@@ -286,7 +322,7 @@ function readText(path: string, code: string, what: string): string {
  * role, the run is Opus at `xhigh`, `--effort` set aside, with a note on stderr. Else the effort is
  * `--effort`, else the role's.
  */
-function withFableRule(
+export function withFableRule(
   c: Effective,
   args: RunArgs,
   rc: { model: string; effort: Effort; fableFallback: boolean },
@@ -310,12 +346,41 @@ function withFableRule(
 }
 
 /**
+ * Refuses `below-bar` (65) a library role's run whose model and effort, after the Fable rule, fall
+ * below its floor (`floorOf`, the plugin's defaults' base lines), lowered only by the waivers of the
+ * run's `--work`, read under the project the workspace records (`recordedProject`; none recorded or
+ * no `--work`, none read). A custom role has no floor. The waivers' own refusals are `bad-waiver`
+ * and `waiver-unreadable` (65).
+ */
+function checkBar(c: Effective, args: RunArgs, l: Layout, env: NodeJS.ProcessEnv, model: string, effort: Effort): void {
+  const base = floorOf(c.layers.defaults, args.role);
+  if (base === undefined) return;
+  const project = args.work === undefined ? undefined : recordedProject(c.workspace, env);
+  const events = project === undefined || args.work === undefined ? [] : readWaivers(l, project, args.work);
+  const floor = waiverFloor(waivedSet(events), args.role, base);
+  if (meetsFloor(model, effort, floor)) return;
+  throw refuse("below-bar", `${args.role} at ${belowWhat(model, effort, floor)}; only the owner can lower it, for one work`);
+}
+
+/** What falls short of `floor`, and the floor it falls short of: the effort alone, the model alone, or the pair. */
+function belowWhat(model: string, effort: Effort, floor: Floor): string {
+  const rank = modelRank(model) ?? -1;
+  const floorRank = modelRank(floor.model) ?? 0;
+  const opusOnFable = FABLE_MODEL.test(floor.model) && rank === modelRank("opus");
+  const modelLow = rank < floorRank && !opusOnFable;
+  const effortLow = EFFORTS.indexOf(effort) < EFFORTS.indexOf(floor.effort);
+  if (!modelLow && !opusOnFable) return `${effort} is below its floor, ${floor.effort}`;
+  if (modelLow && !effortLow) return `${model} is below its floor, ${floor.model}`;
+  return `${model} at ${effort} is below its floor, ${floor.model} at ${floor.effort}`;
+}
+
+/**
  * The engine's own id for `model` (`modelId`): none is `model-unmapped`, one outside the model's
  * floor is `model-below-floor`, and one whose verified efforts (`effortsFor`) lack `effort` is
  * `effort-unsupported`. A settings line's fault was reported first, as `bad-config` (`validate`);
  * these are `--model`'s and `--effort`'s.
  */
-function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
+export function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort): string {
   const id = engine.modelId(c, model);
   if (id === undefined) {
     const advice = tableAdvice(engine.name, model);
@@ -329,6 +394,92 @@ function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort
   return id;
 }
 
+/** What a continue takes from the old run's record (spec 5.6.5). */
+export interface Continued {
+  base: string;
+  work?: string;
+  milestone?: string;
+  task?: string;
+}
+
+/**
+ * Refuses `already-continued` (65) when a run in `records` already `continues` run `id`, so a chain
+ * is continued from its newest run and no run's work is left behind.
+ */
+function notContinued(id: string, records: readonly RunRecord[]): void {
+  const by = records.find((r) => r.continues === id);
+  if (by !== undefined) {
+    throw refuse("already-continued", `${by.id} already continues ${id}: continue the newest run of the chain`);
+  }
+}
+
+/**
+ * True when a continue of `old` starts from its head: its branch was brought back with a head, and
+ * its record doesn't say it doesn't commit (a record before 0.4.0 has no `commits`; R124). Only a
+ * committing run's branch is ever fetched, so `fetched` with a `head` already means it committed.
+ */
+const takesHead = (old: RunRecord): old is RunRecord & { head: string } =>
+  old.commits !== false && old.fetched === true && old.head !== undefined;
+
+/**
+ * What a continue of `old` takes from its record (spec 5.6.5, S60): the base is `old`'s brought-back
+ * head when its role commits and its branch came back (`fetched`), else `old`'s own base (it saved
+ * nothing); the work, milestone and task are `old`'s. Refuses (65) `continue-mismatch`, naming the
+ * field, for another role than `old`'s, or a `--work`, `--milestone` or `--task` given that isn't
+ * `old`'s; and `already-continued` when a run in `records` continues `old` already.
+ */
+export function continueFrom(old: RunRecord, args: RunArgs, records: readonly RunRecord[]): Continued {
+  if (args.role !== old.role) {
+    throw refuse("continue-mismatch", `role: ${old.id} is a run of ${old.role}, not of ${args.role}`);
+  }
+  for (const field of ["work", "milestone", "task"] as const) {
+    const given = args[field];
+    if (given !== undefined && given !== old[field]) {
+      throw refuse("continue-mismatch", `${field}: ${old.id}'s ${field} is ${old[field] ?? "none"}, not ${given}`);
+    }
+  }
+  notContinued(old.id, records);
+  return {
+    base: takesHead(old) ? old.head : old.base,
+    ...(old.work !== undefined ? { work: old.work } : {}),
+    ...(old.milestone !== undefined ? { milestone: old.milestone } : {}),
+    ...(old.task !== undefined ? { task: old.task } : {}),
+  };
+}
+
+/**
+ * `given` with what its continue takes from run `id`'s record (`continueFrom`), before the base is
+ * resolved. Refuses (65) `unknown-run` (no such run folder), `bad-run-record` (its record, or any
+ * run's, can't be read for any reason, a link's `record-unreadable` included, as `--close` maps
+ * them: `readRecords`, since any of them may be one that continues it), `run-live`
+ * (it may still live, so its branch could move after this read: `whyRunMayLive`), and
+ * `continueFrom`'s refusals.
+ */
+function continuing(given: RunArgs, id: string, runsDir: string, project: string): { args: RunArgs; continues: NonNullable<Plan["continues"]> } {
+  if (!existsSync(join(runsDir, id))) throw refuse("unknown-run", `no run ${id} in runs/`);
+  let records: RunRecord[];
+  try {
+    records = readRecords(runsDir);
+  } catch (e) {
+    throw refuse("bad-run-record", toFactoryError(e).message);
+  }
+  const old = records.find((r) => r.id === id);
+  if (old === undefined) throw refuse("bad-run-record", `runs/${id} holds no record`);
+  const taken = continueFrom(old, given, records);
+  const live = whyRunMayLive(old, project);
+  if (live !== undefined) throw refuse("run-live", `${live}: stop it first (factory-run --stop)`);
+  return { args: { ...given, ...taken }, continues: { from: id, took: takesHead(old) ? "head" : "base" } };
+}
+
+/**
+ * Refuses `already-continued` (65) when a run already continues the one `plan` continues: called
+ * under the runs' lock, with the id's claim and first record, so of two continues of one run started
+ * together, one is refused.
+ */
+export function checkContinue(plan: Plan): void {
+  if (plan.continues !== undefined) notContinued(plan.continues.from, readRecords(plan.runsDir));
+}
+
 /**
  * Steps 1-5: a workspace `factory-init` made (`checkRegistered`, S13), at the plugin's migrations
  * (`checkUpgradeState`, R57), the settings, the repo the workspace recorded (`useRecordedRepo`,
@@ -336,9 +487,9 @@ function mappedModel(c: Effective, engine: Engine, model: string, effort: Effort
  * base, the folders above the clones, the brief and the inputs, and what an open role never gets
  * (`preflight`). Every refusal here comes before anything is made.
  */
-export function prepare(args: RunArgs, io: RunIo): Plan {
+export function prepare(given: RunArgs, io: RunIo): Plan {
   const l = layout(io.env);
-  const loaded = loadConfig(args.workspace, l);
+  const loaded = loadConfig(given.workspace, l);
   checkRegistered(loaded.workspace, l);
   // Before the settings are checked: a newer workspace's may name what this plugin doesn't know.
   checkUpgradeState(loaded.workspace, l.pluginRoot);
@@ -353,6 +504,10 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   // Before any git runs in it: the repo the workspace recorded, never another, and from here on its
   // recorded path, never factory.md's string (rulings S11, S12).
   const { c, repo } = useRecordedRepo(loaded, setting(loaded, "repo"), io.env);
+  const runsDir = join(c.workspace, "runs");
+  // A continue's base, work, milestone and task, from the old run's record, before any of them is used.
+  const continued = given.continues === undefined ? undefined : continuing(given, given.continues, runsDir, project);
+  const args = continued?.args ?? given;
 
   const role = resolveRole(args.role, c.workspace, l.pluginRoot);
   // Before an id is claimed: a forgotten `--task` can never pass for a fix task (spec 6.4).
@@ -361,8 +516,14 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
   }
   const rc = roleConfig(c, args.role);
   if (!rc.enabled) throw refuse("role-disabled", `roles.${args.role}.enabled is false in this factory`);
-  const engine = engineNamed(rc.engine, engines);
+  const roleEngine = engineNamed(rc.engine, engines);
+  const places = { repo, workspace: c.workspace, codeRoot: setting(c, "sandbox.code-root"), project };
+  const readingIo = (): ReadingIo => readingIoFor(c, l, roleEngine, engines, io, places);
+  const reserve = decide({ c, args, rc, engine: roleEngine, engines, builders, l, io, runsDir, readingIo });
+  // Past the reserve, the run is the alternative's: its engine, model, effort and budget (spec 5.6.7).
+  const engine = reserve?.move?.engine ?? roleEngine;
   const { model, effort, fableFallback } = withFableRule(c, args, rc, engine, builders, io);
+  checkBar(c, args, l, ownerGitEnv(io.env), model, effort);
   const engineModel = mappedModel(c, engine, model, effort);
   if (engine.ready) {
     const state = engine.ready(l, { ...io.env, PATH: workerPathOf(l, io.env, engines) });
@@ -370,13 +531,14 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     if (state.state !== "ok") throw refuse("engine-logged-out", state.why);
   }
   const timeoutMinutes = roleTimeout(c, args.role);
+  const stall = roleStall(c, args.role);
+  const budget = reserve?.move !== undefined ? reserve.move.budget : roleBudget(c, args.role);
 
   const env = ownerGitEnv(io.env);
   checkRepo(repo, env);
   const verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${args.base}^{commit}`];
   const base = run("git", ["-C", repo, ...verify], { env });
   if (base.status !== 0) throw refuse("bad-base", `not a commit in the repo: ${args.base}`);
-  const runsDir = join(c.workspace, "runs");
   if (args.task !== undefined) checkSiblingBase(args, args.task, runsDir, repo, io.env, base.stdout.trim());
 
   const stray = ancestorClaudeMd(join(l.worktreesRoot, project));
@@ -414,7 +576,7 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
       : undefined;
   const sources = promptSources(commonPath, common, role);
   const o = { role, briefText: brief, inputs: args.inputs, workspace: c.workspace, repo, pluginRoot: l.pluginRoot };
-  const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, ...(set ? { set } : {}) });
+  const inputSources = preflight({ ...o, prompt: { text: prompt, sources }, l, ...(set ? { set } : {}) });
   const open = openInputs({ ...o, inputs: inputSources });
   const keptInputs = args.inputs.filter((_, i) => open[i] === true);
   if (args.run !== undefined && existsSync(join(runsDir, args.run))) {
@@ -434,9 +596,16 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     fableFallback,
     sessionId: randomUUID(),
     timeoutMinutes,
+    stall,
+    budget,
     base: base.stdout.trim(),
+    ...(args.milestone !== undefined ? { milestone: args.milestone } : {}),
+    ...(args.work !== undefined ? { work: args.work } : {}),
+    ...(args.task !== undefined ? { task: args.task } : {}),
+    ...(continued !== undefined ? { continues: continued.continues } : {}),
     brief,
     prompt,
+    ...(set ? { set } : {}),
     inputs: args.inputs,
     inputSources,
     keptInputs,
@@ -446,6 +615,51 @@ export function prepare(args: RunArgs, io: RunIo): Plan {
     cap: capFor(c, role),
     workers,
     before,
+    ...(reserve !== undefined ? { reserve } : {}),
+  };
+}
+
+/**
+ * The reserve's reading run's seam (spec 5.6.7): the workers' sandbox and environment, those of a
+ * Claude worker on Sonnet at `low`, working in an empty folder of its own under the project's
+ * worktrees folder, its profile written beside it, with a marker of its own.
+ */
+function readingIoFor(
+  c: Effective,
+  l: Layout,
+  engine: Engine,
+  engines: readonly Engine[],
+  io: RunIo,
+  at: { repo: string; workspace: string; codeRoot: string; project: string },
+): ReadingIo {
+  return {
+    capMs: io.readingCapMs ?? READING_CAP_MS,
+    parent: join(l.worktreesRoot, at.project),
+    wrap(clone, runTmp, profileDir) {
+      const r: EngineRun = { modelId: "sonnet", effort: "low", clone, runTmp, roleFile: join(clone, ".factory-input/role.md"), sessionId: randomUUID() };
+      const marker = runMarker(at.project, `reading-${process.pid}`);
+      const env = workerSpawnEnv(io.env, { runTmp, runId: marker, l, engines, control: engine.controlEnv(r, l) });
+      const { home, pluginRoot, factoriesRoot, worktreesRoot } = l;
+      const sp: SandboxPaths = {
+        home,
+        pluginRoot,
+        factoriesRoot,
+        worktreesRoot,
+        clone,
+        runTmp,
+        repo: at.repo,
+        workspace: at.workspace,
+        codeRoot: at.codeRoot,
+        extraWritable: paths(c, "sandbox.writable"),
+        extraDenyRead: paths(c, "sandbox.deny-read"),
+      };
+      const places = { workspace: at.workspace, codeRoot: at.codeRoot };
+      const profile = sandboxProfile(sp, profileRules(engine, r, l, engines, places), { cloneWritable: true });
+      const file = writeProfile(profileDir, PROFILE_FILE, profile);
+      const program = engine.program ? engine.program(env) : engine.command;
+      if (program === undefined) throw refuse("engine-missing", `no executable ${engine.command} on the workers' PATH`);
+      return { argv: [SANDBOX_EXEC, "-f", file, program], env, marker };
+    },
   };
 }
 
@@ -541,6 +755,7 @@ export function engineRun(plan: Plan, p: Placed, clone = p.clone, runTmp = p.run
     runTmp,
     roleFile: join(clone, ".factory-input/role.md"),
     sessionId: plan.sessionId,
+    ...(steerableRun(plan.role, plan.engine) ? { steered: true } : {}),
   };
 }
 
@@ -575,11 +790,22 @@ export function printPlan(plan: Plan, p: Placed, io: RunIo): number {
     `engine: ${plan.engine.name}`,
     `engine model: ${plan.engineModel}`,
     ...(plan.fableFallback ? ["fable fallback: true"] : []),
+    ...(plan.reserve !== undefined ? [plan.reserve.line] : []),
     ...plan.engine.stage(engineRun(plan, p), plan.prompt).map((f) => `staged: ${f.path}${f.readOnly ? " (read-only)" : ""}`),
-    `base: ${plan.base}`,
+    ...(plan.continues === undefined
+      ? [`base: ${plan.base}`]
+      : [
+          `continues: ${plan.continues.from}`,
+          `base: ${plan.base}  (${plan.continues.from}'s ${plan.continues.took})`,
+          ...(["work", "milestone", "task"] as const).map((k) => `${k}: ${plan[k] ?? "none"}  (from ${plan.continues?.from ?? ""})`),
+        ]),
     `clone: ${p.clone}`,
     `run temp: ${p.runTmp}`,
     `branch: ${plan.role.commits ? p.branch : `${p.branch} (made, never brought back: the role doesn't commit)`}`,
+    plan.budget ? `budget: ${plan.budget.cap} ${plan.budget.unit}  (${plan.budget.from})` : "budget: none",
+    plan.engine.stallMeaningful
+      ? `stall: ${plan.stall.minutes} min  (${plan.stall.from})`
+      : `stall: none  (${plan.engine.name}: silence isn't shown while it runs)`,
     ...plan.inputs.map((input) => `input: ${input}`),
     ...Object.entries(env).map(([key, value]) => `env: ${key}=${plan.engine.secretEnv.includes(key) ? "(withheld)" : value}`),
     `argv: ${JSON.stringify(argv)}`,

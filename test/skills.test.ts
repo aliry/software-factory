@@ -13,6 +13,8 @@ import { loadPatterns } from "../src/guard/patterns.ts";
 import { USAGE as INIT_USAGE, parseInitArgs } from "../src/init/cli.ts";
 import { coordinatorRules, ruleCovers } from "../src/init/permissions.ts";
 import { USAGE as METRICS_USAGE, parseMetricsArgs } from "../src/metrics/cli.ts";
+import { USAGE as BAR_USAGE, parseBarArgs } from "../src/bar/cli.ts";
+import { USAGE as MEMORY_USAGE, parseMemoryArgs } from "../src/memory/cli.ts";
 import { USAGE as PLAN_USAGE, parsePlanArgs } from "../src/plan/cli.ts";
 import { MILESTONE_ID, ROLE_NAME, RUN_ID_FORM, USAGE as RUN_USAGE, WORK_SLUG, parseFactoryRunArgs } from "../src/run/args.ts";
 import { USAGE as TALLY_USAGE, parseTallyArgs } from "../src/board/cli.ts";
@@ -22,7 +24,7 @@ import { MERGE_USAGE, parseMergeArgs } from "../src/merge/cli.ts";
 import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
 import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
-import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
+import { METRICS_HEADER_050 } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
 import { layout } from "../src/lib/paths.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { preflight } from "../src/run/preflight.ts";
@@ -87,6 +89,7 @@ const SAMPLES: Record<string, string> = {
   size: "small",
   scope: "services/api",
   "decision-id": "D0001",
+  tags: "auth,ui",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -99,6 +102,8 @@ const PARSERS: Record<string, (argv: string[]) => unknown> = {
   "factory-guard": parseGuardArgs,
   "factory-config": parseConfigArgs,
   "factory-metrics": parseMetricsArgs,
+  "factory-bar": (argv) => parseBarArgs(argv, "/samples/workspace"),
+  "factory-memory": (argv) => parseMemoryArgs(argv, "/samples/workspace"),
   "factory-plan": parsePlanArgs,
   "factory-tally": parseTallyArgs,
   "factory-branch": (argv) => parseBranchArgs(argv, "/samples/workspace"),
@@ -322,7 +327,7 @@ test("every command line in a fenced block of skills/, roles/, trial/ or the REA
 
 test("the README gives each tool's usage line as the tool prints it", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
-  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
+  const usages = [RUN_USAGE, INIT_USAGE, GUARD_USAGE, CONFIG_USAGE, METRICS_USAGE, BAR_USAGE, MEMORY_USAGE, PLAN_USAGE, TALLY_USAGE, BRANCH_USAGE, LAND_USAGE, MERGE_USAGE, PUSH_USAGE, DEPLOY_USAGE, UPGRADE_USAGE];
   usages.push(BRIEFING_USAGE);
   for (const usage of usages) {
     assert.ok(readme.includes(`${usage}\n`), `the README doesn't give ${usage.split("\n")[0] ?? ""}`);
@@ -514,18 +519,16 @@ const STANDING_RULES = [
   "use they/them for people",
 ];
 
-/** The check-in's prompt, word for word as the plan's ruling R85 has it (review fixes and versioning, spec 5.1). */
+/**
+ * The check-in's prompt, word for word: one form at both `auto-resume` settings (spec 9, For the owner 10b
+ * and 10c), the idle count and the notify-only form gone.
+ */
 const CHECK_IN_PROMPT =
-  'Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", ' +
-  "restarting limit-stopped runs whose reset has passed; continue if nothing waits on the owner. " +
-  "If no run is live or limit-stopped, or this is the third check-in in a row " +
-  "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
-
-/** The check-in's prompt at `auto-resume: off`: it notifies, and starts, restarts or continues nothing. */
-const NOTIFY_CHECK_IN_PROMPT =
-  "Factory check-in for <workspace>, notify only: run factory-briefing; ledger each run that ended; tell the owner in one line what finished " +
-  "and what you would do next; start, restart or continue nothing. If no run is live, or this is the third check-in in a row at which " +
-  "no run ended, delete this check-in with CronDelete and say so in one line.";
+  'Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", silent runs included, ' +
+  "restarting limit-stopped runs whose reset has passed or that moved (a `reserve` in its record), once per task (supervision.md); " +
+  "continue if nothing waits on the owner. At auto-resume off, handle each flagged run as runs.md says, recovering a stuck run of " +
+  "the same task included, start, restart or continue nothing else, and tell the owner in one line what you found and did. " +
+  "If no run is live or limit-stopped, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
 /** The decision log's line form (spec 13.5, R76): an id, a class and who decided. */
 const DECISION_FORMAT = "- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>";
@@ -558,29 +561,27 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
   assert.equal(body.includes("## Rulings"), false, "SKILL.md still has a Rulings section");
 });
 
-test("the check-in acts at auto-resume: on, only notifies at off, and a limit stop waits for the owner at off", () => {
+test("one check-in at both auto-resume settings: it supervises at off, starts no new work there, and a limit stop waits for the owner", () => {
   const files: [string, string, string[]][] = [
     [
       "SKILL.md",
       coordinatorFile("SKILL.md"),
       [
         CHECK_IN_PROMPT,
-        NOTIFY_CHECK_IN_PROMPT,
         "factory-config get auto-resume",
         "CronList",
         "CronDelete",
-        "check-in-idle",
         "never polled",
-        "while any run is live, make the check-in too, but a notify-only one",
-        "it starts, restarts and continues nothing",
-        "no one-shot at a reset",
-        // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
-        "first, when CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete, whether a run is live or not: at `off` it must never fire.",
-        "At `off`, an acting check-in CronList shows is deleted whenever you see it, a run live or not.",
-        "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
-        "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
-        "A listed check-in of the other kind is deleted with CronDelete first.",
-        "turned `off`, delete the acting check-in with CronDelete",
+        "make the check-in with CronCreate, at both `auto-resume` settings",
+        "`*/20 * * * *`",
+        "don't add a second check-in for this workspace",
+        "A fire while a run is live is the silence watch",
+        "starts, restarts or continues nothing else",
+        "Make no one-shot at a reset",
+        "A usage reset gets a one-shot check-in of its own",
+        "Once no run is live or limit-stopped",
+        "Starting a run makes the check-in when CronList shows none for this workspace.",
+        "the check-in stays as it is, since its prompt reads the setting at each fire",
       ],
     ],
     [
@@ -593,10 +594,11 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "### At `auto-resume: off`",
         "nothing restarts until",
         "when the owner asks where things stand",
-        "At `off` it only notifies",
-        "No one-shot, and the check-in only notifies",
-        "Starting a run makes it when CronList shows none of that kind for this workspace",
-        "A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.",
+        "at a check-in, for a flagged run (the coordinator skill, step 4)",
+        "lasts while any run is live or limit-stopped, at both settings of `auto-resume`",
+        "At `off` it handles each flagged run as this file says, recovering a stuck run of the same task included",
+        "No one-shot at the reset",
+        "Starting a run makes it when CronList shows none for this workspace.",
       ],
     ],
     [
@@ -604,8 +606,9 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
       coordinatorFile("references/learning.md"),
       [
         "A change of `auto-resume`",
-        "a run that hangs",
-        "at `off`, nothing spends the owner's usage pool while they are away, though a notify-only check-in still tells them what finished while a run is live",
+        "The check-in supervises at both settings",
+        "a check-in runs every 20 minutes while a run is live or limit-stopped at both",
+        "at `off`, no new work spends the owner's usage pool while they are away",
       ],
     ],
     ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
@@ -613,14 +616,36 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
       "trial/onboarding/runbook.md",
       readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8"),
       [
-        "While a run is live it shows one check-in, the notify-only one (its prompt starts `Factory check-in for <workspace>, notify only`); right after the stop and at the end it shows none.",
-        "At no point is there an acting check-in or a one-shot job.",
+        "it shows one check-in, every 20 minutes (its prompt starts `Factory check-in for <workspace>:`); at the end it shows none.",
+        "At no point is there a one-shot job.",
       ],
     ],
     ["README.md", readFileSync(join(root, "README.md"), "utf8"), ["auto-resume"]],
   ];
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+  }
+});
+
+test("the notify-only check-in and the idle count are gone from the coordinator skill (For the owner 10c)", () => {
+  const docs: [string, string][] = [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ["trial/onboarding/runbook.md", readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8")],
+  ];
+  for (const [name, text] of docs) {
+    for (const gone of ["notify-only", "notify only", "check-in-idle", "third check-in in a row", "it only notifies"]) {
+      assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("SKILL.md's tools line names factory-bar and factory-memory, and factory-run's --peek, --continues and --steer", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  for (const name of ["`factory-bar`", "`factory-memory`", "`--peek`", "`--continues`", "`--steer`", "[supervision.md](references/supervision.md)"]) {
+    assert.ok(tools?.includes(name), `the tools line doesn't name ${name}`);
   }
 });
 
@@ -647,8 +672,28 @@ test("the old check-in wording is gone: no line says there is no check-in at off
       "nothing is scheduled",
       "**No check-in.**",
       "At no point is there a check-in",
+      "only tells you what finished",
     ]) {
       assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("the check-in lasts while a run is live or limit-stopped, in the owner's docs as in the skill (final fix wave)", () => {
+  const docs: [string, string][] = [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ...["README.md", "defaults/factory.md", "templates/profile.md"].map((f): [string, string] => [f, readFileSync(join(root, f), "utf8")]),
+    // The 0.5.0 entry only: an older release's entry says what that release did.
+    ["CHANGELOG.md", (readFileSync(join(root, "CHANGELOG.md"), "utf8").split(/^## 0\.4\.0/m)[0] ?? "")],
+  ];
+  const short = /(?:while (?:any|a) run is live|once no run is live)(?! or limit-stopped)/;
+  for (const [name, text] of docs) {
+    for (const sentence of text.split(/(?<=\.)\s+/)) {
+      if (!/check-in|CronDelete/.test(sentence)) continue;
+      const m = short.exec(sentence);
+      // A run's completion notice handled while another is live is the briefing's, not the check-in's span.
+      if (m !== null && !/another run is live/.test(sentence)) assert.fail(`${name} gives the check-in a shorter span: ${sentence.slice(0, 160)}`);
     }
   }
 });
@@ -873,6 +918,10 @@ test("the coordinator's references for runs, briefs and the ledger exist and are
 
 /** The lifecycle references, each with words it must hold (plan Tasks 18 and 19). */
 const LIFECYCLE: [ref: string, anchors: string[]][] = [
+  // The 0.5.0 references (spec 9); their rulings are pinned in test/skill-bar.test.ts.
+  ["quality-bar.md", ["## The standard", "## The lanes", "## Waivers", "## Severities and triage"]],
+  ["memory.md", ["## The kinds and sources", "## Clearance", "## What memory can't do"]],
+  ["supervision.md", ["## A silent run", "## Budgets", "## Steering", "## Continuing", "## The reserve"]],
   [
     "design-phase.md",
     [
@@ -1067,7 +1116,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "command-line harness",
       // A raise of the time cap is the owner's (R94), and the factory's design states a rough cost (spec 9.1, R75).
       "timeout.minutes",
-      "4 runs, plus 2 per fix round",
+      "5 runs, plus 2 per fix round",
       // The remote proposed once, at the factory's design, and the owner's list of private ones (Task 35).
       "push.private-remotes",
       "gh repo view",
@@ -1120,7 +1169,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "factory-config get intake.default-size",
       "write a change note",
       "--work <slug>",
-      "four runs",
+      "five runs",
       "propose `medium`",
       "onboarding's landing doesn't count",
       // Task 20's review: the first merge's grep, a re-survey, the `Not small:` path, the push.
@@ -1155,7 +1204,9 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "The rest go by their class: a minor one is yours, as a decision",
       "autonomy-window",
       "factory-config get board.size",
-      "briefs/decision-<decision-id>.md",
+      // Each seat has its own copy of the brief, so its notes are its own (Task 33 fix 2).
+      "briefs/decision-<decision-id>-<seat>.md",
+      "the same brief body and the same inputs",
       "reviews/decisions/<decision-id>/",
       "factory-tally reviews/decisions/<decision-id>/tally.md",
       "replaces D<NNNN>",
@@ -1172,7 +1223,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "the owner's alone",
       "rm <workspace>/autonomy-window",
       // Round 2's brief repeats round 1's words, so the guard drops a report's restatement (PF12).
-      "briefs/decision-<decision-id>-r2.md",
+      "briefs/decision-<decision-id>-<seat>-r2.md",
       "repeats round 1's question and options word for word",
       // An added option forces round 2 and gets a label of its own (Tasks 26 and 27).
       "An option added in round 1 forces round 2, even after a unanimous round 1",
@@ -1211,10 +1262,10 @@ test("learning.md lets raises follow autonomy, with no step limit, and gives hid
   }
 });
 
-test("the model rule says only the owner lowers a model, and a raise is a small change (Task 37 fix round 1)", () => {
+test("the model rule says only the owner's waiver lowers a model, and a raise is a small change (Task 37 fix round 1; spec 9)", () => {
   const link = "[learning.md]";
   const skill = coordinatorFile("SKILL.md");
-  for (const anchor of ["Only the owner lowers a model", "a raise is a small change", `${link}(references/learning.md)`]) {
+  for (const anchor of ["Only the owner's waiver, for one work, lowers a model or an effort", "a raise is a small change", `${link}(references/learning.md)`]) {
     assert.ok(skill.includes(anchor), `SKILL.md doesn't say ${anchor}`);
   }
   const runs = coordinatorFile("references/runs.md");
@@ -1274,11 +1325,15 @@ test("the board's brief and runs, the new level names, and the digest in the end
   const briefs = coordinatorFile("references/briefs.md");
   for (const anchor of [
     "## The decision board",
-    "briefs/decision-<decision-id>.md",
+    "briefs/decision-<decision-id>-<seat>.md",
+    "the same brief body and the same inputs",
     // PF12: round 2's brief repeats round 1's words, so the guard drops a report's restatement of them.
-    "briefs/decision-<decision-id>-r2.md",
+    "briefs/decision-<decision-id>-<seat>-r2.md",
+    // Task 33 fix 2: each seat's copy gets that seat's notes, since every seat starts at once.
+    "factory-memory brief --role board-<seat> --work <slug> --tags <tags> --append briefs/decision-<decision-id>-<seat>.md",
     "repeats round 1's question and options word for word",
-    "`preferences.md`",
+    // 0.5.0: the seats' notes come from the memory, never preferences.md (spec 9).
+    "`--role board-<seat>`",
   ]) {
     assert.ok(briefs.includes(anchor), `briefs.md doesn't say ${anchor}`);
   }
@@ -1290,10 +1345,17 @@ test("the board's brief and runs, the new level names, and the digest in the end
     );
   }
 
+  // Task 33 fix 2: one shared file can't hold each seat's own notes at once.
+  for (const name of ["briefs.md", "decisions.md", "runs.md"]) {
+    const text = coordinatorFile(`references/${name}`);
+    assert.ok(!text.includes("briefs/decision-<decision-id>.md"), `${name} still names one shared board brief`);
+    assert.ok(!text.includes("briefs/decision-<decision-id>-r2.md"), `${name} still names one shared round-2 brief`);
+  }
+
   const runs = coordinatorFile("references/runs.md");
   for (const anchor of [
-    "factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --input preferences.md",
-    "factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh --input preferences.md",
+    "factory-run board-product --brief briefs/decision-<decision-id>-product.md --base work/<slug> --work <slug>\n",
+    "factory-run board-risk --brief briefs/decision-<decision-id>-risk.md --base work/<slug> --work <slug> --model opus --effort xhigh\n",
     "every seat's run adds `--milestone <milestone>`",
     "  - decision board seats:",
     // Task 24's review: after a timeout, the line goes into the brief whether the role commits or not.
@@ -1732,13 +1794,13 @@ test("ledger.md gives every format the coordinator writes", () => {
     "reviews/decisions/<decision-id>/",
     "read as unclassified",
     "| id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |",
-    // The 0.2.0 header (R86, PF8), as migration 0001 writes it.
-    METRICS_HEADER,
+    // The 0.5.0 header, as migration 0003 writes it (spec 9).
+    METRICS_HEADER_050,
     "light-lane row puts its slug in the first column",
     "`<run-id> stopped: <why>`",
     "design-v2: promoted 1a2b3c4",
     "design-v1: superseded by v2",
-    "preferences.md",
+    "## `memory/memory.md`",
     "tentative",
     "factory-changes.md",
     "— onboarding: started",
@@ -2030,6 +2092,9 @@ test("the allow rules cover every command in the coordinator skill's sh blocks",
 const SETTING_SPAN =
   /^(?:project|repo|stage|shape|push\.remote|main-branch|autonomy|auto-resume|scope|size|(?:gates|roles|parallel|fix-rounds|scenarios|security|sandbox|guard|promote|stages|budget)\.[a-z0-9.-]+): /;
 
+/** A settings span that turns a check off: a standing compromise wherever it stands (spec 6.2). */
+const TURNS_CHECK_OFF = /^(?:security\.review-designs: false|scenarios\.depth: none)$/;
+
 /**
  * A temp workspace (and HOME, and repo folder) holding learning.md's sample role files in `roles/`,
  * with `lines` as its factory.md, over `project: sample-app` and `repo: <repo>` unless `lines` sets
@@ -2082,7 +2147,13 @@ test("learning.md's settings lines and sample role files pass factory-config che
   for (const span of spans) {
     if (span.includes("<")) continue;
     const { problems } = sampleWorkspace(t, [span], roleFiles);
-    assert.deepEqual(problems, [], `learning.md's \`${span}\` fails the check`);
+    // A span that turns a check off is the one standing compromise, for its own key (spec 6.2).
+    const key = span.slice(0, span.indexOf(": "));
+    const expected = TURNS_CHECK_OFF.test(span)
+      ? [`standing-compromise: ${key} = ${span.slice(key.length + 2)}  (project)`]
+      : [];
+    const got = problems.map((p) => p.replace(/\): .*$/, ")"));
+    assert.deepEqual(got, expected, `learning.md's \`${span}\` fails the check`);
   }
 
   // The open samples are checked under the first block's settings, its guard.extra-phrases included.
@@ -2950,22 +3021,24 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(c17.includes(`Re-run it after a Copilot CLI upgrade, before a Copilot role runs on the new version; a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
 
-test("0.4.0 is released: the changelog dates it, starting with its Upgrade line for 0002-merge-tool, and the README's Status names it, with the trial the owner's", () => {
+test("0.5.0 is released: the changelog dates it, starting with its Upgrade line for 0003-quality-and-memory, and the README's Status names it, with the trial the owner's", () => {
   const changelog = readRepo("CHANGELOG.md");
-  const heading = /^## 0\.4\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
-  assert.ok(heading, "the changelog has no `## 0.4.0 (<YYYY-MM-DD>)` heading");
+  const heading = /^## 0\.5\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
+  assert.ok(heading, "the changelog has no `## 0.5.0 (<YYYY-MM-DD>)` heading");
   assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
   const section = sectionOf(changelog, heading[0]).trimStart();
-  assert.ok(section.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
-  assert.ok((section.split("\n")[0] ?? "").includes("`0002-merge-tool`"), "the 0.4.0 Upgrade line doesn't name 0002-merge-tool");
-  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0001 and 0002 was added: its release needs its Upgrade line");
+  assert.ok(section.startsWith("- **Upgrade**"), "the 0.5.0 section doesn't start with its Upgrade line");
+  const upgrade = section.split("\n")[0] ?? "";
+  assert.ok(upgrade.includes("`0003-quality-and-memory`"), "the 0.5.0 Upgrade line doesn't name 0003-quality-and-memory");
+  for (const stricter of ["`security.review-docs-and-tests: true`", "`builders.truth-edits: refuse`", "`parallel.start: wave`"]) {
+    assert.ok(upgrade.includes(stricter), `the 0.5.0 Upgrade line doesn't name a default that now checks less, with its stricter setting ${stricter} (CONTRIBUTING, Making a release, step 3)`);
+  }
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts", "0003-quality-and-memory.ts"], "a migration other than 0001, 0002 and 0003 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
-  assert.ok(status.startsWith("Version 0.4.0."), "the README's Status doesn't start `Version 0.4.0.`");
-  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.4.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
-  assert.equal(status.includes("0.3.0 is a release candidate"), false, "the README's Status still names 0.3.0 as a release candidate");
-  assert.ok(status.includes("0.4.0: the same plan run under `parallel.mode: auto` and under `off` as the control, with a short Copilot leg, workers on GitHub's Copilot CLI."), "the README's Status doesn't say what the owner's trial runs");
-  assert.ok(status.includes("The end-to-end trial's kit, with its Copilot leg, is in [trial/](trial/runbook.md); the parallel run and its control are set up as the parallel workers' design, section 10.4, describes ([docs/design/2026-11-30-parallel-workers.md](docs/design/2026-11-30-parallel-workers.md))."), "the README's Status doesn't point to the trial kit and to section 10.4 for the parallel run");
-  assert.ok(status.includes("Workers on GitHub's Copilot CLI, described below, came in 0.3.0, and parallel tasks in 0.4.0 (see the [changelog](CHANGELOG.md)); both wait for the owner's trial: no real Copilot run, and no parallel run, has yet gone through the factory as a whole (C17, the Keychain probe, has passed once: see above)."), "the README's Status doesn't say that no real Copilot run and no parallel run has gone through the factory");
+  assert.ok(status.startsWith("Version 0.5.0."), "the README's Status doesn't start `Version 0.5.0.`");
+  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.5.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
+  assert.equal(status.includes("to run on this release candidate, 0.4.0"), false, "the README's Status still names 0.4.0 as the release candidate");
+  assert.ok(status.includes("as the learning and capabilities design, section 10.4, sets it up and judges it ([docs/design/2026-12-01-learning-and-capabilities.md](docs/design/2026-12-01-learning-and-capabilities.md))"), "the README's Status doesn't point to section 10.4 for the owner's trial");
 });
 
 test("C17's one PASS is recorded with its conditions, and no doc claims more of it", () => {
@@ -3222,7 +3295,7 @@ test("the README covers parallel workers: the keys, the waves, the plan's lines,
     "- **Per workspace.** The caps and the count of live runs are one workspace's",
     "two factories on one Mac double the runs and share its CPU",
     "- **CPU.** ",
-    "the suite run that closes a wave runs with no other builder of the workspace live",
+    "the quiet suite run, at a wave's end with `parallel.start: wave` or at the milestone's last head with `eager`, runs with no other builder of the workspace live",
     "- **Disk.** Each live builder holds a clone, its installed dependencies and its caches",
     "a disk that fills fails a run",
   ]) {
@@ -3304,4 +3377,354 @@ test("the changelog's 0.4.0 section starts with its Upgrade line and names each 
 test("design.md's section 15 points to the parallel workers' design as item 12", () => {
   const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
   assert.match(changes, /^12\. \*\*Parallel workers \(2026-11-30\)\.\*\* \[2026-11-30-parallel-workers\.md\]\(2026-11-30-parallel-workers\.md\)/m);
+});
+
+/** The body of each fenced `sh` block of `text`. */
+function shBlocks(text: string): string[] {
+  return [...text.matchAll(/^\s*```sh\n([\s\S]*?)^\s*```/gm)].map((m) => m[1] ?? "");
+}
+
+test("no sh block runs an owner-gated command, and no allow rule covers one (S62)", () => {
+  const files = ["SKILL.md", ...readdirSync(join(root, COORDINATOR, "references")).map((f) => `references/${f}`)];
+  for (const rel of files) {
+    for (const block of shBlocks(coordinatorFile(rel))) {
+      assert.doesNotMatch(block, /factory-bar waive|factory-memory owner/, `${rel} has a gated command in an sh block`);
+    }
+  }
+  const rules = coordinatorRules({ workspace: "/samples/workspace", repo: "/samples/repo", integration: "/samples/worktrees/sample-app/integration", hooks: "/samples/repo/.git/hooks" });
+  for (const cmd of ['factory-bar waive samplework security-review --said "skip it"', 'factory-memory owner add --roles all --said "x" --body "x"']) {
+    assert.equal(
+      rules.some((r) => ruleCovers(r, cmd)),
+      false,
+      `an allow rule covers the gated ${cmd}`,
+    );
+  }
+});
+
+test("the README, the changelog and the design say what 0.5.0 adds", () => {
+  // A heading's section, up to the next heading of its level or higher.
+  const under = (text: string, start: string): string => {
+    const at = text.indexOf(start);
+    assert.ok(at >= 0, `no ${start}`);
+    const level = (/^#+/.exec(start)?.[0] ?? "#").length;
+    const rest = text.slice(at + start.length);
+    const next = rest.search(new RegExp(`^#{1,${level}} `, "m"));
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+  const flat = (text: string): string => text.replace(/\s+/g, " ");
+  const says = (where: string, text: string, anchors: readonly string[]): void => {
+    const body = flat(text);
+    for (const anchor of anchors) assert.ok(body.includes(anchor), `${where} doesn't say ${anchor}`);
+  };
+  const readme = readRepo("README.md");
+  // Which engines flag silence, meter and take a steer, from each engine's shipped constants.
+  const named = (e: (typeof ENGINES)[number]): string => e.name.charAt(0).toUpperCase() + e.name.slice(1);
+  const names = (pick: (e: (typeof ENGINES)[number]) => boolean): string => ENGINES.filter(pick).map(named).join(" and ");
+  const silent = names((e) => e.stallMeaningful);
+  const metered = names((e) => e.metered.length > 0);
+  const steered = names((e) => e.steerable);
+  assert.ok(silent && metered && steered, "an engine fact names no engine; rewrite the anchors below");
+  const silenceLine =
+    ENGINES.length === 2 && ENGINES.every((e) => e.stallMeaningful)
+      ? `Silence is flagged on both engines, ${silent}`
+      : `Silence is flagged only on ${silent}`;
+  const unmetered = ENGINES.filter((e) => e.metered.length === 0).map((e) => `${named(e)} meters nothing yet`);
+
+  const how = under(readme, "## How it works");
+  says("How it works", how, [
+    // The bar (spec 11).
+    "**The quality bar.**",
+    "derived from the records",
+    "the full lane",
+    "the light lane",
+    "the survey lane",
+    "The floor is each library role at its default model and effort",
+    "Only you lower the bar, for one work, by a waiver",
+    // Learning, rewritten for the memory.
+    "**Learning and memory.**",
+    "four kinds: `owner`, `lesson`, `works` and `fact`",
+    "There are two stores, append-only and written only through `factory-memory`",
+    "The shared store holds only your own entries, and only your prompt writes it",
+    "Lessons are followed",
+    "Nothing in memory grants",
+    // A live run (5.6).
+    "**A live run.**",
+    silenceLine,
+    "The flag stops nothing",
+    "`factory-run --peek`",
+    "never reads a live run's log",
+    "A budget is yours, set in your profile, in the engine's units, and none is set by default",
+    `Only ${metered}'s runs are metered`,
+    ...unmetered,
+    "`factory-run --steer`",
+    "one way, to the roles that make and never a check",
+    `Only ${steered}'s runs take a steer`,
+    "`--continues`",
+    // The reserve (5.6.7).
+    "**The coordinator's reserve.**",
+    "keeps back the last 20% of the coordinator's Claude subscription for the coordinator",
+    "it moves only new runs",
+    "an engine you set up, that is logged in",
+    "at or above its floor",
+    "can hold its budget",
+    "Where you have set up no other subscription, it does nothing",
+    "Live runs go on to the limit",
+    "several runs may start on one reading",
+    "a role with nowhere to go keeps starting on Claude",
+    "about 18,000 input tokens",
+    "the probe's four runs together, two reading runs and two worker runs, moved the five-hour window one point",
+    "two `claude auth status` calls, at most once per 10 minutes under `auto`",
+    // The pace defaults (5.7).
+    "**The pace defaults.**",
+    "Rulings at once: when every open finding",
+    "Truth edits: a builder may correct a doc or test line its own change made false",
+    "Owner steps early: the coordinator asks you for each step that is yours",
+    "The eager start: under `parallel.mode: auto`, a task starts as soon as",
+    "under `parallel.mode: auto`",
+    "No security review of a range of docs and tests only",
+    "by file type as well as name and place",
+    "instruction files are code",
+    "`builders.truth-edits: refuse`",
+    "`parallel.start: wave`",
+    "`security.review-docs-and-tests: true`",
+    // Shapes and stages, and the light lane's runs.
+    "`prototype`, `tool` and `exploring` turn nothing off",
+    "That is five runs",
+    "the survey is reviewed at every size",
+    "`critical` adds deeper scenarios and a board of five",
+    "every shape gets a security review of each design",
+    // The waves under each `parallel.start`.
+    "with `parallel.start: wave`, the wave closes once a suite run at its final head passes with no other builder live",
+    "with `eager`, the default, a task starts once every task it depends on has merged and that head's suite run passed, and the quiet suite run is at the milestone's last head",
+  ]);
+  assert.ok(!flat(how).includes("adds a security review of every design"), "How it works still says only critical has a design's security review");
+  assert.ok(!flat(how).includes("turn some of those off"), "How it works still says a shape turns checks off");
+  assert.ok(!flat(how).includes("in `preferences.md`"), "How it works still keeps preferences in preferences.md");
+  assert.ok(!flat(how).includes("4 output tokens, one point of the five-hour window"), "How it works still credits the reading run with the whole rise");
+
+  says("The tools", under(readme, "## The tools"), [
+    "`usage-reserved`",
+    "`factory-memory`",
+    "`--peek`",
+    "`--steer`",
+    "`--continues`",
+    "`--supervision`",
+    "exit 4",
+  ]);
+
+  const config = under(readme, "## Configuration");
+  says("Configuration", config, [
+    "**The floor.**",
+    "at or above the plugin's default, at every layer, your profile included",
+    "`standing-compromise`",
+    "`memory.brief-entries`",
+    "`memory.brief-bytes`",
+    "`memory.fact-days`",
+    "no copy of a library role",
+    "`roles/<name>.add.md`, for the architect or the builder only",
+    "`prototype`, `tool` and `exploring` turn nothing off",
+    "`stall.minutes`",
+    "`roles.<role>.stall-minutes`",
+    "`roles.<role>.run-budget`",
+    "`engines.<engine>.run-budget`",
+    "`budget-unmetered`",
+    "`budget-outside-profile`",
+    "`reserve.at`",
+    "`reserve.engines`",
+    "`engines.claude.account`",
+    "`reserve-outside-profile`",
+    "a worker's rewrite of the workers' Claude folder changes what `claude auth status` prints there, so `auto` counts as shared",
+    "set `separate` when the workers log in to another Claude account",
+    "when the coordinator or the workers run on a cloud provider",
+    "the workers' account is used to its limit",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+    "the strictest value wins",
+    "list in `security.prompt-files` any file your product feeds to a model",
+    "a 20-minute check-in while any run is live or limit-stopped, at both settings",
+  ]);
+  assert.ok(!config.includes("override one of the plugin's"), "Role files still lets a workspace override a library role");
+  assert.ok(!config.includes("deletes itself"), "auto-resume still says the check-in deletes itself");
+
+  says("Updating", under(readme, "### Updating"), [
+    "**Before the upgrade to 0.5.0,**",
+    "`factory-config check`",
+    "`standing-compromise`",
+    "since the upgrade won't touch your profile",
+    "`0003-quality-and-memory`",
+    "an additions file",
+    "every other role copy",
+    "`imported preference, not confirmed`",
+    "the folders it makes",
+  ]);
+
+  says("Stopping", under(readme, "## Stopping, pausing and removing"), [
+    "**A budget stop**",
+    "the record's `spent`",
+    "keeps only committed work",
+  ]);
+
+  const asks = under(readme, "### The commands that ask");
+  const quote = sectionOf(readRepo("docs/design/2026-12-01-learning-and-capabilities.md"), "## 11.");
+  const from = quote.indexOf("each asks you, once per statement");
+  const to = quote.indexOf("asks `y`.", from) + "asks `y`.".length;
+  assert.ok(from >= 0 && to > from, "spec 11 lost its quoted paragraph");
+  says("The commands that ask", asks, [
+    "`factory-bar waive`",
+    "`factory-memory owner`",
+    quote.slice(from, to).replace(/^e/, "E"),
+    "`ln -s`",
+    "`python3 -c`",
+    "a hard `ln`",
+    "Probe Q32 (Claude Code 2.1.335; its hard-link routes, 2.1.336)",
+    "as direct writes to decline",
+    "one small shell on every Bash call of every session that loads the plugin",
+    "starts node only in a factory workspace for a gated command",
+    "a yes given more than 10 minutes after the prompt is refused",
+    "a declined command's token stays valid for those 10 minutes",
+    "`factory-bash-check`",
+    "a `deny` from either wins",
+    "a `PermissionRequest` hook: held by the ask",
+    "another `PreToolUse` hook answering `allow`: held by the ask",
+    "answering `defer`: not run",
+    "the sandbox's auto-allow: held by the ask",
+    "`--permission-prompt-tool`: ran unanswered",
+    "another plugin's hooks, a skill's or an agent's, or managed settings",
+    "never auto-approve a `factory-bar` or `factory-memory` prompt, by any means",
+    "A `--settings` file on the session's command line is refused, hook or not",
+    "The IDE extension and the desktop app are unverified",
+  ]);
+
+  const security = under(readme, "## Security model and known limits");
+  for (const n of [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70]) {
+    assert.ok(security.includes(`- **S${n}.** `), `the security model has no S${n} line`);
+  }
+  says("the security model", security, [
+    "**Clearance follows what the coordinator names.**",
+    "**The owner gate can't see**",
+    "`factory-briefing --take-lease`",
+    "managed settings",
+    "**Some controls are prose.**",
+    "**A retired hidden entry stays in the guard set.**",
+    "**Role files can contradict the plugin.**",
+    "**A subagent's silence and spend.** Probe Q30 found a subagent's messages reach the stream (Claude Code 2.1.336); if a later version stops sending them",
+    "**`bar-unmet` checks that the checks ran.**",
+    "**A shared owner entry reaches every factory.**",
+    "**A budget holds per run.**",
+    "**A budget is overshot.** By what a worker spends between two usage events, plus the 10 seconds a stop gives it, and a line over 1 MiB counts only in the final account.",
+    "**A busy loop isn't silence.**",
+    "**A stop loses uncommitted work.**",
+    "**A steer's weight is its words.**",
+    "**One probe changes how the roles that make start.**",
+    "**The reserve sees usage late and in part.**",
+    "**A live run isn't moved.**",
+    "**The reading runs spend the shared subscription.**",
+    "**The account compare rests on Q34 and `claude auth status`.**",
+    "**The coordinator can still leave a role with no alternative.**",
+    "**A limit or a refused login the records don't show.**",
+    "**The reserve reads only the five-hour and weekly windows.**",
+    "**A doc or a test can be code to the product.**",
+    "**A hard link.**",
+    "**A declined command's token.**",
+    "**The `factory-gate` deny is a text match.**",
+    "once more at each wave's end with `parallel.start: wave`, or at the milestone's last head with `eager`, with no other builder live",
+    "that head's suite run passed. The quiet suite run is at the milestone's last head.",
+  ]);
+  assert.ok(!flat(security).includes("once more at each wave's end, with no other builder live"), "S33 still has a wave's end under every start");
+  assert.ok(!flat(readme).includes("can't tell another account from the same one"), "the README still overstates Q34's account finding");
+  says("Workers on Copilot", under(readme, "### Workers on Copilot"), [
+    "gives the reserve somewhere to move runs",
+    "a budget in a unit Copilot doesn't meter keeps that role's runs on Claude",
+  ]);
+
+  const changelog = readRepo("CHANGELOG.md");
+  const heading050 = /^## 0\.5\.0 \(\d{4}-\d{2}-\d{2}\)$/m.exec(changelog);
+  assert.ok(heading050, "the changelog has no `## 0.5.0 (<YYYY-MM-DD>)`");
+  const unreleased = sectionOf(changelog, heading050[0]).trimStart();
+  assert.ok(unreleased.startsWith("- **Upgrade**"), "the 0.5.0 section doesn't start with its Upgrade line");
+  says("the Upgrade line", unreleased.split("\n")[0] ?? "", ["`0003-quality-and-memory`", "`work-in-flight`", "your profile"]);
+  says("the 0.5.0 section", unreleased, [
+    "`standing-compromise`",
+    "`below-bar`",
+    "`bar-unmet`",
+    "the light lane's security review",
+    "the survey is reviewed at every size",
+    "`factory-bar`",
+    "`gate-preapproved`",
+    "`gate-wrapped`",
+    "`gate-unconfirmed`",
+    "`factory-memory`",
+    "`## User experience`",
+    "`security.review-designs: true`",
+    "`shape: prototype`",
+    "`memory/imported-preferences.md`",
+    "`--input preferences.md`",
+    "`--peek`",
+    "`run-budget`",
+    "`budget-unmetered`",
+    "`budget-outside-profile`",
+    "exit 4",
+    "`--continues`",
+    "`factory-metrics --supervision`",
+    "every 20 minutes",
+    "other than the coordinator's own",
+    "a `PermissionRequest` hook",
+    "a second `PreToolUse` hook",
+    "the sandbox's auto-allow",
+    "`--permission-prompt-tool`",
+    "`--settings`",
+    "can't waive or record a statement",
+    silenceLine,
+    metered === steered
+      ? `only ${metered}'s runs are metered and take a steer`
+      : `only ${metered}'s runs are metered, and only ${steered}'s take a steer`,
+    "`--steer`",
+    "`reserve.at`",
+    "`reserve.engines`",
+    "`engines.claude.account`",
+    "`reserve-outside-profile`",
+    "`usage-reserved`",
+    "the record's `reserve`",
+    "the briefing's line",
+    "new runs move to Copilot once the coordinator's Claude subscription is 80% spent",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+    "a range whose every builder run changed only docs and tests lands with no security review",
+    "a builder may correct a doc or test line its change made false, named in its report",
+  ]);
+
+  const costs = flat(sectionOf(readRepo("docs/design/2026-12-01-learning-and-capabilities.md"), "### 7.10"));
+  says("spec 7.10", costs, [
+    "what it spends is Q34(a)'s record of its `usage` (2026-12-03, Claude Code 2.1.335): about 18,000 input tokens, all but 2 of them cache",
+    "and 4 output",
+  ]);
+  assert.ok(!costs.includes("written here when the probe runs"), "spec 7.10's reading run still waits for its probe");
+  assert.ok(!costs.includes("a five-minute cache is written, not read"), "spec 7.10's reading run still says its cache isn't read");
+
+  const changes = sectionOf(readRepo("docs/design/design.md"), "## 15.");
+  assert.match(changes, /^13\. \*\*Learning and capabilities \(2026-12-01\)\.\*\* \[2026-12-01-learning-and-capabilities\.md\]\(2026-12-01-learning-and-capabilities\.md\)/m);
+
+  says("defaults/factory.md", readRepo("defaults/factory.md"), [
+    "labels that turn nothing off",
+    "the base lines are the floor",
+    "`roles.<role>.run-budget`",
+    "`engines.<engine>.run-budget`",
+    "`tokens` or `premium-requests`",
+    "none is set here",
+    "honoured only from the owner's profile, never a project's `factory.md` or a stage line (`reserve-outside-profile`)",
+    "a stricter value at any layer wins",
+    "`builders.truth-edits`",
+    "`parallel.start`",
+    "`security.review-docs-and-tests`",
+    "`security.prompt-files`",
+    "`refuse` stops a builder correcting a doc or test line outside its Files list",
+    "`wave` keeps 0.4.0's barrier, the next wave starting once every task of this one is merged",
+    "`true` keeps the security review of a range of only docs and tests",
+    "`product`, plus deeper scenarios and a board of five",
+  ]);
+  assert.ok(!readRepo("defaults/factory.md").includes("plus a security review of every design"), "defaults/factory.md still says only critical has a design's security review");
 });

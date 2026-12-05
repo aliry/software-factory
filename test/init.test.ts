@@ -4,9 +4,11 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   rmdirSync,
   statSync,
@@ -27,6 +29,7 @@ import { parseInitArgs } from "../src/init/cli.ts";
 import { NEXT_INTAKE, NEXT_ONBOARDING, holdsWork, planInit } from "../src/init/plan.ts";
 import type { Action } from "../src/init/plan.ts";
 import { applyInit } from "../src/init/apply.ts";
+import { makeOwned } from "../src/lib/owned.ts";
 import { superpowersInstalled, toolChecks } from "../src/init/checks.ts";
 import { VERIFIED_CLAUDE, workerLoggedIn } from "../src/engines/claude.ts";
 import { VERIFIED_COPILOT, copilotProgram } from "../src/engines/copilot.ts";
@@ -48,7 +51,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_FILES = [
   "CLAUDE.md",
   "factory.md",
-  "preferences.md",
   "factory-changes.md",
   "metrics.md",
   ".gitignore",
@@ -98,6 +100,7 @@ test("new project: every workspace path exists; the workspace is a git repo with
   const ws = join(e.home, "factories/demo");
   for (const f of WORKSPACE_FILES) assert.ok(existsSync(join(ws, f)), `${f} is missing`);
   assert.equal(existsSync(join(ws, "scenarios")), false, "scenarios/ holds scenario files only, so setup makes none");
+  assert.equal(existsSync(join(ws, "preferences.md")), false, "the owner's wishes live in memory, so setup makes no preferences.md");
 
   assert.equal(e.git(ws, "rev-list", "--count", "HEAD"), "1");
   assert.equal(e.git(ws, "status", "--porcelain"), "");
@@ -172,7 +175,8 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   ]);
   assert.equal(settings.permissions.defaultMode, "acceptEdits");
   assert.deepEqual(settings.permissions.additionalDirectories, [integration]);
-  assert.deepEqual(settings.permissions.deny, coordinatorDeny({ workspace: ws, repo, integration }));
+  const config = realpathSync(layout({ HOME: e.home }).configRoot);
+  assert.deepEqual(settings.permissions.deny, coordinatorDeny({ workspace: ws, repo, integration, config }));
   assert.ok(settings.permissions.deny.includes(`Edit(/${ws}/.git/**)`));
   assert.deepEqual(settings.enabledPlugins, template.enabledPlugins);
   assert.ok(settings.permissions.allow.includes(`Bash(git -C '${repo}' ls-files:*)`));
@@ -181,6 +185,163 @@ test("factory-init writes the coordinator's allow rules and acceptEdits, with th
   assert.equal(recordedRepo(ws, gitEnv(e.home)), canonicalLoose(repo));
   // And its project's name beside it (ruling S19), which a replay of migration 0001 checks factory.md against.
   assert.equal(recordedProject(ws, gitEnv(e.home)), "demo");
+});
+
+test("factory-init makes the workspace's memory/, the shared store's folder, the project's waivers folder and the gate's, each 0700", (t) => {
+  // A permissive umask, inherited by factory-init: a plain mkdir would leave each folder 0755.
+  const umask = process.umask(0o022);
+  t.after(() => process.umask(umask));
+  const e = setup(t);
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+  assert.equal(r.status, 0, r.stderr);
+  const l = layout({ HOME: e.home });
+  const ws = join(e.home, "factories/demo");
+  for (const dir of [
+    join(ws, "memory"),
+    join(l.configRoot, "memory"),
+    join(l.configRoot, "waivers"),
+    join(l.configRoot, "waivers/demo"),
+    join(l.configRoot, "gate"),
+  ]) {
+    const st = lstatSync(dir);
+    assert.ok(st.isDirectory(), `${dir} is a folder`);
+    assert.equal(st.mode & 0o777, 0o700, `${dir} is the owner's alone`);
+  }
+  assert.equal(e.git(ws, "status", "--porcelain"), "");
+});
+
+for (const [rel, code] of [
+  ["memory", "memory-unreadable"],
+  ["waivers", "waiver-unreadable"],
+  ["gate", "gate-unconfirmed"],
+] as const) {
+  test(`a shared ${rel} folder that is a link refuses init (${code}), with nothing written`, (t) => {
+    const e = setup(t);
+    const l = layout({ HOME: e.home });
+    const elsewhere = join(e.home, "elsewhere");
+    mkdirSync(elsewhere);
+    mkdirSync(dirname(join(l.configRoot, rel)), { recursive: true });
+    symlinkSync(elsewhere, join(l.configRoot, rel));
+    const before = listing(e.home);
+    const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+    assert.equal(r.status, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`^factory-init: ${code}: `, "m"));
+    assert.deepEqual(listing(e.home), before, "nothing written");
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+}
+
+for (const [what, make] of [
+  ["an empty folder", (at: string): void => void mkdirSync(at, { recursive: true })],
+  [
+    "a folder holding a waiver",
+    (at: string): void => {
+      mkdirSync(at, { recursive: true });
+      writeFileSync(join(at, "notesexport.md"), "# Waivers: notesexport\n");
+    },
+  ],
+  [
+    "a link",
+    (at: string): void => {
+      const elsewhere = join(dirname(dirname(at)), "elsewhere");
+      mkdirSync(elsewhere, { recursive: true });
+      symlinkSync(elsewhere, at);
+    },
+  ],
+] as const) {
+  test(`a project's waivers folder there already, as ${what}, refuses init (waivers-exist), naming it, with nothing written`, (t) => {
+    const e = setup(t);
+    const at = join(layout({ HOME: e.home }).configRoot, "waivers/demo");
+    mkdirSync(dirname(at), { recursive: true });
+    make(at);
+    const before = listing(e.home);
+    const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+    assert.equal(r.status, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, /^factory-init: waivers-exist: /m);
+    assert.ok(r.stderr.includes(at), r.stderr);
+    assert.match(r.stderr, /pick another project name, or move that folder away/);
+    assert.deepEqual(listing(e.home), before, "nothing written");
+  });
+}
+
+test("a protected folder that turns up between the plan and its mkdir: a link is refused with its reader's code and never followed", async (t) => {
+  const e = setup(t);
+  mkdirSync(join(e.home, ".config/software-factory"), { recursive: true });
+  const l = layout({ HOME: e.home });
+  const plan = planInit({ project: "demo", repo: join(e.home, "repos/demo"), dryRun: false }, l, e.env);
+  const elsewhere = join(e.home, "elsewhere");
+  mkdirSync(elsewhere);
+  chmodSync(elsewhere, 0o755);
+  symlinkSync(elsewhere, join(l.configRoot, "gate"));
+  await assert.rejects(applyInit(plan, e.env), (err: unknown) => {
+    assert.ok(err instanceof FactoryError, String(err));
+    assert.equal(err.code, "gate-unconfirmed");
+    assert.equal(err.exitCode, 65);
+    return true;
+  });
+  assert.equal(statSync(elsewhere).mode & 0o777, 0o755, "the link's target is not re-moded");
+  assert.ok(lstatSync(join(l.configRoot, "gate")).isSymbolicLink(), "the link, not this run's, is left");
+  assert.equal(existsSync(join(e.home, "factories/demo")), false, "the run is undone");
+});
+
+test("a protected folder that turns up between the plan and its mkdir as a folder is kept as it is, never re-moded", async (t) => {
+  const umask = process.umask(0o022);
+  t.after(() => process.umask(umask));
+  const e = setup(t);
+  mkdirSync(join(e.home, ".config/software-factory"), { recursive: true });
+  const l = layout({ HOME: e.home });
+  const plan = planInit({ project: "demo", repo: join(e.home, "repos/demo"), dryRun: false }, l, e.env);
+  const gate = join(l.configRoot, "gate");
+  mkdirSync(gate);
+  chmodSync(gate, 0o755);
+  await applyInit(plan, e.env);
+  assert.equal(statSync(gate).mode & 0o777, 0o755, "a folder this run didn't make keeps its mode");
+  assert.equal(statSync(join(l.configRoot, "memory")).mode & 0o777, 0o700, "one it made is 0700");
+});
+
+test("a project's waivers folder that turns up between the plan and its mkdir refuses (waivers-exist), and is left as it is", async (t) => {
+  const e = setup(t);
+  mkdirSync(join(e.home, ".config/software-factory"), { recursive: true });
+  const l = layout({ HOME: e.home });
+  const plan = planInit({ project: "demo", repo: join(e.home, "repos/demo"), dryRun: false }, l, e.env);
+  const waivers = join(l.configRoot, "waivers/demo");
+  mkdirSync(waivers, { recursive: true });
+  writeFileSync(join(waivers, "notesexport.md"), "# Waivers: notesexport\n");
+  await assert.rejects(applyInit(plan, e.env), (err: unknown) => {
+    assert.ok(err instanceof FactoryError, String(err));
+    assert.equal(err.code, "waivers-exist");
+    assert.equal(err.exitCode, 65);
+    assert.ok(err.message.includes(waivers), err.message);
+    return true;
+  });
+  assert.equal(readFileSync(join(waivers, "notesexport.md"), "utf8"), "# Waivers: notesexport\n");
+  assert.equal(existsSync(join(e.home, "factories/demo")), false, "the run is undone");
+});
+
+test("a config folder that is a link to a real folder inits: the shared folders are made in its target, and the deny rules name it", (t) => {
+  const e = setup(t);
+  const target = join(e.home, "dotfiles/software-factory");
+  mkdirSync(target, { recursive: true });
+  mkdirSync(join(e.home, ".config"), { recursive: true });
+  symlinkSync(target, join(e.home, ".config/software-factory"));
+  const r = init(e, ["demo", "--repo", join(e.home, "repos/demo")]);
+  assert.equal(r.status, 0, r.stderr);
+  const real = realpathSync(target);
+  for (const rel of ["memory", "waivers", "waivers/demo", "gate"]) {
+    assert.ok(lstatSync(join(real, rel)).isDirectory(), `${rel} is made in the link's target`);
+  }
+  const ws = join(e.home, "factories/demo");
+  const deny = (JSON.parse(readFileSync(join(ws, ".claude/settings.json"), "utf8")) as { permissions: { deny: string[] } })
+    .permissions.deny;
+  assert.ok(deny.includes(`Edit(/${join(real, "gate")}/**)`), deny.join("\n"));
+  // A layout that names the link itself, not its target, plans the same folders in the target.
+  rmSync(join(real, "gate"), { recursive: true });
+  const l = { ...layout({ HOME: e.home }), configRoot: join(e.home, ".config/software-factory") };
+  const plan = planInit({ project: "again", repo: join(e.home, "repos/again"), dryRun: true }, l, e.env);
+  assert.ok(
+    plan.some((a) => a.kind === "mkdir" && a.path === join(real, "gate")),
+    plan.map((a) => `${a.kind} ${a.path}`).join("\n"),
+  );
 });
 
 test("init registers the workspace: appended to the list, as the file system spells it, and the list made 0600", (t) => {
@@ -1484,4 +1645,27 @@ test("repo-not-top names --scope and the command", (t) => {
   const q = init(e, ["app", "--repo", join(spaced, "my app")]);
   assert.equal(q.status, 65, q.stderr);
   assert.ok(q.stderr.includes(`factory-init app --repo '${spaced}' --scope 'my app'\n`), q.stderr);
+});
+
+test("makeOwned, which factory-init and migration 0003 share: a failed mkdir is mkdir-failed, a link the reader's code, an adopted folder set to 0700", (t) => {
+  const dir = tempDir(t);
+  const shut = join(dir, "shut");
+  mkdirSync(shut, { mode: 0o500 });
+  assert.throws(() => makeOwned(join(shut, "memory"), join(shut, "memory"), { code: "memory-unreadable" }), (e: unknown) => {
+    assert.ok(e instanceof FactoryError);
+    assert.equal(e.code, "mkdir-failed");
+    assert.match(e.message, /\/shut\/memory: EACCES$/);
+    return true;
+  });
+  chmodSync(shut, 0o700);
+  const link = join(dir, "link");
+  symlinkSync(dir, link);
+  assert.throws(() => makeOwned(link, link, { code: "memory-unreadable" }), (e: unknown) => e instanceof FactoryError && e.code === "memory-unreadable" && e.exitCode === 65 && e.message.includes("is a link"));
+  const kept = join(dir, "kept");
+  mkdirSync(kept, { mode: 0o755 });
+  chmodSync(kept, 0o755);
+  makeOwned(kept, kept, { code: "memory-unreadable" });
+  assert.equal(statSync(kept).mode & 0o777, 0o755);
+  makeOwned(kept, kept, { code: "memory-unreadable", adopt: true });
+  assert.equal(statSync(kept).mode & 0o777, 0o700);
 });

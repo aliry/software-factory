@@ -7,6 +7,7 @@ import { loadConfig } from "../config/resolve.ts";
 import { FactoryError, toFactoryError } from "../lib/errors.ts";
 import { layout } from "../lib/paths.ts";
 import { run, runOk } from "../lib/proc.ts";
+import { localStamp } from "../lib/stamp.ts";
 import { pluginVersion } from "../lib/version.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 import { refuseLiveRuns } from "../run/control.ts";
@@ -99,10 +100,11 @@ function firstRefusal(refusals: FactoryError[]): FactoryError | undefined {
 
 /**
  * The dry run: for each pending migration, `migration <id>: <summary>`, then `  <how> <path>` per
- * change, `note: <note>` per note and owner note, and `repo note: <text>` per repo note; or, when
- * it would be refused, `refused: <code>: <message>` under its line. `nothing to do` when none is
- * pending. It reads only, and takes no lock, so it works while runs are live (R59). It exits as
- * the upgrade would refuse (`firstRefusal`), said on stderr too, else 0.
+ * change (`  move <path> -> <to>` for a move), each of its `lines` indented under it, `note: <note>`
+ * per note and owner note, and `repo note: <text>` per repo note; or, when it would be refused,
+ * `refused: <code>: <message>` under its line. `nothing to do` when none is pending. It reads only,
+ * and takes no lock, so it works while runs are live (R59). It exits as the upgrade would refuse
+ * (`firstRefusal`), said on stderr too, else 0.
  */
 function dryRun(u: UpgradeContext, all: Migration[], out: Writable, err: Writable): number {
   const { pending } = pendingOf(u, all);
@@ -123,7 +125,10 @@ function dryRun(u: UpgradeContext, all: Migration[], out: Writable, err: Writabl
       lines.push(`refused: ${f.code}: ${f.message}`);
       continue;
     }
-    lines.push(...plan.changes.map((c) => `  ${c.how} ${c.path}`));
+    for (const c of plan.changes) {
+      lines.push(`  ${c.how} ${c.path}${c.to === undefined ? "" : ` -> ${c.to}`}`);
+      lines.push(...(c.lines ?? []).map((line) => (line === "" ? "" : `    ${line}`)));
+    }
     lines.push(...plan.notes.map((n) => `note: ${n}`), ...plan.repoNotes.map((n) => `repo note: ${n}`));
   }
   out.write(`${lines.join("\n")}\n`);
@@ -156,12 +161,6 @@ function lastNext(workspace: string): string {
     .findLast((line) => line.startsWith("- next: "));
   if (next === undefined) throw refuse("bad-ledger", `${LEDGER} has no - next: line to carry forward: fix it by hand`);
   return next;
-}
-
-/** A local time as the ledger writes it: `YYYY-MM-DD HH:MM`. */
-function ledgerTime(d: Date): string {
-  const two = (n: number): string => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 /**
@@ -252,7 +251,7 @@ function upgrade(u: UpgradeContext, all: Migration[], out: Writable, err: Writab
     }
     const ledger = join(u.workspace, LEDGER);
     const before = readFileSync(ledger, "utf8");
-    const entry = [`## ${ledgerTime(new Date())} — upgrade: ${from} → ${to}`, "- run: none"];
+    const entry = [`## ${localStamp(new Date())} — upgrade: ${from} → ${to}`, "- run: none"];
     entry.push(`- result: migrations ${applied.join(", ")}`, next);
     appendFileSync(ledger, `${before.endsWith("\n") ? "" : "\n"}\n${entry.join("\n")}\n`);
     git.commit(`upgrade: ${from} → ${to}`);

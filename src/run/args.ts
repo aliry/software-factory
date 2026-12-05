@@ -5,10 +5,12 @@ import { EFFORTS } from "../config/resolve.ts";
 import type { Effort } from "../config/resolve.ts";
 
 export const USAGE = [
-  "usage: factory-run <role> --brief <file> --base <commit-ish> [--run rNNNN] [--input <path>]… [--model M --effort E]",
+  "usage: factory-run <role> --brief <file> (--base <commit-ish> | --continues <run-id>) [--run rNNNN] [--input <path>]… [--model M --effort E]",
   "            [--milestone <id>] [--work <slug>] [--task <n>|F<n>|suite] [--workspace <dir>] [--keep] [--spike] [--dry-run] [--simulate-limit-after <s>]",
   "usage: factory-run --close <run-id> (--replaced-by <run-id> | --abandoned) [--workspace <dir>]",
   "usage: factory-run --stop <run-id> [--workspace <dir>]",
+  "usage: factory-run --peek <run-id> [--workspace <dir>]",
+  "usage: factory-run --steer <run-id> --message <file> [--workspace <dir>]",
   "usage: factory-run --leftovers [--workspace <dir>]",
   "usage: factory-run --tasks <slug> [--workspace <dir>]",
   "usage: factory-run --drop <run-id> [--workspace <dir>]",
@@ -18,6 +20,7 @@ export interface RunArgs {
   role: string;
   /** Absolute. */
   brief: string;
+  /** As given; empty with `--continues`, whose base `prepare` takes from the old run's record. */
   base: string;
   /** A neutral id the coordinator asks for (R8); otherwise the runner allocates one. */
   run?: string;
@@ -32,6 +35,8 @@ export interface RunArgs {
   work?: string;
   /** The run's task (`TASK_FORM`), recorded in `run.json`; given only with `--work` and `--milestone`. */
   task?: string;
+  /** The stopped run this run continues (spec 5.6.5): its base, work, milestone and task come from that run's record. */
+  continues?: string;
   keep: boolean;
   spike: boolean;
   dryRun: boolean;
@@ -54,6 +59,24 @@ export interface CloseArgs {
 export interface StopArgs {
   /** The run to stop. */
   stop: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --peek`: a live run's last events, without their text (spec 5.6.2). */
+export interface PeekArgs {
+  /** The run to look at. */
+  peek: string;
+  /** Absolute; the current folder when not given. */
+  workspace: string;
+}
+
+/** `factory-run --steer`: a message for a live, steerable run (spec 5.6.4). */
+export interface SteerArgs {
+  /** The run to steer. */
+  steer: string;
+  /** The message's file, absolute. */
+  message: string;
   /** Absolute; the current folder when not given. */
   workspace: string;
 }
@@ -135,6 +158,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
         milestone: { type: "string" },
         work: { type: "string" },
         task: { type: "string" },
+        continues: { type: "string" },
         workspace: { type: "string" },
         keep: { type: "boolean" },
         spike: { type: "boolean" },
@@ -153,12 +177,17 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   if (rest.length > 0) throw usage(`unexpected argument: ${rest[0]}`);
   if (!ROLE_NAME.test(role)) throw usage(`not a role name: ${role}`);
   if (!v.brief) throw usage("--brief is required");
-  if (!v.base) throw usage("--base is required");
+  if (v.continues !== undefined) {
+    if (!RUN_ID_FORM.test(v.continues)) throw usage(`--continues must name a run, as r0001: ${v.continues}`);
+    if (v.base !== undefined) throw usage("--base can't be given with --continues: the base is the old run's");
+    if (v.spike) throw usage("--spike can't be given with --continues");
+  } else if (!v.base) throw usage("--base is required");
   if (v.run !== undefined && !RUN_ID_FORM.test(v.run)) throw usage(`--run must look like r0001: ${v.run}`);
   if (v.milestone !== undefined && !MILESTONE_ID.test(v.milestone)) throw usage(`not a milestone id: ${v.milestone}`);
   if (v.work !== undefined && !WORK_SLUG.test(v.work)) throw usage(`not a piece of work's slug: ${v.work}`);
   if (v.task !== undefined && !TASK_FORM.test(v.task)) throw usage(`--task must be <n>, F<n> or suite: ${v.task}`);
-  if (v.task !== undefined && (v.work === undefined || v.milestone === undefined)) {
+  // A continue's work and milestone come from the old run's record (`continueFrom`).
+  if (v.task !== undefined && v.continues === undefined && (v.work === undefined || v.milestone === undefined)) {
     throw usage("--task needs --work and --milestone");
   }
   const effort = v.effort;
@@ -174,7 +203,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
   return {
     role,
     brief: resolve(cwd, v.brief),
-    base: v.base,
+    base: v.base ?? "",
     run: v.run,
     inputs: (v.input ?? []).map((p) => resolve(cwd, p)),
     model: v.model,
@@ -183,6 +212,7 @@ export function parseRunArgs(argv: string[], cwd: string): RunArgs {
     milestone: v.milestone,
     work: v.work,
     task: v.task,
+    ...(v.continues !== undefined ? { continues: v.continues } : {}),
     keep: v.keep ?? false,
     spike: v.spike ?? false,
     dryRun: v["dry-run"] ?? false,
@@ -249,6 +279,51 @@ export function parseStopArgs(argv: string[], cwd: string): StopArgs {
   if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
   if (v.stop === undefined || !RUN_ID_FORM.test(v.stop)) throw usage(`--stop must name a run, as r0001: ${v.stop}`);
   return { stop: v.stop, workspace: resolve(cwd, v.workspace ?? ".") };
+}
+
+/**
+ * Parses `factory-run --peek <run-id> [--workspace <dir>]`, with the workspace made absolute
+ * against `cwd`. Throws `usage` (exit 64).
+ */
+export function parsePeekArgs(argv: string[], cwd: string): PeekArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { peek: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.peek === undefined || !RUN_ID_FORM.test(v.peek)) throw usage(`--peek must name a run, as r0001: ${v.peek}`);
+  return { peek: v.peek, workspace: resolve(cwd, v.workspace ?? ".") };
+}
+
+/**
+ * Parses `factory-run --steer <run-id> --message <file> [--workspace <dir>]`, with the message and
+ * the workspace made absolute against `cwd`. Throws `usage` (exit 64).
+ */
+export function parseSteerArgs(argv: string[], cwd: string): SteerArgs {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { steer: { type: "string" }, message: { type: "string" }, workspace: { type: "string" } },
+      strict: true,
+      allowPositionals: true,
+    });
+  } catch (e) {
+    throw usage(e instanceof Error ? e.message : String(e));
+  }
+  const v = parsed.values;
+  if (parsed.positionals.length > 0) throw usage(`unexpected argument: ${parsed.positionals[0]}`);
+  if (v.steer === undefined || !RUN_ID_FORM.test(v.steer)) throw usage(`--steer must name a run, as r0001: ${v.steer}`);
+  if (v.message === undefined || v.message === "") throw usage("--steer needs --message <file>");
+  return { steer: v.steer, message: resolve(cwd, v.message), workspace: resolve(cwd, v.workspace ?? ".") };
 }
 
 /**
@@ -321,16 +396,19 @@ const hasOption = (argv: string[], name: string): boolean =>
   argv.some((a) => a === `--${name}` || a.startsWith(`--${name}=`));
 
 /**
- * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), the leftovers
- * (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`) or a run. Each of the first five
- * stands alone, with only `--workspace`. Throws `usage` (exit 64).
+ * `factory-run`'s arguments: a close (`--close` given), a stop (`--stop`), a peek (`--peek`), a
+ * steer (`--steer`), the leftovers (`--leftovers`), a work's tasks (`--tasks`), a drop (`--drop`)
+ * or a run. Each of the first seven stands alone, with only `--workspace` (and a steer's
+ * `--message`). Throws `usage` (exit 64).
  */
 export function parseFactoryRunArgs(
   argv: string[],
   cwd: string,
-): RunArgs | CloseArgs | StopArgs | LeftoversArgs | TasksArgs | DropArgs {
+): RunArgs | CloseArgs | StopArgs | PeekArgs | SteerArgs | LeftoversArgs | TasksArgs | DropArgs {
   if (hasOption(argv, "close")) return parseCloseArgs(argv, cwd);
   if (hasOption(argv, "stop")) return parseStopArgs(argv, cwd);
+  if (hasOption(argv, "peek")) return parsePeekArgs(argv, cwd);
+  if (hasOption(argv, "steer")) return parseSteerArgs(argv, cwd);
   if (hasOption(argv, "leftovers")) return parseLeftoversArgs(argv, cwd);
   if (hasOption(argv, "tasks")) return parseTasksArgs(argv, cwd);
   if (hasOption(argv, "drop")) return parseDropArgs(argv, cwd);

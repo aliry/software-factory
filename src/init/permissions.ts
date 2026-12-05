@@ -2,11 +2,28 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
+import { gateDir, sharedMemoryDir, waiversRoot } from "../lib/owner-paths.ts";
 import { canonicalLoose } from "../lib/paths.ts";
 import { shellWord } from "../lib/shell.ts";
 import { ownerGitEnv } from "../run/clone.ts";
 
-/** The factory's tools the coordinator runs with no prompt: `factory-upgrade` only as a dry run (spec 3.6). */
+/** The tools' subcommands 0.5.0 adds (spec 6.4); `factory-gate` has none, being only a hook. */
+const TOOLS_050 = [
+  "factory-bar show",
+  "factory-bar restore",
+  "factory-memory add",
+  "factory-memory verify",
+  "factory-memory retire",
+  "factory-memory list",
+  "factory-memory show",
+  "factory-memory brief",
+  "factory-memory due",
+];
+/**
+ * The factory's tools the coordinator runs with no prompt: `factory-upgrade` only as a dry run (spec
+ * 3.6), and `factory-bar` and `factory-memory` only by the subcommands 0.5.0 adds, never bare, which
+ * would cover the owner-gated `factory-bar waive` and `factory-memory owner …` (spec 5.4, 6.4).
+ */
 const TOOLS = [
   "factory-run",
   "factory-config",
@@ -21,6 +38,7 @@ const TOOLS = [
   "factory-push",
   "factory-deploy",
   "factory-upgrade --dry-run",
+  ...TOOLS_050,
 ];
 /** git in the workspace, the coordinator's own folder, each with the workspace's hooks pinned. */
 const GIT_WORKSPACE = ["add", "commit", "status", "rev-parse"];
@@ -130,6 +148,11 @@ export function repoHooks(repo: string, env: NodeJS.ProcessEnv = process.env): s
   return join(repoCommonDir(repo, env), "hooks");
 }
 
+/** The tools' allow rules alone, `Bash(<prefix>:*)` for each, as `coordinatorRules` starts. */
+export function toolRules(): string[] {
+  return TOOLS.map((x) => `Bash(${x}:*)`);
+}
+
 /**
  * The allow rules of the coordinator's commands (spec 8.2, R62, rulings S1 to S10), in order: each
  * prefix as `Bash(<prefix>:*)`, then the exact rules, each matching only its own text, with no
@@ -236,17 +259,26 @@ export function coordinatorRules(p: CoordinatorPaths): string[] {
  * every allow rule. Each is an `Edit` rule, which covers every tool that edits files, Write included
  * (Claude Code reads no `Write(<path>)` rule), and `cp`, `mv`, `tee` and `>` into it (verified
  * Q22), with the path absolute, as `//<path>`.
+ *
+ * 0.5.0 adds the places that are evidence or the owner's word (spec 5.2, 5.3.1, 5.4 point 6; S64),
+ * each denied as the folder itself and as its contents, so it can't be renamed away and replaced:
+ * the workspace's `runs` and `memory`, and, under `p.config` (the real path of `Layout.configRoot`),
+ * the shared store's `memory`, the `waivers` and the gate's tokens, `gate`; and the lease,
+ * `coordinator.lease`, as a file, which `factory-briefing` writes from its own process.
  */
-export function coordinatorDeny(p: CoordinatorPaths): string[] {
+export function coordinatorDeny(p: CoordinatorPaths & { config: string }): string[] {
   const hooks = hooksOf(p);
   const common = commonOf(p);
   const inRepoGit = (path: string): boolean => path.startsWith(`${p.repo}/.git/`);
+  const folder = (path: string): string[] => [path, `${path}/**`];
   const paths = [
     `${p.workspace}/.git/**`,
     `${p.workspace}/**/.git`,
     `${p.workspace}/**/.git/**`,
     `${p.workspace}/.claude/**`,
-    `${p.workspace}/runs/**`,
+    ...folder(`${p.workspace}/runs`),
+    ...folder(`${p.workspace}/memory`),
+    `${p.workspace}/coordinator.lease`,
     `${p.workspace}/factory-version`,
     `${p.workspace}/.mcp.json`,
     `${p.integration}/.git`,
@@ -254,10 +286,36 @@ export function coordinatorDeny(p: CoordinatorPaths): string[] {
     `${p.integration}/**/.git`,
     `${p.integration}/**/.git/**`,
     `${p.repo}/.git/**`,
+    ...folder(sharedMemoryDir({ configRoot: p.config })),
+    ...folder(waiversRoot({ configRoot: p.config })),
+    ...folder(gateDir({ configRoot: p.config })),
     ...(common === join(p.repo, ".git") ? [] : [`${common}/**`]),
     ...(inRepoGit(hooks) || hooks.startsWith(`${common}/`) ? [] : [`${hooks}/**`]),
   ];
   return paths.map((path) => `Edit(/${path})`);
+}
+
+/**
+ * The rules 0.5.0 adds to the coordinator's (spec 6.4, R154), which migration 0003 merges: the
+ * tools' new subcommands, and the protected folders' denies, each as the folder and its contents
+ * (`runs/**` was there already), with the lease as a file. Each is among `coordinatorRules`' or
+ * `coordinatorDeny`'s own, in their order, so a workspace 0001 brought up already holds them.
+ */
+export function rulesAdded050(p: CoordinatorPaths & { config: string }): { allow: string[]; deny: string[] } {
+  const protectedPaths = new Set(
+    [
+      `${p.workspace}/runs`,
+      `${p.workspace}/memory`,
+      sharedMemoryDir({ configRoot: p.config }),
+      waiversRoot({ configRoot: p.config }),
+      gateDir({ configRoot: p.config }),
+    ].flatMap((x) => [`Edit(/${x})`, `Edit(/${x}/**)`]),
+  );
+  protectedPaths.add(`Edit(/${p.workspace}/coordinator.lease)`);
+  return {
+    allow: TOOLS_050.map((x) => `Bash(${x}:*)`),
+    deny: coordinatorDeny(p).filter((rule) => protectedPaths.has(rule)),
+  };
 }
 
 /**

@@ -21,15 +21,17 @@ import { readRunTemp } from "../src/run/runtemp.ts";
 import { workerSpawnEnv } from "../src/run/env.ts";
 import { runWorker } from "../src/run/worker.ts";
 import { runMarker } from "../src/run/profile.ts";
-import { composePrompt, parseRoleFile } from "../src/run/roles.ts";
+import { composePrompt, resolveRole } from "../src/run/roles.ts";
 import { factoryRun } from "../src/run/main.ts";
 import { parseFactoryRunArgs } from "../src/run/args.ts";
 import type { RunArgs } from "../src/run/args.ts";
 import { place, prepare, sandboxFor } from "../src/run/setup.ts";
 import { FactoryError } from "../src/lib/errors.ts";
 import { writeStatus } from "../src/run/status.ts";
+import { noteLine } from "../src/memory/render.ts";
+import { parseStore } from "../src/memory/store.ts";
 import { runBin } from "./helpers/cli.ts";
-import { alive, assertNothingCreated, BUILDER_ROLE, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
+import { alive, assertNothingCreated, factory, fakeRecord, hasRef, plantRepo } from "./helpers/factory.ts";
 import { registerWorkspace, SYNTHETIC_TOKEN, writeToken } from "./helpers/factory.ts";
 import { lastLine, PROJECT } from "./helpers/factory.ts";
 import { record, runDir, runIn, sink, until } from "./helpers/factory.ts";
@@ -233,6 +235,27 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNothingCreated(f);
   });
 
+  test("a brief's note lines are held to the stores under the run's own HOME, never the process's", async (t) => {
+    const f = factory(t);
+    const shared = join(layout({ HOME: f.home }).configRoot, "memory");
+    mkdirSync(shared, { recursive: true, mode: 0o700 });
+    const fields = ["kind: owner", "roles: all", "tags: none", 'source: owner (said "x")', "from: none", "clearance: open", "status: confirmed", "replaces: none"];
+    const store = `# Memory\n\n## shared-1 · add · 2026-12-01\n${fields.map((x) => `- ${x}\n`).join("")}\nEvery web front end uses React.\n`;
+    writeFileSync(join(shared, "memory.md"), store);
+    const entry = parseStore(store, "memory.md").entries.get("shared-1");
+    assert.ok(entry);
+    writeFileSync(f.brief, `# Task 1\n\nAdd a synthetic greeting.\n\n${noteLine(entry)}\n`);
+    // The process's own HOME holds no store: a run that read it would find no shared-1.
+    const home = process.env.HOME;
+    process.env.HOME = tempHome(t);
+    t.after(() => {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    });
+    const r = await runIn(f, "builder", ["--dry-run"]);
+    assert.equal(r.code, 0, r.stderr);
+  });
+
   test("the worker's sandbox takes its profile by file, kept in the run folder", async (t) => {
     const f = factory(t, { commit: COMMIT });
     const dry = await runIn(f, "builder", ["--dry-run"]);
@@ -313,10 +336,10 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const got = fakeRecord(f, "r0001");
     const clone = f.clone("r0001");
     const common = readFileSync(join(root, "roles/_common.md"), "utf8");
-    const prompt = composePrompt(common, parseRoleFile(BUILDER_ROLE, "roles/builder.md"));
+    const prompt = composePrompt(common, resolveRole("builder", f.workspace, root));
 
     const promptFile = join(clone, ".factory-input/role.md");
-    assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile }));
+    assert.deepEqual(got.argv, claudeArgs({ model: "sonnet", effort: "high", promptFile, steered: true }));
     assert.equal(got.cwd, clone);
     const expected = workerSpawnEnv(f.env, {
       runTmp: `${clone}.tmp`,
@@ -401,12 +424,16 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
   test("ids: second run r0002; --run r0009 honored", async (t) => {
     const f = factory(t, { commit: { path: "a.txt", content: "a\n" } });
     assert.equal((await runIn(f, "builder")).code, 0);
+    // A new base per run: the stand-in's commit, made in the same second on the same base, would
+    // be the first run's own, already in the repo, and bring no branch back.
+    f.git("commit", "-q", "--allow-empty", "-m", "base 2");
     const second = await runIn(f, "builder");
     assert.equal(second.code, 0, second.stderr);
     assert.equal(second.stdout.split("\n")[0], "run r0002 builder");
     assert.equal(record(f, "r0002").branch, "factory/r0002");
     assert.ok(hasRef(f, "refs/heads/factory/r0002"));
 
+    f.git("commit", "-q", "--allow-empty", "-m", "base 3");
     const chosen = await runIn(f, "builder", ["--run", "r0009"]);
     assert.equal(chosen.code, 0, chosen.stderr);
     assert.equal(chosen.stdout.split("\n")[0], "run r0009 builder");
@@ -414,7 +441,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     const again = await runIn(f, "builder", ["--run", "r0009"]);
     assert.equal(again.code, 65);
     assert.match(again.stderr, /run-exists/);
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001", "r0002", "r0009"]);
+    // Beside the run folders, the reserve's file (spec 5.6.7): the builder is on Claude.
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001", "r0002", "r0009", "reserve.json"]);
   });
 
   test("a no-commits role that commits: no branch, fetched false", async (t) => {
@@ -508,8 +536,13 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assert.equal(existsSync(join(noCommits.workspace, "runs")), false);
     assert.equal(existsSync(noCommits.worktreesRoot), false);
 
-    const disabled = factory(t, {}, { lines: ["roles.verifier.enabled: false"] });
-    const off = await runIn(disabled, "verifier");
+    // A check role can't be turned off (standing-compromise); a custom role can, and is refused.
+    const disabled = factory(t, {}, {
+      lines: ["roles.porter.enabled: false", "roles.porter.model: sonnet", "roles.porter.effort: high"],
+    });
+    const porter = "---\nname: porter\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou port one module.\n";
+    writeFileSync(join(disabled.workspace, "roles/porter.md"), porter);
+    const off = await runIn(disabled, "porter");
     assert.equal(off.code, 65);
     assert.match(off.stderr, /role-disabled/);
     assertNothingCreated(disabled);
@@ -951,9 +984,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     assertNoRun(f);
     chmodSync(f.brief, 0o644);
 
-    rmSync(join(f.workspace, "roles/builder.md"));
-    mkdirSync(join(f.workspace, "roles/builder.md"));
-    const role = await runIn(f, "builder");
+    mkdirSync(join(f.workspace, "roles/ios-builder.md"));
+    const role = await runIn(f, "ios-builder");
     assert.equal(role.code, 65, role.stderr);
     assert.match(role.stderr, /bad-role/);
     assert.doesNotMatch(role.stderr, TRACE);
@@ -1413,7 +1445,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     // An id of Opus's family that COPILOT_EFFORTS doesn't list: the run's own effort check passes it.
     const table = ["engines.copilot.models.sonnet: claude-sonnet-5.5", "engines.copilot.models.opus: claude-opus-0.test"];
     const f = onCopilot(t, { events: "effort-refused" }, { lines: ["roles.task-reviewer.engine: copilot"], table });
-    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "high"]);
+    const r = await runIn(f, "task-reviewer", ["--model", "opus", "--effort", "xhigh"]);
     assert.equal(r.code, 1, r.stderr);
     const rec = record(f, "r0001");
     assert.deepEqual([rec.engine, rec.engineModel, rec.state, rec.reason], ["copilot", "claude-opus-0.test", "failed", "effort-unsupported"]);
@@ -2670,7 +2702,8 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     narrowPath(f);
     const dry = await runIn(f, "builder", ["--dry-run"]);
     assert.equal(dry.code, 0, dry.stderr);
-    assert.ok(dry.stdout.includes("\neffort: high\nengine: claude\nengine model: sonnet\nbase: "), dry.stdout);
+    const reserve = "reserve: stale (no reading on file): no alternative (copilot: no login)";
+    assert.ok(dry.stdout.includes(`\neffort: high\nengine: claude\nengine model: sonnet\n${reserve}\nbase: `), dry.stdout);
     assert.ok(!dry.stdout.includes("fable fallback"), dry.stdout);
     const r = await runIn(f, "builder");
     assert.equal(r.code, 0, r.stderr);

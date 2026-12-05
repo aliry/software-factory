@@ -4,13 +4,26 @@ import { FactoryError } from "../lib/errors.ts";
 import { run } from "../lib/proc.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
-import type { UsageKey } from "../engines/engine.ts";
+import type { BudgetUnit, UsageKey } from "../engines/engine.ts";
 
-/** R9: the design's four states, plus `stopped` for a runner a signal or the time cap interrupted. */
+/** R9: the design's four states, plus `stopped` for a runner a signal, the time cap or its budget interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
 export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BLOCKED" | "missing";
 
 export const RUN_STATES: readonly RunState[] = ["running", "done", "failed", "stopped-limit", "stopped"];
+
+/**
+ * A steer of the run (spec 5.6.4), by its number: when the runner took it (its file's time for one
+ * never reached), its size and SHA-256, and what became of it, a `refused` one with its code.
+ */
+export interface Steer {
+  n: number;
+  at: string;
+  bytes: number;
+  sha256: string;
+  outcome: "sent" | "late" | "refused" | "unsent";
+  code?: string;
+}
 
 /** `runs/<id>/run.json`: ids, codes, counts and durations, never the content of a brief or report. */
 export interface RunRecord {
@@ -32,13 +45,39 @@ export interface RunRecord {
   engineModel?: string;
   /** Set when the Fable rule moved the run to Opus at `xhigh` (spec 7). */
   fableFallback?: true;
+  /** Set when the run takes its prompt on its input and can be steered (spec 5.6.4). */
+  steerable?: true;
+  /** The run's steers, set at its end when its folder holds any (spec 5.6.4). */
+  steers?: Steer[];
   /** The run's time cap in minutes, set when it started (older records lack it: no cap shown). */
   timeoutMinutes?: number;
+  /**
+   * The run's stall limit in minutes (`roleStall`), set when it started, only on an engine whose
+   * silence means something (`stallMeaningful`): a record without it is never flagged as silent.
+   */
+  stallMinutes?: number;
+  /**
+   * The longest time, in whole seconds, the worker went without a line in its log: from its start
+   * to its first line, between two lines, or from its last line to its exit. Set at the end.
+   */
+  longestSilenceS?: number;
+  /**
+   * The run's budget (`roleBudget`, spec 5.6.3), set when it started, only when one is set: its cap,
+   * its unit, and the key and source it came from (`roles.builder.run-budget@profile`).
+   */
+  budget?: { cap: number; unit: BudgetUnit; from: string };
+  /**
+   * What the run spent, set at the end, budget or not, for every unit its engine meters: each the
+   * larger of the meter's total and the engine's final account (spec 5.6.3).
+   */
+  spent?: Partial<Record<BudgetUnit, number>>;
   milestone?: string;
   /** The piece of work's slug (`--work`), when given. */
   work?: string;
   /** The run's task (`--task`, `TASK_FORM`), when given. */
   task?: string;
+  /** The stopped run this one continues (`--continues`, spec 5.6.5), whose record gave its base, work, milestone and task. */
+  continues?: string;
   /** The version of the plugin whose runner wrote the record (older records lack it: "unrecorded"). */
   plugin?: string;
   /** The base commit's sha. */
@@ -100,6 +139,17 @@ export interface RunRecord {
    * `replaced-by <run-id>` or `abandoned`. The briefing no longer lists a closed run.
    */
   handled?: string;
+  /**
+   * A run moved off the coordinator's Claude subscription past its reserve (spec 5.6.7): the engine
+   * it moved from, why (the window past `reserve.at`, `rejected`, or `unknown`), the windows' use in
+   * whole percents, and when the reading was taken.
+   */
+  reserve?: {
+    from: string;
+    reason: "five-hour" | "weekly" | "rejected" | "unknown";
+    windows: { fiveHour?: number; sevenDay?: number };
+    readAt?: string;
+  };
 }
 
 /** R9's `status` line: `<state> <role> <pid> <resets-at|->`. */
@@ -135,11 +185,30 @@ export function readRun(runDir: string): RunRecord {
     !("id" in v && typeof v.id === "string") ||
     !("role" in v && typeof v.role === "string") ||
     !("pid" in v && isPid(v.pid)) ||
-    !("state" in v && RUN_STATES.some((s) => s === v.state))
+    !("state" in v && RUN_STATES.some((s) => s === v.state)) ||
+    ("reserve" in v && !isReserve(v.reserve))
   ) {
     throw new FactoryError("bad-run-record", `${path} is not a run record`);
   }
   return v as RunRecord;
+}
+
+const RESERVE_REASONS: readonly unknown[] = ["five-hour", "weekly", "rejected", "unknown"];
+const RESERVE_KEYS: readonly string[] = ["from", "reason", "windows", "readAt"];
+const isPercent = (x: unknown): boolean => x === undefined || (typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= 100);
+
+/** A record's `reserve`, strictly: its keys alone, each of its form. */
+function isReserve(v: unknown): boolean {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  if (!Object.keys(v).every((k) => RESERVE_KEYS.includes(k))) return false;
+  const r = v as { from?: unknown; reason?: unknown; windows?: unknown; readAt?: unknown };
+  if (typeof r.from !== "string" || !RESERVE_REASONS.includes(r.reason)) return false;
+  if (r.readAt !== undefined && (typeof r.readAt !== "string" || Number.isNaN(Date.parse(r.readAt)))) return false;
+  const w = r.windows;
+  if (typeof w !== "object" || w === null || Array.isArray(w)) return false;
+  if (!Object.keys(w).every((k) => k === "fiveHour" || k === "sevenDay")) return false;
+  const ws = w as { fiveHour?: unknown; sevenDay?: unknown };
+  return isPercent(ws.fiveHour) && isPercent(ws.sevenDay);
 }
 
 /** The run folders in `runsDir`, by number. */

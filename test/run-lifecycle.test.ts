@@ -699,7 +699,7 @@ describe("factory-run when interrupted: fix round 2", { skip: process.platform !
       writeFileSync(go, "");
       const all = await Promise.all(runners.map((runner) => runner.done));
       assert.equal(all.filter((e) => e.code === 0).length, 3, `round ${round}`);
-      const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+      const runs = readdirSync(join(f.workspace, "runs")).filter((n) => /^r\d+$/.test(n));
       assert.deepEqual(runs.sort(), ["r0001", "r0002", "r0003"]);
     }
   });
@@ -714,7 +714,7 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
     const second = await runIn(f, "builder");
     assert.equal(second.code, 75, second.stderr);
     assert.match(second.stderr, /parallel-cap/);
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")).sort(), ["r0001"]);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).filter((n) => n !== "reserve.json").sort(), ["r0001"]);
     assert.equal(existsSync(f.clone("r0002")), false);
     assert.equal(hasRef(f, "refs/heads/factory/r0002"), false);
 
@@ -796,7 +796,7 @@ describe("factory-run's parallel caps", { skip: process.platform !== "darwin" },
       assert.equal(e.code, 75, e.stderr);
       assert.match(e.stderr, /parallel-cap/);
     }
-    const runs = readdirSync(join(f.workspace, "runs")).filter((n) => n.startsWith("r"));
+    const runs = readdirSync(join(f.workspace, "runs")).filter((n) => /^r\d+$/.test(n));
     assert.deepEqual(runs.sort(), ["r0001", "r0002"]);
     writeFileSync(go, "");
     const all = await Promise.all(runners.map((runner) => runner.done));
@@ -898,11 +898,11 @@ function workspaceWithControls(t: TestContext): string {
   mkdirSync(join(ws, ".claude"));
   mkdirSync(join(ws, "ledger"));
   writeFileSync(join(ws, "factory.md"), "# F\n");
-  writeFileSync(join(ws, "roles/builder.md"), "b\n");
+  writeFileSync(join(ws, "roles/ios-builder.md"), "b\n");
   writeFileSync(join(ws, "roles/sub/x.md"), "x\n");
   writeFileSync(join(ws, ".claude/settings.json"), "{}\n");
   writeFileSync(join(ws, "ledger/progress.md"), "# P\n");
-  symlinkSync("builder.md", join(ws, "roles/link.md"));
+  symlinkSync("ios-builder.md", join(ws, "roles/link.md"));
   return ws;
 }
 
@@ -920,7 +920,7 @@ describe("the integrity check", () => {
       ".claude/settings.local.json", // always: an absent one holds no security-relevant key
       "factory.md",
       "roles",
-      "roles/builder.md",
+      "roles/ios-builder.md",
       "roles/link.md",
       "roles/sub",
       "roles/sub/x.md",
@@ -1184,10 +1184,10 @@ describe("the integrity check's reach", () => {
   test("a linked role counts by what it resolves to, too", (t) => {
     const o = setUp(t);
     writeFileSync(join(o.outside, "shared.md"), "shared\n");
-    symlinkSync(join(o.outside, "shared.md"), join(o.ws, "roles/verifier.md"));
+    symlinkSync(join(o.outside, "shared.md"), join(o.ws, "roles/ios-verifier.md"));
     const before = snapshot(o.repo, o.ws, o.env);
     writeFileSync(join(o.outside, "shared.md"), "changed\n");
-    assert.deepEqual(changes(o, before), ["workspace-changed:roles/verifier.md"]);
+    assert.deepEqual(changes(o, before), ["workspace-changed:roles/ios-verifier.md"]);
   });
 
   test("a linked folder is walked: a file edited or added under it counts", (t) => {

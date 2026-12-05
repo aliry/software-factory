@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -20,6 +20,7 @@ import { pluginVersion } from "../src/lib/version.ts";
 import { main as upgradeMain } from "../src/upgrade/cli.ts";
 import type { UpgradeContext } from "../src/upgrade/migration.ts";
 import migration from "../src/upgrade/migrations/0002-merge-tool.ts";
+import quality0003, { RESERVE_NOTE } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
 import { writeFactoryVersion } from "../src/upgrade/state.ts";
 import { PROJECT, factory, sink } from "./helpers/factory.ts";
 import type { Ran } from "./helpers/factory.ts";
@@ -42,6 +43,25 @@ const IN_FLIGHT_OF = (...lines: string[]): string =>
   `migration ${ID}: can't run while a piece of work is in flight: ${lines.join("; ")}`;
 const IN_FLIGHT = IN_FLIGHT_OF(inFlight("unitconv"));
 const NOTES = migration.notes.map((n) => `note: ${n}`);
+/**
+ * 0003's lines in a dry run on `w`, a 0.3.0 workspace: its settings hold 0.5.0's rules already
+ * (`coordinatorRules` and `coordinatorDeny` are the current ones), so it has no merge; the owner's
+ * folders are yet to be made, the template's `preferences.md` is moved (R173) and there is no
+ * `.gitignore`.
+ */
+function plan0003(w: W): string[] {
+  return [
+    `migration ${quality0003.id}: ${quality0003.summary}`,
+    "  write memory/",
+    ...["memory", "waivers", `waivers/${PROJECT}`, "gate"].map((f) => `  write ${w.p.config}/${f}/`),
+    "  move preferences.md -> memory/imported-preferences.md",
+    "  add-lines .gitignore",
+    ...quality0003.notes.map((n) => `note: ${n}`),
+    `note: ${RESERVE_NOTE}`,
+  ];
+}
+/** The upgrade's output when it applies 0002 and 0003. */
+const APPLIED = `migration ${ID}: applied\nmigration ${quality0003.id}: applied\n`;
 
 /** 0.3.0's `coordinatorRules`: no `factory-merge`, and the integration worktree's raw `merge` before its `add`. */
 function rules030(p: CoordinatorPaths): string[] {
@@ -52,7 +72,7 @@ function rules030(p: CoordinatorPaths): string[] {
 }
 
 /** The settings `factory-init` writes for `p` with `rules`: the template's, with them merged in. */
-function initSettings(p: CoordinatorPaths, rules: string[]): Record<string, unknown> {
+function initSettings(p: CoordinatorPaths & { config: string }, rules: string[]): Record<string, unknown> {
   const template = readFileSync(join(root, "templates/workspace", SETTINGS), "utf8");
   return mergeSettings(template, rules, [p.integration], coordinatorDeny(p)).settings;
 }
@@ -62,7 +82,7 @@ interface W {
   ws: string;
   repo: string;
   env: NodeJS.ProcessEnv;
-  p: CoordinatorPaths;
+  p: CoordinatorPaths & { config: string };
   settings: () => { permissions: { allow: string[] } } & Record<string, unknown>;
   git: (...args: string[]) => string;
   repoGit: (...args: string[]) => string;
@@ -77,7 +97,7 @@ function shout(path: string, root: string): string {
 
 /**
  * A workspace as 0.3.0's `factory-init` made it: its repo and project recorded, the settings
- * `factory-init` wrote with 0.3.0's rules, and a `factory-version`
+ * `factory-init` wrote with 0.3.0's rules, the template's `preferences.md`, and a `factory-version`
  * that lists 0001 alone, committed. `lines` go in factory.md's block. With `shout`, the rules spell
  * the repo and the home folder in capitals (`shout`), as `factory-init` wrote them from a path typed
  * in another case, while the workspace records the repo as the file system spells it.
@@ -91,13 +111,15 @@ function workspace030(t: TestContext, o: { lines?: string[]; shout?: boolean } =
   const common = repoCommonDir(repo, env);
   const worktrees = layout({ HOME: f.home }).worktreesRoot;
   const integration = join(o.shout === true ? shout(worktrees, f.home) : worktrees, PROJECT, "integration");
-  const p = { workspace: ws, repo, integration, common, hooks: join(common, "hooks") };
+  const config = realpathSync(layout({ HOME: f.home }).configRoot);
+  const p = { workspace: ws, repo, integration, common, hooks: join(common, "hooks"), config };
   const settings = initSettings(p, rules030(p));
   mkdirSync(join(ws, ".claude"), { recursive: true });
   mkdirSync(join(ws, "runs"));
   writeFileSync(join(ws, SETTINGS), `${JSON.stringify(settings, null, 2)}\n`);
   writeFactoryVersion(ws, { madeBy: "0.3.0", upgradedBy: "0.3.0", migrations: ["0001-coordinator-settings"] });
   writeFileSync(join(ws, "ledger/progress.md"), "# Progress\n\n## 2026-11-30 09:00 — M1 merged\n- next: intake\n");
+  writeFileSync(join(ws, "preferences.md"), readFileSync(join(root, "test/fixtures/templates-0.4.0/workspace/preferences.md"), "utf8").replace("{{project}}", PROJECT));
   const git = (...args: string[]): string => runOk("git", ["-C", ws, ...args], { env }).stdout.trim();
   git("add", "-A");
   git("commit", "-q", "-m", "setup: factory created");
@@ -168,7 +190,7 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.stderr, "");
   assert.equal(dry.code, 0);
-  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ...plan0003(w), ""].join("\n"));
   assert.ok(
     dry.stdout.split("\n").some((line) => line.startsWith("note: ") && line.includes("your user settings (~/.claude/settings.json) aren't read")),
     "a note says the user settings aren't read",
@@ -179,7 +201,7 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const r = await w.upgrade([]);
   assert.equal(r.stderr, "");
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
   // A new workspace's settings and an upgraded one's agree (Review Focus 5), rule for rule and in order.
   assert.deepEqual(w.settings(), initSettings(w.p, coordinatorRules(w.p)));
   assert.notEqual(statSync(file).ino, ino, "written through a temp file and a rename");
@@ -187,8 +209,12 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const v = pluginVersion(root);
   assert.equal(
     readFileSync(join(w.ws, "factory-version"), "utf8"),
-    `made-by: 0.3.0\nupgraded-by: ${v}\nmigration: 0001-coordinator-settings\nmigration: ${ID}\n`,
+    `made-by: 0.3.0\nupgraded-by: ${v}\nmigration: 0001-coordinator-settings\nmigration: ${ID}\nmigration: ${quality0003.id}\n`,
   );
+  // The template's preferences.md, with no entry, is moved and nothing is imported (R173).
+  assert.equal(existsSync(join(w.ws, "preferences.md")), false);
+  assert.ok(existsSync(join(w.ws, "memory/imported-preferences.md")));
+  assert.equal(existsSync(join(w.ws, "memory/memory.md")), false, "no store written");
   assert.equal(w.git("status", "--porcelain"), "");
   assert.equal(w.git("log", "-1", "--format=%s"), `upgrade: 0.3.0 → ${v}`);
 
@@ -210,10 +236,10 @@ test("0002 takes out 0.3.0's raw merge rule whose paths are in another case than
   assert.ok(w.settings().permissions.allow.includes(raw), "the fixture holds 0.3.0's rule, so spelled");
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.code, 0, dry.stderr);
-  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ...plan0003(w), ""].join("\n"));
   const r = await w.upgrade([]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
   assert.deepEqual(w.settings(), initSettings(w.p, coordinatorRules(w.p)), "a new workspace's settings, but for spelling");
   assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
 
@@ -263,6 +289,7 @@ test("0002 keeps every other rule, the owner's included, in place and in order, 
       ...said(LOCAL),
       "note: work/halted is marked stopped but still has 1 commit(s) main lacks: its merges made before 0.4.0 have no " +
         "records, so it lands only after each of them is adopted (factory-merge)",
+      ...plan0003(w),
       "",
     ].join("\n"),
   );
@@ -284,6 +311,7 @@ test("0002 with no covering rule and no stopped work gives no owner note; a sett
   assert.deepEqual(dry.stdout.split("\n").filter((l) => l.startsWith("note: ")), [
     ...NOTES,
     `note: ${LOCAL} isn't JSON, so 0002 can't tell whether it allows a raw git merge: check it by hand`,
+    ...plan0003(w).filter((l) => l.startsWith("note: ")),
   ]);
 });
 
@@ -294,7 +322,11 @@ test("a settings.json that won't parse is refused settings-unreadable, 65, with 
   const why = "the workspace's .claude/settings.json isn't JSON; mend it by hand, then run again";
   await refused(w, 65, `factory-upgrade: settings-unreadable: migration ${ID}: ${why}\n`);
   const dry = await w.upgrade(["--dry-run"]);
-  assert.equal(dry.stdout, `migration ${ID}: ${migration.summary}\nrefused: settings-unreadable: ${why}\n`);
+  assert.equal(
+    dry.stdout,
+    `migration ${ID}: ${migration.summary}\nrefused: settings-unreadable: ${why}\n` +
+      `migration ${quality0003.id}: ${quality0003.summary}\nrefused: settings-unreadable: ${why}\n`,
+  );
 });
 
 test("blockedByWork: a work branch with commits main lacks and no stopped: line is in flight, and the upgrade is refused with nothing written", async (t) => {
@@ -434,5 +466,5 @@ test("blockedByWork lets the upgrade through for a landed work and a stopped one
   assert.deepEqual(migration.blockedByWork?.(w.ctx()), []);
   const r = await w.upgrade([]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
 });

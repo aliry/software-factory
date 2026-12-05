@@ -21,7 +21,7 @@ Every decision made for the project is one line in `ledger/rulings.md`, with an 
 - **Shown at once,** at `all-decisions`: as you make a minor decision, tell the owner in one line its id, what you chose and the main option you didn't, as "D0014: the export keeps each note's own timestamps, over stamping the export time; say if you'd rather the other." The work goes on.
 - **A reversed decision** is a new decision of the owner's, whose line says `replaces D<NNNN>` (Reopening, below). When work already builds on the old one, the reversal is a change of course ([changing-course.md](changing-course.md)).
 - **Waits for the owner:** ask it as a question to the owner, in the ledger's form ([ledger.md](ledger.md)), with the options and each one's cost if wrong. The work that doesn't depend on it goes on.
-- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and `preferences.md` answer. The rest go by their class: a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner.
+- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and the memory answer. The rest go by their class: a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner.
 - The old names `guided` and `balanced` still work until 1.0, with the same meaning.
 
 ## What makes a decision major
@@ -72,6 +72,8 @@ At every level, `autonomous` and any window included, a change of the platform, 
 
 At `autonomous`, such an item pauses: ask it as a question to the owner, go on with the work that doesn't depend on it, and leave the rest waiting until they answer. What depends on it is your judgment, recorded as a decision; when unsure, the work waits. The board never takes a floor item.
 
+**The bar too.** The board may rule whether a finding is real; it never accepts a real one, and never rules on a waiver, which is the owner's alone ([quality-bar.md](quality-bar.md)). A real finding at an owner's severity is fixed, or goes to the owner.
+
 ## The decision board
 
 **When.** At `autonomous`, whether it is the factory's level or a window's, each major decision you would otherwise make alone goes to the board. It never takes a floor item, a minor decision, or a step that already passed its own review: a design that passed its design review, a plan that passed its plan review, a task that passed its task review.
@@ -80,7 +82,7 @@ At `autonomous`, such an item pauses: ask it as a question to the owner, go on w
 
 **One board per review.** The contested Blocker and Major findings of one review may go to one board as one decision, with one id. The seats vote on each finding, and the tally has a table for each.
 
-**The seats.** `board-product` weighs what the owner wants for the product (the intake, the design and `preferences.md`), `board-architecture` the architecture and how easy each option is to undo, and `board-risk` security, data and cost. They judge and never implement. How many sit:
+**The seats.** `board-product` weighs what the owner wants for the product (the intake, the design, and the owner's entries in its notes), `board-architecture` the architecture and how easy each option is to undo, and `board-risk` security, data and cost. They judge and never implement. How many sit:
 
 ```sh
 factory-config get board.size
@@ -96,7 +98,7 @@ Take the decision's id (The decision log, below), and make its folder at once, s
 mkdir -p reviews/decisions/<decision-id>
 ```
 
-Ledger the board's start with the id, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned, and `preferences.md`. Every seat gets the same brief and the same inputs.
+Ledger the board's start with the id, and write the brief, one copy per seat's role, `briefs/decision-<decision-id>-<seat>.md`, as `briefs/decision-D0007-product.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned; the memory section comes in the brief, rendered into each copy with `factory-memory brief --role board-<seat>` before any seat starts, so each seat's brief ends with its own notes. Every seat gets the same brief body and the same inputs; the copies differ only in their notes. Seats 4 and 5 of a five-seat board take their role's copy.
 
 ### 2. Round 1
 
@@ -113,7 +115,7 @@ Each report gives any option the seat added, its position from its angle, its vo
 A unanimous round 1 that added no option decides: go to the tally. Otherwise there is a round 2. An option added in round 1 forces round 2, even after a unanimous round 1, so every seat sees the new option, votes among all of them, and ranks them all.
 
 - **Relabel first.** A seat labels an option it adds with the next free letter, so two seats can add different options under the same letter. Give every added option a label of its own, in letters after the brief's last option, in order of the round-1 run id of the seat that added it, and note which seat's letter became which label. Never count the votes for two added options as one: from round 1's votes on, a vote for an added option counts under its own new label.
-- **The round-2 brief,** `briefs/decision-<decision-id>-r2.md`, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each added option under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo.
+- **The round-2 brief,** `briefs/decision-<decision-id>-<seat>-r2.md`, one copy per seat's role as in round 1, each with its seat's notes, repeats round 1's question and options word for word, so that the guard drops a round-2 report's restatement of them, as it drops round 1's. Then it gives each added option under its new label, in your own words, never copied from the report that added it, with its cost if wrong; says which seat's letter became which label; and says that this is round 2: a final vote among all the options, and all of them ranked again by how easy each is to undo.
 - **The inputs** are round 1's, and every round-1 report as filed, each seat's own included. Start every seat again, at once, at round 1's base, and file each report as in round 1.
 - **Pair each round-2 run with its seat.** At five seats, two seats of one role differ only by their model. Ledger each round-2 run with the round-1 run it continues, as `r0047 board-risk continues r0043`, and start it with that seat's model and effort; its votes and ranks go in the row named by that round-1 run.
 
@@ -166,7 +168,7 @@ Write the decision's line in `ledger/rulings.md`, with `board` as who, the winni
   ```
 
 - **The class** is `minor`, `major` or `floor`, and **who** is `owner`, `coordinator` or `board`.
-- **The options and reasons:** a minor decision's why names the main option not taken. An owner's decision points to its question's ledger entry, which holds the options. A board's decision has its brief in `briefs/`, with the options' text, and its folder, `reviews/decisions/<decision-id>/`, with each seat's reports and `tally.md`.
+- **The options and reasons:** a minor decision's why names the main option not taken. An owner's decision points to its question's ledger entry, which holds the options. A board's decision has its briefs in `briefs/`, with the options' text, and its folder, `reviews/decisions/<decision-id>/`, with each seat's reports and `tally.md`.
 - **The step's ledger entry** names its decisions' ids in its result line, which ties the two records together.
 - **The owner's own decisions are logged too:** their answers to questions, the windows they open, and their yes on a floor item. Each gets an id and a line with `owner` as who, classed as any other, and a yes on a floor item as `floor`.
 - **Older `Ruling:` lines** stay as they are, as history, read as unclassified.

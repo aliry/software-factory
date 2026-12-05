@@ -66,6 +66,16 @@ A suite run that fails is a fix task: an ordinary task at that head, `--task F<n
 
 Nothing rebases a task's branch: it merges as built and reviewed. A conflict is a rebuild ("What each refusal means").
 
+## The build: eager start
+
+`factory-config get parallel.start` prints `eager`, the default, or `wave`, which any layer may set and none can undo.
+
+- **`wave`:** as before: a wave's tasks start together at its base, and the next wave starts once every task of this one is merged.
+- **`eager`:** a task starts as soon as what it depends on is merged, not when its whole wave is. After each merge, once its suite run has passed, run `factory-plan graph --work <slug>` again: it lists in wave 1 the tasks whose dependencies are all merged. Start each of those with no live line at the work branch's head, that is, with no builder or task review of it live, and record that head as its `line base` in the entry that starts it, within `parallel.builders`.
+- **What still holds:** `sibling-base` stands, so a task starts only at the work branch's head, never on a sibling's branch; an `Alone` task still runs alone, with no other builder live, as its `**Alone:**` line says; and the milestone barrier: no task of a later milestone starts while one is open, its checks included.
+- **The quiet suite run** is at the milestone's last head, once every task of the milestone is merged, with no other builder live: an eager build has no wave's end to wait for, so this is the one run on a quiet machine. The suite run after each merge stays as above.
+- **The ledger:** the entry that starts each task adds `line base <sha>`, as below; the breaker below still runs the rest of the milestone in waves of one.
+
 ## What each refusal means
 
 `factory-merge` writes nothing when it refuses:

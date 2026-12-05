@@ -9,6 +9,17 @@ export const BRIEF_PROMPT = "Your brief is .factory-input/brief.md. Read it firs
 export const USAGE_KEYS = ["premium-requests", "ai-credits"] as const;
 export type UsageKey = (typeof USAGE_KEYS)[number];
 
+/** The units a run's budget may be set in (spec 5.6.3). */
+export const BUDGET_UNITS = ["tokens", "premium-requests"] as const;
+export type BudgetUnit = (typeof BUDGET_UNITS)[number];
+
+/** A run's running total of its spending, fed each event of its log as it comes (spec 5.6.3, call 38). */
+export interface Meter {
+  /** One event of the log: its parsed object, or its line's text. Reads numbers only, never text. */
+  line(event: unknown): void;
+  total(): Partial<Record<BudgetUnit, number>>;
+}
+
 /** What an engine's name may look like. */
 export const ENGINE_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 
@@ -22,6 +33,11 @@ export interface EngineRun {
   /** The role prompt's file in the clone. */
   roleFile: string;
   sessionId: string;
+  /**
+   * A steerable run's (spec 5.6.4): the prompt goes on the worker's standard input, never as an
+   * argument. Absent or false for every other run.
+   */
+  steered?: boolean;
 }
 
 /** A file the engine puts in place before the worker starts. */
@@ -69,6 +85,16 @@ export interface LoginStep {
   cwd: string;
 }
 
+/** The account check's reach (spec 5.6.7): one `auth status` call, and what its probe recorded (Q34). */
+export interface ClaudeAccountIo {
+  /** `<command> auth status` in `env`, killed after `capMs`: its exit and stdout, or `timeout`. */
+  authStatus(env: NodeJS.ProcessEnv, capMs: number): { exit: number | null; stdout: string } | "timeout";
+  /** Whether a folder's account fields can't be written by its owner (Q34's `account` PASS). */
+  readonly fieldsUnwritable: boolean;
+  /** The `authMethod` values that are an API key's (Q34's `method` PASS); never `none` or `claude.ai`. */
+  readonly apiAuthMethods: readonly string[];
+}
+
 /** A worker's CLI: everything the runner, `factory-init` and the settings need to know of it. */
 export interface Engine {
   readonly name: string;
@@ -106,6 +132,28 @@ export interface Engine {
   ready?(l: Layout, workerEnv: NodeJS.ProcessEnv): Readiness;
   beforeWorker?(r: EngineRun, l: Layout, env: NodeJS.ProcessEnv): LoginStep;
   scrub(r: Pick<EngineRun, "runTmp">): string[];
+  /**
+   * Whether the workers' login is the coordinator's account (spec 5.6.7, the reserve's `auto`):
+   * `shared`, `separate`, or `unknown` when it can't tell. `ownerEnv` is the coordinator's
+   * environment. Only an engine whose workers can share the coordinator's subscription has it.
+   */
+  sharesCoordinator?(l: Layout, ownerEnv: NodeJS.ProcessEnv, io?: ClaudeAccountIo): "shared" | "separate" | "unknown";
   readonly usageFile?: string;
+  /**
+   * Whether the engine's events reach the log while its worker runs, so a silent log means
+   * something (spec 5.6.2): `true` only on its probe's `silence` PASS (Q30, C21; R149).
+   */
+  readonly stallMeaningful: boolean;
+  /**
+   * Whether a run of a role that makes can be steered through its standard input (spec 5.6.4):
+   * `true` only on its probe's `steering` PASS (Q31, C22; R149).
+   */
+  readonly steerable: boolean;
+  /** The units its meter counts while a run runs: only those its probe's `meter` PASS names (R149). */
+  readonly metered: readonly BudgetUnit[];
+  /** A fresh meter for one run. */
+  meter(): Meter;
+  /** The run's own account at its end, from its log and usage file; empty when it has none. */
+  finalAccount(o: { log: string[]; usage?: string }): Partial<Record<BudgetUnit, number>>;
   classify(o: { exit: number | null; log: string[]; stderr: string; usage?: string; now: Date; modelId: string }): Outcome;
 }

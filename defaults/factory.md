@@ -29,7 +29,7 @@ Only the project's `factory.md` may set these:
 - `project`: the project's name, lowercase letters, digits and hyphens.
 - `repo`: where the product repo is, an absolute path or one starting with `~/`. It can't be the home folder or a folder above it, or be or hold the workspace or the factory's folders: workers read the repo, and `factory-config check` refuses those.
 - `stage`: `exploring`, `building`, `hardening` or `maintaining`. Each stage can override any other line through `stages.<stage>.<key>`. A change of stage is a change of direction, so the owner confirms it.
-- `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`.
+- `shape`: the starting shape the project was set up from, `prototype`, `tool`, `product`, `critical` or `unset`. Shapes and stages are labels that turn nothing off: every one runs every check, and the base lines are the floor, which no shape or stage line goes below.
 - `size`: how big the project is, `small`, `medium` or `large`, which sets the budgets and `fix-rounds.cap` below from the sizes table. It has no default: it is absent until the factory's design, and while it is absent no budget is set and the cap is the defaults' 5.
 - `push.remote`: the one remote the coordinator may push the main branch to without asking, with `factory-push`, when the merge gate is its own, and only while each of the remote's URLs is on the owner's `push.private-remotes`. Empty or absent means every push goes to the owner.
 - `scope`: the one folder of the repo, relative to it, that onboarding surveys, baselines and designs for. Empty or absent means the whole repo. It is a focus, never a fence: workers still read the whole repo, and the guard still checks all of it.
@@ -39,9 +39,9 @@ Any layer may set these:
 
 - `main-branch`: the product repo's main branch.
 - `autonomy`: `all-decisions`, `major-decisions` or `autonomous`, the level whose preset fills the gates below. The old names `guided` (now `all-decisions`) and `balanced` (now `major-decisions`) still work until 1.0: `factory-config show` prints the new name, and `factory-config check` notes the rename.
-- `auto-resume`: `off` or `on`. With `off`, nothing restarts or continues the work without them: the check-in while a run is live only notifies, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and a check-in runs while work is in flight.
+- `auto-resume`: `off` or `on`. At both settings a check-in comes every 20 minutes while any run is live or limit-stopped. With `off`, nothing restarts or continues the work without the owner: the check-in may stop a run it flagged and continue it, but it starts, restarts or continues nothing else, and a run a usage limit stopped is reported to the owner and restarts only at their go. With `on`, such a run restarts on its own after the limit resets, and the check-in also keeps work in flight moving.
 - `gates.<gate>`: one gate, overriding the preset. The gates and their values are in the table below.
-- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The defaults follow the owner's rule: Sonnet on `high` for the builders, Opus on `xhigh` for the architect and the code reviewers (the task and final reviewers), Fable on `high` for the design checker and the design, architecture and security reviewers, and Opus on `medium` for the verifier and the scenario writer; the decision board's seats are set below. Any layer may change a role's model within the floor: the model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and Haiku or anything else is refused. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. Wherever Fable isn't available, on the role's engine (`engines.<engine>.fable: none`), a role whose model would be Fable runs on Opus at `xhigh` instead, whatever effort it had: no effort line, of any layer, counts for it. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
+- `roles.<role>.enabled`, `roles.<role>.model`, `roles.<role>.effort`: whether this factory has the role, and the model and effort each of its runs gets. The defaults follow the owner's rule: Sonnet on `high` for the builders, Opus on `xhigh` for the architect and the code reviewers (the task and final reviewers), Fable on `high` for the design checker and the design, architecture and security reviewers, and Opus on `medium` for the verifier and the scenario writer; the decision board's seats are set below. Any layer may change a role's model within the floor: the model is `sonnet`, `opus`, `fable`, or a full `claude-sonnet-*`, `claude-opus-*` or `claude-fable-*` name, and Haiku or anything else is refused. For a library role, the model and the effort must each be at least these defaults' own (`roles.<role>.model` and `.effort` below), except that Opus at `xhigh` or `max` meets a Fable role's floor (an Opus line on a Fable role is judged by the role's effective model and effort, after the Fable rule, and the problem names both their sources), and no check role (the design checker, the design, architecture, task, final and security reviewers, the verifier, the scenario writer and the stand-in builder) can be turned off; a line of any layer, a stage line included, that does either is `standing-compromise`, and every run is refused while it stands. Fable never implements: `factory-config check` refuses it on a role of `kind: builder` (`fable-implements`), and so does `factory-run --model`. Wherever Fable isn't available, on the role's engine (`engines.<engine>.fable: none`), a role whose model would be Fable runs on Opus at `xhigh` instead, whatever effort it had: no effort line, of any layer, counts for it. The effort is `low`, `medium`, `high`, `xhigh` or `max`, and it goes in explicitly on every run. A custom role needs its prompt in the workspace's `roles/<role>.md`.
 - `engine`: the worker CLI every role runs on unless its own line says otherwise, a registered engine: `claude` (Claude Code, the default) or `copilot` (GitHub Copilot CLI). Any other name is `unknown-engine`.
 - `roles.<role>.engine`: the engine one role runs on, over `engine`. A role with a model line and no engine line gets `engine`'s, and `factory-config show` names the layer of that line (`engine@defaults`). A project may set it, as it may a role's model, but it can only send a role to the owner's own login on that engine, and to a model id the owner mapped in their profile; choosing a role's engine is still the owner's: the coordinator proposes it, and the owner says yes.
 - `engines.copilot.models.<model>`: the owner's table of Copilot's model ids, one line per model a Copilot role uses, by its exact spelling here (`sonnet`, `opus`, `fable` or a full `claude-*` name), each mapped to a Copilot id of the same family (`claude-sonnet-…`, `claude-opus-…` or `claude-fable-…`). It is honoured only from the owner's profile, never from a project's `factory.md` or a stage line (`factory-config check` reports one there as `model-table-outside-profile`), so these defaults hold none. A Copilot role whose model has no line is `model-unmapped`, an id outside its model's family is `model-below-floor`, and a role's effort that the mapped id doesn't take is `effort-unsupported`; an id with no verified list of efforts passes, with a note. Claude Code has no table: `engines.claude.models.*` is `unknown-key`.
@@ -55,6 +55,11 @@ Any layer may set these:
 - `intake.default-size`: the size the coordinator proposes for a new piece of work at its intake, with one line on why: `project`, the project's own `size`, or `small`, `medium` or `large`. The owner confirms or corrects it, and the piece of work's size sets its budgets and its fix-round cap. The `maintaining` stage sets `small`.
 - `timeout.minutes`: how long a run may take, in minutes, before the runner stops it as `stopped`, with reason `timeout` (1 to 999). A raise is the owner's, since it spends their usage.
 - `roles.<role>.timeout-minutes`: the same cap for one role's runs, over `timeout.minutes` (1 to 999).
+- `stall.minutes`: how long a live run may go without a line in its log, in minutes, before the briefing flags it as silent, on an engine whose output shows progress while it runs (1 to 999). It only shapes a flag, never stops a run.
+- `roles.<role>.stall-minutes`: the same limit for one role's runs, over `stall.minutes` (1 to 999).
+- `roles.<role>.run-budget`, `engines.<engine>.run-budget`: a run's budget, `none` or `<n> <unit>`, in its engine's units, `tokens` or `premium-requests`; the role's line wins over its engine's, and none is set here. A budget counts from the owner's profile: a project's `factory.md` or a stage line may only lower it (`budget-outside-profile`), and a unit the role's engine doesn't meter is `budget-unmetered`. A run that reaches its budget is stopped (exit 4).
+- `reserve.at`, `reserve.engines`, `engines.claude.account`: the coordinator's reserve, how far the coordinator's Claude subscription may be spent before new runs move elsewhere (`off`, or a whole percent from `50%` to `95%`), where they may move (`all`, or engine names separated by `,`), and whether the workers' Claude login shares that subscription (`auto`, `shared` or `separate`; `auto` counts as shared). Each is honoured only from the owner's profile, never a project's `factory.md` or a stage line (`reserve-outside-profile`).
+- `builders.truth-edits` (`allow` or `refuse`), `parallel.start` (`eager` or `wave`), `security.review-docs-and-tests` (`false` or `true`), `security.prompt-files` (`none`, or repo-relative globs separated by `,`, a folder written `<folder>/**`): the pace defaults, each with a stricter setting. Any layer may set them, and a stricter value at any layer wins: `refuse`, `wave` and `true` hold from wherever they are set: `refuse` stops a builder correcting a doc or test line outside its Files list that its own change made false, `wave` keeps 0.4.0's barrier, the next wave starting once every task of this one is merged, and `true` keeps the security review of a range of only docs and tests; and `security.prompt-files` is every layer's globs together, each naming files the bar takes as instruction files, whose change always gets its security review.
 - `budget.design-lines`: the most lines a design should have (1 to 99999).
 - `budget.plan-lines`: the most lines a plan should have (1 to 99999).
 - `budget.review-rounds`: the most full review rounds each document gets, the design and the plan each counted on its own (1 to 9).
@@ -67,6 +72,8 @@ Any layer may set these:
 - `deploy.timeout-minutes`: how long each line of a local deploy may take, in minutes, before `factory-deploy` stops it, and the lines after it don't run (1 to 999).
 - `guard.extra-phrases`, `guard.allow`: phrases, separated by `;`, that the leak guard adds to its hidden list, or lets through.
 - `promote.design-dir`, `promote.plan-dir`: where in the product repo approved designs and plans are copied, relative to the repo.
+- `memory.brief-entries`, `memory.brief-bytes`: the most notes from the factory's memory one brief carries (1 to 20), and the most bytes their section takes (500 to 16000); a note that doesn't fit is left out whole.
+- `memory.fact-days`: how many days a fact in the factory's memory stays fit to reuse after its last check (1 to 90); `factory-memory due` lists the ones past it.
 
 Only these defaults may set `presets.<preset>.gates.<gate>`, `shapes.<shape>.<key>`, `sizes.<size>.budget.<key>` and `sizes.<size>.fix-rounds.cap`.
 
@@ -99,10 +106,10 @@ A project starts from the nearest shape, and its own lines adjust from there.
 
 | Shape | For | Starts with |
 |---|---|---|
-| `prototype` | learning or throwaway | builders and task reviews; no scenarios or milestone reviewers |
-| `tool` | small, for the owner | plus an architecture reviewer and a final review |
+| `prototype` | learning or throwaway | every role, scenarios, stand-ins, as `product`: since 0.5.0 a shape turns no check off |
+| `tool` | small, for the owner | every role, scenarios, stand-ins, as `product` |
 | `product` | for others, or long-lived | every role, scenarios, stand-ins |
-| `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
+| `critical` | money, health, personal data | `product`, plus deeper scenarios and a board of five |
 
 ## The sizes
 
@@ -117,7 +124,7 @@ The project's `size`, or a piece of work's, fills each budget that no line sets,
 
 ## The stages
 
-- `exploring`: no scenarios and no architecture reviews, for spikes.
+- `exploring`: for spikes; since 0.5.0 it turns no check off.
 - `building`: the defaults as they are.
 - `hardening`: deeper security and scenario checks, and no new features without the owner.
 - `maintaining`: small changes with a lighter process: the coordinator proposes `small` for each new piece of work (`intake.default-size: small`), which sends it through small work's light lane.
@@ -175,6 +182,10 @@ engine: claude
 engines.claude.fable: available
 # Copilot: none, for the tested seat has no Fable there (C5); set available in your profile if yours has it.
 engines.copilot.fable: none
+# The reserve (spec 5.6.7): from the profile's own lines only, never a project's or a stage line.
+reserve.at: 80%
+reserve.engines: all
+engines.claude.account: auto
 autonomy: autonomous
 board.size: 3
 auto-resume: off
@@ -182,12 +193,20 @@ main-branch: main
 parallel.mode: off
 parallel.builders: 1
 parallel.checks: 3
+parallel.start: eager
 fix-rounds.cap: 5
 intake.default-size: project
 timeout.minutes: 120
+stall.minutes: 15
 deploy.timeout-minutes: 10
 scenarios.depth: standard
-security.review-designs: false
+security.review-designs: true
+security.review-docs-and-tests: false
+security.prompt-files: none
+builders.truth-edits: allow
+memory.brief-entries: 8
+memory.brief-bytes: 4000
+memory.fact-days: 30
 sandbox.code-root: ~/repos
 promote.design-dir: docs/design
 promote.plan-dir: docs/plans
@@ -215,20 +234,8 @@ presets.autonomous.gates.milestone-summary: inform
 presets.autonomous.gates.merge: coordinator
 presets.autonomous.gates.new-feature: coordinator
 
-# Shapes (design §8a). product turns nothing off.
-shapes.prototype.roles.design-reviewer.enabled: false
-shapes.prototype.roles.architecture-reviewer.enabled: false
-shapes.prototype.roles.security-reviewer.enabled: false
-shapes.prototype.roles.scenario-writer.enabled: false
-shapes.prototype.roles.verifier.enabled: false
-shapes.prototype.roles.final-reviewer.enabled: false
-shapes.prototype.roles.stand-in-builder.enabled: false
-shapes.prototype.scenarios.depth: none
-shapes.tool.roles.security-reviewer.enabled: false
-shapes.tool.roles.scenario-writer.enabled: false
-shapes.tool.roles.verifier.enabled: false
-shapes.tool.roles.stand-in-builder.enabled: false
-shapes.tool.scenarios.depth: none
+# Shapes (design §8a): prototype, tool, product and critical. Since 0.5.0 no shape turns a check
+# off, so prototype, tool and product set nothing here; critical raises.
 shapes.critical.security.review-designs: true
 shapes.critical.scenarios.depth: deep
 shapes.critical.board.size: 5
@@ -247,9 +254,8 @@ sizes.small.fix-rounds.cap: 3
 sizes.medium.fix-rounds.cap: 5
 sizes.large.fix-rounds.cap: 5
 
-# Stages (design §8a)
-stages.exploring.scenarios.depth: none
-stages.exploring.roles.architecture-reviewer.enabled: false
+# Stages (design §8a): exploring, building, hardening and maintaining. Since 0.5.0 no stage turns a
+# check off, so exploring and building set nothing here.
 stages.hardening.roles.security-reviewer.effort: xhigh
 stages.hardening.scenarios.depth: deep
 stages.hardening.gates.new-feature: owner

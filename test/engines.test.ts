@@ -32,6 +32,7 @@ import {
   readCopilotToken,
   VERIFIED_COPILOT,
 } from "../src/engines/copilot.ts";
+import { BUDGET_UNITS } from "../src/engines/engine.ts";
 import type { Engine, EngineRun, EngineSandbox, LoginStep } from "../src/engines/engine.ts";
 import { ENGINES, engineNamed, profileRules } from "../src/engines/index.ts";
 import { parseReset } from "../src/engines/reset.ts";
@@ -68,10 +69,12 @@ test("the Claude engine gives 0.2.0's values", () => {
     renamed: [],
     renamedKeys: [],
     ceilings: new Map(),
+    layers: { defaults: { source: "defaults", entries: new Map() }, profile: undefined, project: { source: "project", entries: new Map() } },
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,
     worktreesRoot: l.worktreesRoot,
+    pluginRoot: l.pluginRoot,
   };
   const r: EngineRun = {
     modelId: "opus",
@@ -412,10 +415,12 @@ function effective(l: Layout, values: [string, { value: string; source: string }
     renamed: [],
     renamedKeys: [],
     ceilings: new Map(),
+    layers: { defaults: { source: "defaults", entries: new Map() }, profile: undefined, project: { source: "project", entries: new Map() } },
     workspace: "/w",
     home: l.home,
     factoriesRoot: l.factoriesRoot,
     worktreesRoot: l.worktreesRoot,
+    pluginRoot: l.pluginRoot,
   };
 }
 
@@ -451,7 +456,7 @@ test("VERIFIED_COPILOT is the version docs/verified-cli.md's Copilot part names 
   assert.equal(named, VERIFIED_COPILOT);
   assert.equal(copilotEngine.verifiedVersion, VERIFIED_COPILOT);
   const headings = part.split("\n").filter((line) => /^## C\d+\. /.test(line)).map((line) => /^## (C\d+)\./.exec(line)?.[1]);
-  assert.deepEqual(headings, Array.from({ length: 17 }, (_, i) => `C${i + 1}`));
+  assert.deepEqual(headings, [...Array.from({ length: 17 }, (_, i) => `C${i + 1}`), "C21", "C22"]);
   for (const h of ["## How the Copilot probes ran", "## Copilot consequences, by task"]) {
     assert.ok(part.split("\n").includes(h), h);
   }
@@ -938,5 +943,18 @@ test("classifyCopilot: a cut log and a bad usage file never throw (Review Focus 
     const o = copilotOutcome(eventsOf("success"), 0, { usage });
     assert.equal("usage" in o, false, usage);
     assert.equal("otherModels" in o, false, usage);
+  }
+});
+
+test("each engine says whether its silence means something, what it meters, and has a meter (R149)", () => {
+  for (const e of ENGINES) {
+    assert.equal(typeof e.stallMeaningful, "boolean", e.name);
+    assert.ok(Array.isArray(e.metered), e.name);
+    for (const unit of e.metered) assert.ok(BUDGET_UNITS.includes(unit), `${e.name}: ${unit}`);
+    assert.equal(new Set(e.metered).size, e.metered.length, e.name);
+    const meter = e.meter();
+    assert.equal(typeof meter.line, "function", e.name);
+    assert.deepEqual(Object.keys(meter.total()).filter((k) => !e.metered.some((u) => u === k)), [], e.name);
+    assert.equal(typeof e.finalAccount({ log: [] }), "object", e.name);
   }
 });

@@ -109,6 +109,8 @@ A tool that isn't installed may be fetched for this review into `$TMPDIR`, with 
 - **Low:** hardening or hygiene.
 - **Deferred by design:** matches something the design's security section leaves for later. List it briefly, and don't push it.
 
+A finding gets the mark `needs-ruling` when no builder can fix it without a decision first: the design, the plan and a choice your brief records as made disagree; the fix needs code outside what the work was allowed to change; or the plan is wrong, by a value, a missing step or a dependency it leaves unsaid. Keep its severity as it is, since the mark never lowers it, and name the decision it waits on.
+
 ## Finding ids
 
 Each finding has an id, `SEC-<m>-<n>`: `<m>` is the milestone's id from your brief, exactly as given, and `<n>` counts from 1 in your report, as in `SEC-M2-1`.
@@ -136,6 +138,10 @@ After the STATUS line, the report is the review. STATUS says whether you could d
    - a suggested fix
 4. **The design's measures:** for each one this milestone touches, whether it is in place.
 5. **Earlier findings,** as above, or "none".
+
+## A change with no milestone
+
+When your brief says the work is a small change with no milestone, it names the change note, the task, BASE and HEAD, and `<slug>`: the work's short name, in letters and digits only. Review the change from BASE to HEAD as you would a milestone, with the change note's security lines in place of the design's section. Your ids are then `SEC-<slug>-<n>`, the slug exactly as given, as in `SEC-notesexport-1`, and new ones come after the highest `<n>` your inputs use with that slug.
 
 ## A design instead of code
 

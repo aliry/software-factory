@@ -4,10 +4,11 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { claudeEngine } from "../src/engines/claude.ts";
 import { copilotEngine } from "../src/engines/copilot.ts";
 import { realpathLoose } from "../src/lib/paths.ts";
 import { sbplString } from "../src/run/profile.ts";
-import { factory, PROJECT, runDir, runIn } from "./helpers/factory.ts";
+import { factory, PROJECT, record, runDir, runIn } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 
 /*
@@ -123,8 +124,11 @@ function claudeFactory(t: TestContext): Factory {
   return f;
 }
 
+/** The engines with Claude not steerable (R98's seam): a run is then byte for byte 0.4.0's (5.6.4). */
+const UNSTEERED = { engines: [{ ...claudeEngine, steerable: false }, copilotEngine] };
+
 async function dryRun(f: Factory): Promise<string> {
-  const r = await runIn(f, "builder", ["--dry-run"]);
+  const r = await runIn(f, "builder", ["--dry-run"], UNSTEERED);
   assert.equal(r.code, 0, r.stderr);
   return r.stdout;
 }
@@ -160,8 +164,9 @@ test("a Claude worker's profile is 0.2.0's, rule by rule, with S26 and S29's add
 
 test("the steps' profile of a Claude run is 0.2.0's, rule by rule, with S26 and S29's additions", async (t) => {
   const f = claudeFactory(t);
-  const r = await runIn(f, "builder");
+  const r = await runIn(f, "builder", [], UNSTEERED);
   assert.equal(r.code, 0, r.stderr);
+  assert.equal(record(f, "r0001").steerable, undefined);
   const steps = templated(f, f.bin, readFileSync(join(runDir(f, "r0001"), "steps.sb"), "utf8"));
   assert.deepEqual(blocksOf(steps), withCopilotAdded(f, fixture("steps.sb")));
 });

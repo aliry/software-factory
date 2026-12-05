@@ -29,11 +29,20 @@ function within(path: string, folder: string): boolean {
  * as the sandbox matches names. A prefix entry (a trailing `*`) holds every name in its folder
  * that starts with it.
  */
-function overlaps(dir: string, entry: string): boolean {
+export function overlaps(dir: string, entry: string): boolean {
   if (!entry.endsWith("*")) return within(dir, entry) || within(entry, dir);
   const named = entry.slice(0, -1);
   const prefix = foldName(join(canonicalLoose(dirname(named)), basename(named)));
   return foldName(canonicalLoose(dir)).startsWith(prefix) || within(dirname(named), dir);
+}
+
+/**
+ * The places `engine`'s worker for run `r` is closed out of, which no allowance may reopen: every
+ * other engine's private places and `denied`, the engine's own `denied`, and the Copilot token.
+ */
+export function closedPlaces(engine: Engine, r: EngineRun, l: Layout, engines: readonly Engine[] = ENGINES): string[] {
+  const others = engines.filter((e) => e.name !== engine.name);
+  return [...others.flatMap((e) => [...e.ownerPrivate(l.home), ...e.sandbox(r, l).denied]), ...engine.sandbox(r, l).denied, copilotTokenFile(l)];
 }
 
 /**
@@ -66,11 +75,7 @@ export function profileRules(
   }
   const sandbox = engine.sandbox(r, l);
   const others = engines.filter((e) => e.name !== engine.name);
-  const closed = [
-    ...others.flatMap((e) => [...e.ownerPrivate(l.home), ...e.sandbox(r, l).denied]),
-    ...sandbox.denied,
-    copilotTokenFile(l),
-  ];
+  const closed = closedPlaces(engine, r, l, engines);
   // The factory's config folder is the check below's, with the engine's own workers' folder.
   const neutral = neutralDenies({ ...l, ...places }).filter((d) => d.group !== "factory-config");
   const runOwn = (back: string): boolean => within(back, r.clone) || within(back, r.runTmp);

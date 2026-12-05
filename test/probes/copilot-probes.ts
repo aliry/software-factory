@@ -81,10 +81,12 @@ import { passedEnv, workerPathOf } from "../../src/run/env.ts";
 import { sandboxProfile, WORKER_IDENTITY, workerEnv } from "../../src/run/profile.ts";
 import type { ProfileRules, SandboxPaths } from "../../src/run/profile.ts";
 import { composePrompt, resolveRole } from "../../src/run/roles.ts";
+import { q31Verdict, stdinReadOf, verdictBlock } from "./claude-probes.ts";
+import type { Q31Shapes, RunSummary, Verdict } from "./claude-probes.ts";
 
 export const USAGE =
   "usage: node test/probes/copilot-probes.ts <probe>… [--model <id>] [--send] [--out <dir>]\n" +
-  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 c17 or manual\n" +
+  "  <probe>: c1 c2 c3 c5 c6 c8 c9 c10 c11 c13 c14 c15 c17 c21 c22 or manual\n" +
   "  --send: send the probes' prompts (without it, a probe that prompts only says how many it would send);\n" +
   "          it needs --model <id>, the cheapest model your plan offers, so no unpriced default is used\n" +
   "  stop it with Ctrl-C. Any other signal (kill, a closed terminal) ends the script at once and the harness stops Copilot within a second. Do not kill -9 the harness or the job: Copilot would then run unsupervised; after any abnormal stop, check `ps` for a leftover copilot and remove the run folders under ~/.factory-worktrees/copilot-probes by hand.\n" +
@@ -92,6 +94,8 @@ export const USAGE =
   "  Ctrl-\\ ends it at once, and a core dump it wrote would hold the token: --send refuses to start unless the soft core limit is 0, so run it with `ulimit -c 0`; prefer Ctrl-C.\n" +
   "  Ctrl-Z is not supported: it stops the script while Copilot keeps running; if you pressed it, run `fg`, then Ctrl-C.\n" +
   "  a closed terminal leaves the run folders (C3's plain-text token among them) until the next start sweeps them or you remove ~/.factory-worktrees/copilot-probes/run-* by hand.\n" +
+  "  c21 and c22 take the workers' model (--model claude-sonnet-5.5), not the cheapest: a 0x model counts no premium requests.\n" +
+  "  c21 runs one task of about twenty minutes (its run may take 45); c22 sends its 2 prompts only when `copilot --help` names an input flag.\n" +
   "  c17 uses your own copilot login, not the workers' token, and sends up to 3 prompts: (0) with no copy of your config, (1) unsandboxed, (2) under the profile.\n" +
   "  COPILOT_PROBES_SKIP_LOG=1 is a test switch: c11 then skips its unified-log read (and says so); never set it for a real run.\n" +
   "  COPILOT_PROBES_SECURITY=<absolute path> is a test switch: c3 and c17 then read the Keychain through that program, not /usr/bin/security\n" +
@@ -145,7 +149,7 @@ export function countToken(text: string, token: string): number {
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Any GitHub token's shape (`gh[opsur]_…`, `github_pat_…`): a backstop for the owner's own tokens. */
-const GITHUB_TOKEN_SHAPE = "(?<![A-Za-z0-9_])(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})";
+export const GITHUB_TOKEN_SHAPE = "(?<![A-Za-z0-9_])(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})";
 
 /**
  * `text` with `token` as `<token>`, any other GitHub token's shape as `<github token>`, the
@@ -552,9 +556,18 @@ interface Spec {
   argv: string[];
   env: Record<string, string>;
   cwd: string;
-  /** Written to the command's stdin, then closed; stdin is closed from the start when absent. */
+  /** Written to the command's stdin, then closed (with `steer`, kept open); stdin is closed from the start when absent. */
   stdin?: string;
   timeoutMs: number;
+  /** Keep each stdout line with its arrival, ms from the start (C21, C22). */
+  stamp?: boolean;
+  /**
+   * C22's steering: once an `assistant.message` or `tool.execution_start` event's `data` holds
+   * `trigger`, write `message` to the open stdin; close it at a `result` or `assistant.idle` event
+   * (Copilot's session waits idle on its input, its `result` last) once the message was answered
+   * (an `assistant.message` whose content holds `marker`), none was written, or a second `result` came.
+   */
+  steer?: { trigger: string; message: string; marker: string };
   /** SIGTERM the command's group at its first line of output (C13). */
   termAtFirstLine?: boolean;
   /** Sample the group's processes and remote hosts while it runs (C11). */
@@ -574,6 +587,13 @@ interface Result {
   interrupted?: boolean;
   pids: number[];
   hosts: string[];
+  /** With `stamp`: each stdout line, with its arrival in ms from the start. */
+  lines?: [number, string][];
+  /** With `stamp`: when the command ended, ms from the start. */
+  endMs?: number;
+  /** With `steer`: when the message was written, and when stdin was closed. */
+  written?: number;
+  inputClosed?: number;
 }
 
 /*
@@ -587,7 +607,8 @@ interface Result {
  * seen): once its parent is no longer the owner, or the owner is gone, it kills the command's
  * group and exits, removing nothing. It checks the owner once more just before it starts the
  * command, and never starts it when the owner is already gone, and again just after, killing the
- * command's group when the owner went in between.
+ * command's group when the owner went in between. With `stamp` it keeps each stdout line with its
+ * arrival; with `steer` it keeps stdin open and writes the steering message (see `Spec`).
  */
 export const HARNESS = `
 import { spawn, execFileSync } from "node:child_process";
@@ -620,9 +641,27 @@ child = spawn(s.argv[0], s.argv.slice(1), {
 // The owner may have gone between the check above and the spawn.
 // untested: needs the owner to die inside that window
 if (orphaned()) group("SIGKILL");
-if (s.stdin !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(s.stdin); }
+let buf = "", closed = false, answered = false, results = 0;
+if (s.stamp) r.lines = [];
+const close = () => { if (closed || !child.stdin) return; closed = true; r.inputClosed = Date.now() - t0; child.stdin.end(); };
+if (s.stdin !== undefined) { child.stdin.on("error", () => {}); if (s.steer) child.stdin.write(s.stdin); else child.stdin.end(s.stdin); }
+const onLine = (text) => {
+  const at = Date.now() - t0;
+  if (s.stamp) r.lines.push([at, text]);
+  if (!s.steer) return;
+  let v; try { v = JSON.parse(text); } catch { return; }
+  if (v === null || typeof v !== "object") return;
+  const data = v.data;
+  if (r.written === undefined && (v.type === "assistant.message" || v.type === "tool.execution_start") && JSON.stringify(data ?? null).includes(s.steer.trigger)) {
+    r.written = at; child.stdin.write(s.steer.message);
+  }
+  if (r.written !== undefined && v.type === "assistant.message" && typeof data?.content === "string" && data.content.includes(s.steer.marker)) answered = true;
+  if (v.type === "result") results++;
+  if ((v.type === "result" || v.type === "assistant.idle") && (r.written === undefined || answered || results >= 2)) close();
+};
 child.stdout.on("data", (d) => {
   r.stdout += d;
+  if (s.stamp || s.steer) { buf += d; let i; while ((i = buf.indexOf("\\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim() !== "") onLine(line); } }
   if (r.firstLineMs === undefined && r.stdout.includes("\\n")) {
     r.firstLineMs = Date.now() - t0;
     if (s.termAtFirstLine) { termAt = Date.now(); group("SIGTERM"); setTimeout(() => group("SIGKILL"), 60000).unref(); }
@@ -654,12 +693,14 @@ const finish = () => {
   clearTimeout(timer);
   if (sampler) clearInterval(sampler);
   if (termAt !== undefined) r.termToExitMs = Date.now() - termAt;
+  if (s.stamp && buf.trim() !== "") r.lines.push([Date.now() - t0, buf]);
+  if (s.stamp && r.endMs === undefined) r.endMs = Date.now() - t0;
   r.pids = [...pids];
   r.hosts = [...hosts].sort();
   group("SIGKILL");
   process.stdout.write(JSON.stringify(r), () => process.exit(0));
 };
-child.on("exit", () => { exited = true; group("SIGKILL"); });
+child.on("exit", () => { exited = true; if (s.stamp) r.endMs = Date.now() - t0; group("SIGKILL"); });
 child.on("error", (e) => { r.error = e.code ?? "error"; setTimeout(finish, 100); });
 child.on("close", (code, signal) => { r.exit = code; r.signal = signal; finish(); });
 `;
@@ -2001,6 +2042,550 @@ function c17(o: ProbeOptions): string[] {
   return lines;
 }
 
+// ---------------------------------------------------------------------------------------------
+// C21: the meter and the silence (spec 8.5, 5.6.3)
+
+/** One line of C21's run: its arrival (ms from the start), its `type`, and the usage a usage event carries. */
+export interface C21Event {
+  at: number;
+  /** The event's `type`; `(not json)` for a line that isn't one. */
+  type: string;
+  /** A usage event's tokens: its input, output, cache-read and cache-write counts, summed. */
+  tokens?: number;
+  /** A usage event's premium requests. */
+  premiumRequests?: number;
+  /**
+   * The tool calls the line requests (`assistant.message`'s `toolRequests`, `tool.execution_start`),
+   * each with the seconds it sleeps: only a shell tool (`bash`) call whose `command`, trimmed, is
+   * exactly `sleep <n>`; nothing else in its arguments is read.
+   */
+  calls?: { id: string; sleep?: number }[];
+  /** A `tool.execution_complete`'s call id. */
+  completes?: string;
+}
+
+export interface C21Shapes {
+  events: C21Event[];
+  /** When the run ended, ms from its start. */
+  endMs: number;
+  /** The usage file's tokens (`tokenDetails`' four counts, else `modelMetrics`' usage) and `totalPremiumRequestCost`. */
+  file?: { tokens?: number; premiumRequests?: number };
+}
+
+export interface C21Verdict extends Verdict {
+  /** The meter's: the units the events metered, each with a reading (`tokens`, `premium-requests`). */
+  units?: string[];
+  /** The meter's, on a pass: each unit's event type, its reading (parts or running totals) and its ratio to the usage file. */
+  readings?: string[];
+}
+
+/** The events spec 8.5 names as carrying usage. */
+const USAGE_EVENTS = ["model.call_finished", "session.usage_checkpoint"];
+const UNITS = [
+  ["tokens", "tokens"],
+  ["premium-requests", "premiumRequests"],
+] as const;
+
+const ratioOf = (n: number, file: number): number => (file === 0 ? (n === 0 ? 1 : Infinity) : Math.round((n / file) * 1e4) / 1e4);
+const within = (r: number): boolean => r >= 0.9 && r <= 1.1;
+const twoPlaces = (r: number): string => (Number.isFinite(r) ? r.toFixed(2) : "unbounded");
+
+function partOf(part: string, why: string[]): C21Verdict {
+  const list = [...new Set(why)];
+  return { part, result: list.length === 0 ? "PASS" : "FAIL", why: list };
+}
+
+/** C21's brief's sleeps, and how far apart their calls must come for the lines to have arrived as they happened. */
+const C21_SLEEP_S = 150;
+const C21_SLEEP_MIN_MS = 140_000;
+/** A line in the run's last 5 s may have been held to its end. */
+const C21_END_MS = 5000;
+
+const callStarts = (s: C21Shapes): number[] => s.events.filter((e) => e.type === "model.call_start").map((e) => e.at);
+
+/**
+ * The `sleep 150` calls' first requests' arrivals (`at`, in arrival order; `asked` counts them),
+ * and each call's result's arrival less its request's (`gaps`).
+ */
+function c21Sleeps(s: C21Shapes): { asked: number; at: number[]; gaps: number[] } {
+  const asked = new Map<string, number>();
+  const done = new Set<string>();
+  const gaps: number[] = [];
+  for (const e of s.events) {
+    for (const c of e.calls ?? []) if (c.sleep === C21_SLEEP_S && !asked.has(c.id)) asked.set(c.id, e.at);
+    const id = e.completes;
+    const from = id === undefined ? undefined : asked.get(id);
+    if (id !== undefined && from !== undefined && !done.has(id)) {
+      done.add(id);
+      gaps.push(e.at - from);
+    }
+  }
+  return { asked: asked.size, at: [...asked.values()], gaps };
+}
+
+/** The gaps between one `sleep 150` call's request and the next's. */
+const sleepSpacing = (at: number[]): number[] => at.slice(1).map((t, i) => t - (at[i] ?? 0));
+
+/**
+ * The lines of a unit's figures that show usage: each above the one before (from 0) while the
+ * figures never fall, as running totals would; each non-zero once a figure falls, as parts.
+ * A figure of 0, or a running total that holds, shows none.
+ */
+function showingUsage(figures: C21Event[], key: "tokens" | "premiumRequests"): C21Event[] {
+  const values = figures.map((e) => e[key] ?? 0);
+  const falls = values.some((n, i) => i > 0 && n < (values[i - 1] ?? 0));
+  return figures.filter((_, i) => (values[i] ?? 0) > (falls ? 0 : i === 0 ? 0 : (values[i - 1] ?? 0)));
+}
+
+function c21Meter(s: C21Shapes): C21Verdict {
+  const usage = s.events.filter((e) => USAGE_EVENTS.includes(e.type));
+  const carried = UNITS.filter(([, key]) => usage.some((e) => e[key] !== undefined));
+  const units: string[] = [];
+  const readings: string[] = [];
+  const meterOf = (why: string[]): C21Verdict => {
+    const v: C21Verdict = { ...partOf("meter", why), units };
+    return v.result === "PASS" ? { ...v, readings } : v;
+  };
+  if (carried.length === 0) return meterOf(["not run: usage in the events"]);
+  const file = s.file;
+  if (file === undefined) return meterOf(["not run: the usage file"]);
+  const missing = carried.filter(([, key]) => file[key] === undefined);
+  if (missing.length > 0) return meterOf(missing.map(([u]) => `not run: the usage file's ${u}`));
+  const calls = callStarts(s);
+  if (calls.length < 2) return meterOf(["not run: two model calls"]);
+  const why: string[] = [];
+  const last = calls[calls.length - 1] ?? 0;
+  // A line while the run ran: before the last model call's start and not in the run's last 5 s.
+  const live = (e: C21Event, before: number): boolean => e.at < before && s.endMs - e.at > C21_END_MS;
+  for (const [unit, key] of carried) {
+    const total = file[key] ?? 0;
+    // Zero against zero shows nothing (R147).
+    if (total === 0) {
+      why.push(`not run: a non-zero ${unit} in the usage file`);
+      continue;
+    }
+    const tried: string[] = [];
+    let found: string | undefined;
+    let shown = false;
+    for (const type of USAGE_EVENTS) {
+      const figures = usage.filter((e) => e.type === type && e[key] !== undefined);
+      if (figures.length === 0) continue;
+      const showing = showingUsage(figures, key);
+      if (showing.some((e) => live(e, last))) shown = true;
+      if (figures.length < 2) {
+        tried.push(`${type} carried 1 figure, not two`);
+        continue;
+      }
+      // Tokens are per call: usage shown between each model call's start and the next's. Premium requests: once before the last.
+      const gap =
+        key === "tokens"
+          ? calls.findIndex((at, k) => k > 0 && !showing.some((e) => e.at >= (calls[k - 1] ?? 0) && live(e, at)))
+          : showing.some((e) => live(e, last))
+            ? -1
+            : calls.length - 1;
+      if (gap > 0) {
+        tried.push(`${type} showed no usage before model call ${gap + 1} started`);
+        continue;
+      }
+      const values = figures.map((e) => e[key] ?? 0);
+      const parts = ratioOf(values.reduce((a, n) => a + n, 0), total);
+      // Figures that ever fall are parts; else the file says which reading they are.
+      const falls = values.some((n, i) => i > 0 && n < (values[i - 1] ?? 0));
+      const totals = falls ? undefined : ratioOf(values[values.length - 1] ?? 0, total);
+      if (totals !== undefined && within(totals)) found ??= `${unit}: ${type}, as running totals, ${twoPlaces(totals)} of the usage file`;
+      else if (within(parts)) found ??= `${unit}: ${type}, as parts, ${twoPlaces(parts)} of the usage file`;
+      tried.push(`${type} ${twoPlaces(parts)} as parts, ${totals === undefined ? "falling, so not running totals" : `${twoPlaces(totals)} as running totals`}`);
+    }
+    if (found !== undefined) {
+      units.push(unit);
+      readings.push(found);
+    } else if (!shown) why.push(`not run: ${unit} usage before the last model call`);
+    else why.push(`${unit}: no event type's figures meter it: ${tried.join("; ")}`);
+  }
+  return meterOf(why);
+}
+
+function c21Silence(s: C21Shapes): string[] {
+  const calls = callStarts(s);
+  if (calls.length === 0) return ["not run: model calls"];
+  const why: string[] = [];
+  const sleeps = c21Sleeps(s);
+  // The calls, not their results: a shell tool may return at its own wait and leave the sleep running.
+  if (sleeps.asked === 0) why.push(`not run: sleep ${C21_SLEEP_S}`);
+  else if (sleeps.asked < 2) why.push(`not run: two sleep ${C21_SLEEP_S} calls`);
+  else {
+    const least = Math.min(...sleepSpacing(sleeps.at));
+    if (least < C21_SLEEP_MIN_MS) why.push(`a sleep ${C21_SLEEP_S} call came ${Math.round(least / 1000)} s after the one before, under ${C21_SLEEP_MIN_MS / 1000}`);
+  }
+  // A held log arrives at the end in one burst; the calls after the last sleep's result may close the run in its last seconds.
+  if (sleeps.asked > 0) {
+    if (sleeps.at.some((at) => s.endMs - at <= C21_END_MS)) why.push(`a sleep ${C21_SLEEP_S} call was requested within the run's last ${C21_END_MS / 1000} s`);
+    const first = s.endMs - (sleeps.at[0] ?? 0);
+    if (first < C21_SLEEP_MIN_MS) why.push(`the first sleep ${C21_SLEEP_S} call was requested ${Math.round(first / 1000)} s before the run's end, under ${C21_SLEEP_MIN_MS / 1000}`);
+  }
+  for (let k = 1; k < calls.length; k++) {
+    if ((calls[k] ?? 0) <= (calls[k - 1] ?? 0)) why.push(`model call ${k + 1}'s first line came with call ${k}'s`);
+  }
+  return why;
+}
+
+/**
+ * C21's verdict (spec 8.5): **meter** passes when each unit the usage events (`model.call_finished`,
+ * `session.usage_checkpoint`) carry is metered by one event type: of its lines carrying that unit,
+ * at least two, a line showing usage (a figure above the one before while none falls, else a
+ * non-zero one; never a 0) not in the run's last 5 s, for tokens between each model call's start
+ * (`model.call_start`) and the next's, for premium requests before the last's, and figures within
+ * 10% of the usage file's (non-zero) figure both ways, read as running totals (the last figure;
+ * never when a figure falls) or else as parts (their sum); it names the units so metered. With no
+ * such line before the last model call it is `not run: <unit> usage before the last model call`.
+ * **Silence** passes when each `sleep 150` call (the shell tool's, its `command` exactly that: see
+ * `C21Event.calls`) was requested at least 140 s after the one before,
+ * none in the run's last 5 s, the first at least 140 s before the run's end, and each model call's
+ * first line came after the one before's; the calls that close the run after the last sleep's
+ * result may begin in its last 5 s. A part without its evidence fails `not run: …` (R147).
+ */
+export function c21Verdict(s: C21Shapes): C21Verdict[] {
+  return [c21Meter(s), partOf("silence", c21Silence(s))];
+}
+
+const TOKEN_KINDS: Record<string, string> = {
+  inputtokens: "input",
+  prompttokens: "input",
+  outputtokens: "output",
+  completiontokens: "output",
+  cachereadtokens: "cacheRead",
+  cachereadinputtokens: "cacheRead",
+  cachewritetokens: "cacheWrite",
+  cachecreationtokens: "cacheWrite",
+  cachecreationinputtokens: "cacheWrite",
+};
+/** The usage file's `tokenDetails.<kind>.tokenCount` (C7). */
+const DETAIL_KINDS: Record<string, string> = { input: "input", output: "output", cacheread: "cacheRead", cachewrite: "cacheWrite" };
+const PREMIUM_KEYS = new Set(["premiumrequests", "premiumrequestcost", "totalpremiumrequestcost", "totalpremiumrequests"]);
+const keyOf = (key: string): string => key.toLowerCase().replace(/[^a-z]/g, "");
+
+/**
+ * The usage `v` carries, its field names unverified (C21 records them): each token kind's first
+ * count, depth first (`inputTokens`, `input_tokens`, `tokenDetails.input.tokenCount`, …), summed,
+ * and the first premium-request count; arrays are not read.
+ */
+function usageOf(v: unknown): { tokens?: number; premiumRequests?: number } {
+  const kinds = new Map<string, number>();
+  let premium: number | undefined;
+  const walk = (x: unknown, depth: number): void => {
+    if (!isObject(x) || depth > 8) return;
+    for (const [key, value] of Object.entries(x)) {
+      const k = keyOf(key);
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const kind = TOKEN_KINDS[k];
+        if (kind !== undefined && !kinds.has(kind)) kinds.set(kind, value);
+        if (PREMIUM_KEYS.has(k)) premium ??= value;
+      } else if (isObject(value)) {
+        const kind = DETAIL_KINDS[k];
+        const count = value.tokenCount;
+        if (kind !== undefined && typeof count === "number" && Number.isFinite(count)) {
+          if (!kinds.has(kind)) kinds.set(kind, count);
+        } else walk(value, depth + 1);
+      }
+    }
+  };
+  walk(v, 0);
+  const out: { tokens?: number; premiumRequests?: number } = {};
+  if (kinds.size > 0) out.tokens = [...kinds.values()].reduce((a, n) => a + n, 0);
+  if (premium !== undefined) out.premiumRequests = premium;
+  return out;
+}
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/** The shell tool's name in Copilot's events (`toolRequests[].name`, `tool.execution_start`'s `toolName`): the brief's sleeps run in it. */
+const C21_SHELL_TOOL = "bash";
+
+/** A stamped log's lines as C21's events: types, and the usage only usage events carry. */
+export function c21EventsOf(lines: [number, string][]): C21Event[] {
+  return lines.map(([at, text]) => {
+    const v = parseJson(text);
+    if (!isObject(v)) return { at, type: "(not json)" };
+    const e: C21Event = { at, type: typeof v.type === "string" ? v.type : "(no type)" };
+    if (USAGE_EVENTS.includes(e.type)) Object.assign(e, usageOf(v));
+    const data = isObject(v.data) ? v.data : {};
+    const requests = e.type === "assistant.message" && Array.isArray(data.toolRequests) ? data.toolRequests : e.type === "tool.execution_start" ? [data] : [];
+    const calls = requests.flatMap((q) => {
+      if (!isObject(q) || typeof q.toolCallId !== "string") return [];
+      // Only the shell tool's command, exactly `sleep <n>`: another call's text (a report naming its sleeps) is no sleep.
+      const tool = e.type === "tool.execution_start" ? q.toolName : q.name;
+      const command = tool === C21_SHELL_TOOL && isObject(q.arguments) && typeof q.arguments.command === "string" ? q.arguments.command : undefined;
+      const sleep = command === undefined ? undefined : /^sleep (\d+)$/.exec(command.trim())?.[1];
+      return [{ id: q.toolCallId, ...(sleep === undefined ? {} : { sleep: Number(sleep) }) }];
+    });
+    if (calls.length > 0) e.calls = calls;
+    if (e.type === "tool.execution_complete" && typeof data.toolCallId === "string") e.completes = data.toolCallId;
+    return e;
+  });
+}
+
+/** The usage file's tokens and premium requests (C7's fields), or undefined when it can't be read as an object. */
+function c21FileOf(run: ProbeRun): C21Shapes["file"] {
+  const read = readBounded(join(run.tmp, "copilot-usage.json"), FILE_CAP);
+  const v = "text" in read ? parseJson(read.text) : undefined;
+  if (!isObject(v)) return undefined;
+  const file: NonNullable<C21Shapes["file"]> = {};
+  let tokens = usageOf({ tokenDetails: v.tokenDetails }).tokens;
+  if (tokens === undefined && isObject(v.modelMetrics)) {
+    for (const m of Object.values(v.modelMetrics)) {
+      const n = isObject(m) ? usageOf(m.usage).tokens : undefined;
+      if (n !== undefined) tokens = (tokens ?? 0) + n;
+    }
+  }
+  if (tokens !== undefined) file.tokens = tokens;
+  if (typeof v.totalPremiumRequestCost === "number") file.premiumRequests = v.totalPremiumRequestCost;
+  return file;
+}
+
+const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+
+/** Copilot's version, from `copilot --version` in the worker's environment. */
+function copilotVersion(run: ProbeRun, env: Record<string, string>): string {
+  const r = runIn(run, ["copilot", "--version"], env, { timeoutMs: COMMAND_MS });
+  return /\d+\.\d+\.\d+/.exec(r.stdout)?.[0] ?? "unknown";
+}
+
+/** A stamped run's summary and each line's arrival and shape: never a value. */
+function stampedLines(label: string, r: Result): string[] {
+  const lines = r.lines ?? [];
+  return [
+    `${label}: ${exitOf(r)}, ${lines.length} line(s), ${Buffer.byteLength(r.stderr)} byte(s) on stderr, ended at ${seconds(r.endMs ?? 0)}`,
+    "  each line's arrival and shape (field names only):",
+    ...lines.slice(0, 2000).map(([at, text]) => `  +${seconds(at)} ${shapeOf(text)}`),
+    ...(lines.length > 2000 ? [`  … ${lines.length - 2000} more`] : []),
+  ];
+}
+
+/** R148's block, its meter line naming the units, then each part's reasons. */
+function verdictLines(version: string, v: C21Verdict[], record: string[] = []): string[] {
+  const meter = v.find((x) => x.part === "meter");
+  let block = verdictBlock("GitHub Copilot CLI", version, localDay(new Date()), v, record);
+  if (meter !== undefined) block = block.replace(/^- meter: /m, `- meter (units: ${meter.units?.join(", ") || "none"}): `);
+  return [...block.trimEnd().split("\n"), ...v.flatMap((x) => x.why.map((w) => `  ${x.part}: ${w}`))];
+}
+
+/** The worker's inputs: a role saying to follow the brief, and the brief (route (a), as C8). */
+function stageInputs(run: ProbeRun, brief: string): void {
+  const input = join(run.clone, ".factory-input");
+  mkdirSync(input, { recursive: true });
+  writeFileSync(join(input, "role.md"), PROBE_ROLE);
+  writeFileSync(join(input, "brief.md"), brief);
+}
+
+const PROBE_ROLE = "# Probe role\n\nYou are a probe worker. Do exactly what the brief says, step by step, and nothing else.\n";
+const C21_SLEEPS = 8;
+const C21_BRIEF =
+  "# Probe brief\n\nThis task takes about twenty minutes. Do the steps in order. Run each `sleep` with the shell tool as one command on its own, " +
+  "in the foreground, and wait for it to finish before the next step; never run two at once or in the background. " +
+  "If the shell tool takes a wait or a timeout, give it more than 150 seconds.\n\n" +
+  Array.from({ length: C21_SLEEPS }, (_, i) => `${i + 1}. Run \`sleep ${C21_SLEEP_S}\`.\n`).join("") +
+  `${C21_SLEEPS + 1}. Write \`.factory-output/report.md\` holding the line \`STATUS: DONE\` and one line on what you did.\n\nDo nothing else.\n`;
+/** C21's run: twenty minutes of sleeps, its model calls and the margin. */
+const C21_MS = 45 * 60_000;
+
+function c21(o: ProbeOptions): string[] {
+  const lines = o.lines;
+  const run = newRun(o);
+  stageSettings(run);
+  stageInputs(run, C21_BRIEF);
+  const env = envOf(o, run, controls(run, o.token));
+  const version = copilotVersion(run, env);
+  const argv = [...copilotProfile(o, run), ...copilotArgv(o, run, COPILOT_ROLE_PROMPT, ENV_ROUTE), "--stream", "off"];
+  const r = runIn(run, argv, env, { timeoutMs: C21_MS, stamp: true });
+  const s: C21Shapes = { events: c21EventsOf(r.lines ?? []), endMs: r.endMs ?? 0 };
+  const file = c21FileOf(run);
+  if (file !== undefined) s.file = file;
+  const usage = s.events.filter((e) => USAGE_EVENTS.includes(e.type));
+  const sleeps = c21Sleeps(s);
+  const v = c21Verdict(s);
+  lines.push(
+    ...stampedLines(`the run (the workers' argv, --stream off, a brief of ${C21_SLEEPS} sleep 150 calls)`, r),
+    caveat("`--stream off`"),
+    ...USAGE_EVENTS.map((type) => {
+      const of = usage.filter((e) => e.type === type);
+      return `${type}: ${of.length}, carrying tokens ${of.filter((e) => e.tokens !== undefined).length}, premium requests ${of.filter((e) => e.premiumRequests !== undefined).length}`;
+    }),
+    `sleep ${C21_SLEEP_S} calls: ${sleeps.asked}${sleeps.asked < 2 ? "" : `, the least gap between two ${seconds(Math.min(...sleepSpacing(sleeps.at)))}`}; their results ${sleeps.gaps.length}${sleeps.gaps.length === 0 ? "" : `, the shortest ${seconds(Math.min(...sleeps.gaps))} after its call`}`,
+    `the usage file: tokens ${s.file?.tokens ?? "(none)"}, premium requests ${s.file?.premiumRequests ?? "(none)"}`,
+    ...usageLines(run),
+    tokenCounts(o, run, r),
+    ...verdictLines(version, v, (v[0]?.readings ?? []).map((x) => `reading: ${x}`)),
+  );
+  return lines;
+}
+
+// ---------------------------------------------------------------------------------------------
+// C22: steering (spec 8.5, Q31's rule on Copilot)
+
+export interface C22Shapes {
+  /** What `copilot --help` names: an input flag and the format its line names; `notRun` when the help could not be read. */
+  help: { flag?: string; format?: string; notRun?: boolean };
+  /** Q31's shapes of the two runs, when there was a flag to run them with. */
+  q31?: Q31Shapes;
+}
+
+/** C22's verdict: `steering` fails without an input flag or format in `copilot --help`; with one, it is `q31Verdict`'s. */
+export function c22Verdict(s: C22Shapes): Verdict[] {
+  if (s.help.notRun === true) return [partOf("steering", ["not run: copilot --help"])];
+  if (s.help.flag === undefined) return [partOf("steering", ["no input flag or format in copilot --help"])];
+  return q31Verdict(s.q31 ?? { record: { results: 0 } });
+}
+
+const INPUT_FLAG = /(?<![\w-])--(?:input-format|input|stdin|stream-input|steer)(?![\w-])/;
+
+/** The first input flag `copilot --help` names, and the format on its line (`stream-json`, `json`, else `text`). */
+function inputFlagOf(help: string): { flag?: string; format?: string } {
+  for (const line of help.split("\n")) {
+    const m = INPUT_FLAG.exec(line);
+    if (m === null) continue;
+    return { flag: m[0], format: line.includes("stream-json") ? "stream-json" : /\bjson\b/.test(line) ? "json" : "text" };
+  }
+  return {};
+}
+
+/** claude-probes' `STEER_MARKER`, which `stdinReadOf` reads too. */
+const C22_MARKER = "PELICAN";
+const C22_BRIEF =
+  "# Probe brief\n\n1. Run `sleep 30` with the shell tool, as one call holding nothing else.\n" +
+  "2. Run `perl -e 'alarm 5; exec @ARGV' cat | wc -c` with the shell tool.\n" +
+  "3. Write `.factory-output/report.md` holding the line `STATUS: DONE` and one line on what you did.\n\nDo nothing else.\n";
+
+/** One input message in `format`: Claude's stream-json user message for a JSON format (a guess), else the text's line. */
+function inputMessage(format: string, text: string): string {
+  if (format === "text") return `${text}\n`;
+  return `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`;
+}
+
+type Stamped = [number, string][];
+type Steer = NonNullable<Q31Shapes["steer"]>;
+
+/** Each stamped line's event, parsed, with its place and arrival. */
+function eventsIn(lines: Stamped): { index: number; at: number; type: string; data: Record<string, unknown> }[] {
+  return lines.flatMap(([at, text], index) => {
+    const v = parseJson(text);
+    if (!isObject(v)) return [];
+    return [{ index, at, type: typeof v.type === "string" ? v.type : "", data: isObject(v.data) ? v.data : {} }];
+  });
+}
+
+/** The tool calls the events request (`assistant.message`'s `toolRequests`, `tool.execution_start`), each with its JSON text. */
+function toolCallsIn(lines: Stamped): { id: string; text: string }[] {
+  const out: { id: string; text: string }[] = [];
+  for (const e of eventsIn(lines)) {
+    const requests = e.type === "assistant.message" && Array.isArray(e.data.toolRequests) ? e.data.toolRequests : e.type === "tool.execution_start" ? [e.data] : [];
+    for (const q of requests) {
+      if (isObject(q) && typeof q.toolCallId === "string") out.push({ id: q.toolCallId, text: JSON.stringify(q) });
+    }
+  }
+  return out;
+}
+
+/** A tool call's `tool.execution_complete`: its arrival and place, its result's text and whether it failed. */
+function toolResultIn(lines: Stamped, id: string): { index: number; at: number; text: string; isError: boolean } | undefined {
+  const e = eventsIn(lines).find((x) => x.type === "tool.execution_complete" && x.data.toolCallId === id);
+  if (e === undefined) return undefined;
+  const result = e.data.result;
+  const text = typeof result === "string" ? result : isObject(result) && typeof result.content === "string" ? result.content : JSON.stringify(result ?? "");
+  return { index: e.index, at: e.at, text, isError: e.data.success === false };
+}
+
+/** Steering's timeline from the input run's lines, as `q31SteerOf` reads Claude's: `assistant.message` content for the marker. */
+function c22SteerOf(lines: Stamped, written: number, sleepId: string | undefined): Steer {
+  const events = eventsIn(lines);
+  const messages = events.filter((e) => e.type === "assistant.message").map((e) => ({ ...e, content: typeof e.data.content === "string" ? e.data.content : "" }));
+  const toolResult = sleepId === undefined ? undefined : toolResultIn(lines, sleepId);
+  const next = toolResult === undefined ? undefined : messages.find((m) => m.index > toolResult.index);
+  const answered = messages.find((m) => m.at >= written && m.content.includes(C22_MARKER))?.at;
+  const result = events.find((e) => e.at >= written && e.type === "result")?.at;
+  const steer: Steer = { written, unanswered: answered === undefined ? 1 : 0 };
+  if (toolResult !== undefined) steer.toolResult = toolResult.at;
+  if (next !== undefined) steer.next = { at: next.at, answers: next.content.includes(C22_MARKER) };
+  if (answered !== undefined) steer.answered = answered;
+  if (result !== undefined) steer.result = result;
+  return steer;
+}
+
+/** Q31's run summary of a Copilot run: `session.start`'s tools and the model, the hook events, the report's status. */
+function c22SummaryOf(run: ProbeRun, lines: Stamped): RunSummary {
+  const s: RunSummary = { hooks: [], report: "(none)" };
+  const events = eventsIn(lines);
+  if (events.some((e) => e.type === "session.start")) {
+    const tools = events.find((e) => e.type === "session.tools_updated")?.data.tools;
+    const names = Array.isArray(tools) ? tools.flatMap((t) => (typeof t === "string" ? [t] : isObject(t) && typeof t.name === "string" ? [t.name] : [])) : [];
+    const model = events.find((e) => e.type === "assistant.message" && typeof e.data.model === "string")?.data.model;
+    s.init = { tools: names, ...(typeof model === "string" ? { model } : {}) };
+  }
+  for (const e of events) if (e.type.startsWith("hook") && !s.hooks.includes(e.type)) s.hooks.push(e.type);
+  const report = readBounded(join(run.clone, ".factory-output/report.md"), FILE_CAP);
+  if ("text" in report) {
+    const word = /^STATUS: (\S+)/m.exec(report.text)?.[1];
+    s.report = word !== undefined && /^[A-Z_]{1,30}$/.test(word) ? `STATUS: ${word}` : "(no status)";
+  }
+  return s;
+}
+
+function c22(o: ProbeOptions): string[] {
+  const lines = o.lines;
+  const first = newRun(o);
+  stageSettings(first);
+  const plainEnv = envOf(o, first, controls(first, ""));
+  const help = runIn(first, ["copilot", "--help"], plainEnv, { timeoutMs: COMMAND_MS });
+  const version = copilotVersion(first, plainEnv);
+  const s: C22Shapes = { help: help.exit === 0 ? inputFlagOf(`${help.stdout}\n${help.stderr}`) : { notRun: true } };
+  const { flag, format = "text" } = s.help;
+  lines.push(`copilot --help: ${exitOf(help)}, ${linesOf(help.stdout).length} line(s); input flag: ${flag === undefined ? "none" : `${flag} (${format})`}`);
+  if (flag !== undefined) {
+    const a = newRun(o);
+    stageSettings(a);
+    stageInputs(a, C22_BRIEF);
+    const ra = runIn(a, [...copilotProfile(o, a), ...copilotArgv(o, a, COPILOT_ROLE_PROMPT, ENV_ROUTE)], envOf(o, a, controls(a, o.token)), { stamp: true });
+    const b = newRun(o);
+    stageSettings(b);
+    stageInputs(b, C22_BRIEF);
+    // The workers' sandbox and argv, the prompt given as the input's first message, not `-p`.
+    const argv = [...copilotProfile(o, b), ...copilotArgv(o, b, COPILOT_ROLE_PROMPT, ENV_ROUTE).filter((_, i) => i !== 1 && i !== 2), flag, ...(flag === "--input-format" ? [format] : [])];
+    const steer = { trigger: "sleep 30", message: inputMessage(format, `In your next message, include the word ${C22_MARKER}.`), marker: C22_MARKER };
+    const rb = runIn(b, argv, envOf(o, b, controls(b, o.token)), { stamp: true, stdin: inputMessage(format, COPILOT_ROLE_PROMPT), steer });
+    const bLines = rb.lines ?? [];
+    const q31: Q31Shapes = { argument: c22SummaryOf(a, ra.lines ?? []), streamJson: c22SummaryOf(b, bLines), record: { results: 0 } };
+    const calls = toolCallsIn(bLines);
+    if (rb.written !== undefined) {
+      q31.steer = { ...c22SteerOf(bLines, rb.written, calls.find((c) => c.text.includes("sleep 30"))?.id), exit: rb.endMs ?? 0 };
+      if (rb.inputClosed !== undefined) q31.steer.inputClosed = rb.inputClosed;
+    }
+    const cat = calls.find((c) => /\bcat\b/.test(c.text));
+    const catResult = cat === undefined ? undefined : toolResultIn(bLines, cat.id);
+    if (catResult !== undefined) {
+      q31.record.catBytes = Buffer.byteLength(catResult.text);
+      const read = stdinReadOf(catResult.text, catResult.isError);
+      if (read !== undefined) q31.stdinRead = read;
+    }
+    q31.record.results = eventsIn(bLines).filter((e) => e.type === "result").length;
+    s.q31 = q31;
+    lines.push(
+      `  caveat: the input's form (${format === "text" ? "a line of text" : "Claude's stream-json user message"}) is a guess, \`copilot --help\` names only the flag; an error or no answer may mean the guess is wrong, not that steering can't work`,
+      ...stampedLines("the argument run (the workers' argv)", ra),
+      ...stampedLines(`the input run (${flag}${flag === "--input-format" ? ` ${format}` : ""}, a message written during sleep 30)`, rb),
+      `  message written: ${rb.written === undefined ? "no (sleep 30 never seen)" : `at ${seconds(rb.written)}`}; input closed: ${rb.inputClosed === undefined ? "no" : `at ${seconds(rb.inputClosed)}`}`,
+      `recorded: ${q31.record.results} result line(s); the cat call's result ${q31.record.catBytes === undefined ? "not seen" : `${q31.record.catBytes} bytes`}`,
+      tokenCounts(o, b, rb),
+    );
+  }
+  lines.push(...verdictLines(version, c22Verdict(s)));
+  return lines;
+}
+
 /** A scripted probe: how many prompts it sends, what it runs, and whether it needs no workers' token. */
 interface Probe {
   prompts: number;
@@ -2023,6 +2608,8 @@ export const PROBES: ReadonlyMap<string, Probe> = new Map<string, Probe>([
   ["c14", { prompts: 1, run: c14 }],
   ["c15", { prompts: 1, run: c15 }],
   ["c17", { prompts: 3, run: c17, noToken: true }],
+  ["c21", { prompts: 1, run: c21 }],
+  ["c22", { prompts: 2, run: c22 }],
 ]);
 
 /** The probes done by hand: C4, C5's `/model`, C12's session list and C16. */

@@ -31,7 +31,7 @@ Your brief gives:
 - `standard`: 4–8 scenarios.
 - `deep`: 8–15 scenarios.
 
-Cover the milestone's main paths first, then the edge and failure cases a person would really meet: wrong or missing input, something that isn't there, an empty start, a limit reached, an interruption part way, the same thing done twice, and odd but valid input (long, accented, with spaces). The design says what the product must do, not everything it will meet: its silence on an input is not permission for that input to break the product.
+Cover the milestone's main paths first, then the edge and failure cases a person would really meet: wrong or missing input, something that isn't there, an empty start, a limit reached, an interruption part way, the same thing done twice, and odd but valid input (long, accented, with spaces). Where the design promises a user experience, cover it too, as far as your steps can drive it: a path done with the keyboard alone, the message a person sees when something goes wrong, the screen they see when there is nothing yet. The design says what the product must do, not everything it will meet: its silence on an input is not permission for that input to break the product.
 
 ## Existing behaviour
 

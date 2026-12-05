@@ -2,13 +2,17 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import type { Stats } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../lib/errors.ts";
-import { foldName } from "../lib/paths.ts";
+import { foldName, layout } from "../lib/paths.ts";
+import type { Layout } from "../lib/paths.ts";
 import { isUtf8, printableStrings } from "../guard/patch.ts";
 import { prosePieces } from "../guard/patterns.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { scanText } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
 import { BRIEF_PHRASES, shingles, tokens } from "../guard/text.ts";
+import { noteLine } from "../memory/render.ts";
+import { MEMORY_ID, readStore, sharedStore, workspaceStore } from "../memory/store.ts";
+import type { Entry } from "../memory/store.ts";
 import { RUN_ID_FORM } from "./args.ts";
 import { parseRoleFile, resolveRole } from "./roles.ts";
 import type { RolePrompt } from "./roles.ts";
@@ -98,6 +102,108 @@ export function hiddenRoleShingles(workspace: string, pluginRoot: string): Set<s
     }
   }
   return new Set([...hidden].filter((x) => !given.has(x)));
+}
+
+/** A store's id, in any case, also joined to other characters (`x-mem-3`, `_mem-3_`, `shared-2fa`). */
+const STORE_ID = /(mem|shared)-(\p{Nd}+)/iu;
+/** The owner's label, in any case, with any spaces between its words, or none (as when zero-width spaces between them are dropped). */
+const OWNER_SAID = /the\s*owner\s*said/iu;
+/** Every dash (`\p{Pd}`) and the minus sign, which a reader takes for an id's `-`. */
+const DASHES = /[\p{Pd}\u2212]/gu;
+/**
+ * Format characters (`\p{Cf}`: zero-width spaces and joiners, the soft hyphen, bidi controls) and
+ * the other default-ignorable code points (variation selectors, fillers), which a reader doesn't see.
+ */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+
+/**
+ * The id a line in a note's form names, lower-cased, `""` for one that names none, `undefined`
+ * for a line in no note's form (spec 5.3.6; the T18 ruling, revised). The line is read after NFKC
+ * folding, every dash and the minus sign mapped to `-` (`DASHES`), and invisible characters dropped
+ * (`INVISIBLE`). It is in a note's form when any `[` on it, wherever it stands, opens a head (the
+ * text up to the first `·` or `]` after it, or the line's end) that holds a store's id
+ * (`STORE_ID`), or a bracket (up to its `]`, or the line's end) that holds `the owner said`
+ * (`OWNER_SAID`); the first such `[` names the line's id. A store's id outside brackets (`see
+ * mem-3`, `(mem-3)`) is no note's form; one in brackets in prose (`the bug in [mem-3]`) is, and is
+ * refused unless the line is that entry's rendering. A `[` inside a head, or a bracket, already
+ * read opens only a part of it and is skipped, so each character is read once.
+ */
+function noteForm(line: string): string | undefined {
+  const read = line.normalize("NFKC").replace(DASHES, "-").replace(INVISIBLE, "");
+  let headEnd = -1;
+  let bracketEnd = -1;
+  for (let at = read.indexOf("["); at >= 0; at = read.indexOf("[", at + 1)) {
+    if (at < headEnd) continue;
+    headEnd = at + 1;
+    while (headEnd < read.length && read[headEnd] !== "·" && read[headEnd] !== "]") headEnd++;
+    const m = STORE_ID.exec(read.slice(at + 1, headEnd));
+    if (m !== null) return `${(m[1] ?? "").toLowerCase()}-${m[2] ?? ""}`;
+    if (at < bracketEnd) continue;
+    const close = read.indexOf("]", at + 1);
+    bracketEnd = close < 0 ? read.length : close;
+    if (OWNER_SAID.test(read.slice(at + 1, bracketEnd))) return "";
+  }
+  return undefined;
+}
+
+/** A line of the brief in a note's form that `editedLines` refuses. */
+interface EditedLine {
+  n: number;
+  id: string;
+  line: string;
+  /**
+   * `edited`: a rendered note of an entry, changed; `made`: a line that is no entry's rendering;
+   * `hidden`: a hidden entry's note, as rendered, in an open role's brief.
+   */
+  kind: "edited" | "made" | "hidden";
+}
+
+/**
+ * The lines of `briefText` in a note's form (`noteForm`), wherever they stand, that aren't byte for
+ * byte what `noteLine` renders for the entry their id names (`edited`), or whose id names no entry,
+ * or that name none (`made`), each with its line number and id (spec 5.3.6, call 10; the T18
+ * ruling). A line is what a `\r?\n` split gives, read whole: a lone `\r`, `\v`, `\f`, U+0085,
+ * U+2028 or U+2029 in it neither ends a head nor starts a line (no note's body holds one). An
+ * entry is compared whatever its state now (R169): a retired entry's line, or a stale fact's, as
+ * rendered, passes; but for an `open` role, a hidden entry's line, as rendered, is `hidden`.
+ * A store is read only for a line in a note's form that names one of its ids (`mem-` the
+ * workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`, `bad-memory`.
+ */
+function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">, open: boolean): EditedLine[] {
+  const stores = new Map<string, Map<string, Entry>>();
+  const entriesOf = (prefix: "mem" | "shared"): Map<string, Entry> => {
+    let entries = stores.get(prefix);
+    if (entries === undefined) {
+      const store = prefix === "mem" ? workspaceStore(realpathSync(workspace)) : sharedStore(l());
+      entries = readStore(store.dir, store.label, store.root).entries;
+      stores.set(prefix, entries);
+    }
+    return entries;
+  };
+  const out: EditedLine[] = [];
+  for (const [i, line] of briefText.split(/\r?\n/).entries()) {
+    const id = noteForm(line);
+    if (id === undefined) continue;
+    const shared = id.startsWith("shared-");
+    const entry = MEMORY_ID.test(id) ? entriesOf(shared ? "shared" : "mem").get(id) : undefined;
+    const named = MEMORY_ID.test(id) ? id : "no entry's id";
+    if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
+    else if (line !== noteLine(entry)) out.push({ n: i + 1, id: named, line, kind: "edited" });
+    else if (open && entry.clearance === "hidden") out.push({ n: i + 1, id: named, line, kind: "hidden" });
+  }
+  return out;
+}
+
+/** How many of the lines it refuses `memory-edited` names. */
+const SHOWN = 10;
+
+/**
+ * Each line of `briefText` in a note's form that isn't its entry's `noteLine`, or names no entry,
+ * as it stands (R169): the coordinator may drop a note line, never edit or write one
+ * (`editedLines`). A line is a `\r?\n` line, returned whole.
+ */
+export function memoryEdited(briefText: string, workspace: string, l: Pick<Layout, "configRoot">): string[] {
+  return editedLines(briefText, workspace, () => l, false).map((e) => e.line);
 }
 
 function refuse(code: string, message: string): FactoryError {
@@ -261,6 +367,14 @@ export function openInputs(o: { inputs: string[]; workspace: string; repo: strin
 /**
  * Refuses (65) a prompt, a brief or inputs an open role must never get, before anything is made,
  * and returns each input's real path, which staging copies from:
+ * - `memory-edited`, for every role, first: a line of the brief in a note's form that isn't what
+ *   `factory-memory` renders for the entry it names, or that names no entry (`memoryEdited`, read
+ *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names the
+ *   first `SHOWN` lines' numbers and ids, then how many more, never their text, and the remedy: an
+ *   edited rendering is removed or rendered again (`factory-memory brief --append`), a hidden
+ *   entry's line in an open role's brief is rendered again for the role (`factory-memory brief
+ *   --role <role>`), any other line is removed or reworded; and last, that a bracketed note id must be a whole rendered note, an id
+ *   in prose written without brackets
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
  *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
  *   found as `role-text`), for an open role, as when a role file of the workspace's is marked open
@@ -288,7 +402,35 @@ export function preflight(o: {
   repo: string;
   pluginRoot: string;
   set?: PatternSet;
+  l?: Pick<Layout, "configRoot">;
 }): string[] {
+  const edited = editedLines(o.briefText, o.workspace, () => o.l ?? layout(), o.role.clearance === "open");
+  if (edited.length > 0) {
+    const where = (es: EditedLine[]): string => es.map((e) => `line ${e.n} (${e.id})`).join(", ");
+    const shown = edited.slice(0, SHOWN);
+    const changed = shown.filter((e) => e.kind === "edited");
+    const made = shown.filter((e) => e.kind === "made");
+    const says: string[] = [];
+    if (changed.length > 0) {
+      const what = changed.length === 1 ? "note line at" : "note lines at";
+      const why = changed.length === 1 ? "isn't what factory-memory renders for its entry" : "aren't what factory-memory renders for their entries";
+      const it = changed.length === 1 ? "it" : "them";
+      says.push(`the brief's ${what} ${where(changed)} ${why}: a note is dropped from a brief, never edited, so remove ${it} or render the section again with factory-memory brief --append`);
+    }
+    const hidden = shown.filter((e) => e.kind === "hidden");
+    if (hidden.length > 0) {
+      const what = hidden.length === 1 ? "note line at" : "note lines at";
+      const why = hidden.length === 1 ? "is a hidden entry's" : "are hidden entries'";
+      says.push(`the brief's ${what} ${where(hidden)} ${why}, which an open role never gets: render the section with factory-memory brief --role ${o.role.name}`);
+    }
+    if (made.length > 0) {
+      const why = made.length === 1 ? "holds a note's form but is no rendered note: remove or reword it" : "hold a note's form but are no rendered notes: remove or reword them";
+      says.push(`the brief's ${where(made)} ${why}`);
+    }
+    if (edited.length > shown.length) says.push(`and ${edited.length - shown.length} more`);
+    says.push("a bracketed note id must be a whole rendered note: to name an entry in prose, write its id without brackets");
+    throw refuse("memory-edited", says.join("; "));
+  }
   const open = o.role.clearance === "open";
   if (open && o.set === undefined) {
     throw new FactoryError("internal-error", "preflight has no pattern set for an open role");

@@ -4,13 +4,14 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeStatus } from "../src/run/status.ts";
 import type { RunRecord } from "../src/run/status.ts";
-import { BUILDER_ROLE, factory, record, runDir, runIn } from "./helpers/factory.ts";
+import { factory, record, runDir, runIn } from "./helpers/factory.ts";
 import type { Factory } from "./helpers/factory.ts";
 
 const COMMIT = { path: "work.txt", content: "w\n" };
 const IOS_LINES = ["roles.ios-builder.model: opus", "roles.ios-builder.effort: high"];
 /** A custom role of kind builder, whose name isn't one of the plugin's builders. */
-const IOS_BUILDER_ROLE = BUILDER_ROLE.replace("name: builder", "name: ios-builder");
+const IOS_BUILDER_ROLE =
+  "---\nname: ios-builder\nkind: builder\nclearance: open\ncommits: true\n---\n\nYou build one task.\n";
 
 /** Finished run `id` made live again (this process its runner): its record without its `kind`, `more` over it. */
 function relive(f: Factory, id: string, more: Partial<RunRecord>): void {
@@ -54,7 +55,7 @@ describe("committing runs", { skip: process.platform !== "darwin" }, () => {
       assert.equal(r.code, 75, `${role}: ${r.stderr}`);
       assert.match(r.stderr, /parallel-cap: 1 live run\(s\) under parallel\.builders/);
     }
-    assert.deepEqual(readdirSync(join(f.workspace, "runs")), ["r0001"]);
+    assert.deepEqual(readdirSync(join(f.workspace, "runs")).filter((n) => n !== "reserve.json"), ["r0001"]);
   });
 
   test("a live record that says it commits counts under parallel.builders, whatever its kind or role file", async (t) => {

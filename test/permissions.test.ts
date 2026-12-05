@@ -12,15 +12,19 @@ import {
   pinnedIntegrationGit,
   repoHooks,
   ruleCovers,
+  rulesAdded050,
   swapRules,
+  toolRules,
 } from "../src/init/permissions.ts";
 import { runOk } from "../src/lib/proc.ts";
 import { gitEnv, tempDir, tempHome } from "./helpers/tmp.ts";
+import { q32Denies } from "./probes/claude-probes.ts";
 
 const PATHS = {
   workspace: "/tmp/x/factories/demo",
   repo: "/tmp/x/repos/demo",
   integration: "/tmp/x/.factory-worktrees/demo/integration",
+  config: "/tmp/x/config/software-factory",
 };
 
 function throwsUnreadable(fn: () => unknown): void {
@@ -50,6 +54,15 @@ test("coordinatorRules gives the kept prefixes in order, then the exact rules, w
     "Bash(factory-push:*)",
     "Bash(factory-deploy:*)",
     "Bash(factory-upgrade --dry-run:*)",
+    "Bash(factory-bar show:*)",
+    "Bash(factory-bar restore:*)",
+    "Bash(factory-memory add:*)",
+    "Bash(factory-memory verify:*)",
+    "Bash(factory-memory retire:*)",
+    "Bash(factory-memory list:*)",
+    "Bash(factory-memory show:*)",
+    "Bash(factory-memory brief:*)",
+    "Bash(factory-memory due:*)",
     `Bash(${w} add:*)`,
     `Bash(${w} commit:*)`,
     `Bash(${w} status:*)`,
@@ -152,6 +165,7 @@ test("swapRules and coveringMergeRules read a rule's paths as the file system sp
     workspace: join(root, "factories/demo"),
     repo: join(root, "repos/demo"),
     integration: join(root, ".factory-worktrees/demo/integration"),
+    config: join(root, "config/software-factory"),
   });
   const real = at(join(dir, "real"));
   const linked = at(join(dir, "link"));
@@ -326,7 +340,11 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
     `Edit(/${PATHS.workspace}/**/.git)`,
     `Edit(/${PATHS.workspace}/**/.git/**)`,
     `Edit(/${PATHS.workspace}/.claude/**)`,
+    `Edit(/${PATHS.workspace}/runs)`,
     `Edit(/${PATHS.workspace}/runs/**)`,
+    `Edit(/${PATHS.workspace}/memory)`,
+    `Edit(/${PATHS.workspace}/memory/**)`,
+    `Edit(/${PATHS.workspace}/coordinator.lease)`,
     `Edit(/${PATHS.workspace}/factory-version)`,
     `Edit(/${PATHS.workspace}/.mcp.json)`,
     `Edit(/${PATHS.integration}/.git)`,
@@ -334,6 +352,12 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
     `Edit(/${PATHS.integration}/**/.git)`,
     `Edit(/${PATHS.integration}/**/.git/**)`,
     `Edit(/${PATHS.repo}/.git/**)`,
+    `Edit(/${PATHS.config}/memory)`,
+    `Edit(/${PATHS.config}/memory/**)`,
+    `Edit(/${PATHS.config}/waivers)`,
+    `Edit(/${PATHS.config}/waivers/**)`,
+    `Edit(/${PATHS.config}/gate)`,
+    `Edit(/${PATHS.config}/gate/**)`,
   ]);
   // Ruling S11: run records are the runner's. A forged pid there is one `factory-run --stop` would
   // signal, so the coordinator's edit tools are kept off them; it reads them, and closes and stops runs
@@ -351,6 +375,76 @@ test("coordinatorDeny keeps the edit tools off the hooks, settings and gitdirs a
   assert.equal(linkedRepo.at(-1), "Edit(//tmp/x/main/.git/**)");
   assert.equal(linkedRepo.includes("Edit(//tmp/x/main/.git/hooks/**)"), false, "the common folder covers its hooks");
   for (const rule of coordinatorDeny(PATHS)) assert.match(rule, /^Edit\(\/\/[^/]/, `${rule} is absolute, as //<path>`);
+});
+
+/** 0.5.0's protected places (spec 5.2, 5.3.1, 5.4 point 6; S64): each folder and its contents. */
+const PROTECTED = [
+  `${PATHS.workspace}/memory`,
+  `${PATHS.workspace}/runs`,
+  `${PATHS.config}/memory`,
+  `${PATHS.config}/waivers`,
+  `${PATHS.config}/gate`,
+];
+const NEW_TOOLS = [
+  "factory-bar show",
+  "factory-bar restore",
+  "factory-memory add",
+  "factory-memory verify",
+  "factory-memory retire",
+  "factory-memory list",
+  "factory-memory show",
+  "factory-memory brief",
+  "factory-memory due",
+];
+/** The owner-gated command lines (5.4): no rule may let one through unasked. */
+const GATED = [
+  'factory-bar waive notesexport security-review --said "this export is for me alone"',
+  'factory-memory owner add --roles builder --said "x" --body "y"',
+  'factory-memory owner add --shared --roles builder --said "x" --body "y"',
+  'factory-memory owner retire mem-3 --said "x"',
+  "factory-gate --hook",
+];
+
+test("coordinatorDeny protects memory, runs, the shared store, the waivers and the gate's tokens as folders and contents, and the lease as a file", () => {
+  const deny = coordinatorDeny(PATHS);
+  for (const folder of PROTECTED) {
+    assert.ok(deny.includes(`Edit(/${folder})`), folder);
+    assert.ok(deny.includes(`Edit(/${folder}/**)`), `${folder}/**`);
+  }
+  assert.ok(deny.includes(`Edit(/${PATHS.workspace}/coordinator.lease)`));
+  // R155: the rules shipped hold every rule probe Q32 tried.
+  for (const rule of q32Denies(PATHS)) assert.ok(deny.includes(rule), `${rule}, which Q32 tried, isn't shipped`);
+});
+
+test("the new tools' rules are subcommand prefixes, and none covers an owner-gated command", () => {
+  const rules = coordinatorRules(PATHS);
+  for (const prefix of NEW_TOOLS) assert.ok(rules.includes(`Bash(${prefix}:*)`), prefix);
+  for (const command of GATED) assert.deepEqual(rules.filter((r) => ruleCovers(r, command)), [], command);
+  for (const rule of rules) {
+    assert.notEqual(rule, "Bash(factory-bar:*)");
+    assert.notEqual(rule, "Bash(factory-memory:*)");
+    assert.ok(!rule.includes("factory-gate"), `${rule} names factory-gate`);
+  }
+});
+
+test("toolRules is the tools' prefix rules alone, as coordinatorRules starts", () => {
+  const tools = toolRules();
+  assert.ok(tools.every((r) => /^Bash\(factory-[a-z]+(?: [a-z-]+)?:\*\)$/.test(r)), tools.join("\n"));
+  assert.deepEqual(coordinatorRules(PATHS).slice(0, tools.length), tools);
+  assert.ok(!coordinatorRules(PATHS).slice(tools.length).some((r) => r.startsWith("Bash(factory-")));
+  for (const prefix of NEW_TOOLS) assert.ok(tools.includes(`Bash(${prefix}:*)`), prefix);
+});
+
+test("rulesAdded050: the nine allow rules and the eleven deny rules 0.5.0 adds, each among the builders' own", () => {
+  const added = rulesAdded050(PATHS);
+  assert.deepEqual(added.allow, NEW_TOOLS.map((x) => `Bash(${x}:*)`));
+  assert.deepEqual(
+    [...added.deny].sort(),
+    [...PROTECTED.flatMap((f) => [`Edit(/${f})`, `Edit(/${f}/**)`]), `Edit(/${PATHS.workspace}/coordinator.lease)`].sort(),
+  );
+  assert.equal(added.deny.length, 11);
+  for (const rule of added.allow) assert.ok(coordinatorRules(PATHS).includes(rule), rule);
+  for (const rule of added.deny) assert.ok(coordinatorDeny(PATHS).includes(rule), rule);
 });
 
 test("repoHooks: <repo>/.git/hooks for a .git folder or none yet, else the common git folder's", (t) => {

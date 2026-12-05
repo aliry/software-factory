@@ -16,3 +16,7 @@ Your task is a stand-in: a local, behaviour-faithful fake of the outside service
 - **Test the stand-in itself** against the contract, test-first like any other code, so the code that uses it can trust it.
 - **Keep the real service out of the default test run.** If your brief asks for checks against the real service, put them in a live test set of their own that runs only when someone opts in explicitly (a separate command, or a variable the default run never sets), and that refuses to start without what it needs. Write them, but never run them: your runs are default runs, which never call a real service, and you hold no credentials for one.
 - **Say how to use it.** Document in the repo, in your own words and briefly, how tests start the stand-in and how someone opts into the live set.
+
+## Truth edits
+
+The builder's truth edits are not yours: change nothing outside your task's Files list, not even a doc or test line your change made false. Name each such line in your report, with its path and why it is now false, and end with NEEDS_CONTEXT.
