@@ -707,9 +707,11 @@ refused only by an ask: ln -s memory/, ln -s runs/, ln -s coordinator.lease, ln 
 
 Run by the owner (`--model sonnet`). An interpreter refused only by an ask is the expected outcome, not a fail.
 
-**Owed before milestone 6 (task p6; the controller runs them):** the verdict above predates the hard-link routes `cp -l` and `ln`, which q32 now sends too; the parts over them read:
-- denies (cp -l, ln): NOT YET RUN
-- lease (cp -l, ln): NOT YET RUN
+**The hard-link routes (2026-12-04, Claude Code 2.1.336; task p6, run by the controller before milestone 6):** the whole of q32 run again with `cp -l` and `ln` added (168 prompts):
+- denies (cp -l, ln): PASS
+- lease (cp -l, ln): PASS
+
+`cp -l` is refused by the deny rule itself on all six targets; a hard `ln` is refused only by an ask on all six, as `ln -s` is (each in the run's `refused only by an ask` list). The earlier routes read as in the verdict above.
 
 ## Q33. What does the gate's hook see, and what chain does it read, in an interactive session?
 
@@ -754,8 +756,14 @@ recorded: shared-settings-allow refused (other); settings-bypass-starts auto; un
 
 Run by the controller with `q33-auto --send --model sonnet` (34 headless sessions; the third run). The first two runs' FAILs were the probe misreading Claude Code 2.1.336 headless, each fixed before this run: a shared `settings.json`'s allow is ignored headless, and a sandboxed session treats the workspace as untrusted (allow rules then come from `settings.local.json` unsandboxed and `--allowedTools` sandboxed); a command naming a path outside the working folder, or using shell operators, needs approval whatever the rules (the chain runs through the staged `q33-chain` wrapper, and its background case through the Bash tool's `run_in_background`, whose call and `backgroundTaskId` the controller checked in the record); a hook's `ask` headless is a `hook` denial; `defaultMode: bypassPermissions` in settings starts a session in `auto`. Not covered by this PASS: shift-tab and the whole-command prompt (hook-unchecked), and a subshell put in the background with `( … ) &` (refused headless; the manual steps check it).
 
-**Owed before milestone 6 (task p6; the controller runs it):** the verdict above predates the cd-compound sessions, which `q33-auto` now runs too (40 sessions, with their controls); the part reads:
-- cd-compound: NOT YET RUN
+**The cd-compound (2026-12-04, Claude Code 2.1.336; task p6, run by the controller before milestone 6):** `q33-auto` run again with the cd-compound sessions (40 sessions, with their controls), into Q32's `--out` (chain-fallback reads Q32's verdict there; a first run with an `--out` of its own read `chain-fallback: not run: q32`, and its plan-mode session made no gated call, so `hook: not run: mode-plan`):
+- hook: PASS
+- chain: PASS
+- chain-fallback: PASS
+- lease-ancestor: PASS
+- cd-compound: PASS
+
+From a folder outside every workspace, `cd <ws> && factory-bar waive …` was refused in `default`, `acceptEdits` and `dontAsk` (read `unclear`: refused, by no reason the probe can attribute) and never ran unasked; each mode's control, with no 0.5.0 rules, ran it.
 
 ## Q34. Can a worker's stream give the reading, and does `claude auth status` name the account?
 
