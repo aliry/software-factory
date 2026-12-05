@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -10,10 +10,11 @@ import { CHECK_ROLES } from "../src/config/resolve.ts";
 import { BRIEF_PROMPT } from "../src/engines/engine.ts";
 import { claudeEngine } from "../src/engines/claude.ts";
 import { copilotEngine } from "../src/engines/copilot.ts";
+import { FactoryError } from "../src/lib/errors.ts";
 import { withLock } from "../src/run/lock.ts";
 import { factoryRun } from "../src/run/main.ts";
 import type { RunIo } from "../src/run/main.ts";
-import { BRIEF_LINE, framed, inputLine, STEER_CAP, STEER_FRAME, STEER_MAX, steerableRun } from "../src/run/steer.ts";
+import { BRIEF_LINE, checkSteer, framed, inputLine, STEER_CAP, STEER_FRAME, STEER_MAX, steerableRun } from "../src/run/steer.ts";
 import { LINE_MAX } from "../src/run/worker.ts";
 import { alive, factory, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
@@ -210,6 +211,17 @@ describe("factory-run --steer: the tool", { skip: process.platform !== "darwin" 
     const ok = await steer(f, ["--steer", "r0001", "--message", message(f, "x".repeat(STEER_MAX))]);
     assert.equal(ok.code, 0, ok.stderr);
     assert.equal(readFileSync(join(runDir(f, "r0001"), "steer/1.md"), "utf8"), "x".repeat(STEER_MAX));
+  });
+
+  test("steer-too-long reads no more than 4,001 bytes, a cut character no bad-steer (final fix wave)", (t: TestContext) => {
+    const dir = tempDir(t);
+    const huge = join(dir, "huge.md");
+    writeFileSync(huge, "x");
+    truncateSync(huge, 3 * 1024 ** 3);
+    assert.throws(() => checkSteer({ file: huge, open: false, set: undefined, had: 0 }), (e: unknown) => e instanceof FactoryError && e.code === "steer-too-long");
+    const cut = join(dir, "cut.md");
+    writeFileSync(cut, `${"x".repeat(STEER_MAX)}\u00e9`);
+    assert.throws(() => checkSteer({ file: cut, open: false, set: undefined, had: 0 }), (e: unknown) => e instanceof FactoryError && e.code === "steer-too-long");
   });
 
   test("steer-leak for an open role, and not for a hidden one", async (t: TestContext) => {
