@@ -353,6 +353,31 @@ test("the main branch moved to C and back while the bar reads can't hide C (the 
   }
 });
 
+test("a git read only the bar makes failing refuses the landing (ancestry-unknown), nothing landed", (t) => {
+  const { f } = lightWork(t);
+  check(f, "r0005", "security-reviewer");
+  // A stand-in git that fails the bar's object lookup at the work's tip (`cat-file --batch-check` asked
+  // `<tip>:<path>`; no other caller asks with a `:`), then runs git for every other call.
+  const real = runOk("/usr/bin/which", ["git"], { env: f.env }).stdout.trim();
+  const dir = tempDir(t);
+  const failed = join(dir, "failed");
+  const script = [
+    "#!/bin/sh",
+    `for a; do if [ "$a" = --batch-check ]; then in=$(cat); case "$in" in *:*) : > '${failed}'; exit 128;; esac; printf '%s\\n' "$in" | exec '${real}' "$@"; fi; done`,
+    `exec '${real}' "$@"`,
+  ];
+  writeFileSync(join(dir, "git"), `${script.join("\n")}\n`, { mode: 0o755 });
+  const old = mainSha(f);
+  const before = ledger(f);
+  const r = runBin("factory-land", [f.slug], { env: { ...f.factory.env, PATH: `${dir}:${f.factory.env.PATH ?? ""}` }, cwd: f.workspace });
+  assert.ok(existsSync(failed), "the stand-in never failed the bar's read");
+  assert.equal(r.status, 65, r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, `factory-land: ancestry-unknown: git cat-file --batch-check at work/${f.slug}'s tip failed (exit 128)\n`);
+  assert.equal(mainSha(f), old);
+  assert.equal(ledger(f), before);
+});
+
 describe("records and waivers the bar can't read refuse the landing", () => {
   test("a waivers file that is a link is waiver-unreadable", (t) => {
     const { f } = lightWork(t);
