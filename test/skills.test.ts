@@ -24,7 +24,7 @@ import { MERGE_USAGE, parseMergeArgs } from "../src/merge/cli.ts";
 import { USAGE as PUSH_USAGE, parsePushArgs } from "../src/push/cli.ts";
 import { USAGE as DEPLOY_USAGE, parseDeployArgs } from "../src/deploy/cli.ts";
 import { USAGE as UPGRADE_USAGE, parseUpgradeArgs } from "../src/upgrade/cli.ts";
-import { METRICS_HEADER } from "../src/upgrade/migrations/0001-coordinator-settings.ts";
+import { METRICS_HEADER_050 } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
 import { layout } from "../src/lib/paths.ts";
 import { ENGINES } from "../src/engines/index.ts";
 import { preflight } from "../src/run/preflight.ts";
@@ -1149,7 +1149,7 @@ const LIFECYCLE: [ref: string, anchors: string[]][] = [
       "factory-config get intake.default-size",
       "write a change note",
       "--work <slug>",
-      "four runs",
+      "five runs",
       "propose `medium`",
       "onboarding's landing doesn't count",
       // Task 20's review: the first merge's grep, a re-survey, the `Not small:` path, the push.
@@ -1307,7 +1307,8 @@ test("the board's brief and runs, the new level names, and the digest in the end
     // PF12: round 2's brief repeats round 1's words, so the guard drops a report's restatement of them.
     "briefs/decision-<decision-id>-r2.md",
     "repeats round 1's question and options word for word",
-    "`preferences.md`",
+    // 0.5.0: the seats' notes come from the memory, never preferences.md (spec 9).
+    "`--role board-<seat>`",
   ]) {
     assert.ok(briefs.includes(anchor), `briefs.md doesn't say ${anchor}`);
   }
@@ -1321,8 +1322,8 @@ test("the board's brief and runs, the new level names, and the digest in the end
 
   const runs = coordinatorFile("references/runs.md");
   for (const anchor of [
-    "factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --input preferences.md",
-    "factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh --input preferences.md",
+    "factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug>\n",
+    "factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh\n",
     "every seat's run adds `--milestone <milestone>`",
     "  - decision board seats:",
     // Task 24's review: after a timeout, the line goes into the brief whether the role commits or not.
@@ -1761,13 +1762,13 @@ test("ledger.md gives every format the coordinator writes", () => {
     "reviews/decisions/<decision-id>/",
     "read as unclassified",
     "| id | severity | decision: fix now / deferred (where the design defers it) / won't fix (reason) / ask the owner | task |",
-    // The 0.2.0 header (R86, PF8), as migration 0001 writes it.
-    METRICS_HEADER,
+    // The 0.5.0 header, as migration 0003 writes it (spec 9).
+    METRICS_HEADER_050,
     "light-lane row puts its slug in the first column",
     "`<run-id> stopped: <why>`",
     "design-v2: promoted 1a2b3c4",
     "design-v1: superseded by v2",
-    "preferences.md",
+    "## `memory/memory.md`",
     "tentative",
     "factory-changes.md",
     "— onboarding: started",

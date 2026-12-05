@@ -69,7 +69,7 @@ factory-guard --base-words <main-branch>
 
 It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of id-shaped strings. Record them as one decision whose context is `[base words]`, in the form [ledger.md](ledger.md) gives, and list it in the next summary to the owner, with what it means: the net doesn't catch those words. After an onboarding, that decision exists already, and the owner has seen it.
 
-1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. When a toolchain probe ran for this work, its report is an input, as above. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
+1. **The draft, then its length.** An architect run, briefed with the intake's decisions in the owner's words and the constraints, at the main branch (`factory-config get main-branch`). When the repo has a current-system document, the brief also gives its path in the repo (`<promote.design-dir>/current-system.md`), and the `scope` when `factory.md` sets one. The design then has a section on the current system and the change. Every design has a `## User experience` section, or one whose first line is `None:` with a reason when no person uses what it makes ([quality-bar.md](quality-bar.md), The standard): the brief never tells the architect to leave it out. The brief gives the design's budget in lines as well, from `factory-config get budget.design-lines`, and so does every later revision's brief. When that prints `not-set` (no `size`, and no budget line), there is no budget: none in any brief, and no length check. When a toolchain probe ran for this work, its report is an input, as above. Copy its output to `proposals/<slug>/design-v1.md`, and add `design-v1: under review` to `proposals/<slug>/STATUS.md`:
 
    ```sh
    factory-run architect --brief briefs/<slug>-design.md --base <main-branch> --work <slug>
@@ -88,7 +88,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 2. **The checks.** Each reads the current version, passed as the one file, never the folder. They may run at once, within `parallel.checks`:
    - **The design checker:** the domain and the draft's file name. It returns ranked questions, or `nothing important left`.
    - **The design reviewer:** the decisions in the owner's words, the constraints, the budget when there is one, and `<doc>`: the version's short id in letters and digits, `design1` for `design-v1.md`. With a `scope` set, the scope too, so its check of the files outside it can run ([briefs.md](briefs.md)).
-   - **The security reviewer too,** where `security.review-designs` is `true`: its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
+   - **The security reviewer,** a step of its own while `security.review-designs` is `true`, whatever the size: its report counts toward the bar's design security review, and no gate approves the design without it ([quality-bar.md](quality-bar.md), The lanes). Its brief says to review a design, and gives the same `<doc>` as its `<m>`, with the decisions and the constraints.
 
    ```sh
    factory-run design-checker --brief <brief> --base <main-branch> --work <slug> --input proposals/<slug>/design-v1.md
@@ -98,7 +98,7 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
 
    File each hidden report as soon as its run ends, as `reviews/design/<run-id>-<role>.md` ([ledger.md](ledger.md)), before you draft anything that follows from it.
 3. **Settle what you can, with decisions.** For each question and finding:
-   - answered by the intake, the repo, `preferences.md` or the settings: the answer is a decision for the revision
+   - answered by the intake, the repo, the memory or the settings: the answer is a decision for the revision
    - a finding you accept: a decision for the revision
    - a finding you turn down: a decision, with why
    - a question about the product's intent that none of those answer: step 4
@@ -122,12 +122,14 @@ It prints `base-word <phrase>` for each phrase, and `base-ids <n>`, a count of i
    - **At the last round,** what is still open, the security reviewer's included, follows the gate (step 5). At a `coordinator` gate, a Blocker goes to the owner, with both sides in your words, as the floor says. A Major isn't sent to the owner as a matter of course: overriding a reviewer is a major decision, so it takes a major decision's route at the factory's level ([decisions.md](decisions.md)). At `autonomous` the decision board decides it, never you alone; at the other levels it goes to the owner. List the decision in the next summary. At an `owner` gate, nothing changes: the document goes to the owner with every open finding.
 4. **Intent questions** follow `gates.intent`:
    - `ask`: every question about what the product is for goes to the owner, one at a time.
-   - `decide`: answer what the design, the intake and `preferences.md` answer, each as a decision. At `autonomous`, the rest go by their class ([decisions.md](decisions.md)): a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner. At the other levels, ask the owner the rest.
+   - `decide`: answer what the design, the intake and the memory answer, each as a decision. At `autonomous`, the rest go by their class ([decisions.md](decisions.md)): a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner. At the other levels, ask the owner the rest.
 
    Whatever the gate, the floor decides what must go to the owner: a change of the platform, the main technology or the scope, or of a decision they made.
 5. **The `gates.design` gate:**
    - `owner`: show the owner the current version (its path in this folder), the decisions made on it and the questions left. Their changes go back to the architect as a revision, in their words. Their yes approves it.
    - `coordinator`: approve it once the design checker's questions are answered and no Blocker or Major of the reviewers is open. The approval is a decision.
+
+   **A design that defers part of the bar** (a check, the UX section's states, a threat it leaves open) goes to the owner, whatever `gates.design` says: the bar is theirs to lower, never yours or the board's. Show them the design as at `owner`, with what it defers, and wait for their yes ([quality-bar.md](quality-bar.md), Severities and triage).
 
    **A design that changes files outside the scope** goes to the owner, whatever `gates.design` says: the scope was theirs. With a `scope` set, the design's section on the current system and the change names every file outside that folder it changes. If it names any, show the owner the design as at `owner`, with those files, and wait for their yes.
 

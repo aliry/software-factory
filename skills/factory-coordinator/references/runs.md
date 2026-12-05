@@ -49,13 +49,14 @@ factory-run verifier --brief <brief> --base <base> --milestone <milestone> --wor
 factory-run final-reviewer --brief <brief> --base work/<slug> --work <slug> --input <path>
 
 # A decision board's seat, at the work branch's head; seats 4 and 5 take the second form (decisions.md)
-factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --input preferences.md
-factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh --input preferences.md
+factory-run board-product --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug>
+factory-run board-risk --brief briefs/decision-<decision-id>.md --base work/<slug> --work <slug> --model opus --effort xhigh
 
-# Small work: the change note at the main branch, then the task, its review and the suite run, with no --milestone
+# Small work: the change note at the main branch, then the task, its review, its security review and the suite run, with no --milestone
 factory-run architect --brief briefs/<slug>-change.md --base <main-branch> --work <slug>
 factory-run builder --brief <brief> --base work/<slug> --work <slug>
 factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
+factory-run security-reviewer --brief briefs/<slug>-security.md --base factory/<run-id> --work <slug> --input proposals/<slug>/change-v<n>.md
 factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <slug>
 
 # A spike
@@ -68,11 +69,11 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
   - design checker and design reviewer: the draft; for the reviewer's re-review, both versions; for the survey review, both survey drafts
   - scenario writer: earlier milestones' scenario files
   - builder: none for a first run or the test baseline; the previous report for a fix round or a continue run
-  - task reviewer: the builder's latest report
+  - task reviewer: the builder's latest report; for a steered builder, each steer it was sent as well, one `--input runs/<run-id>/steer/<n>.md` each. A task review of a steered builder takes its steers as inputs, so it judges the work against what the builder was told ([supervision.md](supervision.md), Steering)
   - milestone reviewers: their kind's earlier findings, when there are any
   - verifier: every scenario file so far, each `<m>-existing.md` included; for a re-run, the files that hold its scenarios and the milestone's earlier verifier reports ([milestones.md](milestones.md))
   - final reviewer: the deferred findings ([final-and-merge.md](final-and-merge.md))
-  - decision board seats: the one current proposal file concerned, the filed reports concerned and `preferences.md`; in round 2, every round-1 report as filed as well ([briefs.md](briefs.md))
+  - decision board seats: the one current proposal file concerned and the filed reports concerned; the memory's notes come in each seat's brief, by `--role board-<seat>` ([briefs.md](briefs.md), "The memory's notes"); in round 2, every round-1 report as filed as well ([briefs.md](briefs.md))
 - **Names:** two inputs with the same file name are refused (`input-collision`), and so is an input named `brief.md` or `role.md`. Gather the material into one file, or pass a folder, which is staged under its own name. Never pass a `proposals/` folder: it holds rejected and superseded versions. Pass the one current file.
 - **Other flags:**
   - `--model` and `--effort` override the role's settings for one run. Use them only as [the coordinator skill](../SKILL.md) allows.
@@ -90,6 +91,7 @@ factory-run builder --brief <brief> --base <base> --work <slug> --spike
 - The run's first line, `run <id> <role>`, names it. Read it from the background output once, and ledger the start.
 - A completion notice comes when the run exits. Its last line is `run <id>: <state>, worker <status>, report runs/<id>/report.md`, and the exit code is in the table below.
 - Meanwhile, do other work, or end your turn. Completion notices are the signal: a live run is never polled, by a check-in or otherwise.
+- **After a completion notice,** while another run is live, run `factory-briefing` and handle its silence lines ([supervision.md](supervision.md), The signals).
 - **The check-in** lasts while any run is live or limit-stopped, at both settings of `auto-resume` ([the coordinator skill](../SKILL.md), step 4):
   - Starting a run makes it when CronList shows none for this workspace.
   - At each fire it runs the briefing and handles what "Needs attention" lists, silent runs included ([supervision.md](supervision.md)).
@@ -182,11 +184,17 @@ It lists the work's runs by task, from the records and git, and writes nothing. 
   - `kept`: the folders left in `~/.factory-worktrees/`
   - `handled`: how you closed it, `replaced-by <run-id>` or `abandoned` ("Closing a run", below)
   - `exitCode`, `numTurns`, `costUsd` and `durationMs`
+  - `steerable`: `true` when the run was started so it can be steered, and `steers`: each steer, its number, time, size, hash and outcome (`sent`, `late`, `refused` with its code, or `unsent`) ([supervision.md](supervision.md), Steering)
+  - `timeoutMinutes` and `stallMinutes`: the run's time cap and stall limit, and `longestSilenceS`: the longest its log went without a new line, in seconds
+  - `budget`: the run's budget, its cap, unit and the line it came from, when one is set; `spent`: what it spent, in every unit its engine meters
+  - `continues`: the stopped run this one continues (`--continues`)
+  - `reserve`: when the run moved off the coordinator's subscription past its reserve, `from` (the engine it moved from), `reason` (why: the window past `reserve.at`, `rejected` or `unknown`), `windows` (each window's use) and `readAt` (when the use was read) ([supervision.md](supervision.md), "The reserve")
   - `work`: the piece of work's slug (`--work`), and `plugin`: the version of the plugin that ran it. An older record lacks them.
 - **`runs/<id>/report.md`:** the worker's report. Its first line is `STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED`.
 - **`runs/<id>/output/`:** anything else the worker wrote (`design.md`, `plan.md`, `scenarios.md`).
 - **`runs/<id>/input/`:** the run's inputs as they were staged for the worker, each by its file name (a folder with its files), but only those an open role could have been handed: from the repo, `proposals/`, or an open role's run folder. An input from `scenarios/`, `reviews/`, `ledger/` or another hidden place isn't kept, so a report's quotes of it still count. The brief and the role prompt aren't in it. The guard reads it: a report filed as `<run-id>-<role>.md` doesn't count the words it quotes from what its run was handed, so the next version of a document that report quoted isn't refused for them. A report filed under any other name hits on its quotes as before. Leave the folder as it is.
-- **`runs/<id>/stderr.log`, `failure.log` and `log.jsonl`:** the worker's stderr, the runner's failure messages, and the worker's transcript. Read them only to find out why a run failed or timed out.
+- **`runs/<id>/stderr.log`, `failure.log` and `log.jsonl`:** the worker's stderr, the runner's failure messages, and the worker's transcript. Read them only to find out why a run failed or timed out, once it has ended. Never read a live run's log: `factory-run --peek <run-id>` says what a silent one is doing ([supervision.md](supervision.md), A silent run).
+- **`runs/<id>/steer/`:** the steers sent to the run, `<n>.md`, each with its mark, written by `factory-run --steer` and the runner, never by you. Commit them with the run.
 - **The runner's own notes about a run's temp folder,** each a line `factory-run: <id>: <note>` on `factory-run`'s stderr (and in `--close`'s `scrub-incomplete` message), alongside `scrub-failed` and `scrub-unfinished`:
   - `run-temp-replaced`: the run's temp folder, or its clone, was not where the runner made it, or the temp folder was replaced by a link, so it was neither read nor emptied.
   - `usage-unread (<why>)`: the engine's usage file was there but could not be read (a link, not a regular file, or too large), so the record has no `usage` or `otherModels` from it; the emptying went on.
@@ -203,7 +211,7 @@ The states are `running`, `done`, `failed`, `stopped-limit` and `stopped`.
 | 1 | failed | Read `reason` and `failure` in `run.json` (below). |
 | 2 | finished, but something outside the run changed | Integrity (below). The run's own state is in `run.json`. |
 | 3 | stopped-limit | A usage limit (below). |
-| 4 | stopped: by a signal, by `factory-run --stop`, or by the time cap (reason `timeout`) | "stopped, and process gone" (below). |
+| 4 | stopped: by a signal, by `factory-run --stop`, by the time cap (reason `timeout`), or by its budget (reason `budget`) | "stopped, and process gone" (below). |
 | 64 | usage error | Your command line is wrong: fix it. |
 | 65 | refused before start | Refusals (below). Nothing was made, or the run's folder records it as `failed` with the code. |
 | 75 | parallel cap reached, or the runs' lock held too long | The caps (below). Nothing was made. |
@@ -217,7 +225,7 @@ Adapted from superpowers' subagent-driven-development (`references/handling-repo
 - **DONE_WITH_CONCERNS:** read the concerns first.
   - Concerns about correctness or scope: settle them before the review, with a new run whose brief says what to change.
   - Observations ("this file is getting large"): note them in the ledger and go on.
-- **NEEDS_CONTEXT:** the run ends `done`: it finished, with questions. Answer them from the design, the plan, the repo, `preferences.md` and the settings. Then answer the run with a fresh run, built as "Starting a run again" says (below), with the answers added to the brief.
+- **NEEDS_CONTEXT:** the run ends `done`: it finished, with questions. Answer them from the design, the plan, the repo, the memory and the settings. Then answer the run with a fresh run, built as "Starting a run again" says (below), with the answers added to the brief.
   - Ask the owner only what those can't answer, and what `gates.intent` leaves to them. A question about the product's intent at `ask` always goes to the owner.
 - **BLOCKED:** assess the blocker:
   1. Missing context: give it, and run again with the same model and effort.
@@ -240,7 +248,9 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
     ```
 
   - **Copilot:** the token Copilot workers log in with was refused. Point the owner to the token step in the README's [The workers' login](../../../README.md#the-workers-login), which they follow in a terminal of their own. `factory-init --check-login` then prints `check copilot-login: ok` once the token file is in place: it checks the file's form only, never that GitHub takes the token, so the next run's start is the real check. The token is theirs alone: never ask for, read or relay a token, never open, print or copy its file, and never put one in a command or a file yourself.
+- **A moved run** (its record has `reserve`) that ends `not-logged-in` is started again at once, at `auto-resume: on` (at `off`, at the owner's go), besides the login step for the owner: the start decides afresh, and the engine that refused is left out ([supervision.md](supervision.md), "The reserve").
 - **`engine-login-failed`:** a Copilot run's login step, before the worker, failed: most likely the token was refused, or the network failed; `failure.log` says what the runner saw, and `loginExit` how the step ended (`timeout`, `spawn-failed`, `signal-<SIG>` or `exit-<n>`). No worker started. Start it again once ("Starting a run again", below); the same failure twice goes to the owner, with the token step above.
+- **A moved run** that ends `engine-login-failed` is started again at once, at `auto-resume: on` (at `off`, at the owner's go); the same failure twice in a task still goes to the owner ([supervision.md](supervision.md), "The reserve").
 
 - **`nested-sandbox`:** the runner was itself inside a sandbox, so it couldn't start the worker's. Tell the owner: it is how this session's Bash tool runs, which is their setting.
 - **A model that isn't available** to the workers' account, as `stderr.log` or `failure.log` says, or a Copilot run's reason `model-unavailable` (Copilot said the model's id isn't available to its account): never retry it on another model, or on another engine, yourself. Tell the owner, with the id. For Fable, name the line that settles it for an account without it, which only they can add to their profile: `engines.claude.fable: none` (the old name `models.fable: none` still works), or `engines.copilot.fable: none` for a role on Copilot, runs every role on Fable on that engine on Opus at `xhigh`, whatever effort it had. For another model, the table line that maps it (`engines.<engine>.models.<model>`) is theirs too, in their profile.
@@ -262,6 +272,7 @@ Read `reason`, then `failure`. Never run a failed run again blindly: one retry, 
 
 - **Add a one-shot check-in at the reset**, with CronCreate, if it offers a one-shot job. Its prompt names this workspace and the run. Without one, or with no reset time, the 20-minute check-in picks the run up once the time has passed.
 - **After the reset,** start it again ("Starting a run again", below).
+- **A moved run** (its record has `reserve`) is started again at once, with no one-shot check-in at the reset: its engine's limit doesn't hold it, since the start decides afresh ([supervision.md](supervision.md), "The reserve").
 - **Or ask the owner** whether to switch models meanwhile. Never to another one on your own, a larger one included, and never move a role to another engine on your own: a role's engine (`roles.<role>.engine`) is the owner's. Asking the owner, who may move a role by hand, is allowed.
 
 ### At `auto-resume: off`
@@ -271,25 +282,27 @@ No new work spends the owner's usage pool without them. No one-shot at the reset
 - **Report the stop to the owner at once:** the run, its role, its reset time in local time (or "unknown"), and that nothing restarts until they say so.
 - **Start no new run on that engine** until their go, since that engine's runs share the limit, and let the runs still going end.
 - **At their go after the reset,** start it again ("Starting a run again", below). A go before the reset gets the reset time, and you wait for another go: no timer holds the run.
+- **A moved run's stop** (its record has `reserve`) is reported, each one, and started again at the owner's go, with no reset to wait for. "Start no new run on that engine" still holds for the roles whose own engine it is; the runner keeps moved runs off it ([supervision.md](supervision.md), "The reserve").
 - **A `stopped-limit` run the briefing lists** at a session's start is reported the same way, even when its reset has passed.
 - **Your own session at a limit** simply stops. Runs going in the background carry on, and their completion notices, or the next session's briefing, pick them up when the owner returns.
 
 ## Starting a run again
 
-A run that stopped before it finished (a usage limit, a signal, a timeout, a process gone, or a failure retried once) is started again as a fresh run, never as a resumed session. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`, and close the old run ("Closing a run", above).
+A run that stopped before it finished (a usage limit, a signal, a timeout, a budget, a process gone, or a failure retried once) is continued as a fresh run, never as a resumed session ([supervision.md](supervision.md), "Continuing"), by `factory-run <role> --brief <file> --continues <old-run-id>`. It takes the base, the work, the milestone and the task from the old run's record: no `--base`, `--work`, `--milestone` or `--task`. The base is the old run's brought-back head when its role commits and its branch came back (`fetched: true`), and the old run's own base otherwise. Then write the ledger entry `<old-run-id> replaced by <new-run-id>`, and close the old run ("Closing a run", above).
 
-A run whose worker said NEEDS_CONTEXT ends `done`, so the briefing never lists it. It is answered the same way, with a fresh run built as below and the answers added to its brief. Ledger the new run's start as usual; it needs no `replaced by` entry.
+A run whose worker said NEEDS_CONTEXT or BLOCKED ends `done`, so the briefing never lists it. It is continued the same way, once you have the answer, with the answers added to its brief. Ledger the new run's start as usual; it needs no `replaced by` entry.
 
-- **The branch came back** (`fetched: true` in `run.json`, for a role that commits):
-  - `--base factory/<old-run-id>`.
-  - **The brief** is the stopped run's own brief (`runs/<old-run-id>/brief.md`: the task text, or a fix round's findings, with everything else it held). Copy it into a new file in `briefs/` and add this line at the top, in these words: "continue from your branch `factory/<old-run-id>`; read the previous report".
+- **The brief** is the stopped run's own brief (`runs/<old-run-id>/brief.md`: the task text, or a fix round's findings, with everything else it held). Copy it into a new file in `briefs/`. For a role that commits whose branch came back, add this line at the top, in these words: "continue from your branch `factory/<old-run-id>`; read the previous report".
   - If that brief already starts with a continue line (the stopped run was itself a continue run), replace that line with the new one rather than adding a second: a brief holds one continue line, naming the latest branch.
-  - **Exactly one report as input:** the stopped run's own `runs/<old-run-id>/report.md` if it wrote one. Otherwise, the report the stopped run was given, as a fix round's earlier report. Otherwise, none. One report, never two `report.md` files: the runner would refuse the second (`input-collision`).
-- **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief, base and inputs, unchanged.
-- **After NEEDS_CONTEXT,** the brief also carries the answers.
+  - Render the memory's notes into it again ([briefs.md](briefs.md), "The memory's notes").
+- **Exactly one report as input,** for a role that commits whose branch came back: the stopped run's own `runs/<old-run-id>/report.md` if it wrote one. Otherwise, the report the stopped run was given, as a fix round's earlier report. Otherwise, none. One report, never two `report.md` files: the runner would refuse the second (`input-collision`).
+- **Otherwise** (nothing came back, or a role that doesn't commit): the stopped run's brief and inputs, unchanged.
+- **After NEEDS_CONTEXT or BLOCKED,** the brief also carries the answers.
+- **After a budget stop,** the brief also carries what is left of the task ("After a budget stop", below), as after a timeout.
 - **After a timeout,** the brief also carries what the run waited on ("After a timeout", below), whichever of the two above applies: added to the continue run's brief for a role that commits, and to the stopped run's own brief, otherwise unchanged, for one that doesn't, as a reviewer.
+The run's `--work`, `--milestone` and `--task` go on the new run too, taken from the old run's record by `--continues`, so the metrics and the task's line count it.
 
-The run's `--work`, `--milestone` and `--task` go on the new run too, those it had, so the metrics and the task's line count it.
+- **Its refusals:** `continue-mismatch` (another role, or a `--work`, `--milestone` or `--task` that isn't the old run's: leave them off), `already-continued` (a run continues it already: continue the newest of the chain), and `run-live` (the old run may still live: stop it first, "Stopping a live run", below).
 
 ## stopped, and "process gone"
 
@@ -298,6 +311,7 @@ A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer
 - **`stopped`** (exit 4): read `reason` in `run.json`.
   - **A signal:** a stop you sent ("Stopping a live run", below) is handled as its ledger entry says: a run you stopped for running past its time limit, as after a timeout; one whose work is no longer wanted, closed as `abandoned`. Any other signal: start it again ("Starting a run again", above).
   - **`timeout`:** the run reached its time cap, `timeout.minutes` (120 by default, or its role's `roles.<role>.timeout-minutes`), and the runner stopped it, its branch brought back. See "After a timeout" (below).
+  - **`budget`:** the run reached its budget, and the runner stopped it, its branch brought back. See "After a budget stop" (below).
 - **"running past its time limit"** in the briefing: the run is still `running` more than 15 minutes past its cap, so its runner is stuck. Stop it with `factory-run --stop` ("Stopping a live run", below); a refusal sends you to "process gone".
 - **"running, process gone"** in the briefing: the runner died and left the record `running`. Its worker may still run.
   1. List the worker's processes by its run marker, `FACTORY_RUN=<project>.<run-id>`, which is in the environment of every process of the run. Never kill by a name pattern. This prints the pids that carry the marker, or `ps failed`:
@@ -320,15 +334,25 @@ A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer
 
 A run whose reason is `timeout` most likely waited on a command that never ended: a watch mode, a server in the foreground, a prompt for input.
 
-A Copilot run may also have waited on a usage limit: how Copilot behaves at one is unobserved, and if it waits there, the run ends `timeout`, never `stopped-limit`. So first look for a limit message in the run's `log.jsonl`, in its `session.error` events only, for words such as "You've hit the rate limit" or "Plan: 100% used". Only one there is a limit stop: count it among the limit stops, and, before anything below, report it to the owner as "At `auto-resume: off`" says (above), with a reset time only when the message gives one (else "unknown"), and ledger it. Its record stays `timeout`, so no check-in restarts it: start it again at the owner's go after the reset. The same words only in `stderr.log` are not a limit stop: `stderr.log` also carries the worker's tools' output, which a repo controls. Tell the owner they are there, and follow the steps below. With no limit message, go on below.
+A Copilot run may also have waited on a usage limit: how Copilot behaves at one is unobserved, and if it waits there, the run ends `timeout`, never `stopped-limit`. So first look for a limit message in the run's `log.jsonl`, in its `session.error` events only, for words such as "You've hit the rate limit" or "Plan: 100% used". Only one there is a limit stop: count it among the limit stops, and, before anything below, report it to the owner as "At `auto-resume: off`" says (above), with a reset time only when the message gives one (else "unknown"), and ledger it. Its record stays `timeout`, so no check-in restarts it: start it again at the owner's go after the reset. **A moved run** (its record has `reserve`) with a limit message goes to the owner as well: tell them that `reserve.engines` and `reserve.at` are theirs to change, in their profile, proposing no value; it isn't started again until their go, since the next start would move it again ([supervision.md](supervision.md), "The reserve"). The same words only in `stderr.log` are not a limit stop: `stderr.log` also carries the worker's tools' output, which a repo controls. Tell the owner they are there, and follow the steps below. With no limit message, go on below.
 
 1. **Find the command.** Read the end of the run's `log.jsonl`, its last tool calls, for the command it was waiting on.
 2. **Start it again once** ("Starting a run again", above): a continue run for a role that commits, and the same brief, base and inputs for one that doesn't. Either brief adds, in your words, what the run waited on, and that a command that never ends isn't to be run that way: start a server in the background, with a time limit, and stop it afterwards.
 3. **Then the owner:** a second timeout of the same task goes to them, with what each run waited on. Never raise `timeout.minutes` to get past it: a raise of the time cap is the owner's ([learning.md](learning.md)).
 
+## After a budget stop
+
+A run whose reason is `budget` spent its budget, the owner's cap for its role (`budget` and `spent` in `run.json`; [supervision.md](supervision.md), Budgets).
+
+1. **Continue it once, with what remains** ("Starting a run again", above): the brief adds, in your words, what is left of the task, so the continue spends on that alone. A check run a budget stopped never counts for the bar: continue it the same way.
+2. **Then the owner:** a second budget stop of the same task goes to them, with what each run spent. Never take the budget off, and never raise the budget to get past it: a budget is the owner's, in their profile.
+
 ## Stopping a live run
 
-`factory-run --stop <run-id>` is the one way to stop a live run, when its work is no longer wanted, a change makes it moot ([changing-course.md](changing-course.md)), or the briefing says it is running past its time limit. Never stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.
+`factory-run --stop <run-id>` is the one way to stop a live run, when its work is no longer wanted, a change makes it moot ([changing-course.md](changing-course.md)), or the briefing says it is running past its time limit. A run is also stopped, then continued with a brief that holds the correction, for these ([supervision.md](supervision.md)):
+- **A silent run,** after a peek, at a second flag, or at a flag after a steer, as supervision.md says.
+- **A correction a run can't take:** a check role's run, a run of an engine that takes no steer, or one past its three steers.
+- **A steer that was `late` or refused** (`steer-late`, `steer-role`, `steer-engine`, `steer-cap`), when the run still needs what it said; each is followed by a continue. Never stop a run to make room for something else. Never hunt for its pids: the tool checks that the runner is alive and is the run's own, then sends it the stop.
 
 ```sh
 factory-run --stop <run-id>
@@ -348,7 +372,7 @@ The run finished, but something outside it changed while it ran. `integrity` in 
 - `workers-config-unchecked`: after the run, the workers' Claude folder held more instruction files than the check walks (20,000), so it couldn't be checked: treat it as `workers-config-changed`
 - `integrity-unchecked`: the check couldn't be made
 
-`.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `preferences.md` and `factory-changes.md` are never checked.
+`.claude/settings.local.json` counts by its settings, so a mere reformatting doesn't trip the check. The ledger, `briefs/`, `reviews/`, `runs/`, `memory/` and `factory-changes.md` are never checked.
 
 The main checkout's HEAD, branch and status are the owner's: they may commit, switch branches and edit there while runs go. A run during which any of them changed is recorded with `mainCheckout: changed` in `run.json`, and that fails nothing: the run exits as it otherwise would. Its cleanliness is checked where it matters, at a fast-forward or a landing ([final-and-merge.md](final-and-merge.md), [onboarding.md](onboarding.md)).
 
@@ -396,6 +420,14 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `model-below-floor` | The model is outside the allowed set. | Never lower a model on your own: fix the flag or the setting to an allowed model (`sonnet`, `opus`, `fable` or their full names). A raise for a task that needs it is a small change: yours, as a decision, at `major-decisions` and `autonomous`; the owner's yes at `all-decisions` ([learning.md](learning.md), Raising a model or an effort). Never a raise to get round a usage limit. |
 | `role-disabled` | This factory doesn't have the role (`roles.<role>.enabled: false`). | Don't run it. Adding a role goes to the owner ([learning.md](learning.md)). |
 | `bad-config` | The settings have problems. | `factory-config check` lists them. From any tool but `factory-config check`, it may be a `main-branch` whose first component, case-folded, is `factory`, `spike` or `work`, names the factory keeps for its own branches: the owner's to change. |
+| `standing-compromise` | A settings line lowers a check below the floor (a role's model or effort below its floor, a check turned off), or a workspace file copies a library role. It comes as a `bad-config` problem line. | Never run around it: take a project line or file out yourself; a profile's line is the owner's ([quality-bar.md](quality-bar.md), Never lower). |
+| `below-bar` | `--model` or `--effort` puts the role below its floor. | Take the flag off. Only the owner can lower a check, for one work, by a waiver; never propose one. |
+| `reserve-outside-profile` | `reserve.at`, `reserve.engines` or `engines.claude.account` is set outside the owner's profile. It comes as a `bad-config` problem line. | Take the line out of `factory.md`; the reserve is the owner's ([supervision.md](supervision.md), "The reserve"). |
+| `budget-outside-profile` | A project line removes a run budget, or sets one higher than the profile's, in another unit, or where the profile sets none. It comes as a `bad-config` problem line. | Take the line out; a project line may only lower a budget ([supervision.md](supervision.md), Budgets). |
+| `budget-unmetered` | A `run-budget` line names a unit the role's engine doesn't meter (Copilot meters none). It comes as a `bad-config` problem line. | A project's line, take it out; a profile's is the owner's. |
+| `usage-reserved` | The coordinator's subscription is past its reserve, and the `--model` or `--effort` you added has no alternative engine, where the role's own model has one. | Run again without the flag, or with a model the alternative maps ([supervision.md](supervision.md), "The reserve"). Never name another setting to keep the run where it is. |
+| `continue-mismatch`, `already-continued` | A `--continues` of another role, or with a `--work`, `--milestone` or `--task` that isn't the old run's; or of a run another already continues. | Leave the flags off; continue the newest run of the chain ("Starting a run again", above). |
+| `memory-edited` | The brief's memory section holds a note line `factory-memory brief` didn't render, or one changed. | Render the section again, and drop a note rather than edit it ([briefs.md](briefs.md), "The memory's notes"). |
 | `workers-config-link` | An instruction file or folder of the workers' Claude folder (`~/.config/software-factory/claude`), or anything in one, is a link. Those hold no links: one could lead a later worker's Claude Code to what a worker wrote. | Tell the owner, with the path the message names, and ask them to replace the link with a file or folder of its own. |
 | `workers-config-too-large` | The workers' Claude folder holds more instruction files and folders than the integrity check walks (20,000). | Tell the owner: a plugin or skill folder there has grown past what a check can cover. |
 | `ancestor-claude-md` | A `CLAUDE.md` above the worktrees would load into every worker. | Tell the owner, and ask them to move it. |
@@ -413,6 +445,8 @@ A higher cap is a change to the factory, made with the owner as [learning.md](le
 | `workspace-unregistered` | The workspace isn't one `factory-init` made: it isn't in `~/.config/software-factory/workspaces`. | Tell the owner. They add its path, as `pwd -P` prints it, there themselves, if it is one of theirs. |
 | `repo-mismatch` | `factory.md`'s `repo` isn't the repo the workspace recorded (`factory.repo` in its `.git/config`). | Tell the owner, who sets `repo` back, or, if the repo moved, sets the recorded one with `git config` (the README's Configuration). Never edit the record yourself. |
 | `repo-unrecorded` | The workspace records no repo: it was made before 0.2.0. | Ask the owner for the upgrade (`factory-upgrade` records it), as for `upgrade-pending`. |
+
+**`factory-run --steer`'s refusals** (`steer-leak`, `steer-role`, `steer-engine`, `steer-late`, `steer-cap`, `steer-too-long`, `bad-steer`, and `run-not-live` for a run that isn't live) are in [supervision.md](supervision.md)'s Steering table, with each one's fix: a `steer-leak` is written again without the hidden material, never reworded until it passes ([guard-hits.md](guard-hits.md)).
 
 Any other code: read its message, and fix the cause the same way.
 
@@ -442,6 +476,11 @@ Each tool prints `<tool>: <code>: <message>`, and exits 65 unless the code is fo
 | `factory-upgrade` | `bad-migration` (70) | A migration's file is damaged: tell the owner, the installed plugin is damaged. |
 | `factory-init` | `repo-detached`, `repo-placement`, `workspace-not-empty`, `settings-invalid`, `template-block` (70), `no-home`, `interrupted` (the signal's code) | Setup's own refusals: the repo's HEAD is detached, the repo is in a folder the factory keeps, the workspace folder isn't empty, a new factory's settings don't pass `factory-config check`, a template is damaged, `HOME` is unset, or a signal stopped it. The setup skill handles them; read the message. |
 | `factory-plan` | `fence-unclosed`, `no-tasks`, `task-outside-milestone`, `out-outside` | The plan has a code fence that never closes, no `### Task <n>` heading in a milestone, or a task before any milestone, or `--out` isn't in `briefs/`. Send the plan back to the architect (see [design-phase.md](design-phase.md)), or fix the path. |
+| `factory-land` | `bar-unmet` | The bar for this work isn't met: the message names what is missing, a check that didn't run, didn't finish, or ran at a head the work has since moved past. Run it, then land again ([final-and-merge.md](final-and-merge.md)); never propose a waiver. |
+| `factory-bar` | `bad-waiver-item` (64), `bad-waiver`, `waiver-unreadable` | The owner's waiver names an item the bar doesn't have, or the waivers file can't be read. A waiver is the owner's command, at their prompt: tell them what the message says; never write one yourself. |
+| `factory-memory` | `memory-leak` | An open entry's body holds hidden material, which an open brief may not: write it again in your words, without it ([memory.md](memory.md)). |
+| `factory-memory` | `memory-unknown`, `memory-retired`, `memory-too-long`, `memory-kind`, `memory-from-required`, `memory-bad-source`, `memory-owner-entry`, `bad-tag` | What the message says: a wrong id, a retired entry, a body too long, a wrong kind, a missing or wrong `--from`, an owner's entry that only the owner's own command replaces or retires, a bad tag. Fix the command ([memory.md](memory.md)). |
+| `factory-run` (preflight) | `memory-edited` | A note in a brief's memory section was changed: as in the table above. |
 | `factory-tally` | `tally-outside` | The tally file isn't a plain `tally.md` in a decision's folder, `reviews/decisions/D<NNNN>/`, of the workspace you run it in, or is a link or has a second link. Give the board's own. |
 | `factory-config` | `model-table-outside-profile` | A line of an engine's model table (`engines.<engine>.models.<model>`) is set outside the owner's profile, where it is honoured only: `factory-config check` reports it as a problem line. | The table is the owner's: take the line out of `factory.md` or the stage line, and tell the owner, who adds it to their profile. |
 | `factory-config` | `renamed-key` (a note) | `factory-config check` notes an old key name read as its new one, as `note renamed-key: models.fable → engines.claude.fable  (<source>)`. | Nothing breaks: the old name still works until 1.0. Rename a project's line yourself; a profile's is the owner's. |

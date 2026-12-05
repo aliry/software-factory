@@ -1,6 +1,6 @@
 # Small work: the light lane
 
-A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
+A small change to a product the factory already shipped doesn't need a design, a plan, scenarios and milestones. It goes through a light lane: a short intake, an architect's change note, one task with its review and its security review, one suite run, and the merge. Your integration worktree, `~/.factory-worktrees/<project>/integration`, is written `<integration>` here, and every git command there carries `--git-dir=<integration-gitdir> --work-tree=<integration> -c core.hooksPath=<hooks>`, the worktree's own git folder and the product repo's own hooks folder ([SKILL.md](../SKILL.md)). How each run is started and read is in [runs.md](runs.md), what each brief holds in [briefs.md](briefs.md), and each record's format in [ledger.md](ledger.md).
 
 ## When
 
@@ -14,7 +14,7 @@ A small change to a product the factory already shipped doesn't need a design, a
 - Medium and large work, and every project's first piece of work, take the full lane ([design-phase.md](design-phase.md)), with that size's budgets.
 - **In a `critical` factory** (`factory-config get shape`), the lane is the same, but at the intake you propose `medium` for a change that touches what the design's security section protects, so that it gets the full lane and its security review. The owner decides.
 
-**What it costs:** four runs, the change note, the builder, the task review and the suite run, plus two for each fix round, a builder and a re-review. Every run passes `--work <slug>`, and none passes `--milestone`. There are no scenarios, milestone checks, final review or verifier.
+**What it costs:** five runs, the change note, the builder, the task review, the security review and the suite run, plus two for each fix round, a builder and a re-review, or three when the fix answers the security review. Every run passes `--work <slug>`, and none passes `--milestone`: the security review is one with no milestone. There are no scenarios, milestone checks, final review or verifier. What the lane must have run before it lands is [quality-bar.md](quality-bar.md)'s, "The lanes".
 
 **In an unattended run,** the baseline `git diff` at the merge gate of an onboarded repo asks and waits for the owner; the coordinator runs no branch delete, leaving them to the owner, who gets them listed; and a push to a remote the owner hasn't confirmed private waits for them too, since `factory-push` refuses it. The work branch is made by `factory-branch` and landed by `factory-land`, which allow rules cover.
 
@@ -26,6 +26,8 @@ In this session, with the owner: what is wanted and why, and what must keep work
 factory-config get intake.default-size
 factory-config show --size <size>
 ```
+
+Propose no waiver: the work starts at the full bar, and a waiver is the owner's to raise, in their words ([quality-bar.md](quality-bar.md), Waivers).
 
 Then draft the architect's brief, `briefs/<slug>-change.md`: it asks the architect to "write a change note", and gives the intake's decisions in the owner's words, what must keep working, the current-system document's path when the repo has one, and the `scope` when `factory.md` sets one ([briefs.md](briefs.md)).
 
@@ -80,13 +82,19 @@ Then the task runs as [milestones.md](milestones.md)'s "Each task" says, with `-
    factory-config get fix-rounds.cap --size small
    ```
 
-4. **At the cap,** the breaker rules, as there.
+   At the cap, the breaker rules, as there.
+4. **The security review,** once the task review approves, on the builder's branch, at `factory/<run-id>`, the head about to be merged, with no milestone ([quality-bar.md](quality-bar.md), "The light lane's security review"). Its brief is [briefs.md](briefs.md)'s milestone form: the change note, the task, BASE (the work branch's head) and HEAD, both in full; the approved note is its input.
+   - **File its report** as soon as its run ends, as `reviews/work-<slug>/<run-id>-security-reviewer.md`. Its ids are `SEC-<slug>-<n>`, which the guard reads as it reads a milestone's, so a brief that repeats one is refused (`brief-leak`).
+   - **Triage it** as a milestone's ([milestones.md](milestones.md), Triage), into `reviews/work-<slug>/triage.md`. A finding to fix is a fix round of three runs: the builder, the task re-review, and the security reviewer's scoped re-review at the new head, whose brief says "this is a re-review" and gives its findings under verification. Findings below Medium are triaged as there. When every open finding at an owner's severity is tagged `needs-ruling`, rule on each at once and run no fix round for them ([quality-bar.md](quality-bar.md), Severities and triage).
+   - **A range of docs and tests only:** when every path the work's builder runs changed is a doc or a test, no security review is required, and this step is skipped, unless `security.review-docs-and-tests` is `true` (`factory-config get security.review-docs-and-tests`). The bar decides from the diff, never from your word: `factory-bar show --work <slug>` prints it (`security review <slug>: not required: docs and tests only (<n> paths)`), and so does the landing.
+   - **Waived** by the owner (`security-review`): skipped too, and the end-of-work message says "security review waived by you for this work", with their words.
 5. **The merge into `work/<slug>`,** by `factory-merge <run-id>`, as there, a rebuild included: it runs the guard over what it merges, and a `guard-hit` is handled as at a task's merge ([guard-hits.md](guard-hits.md)).
 
 ```sh
 factory-run builder --brief <brief> --base work/<slug> --work <slug>
 factory-run task-reviewer --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
 factory-run builder --brief <brief> --base factory/<run-id> --work <slug> --input runs/<run-id>/report.md
+factory-run security-reviewer --brief briefs/<slug>-security.md --base factory/<run-id> --work <slug> --input proposals/<slug>/change-v<n>.md
 factory-merge <run-id>
 ```
 
@@ -104,20 +112,21 @@ Then a builder run in the merge check's form ([final-and-merge.md](final-and-mer
 factory-run builder --brief briefs/<slug>-suite.md --base work/<slug> --work <slug>
 ```
 
-A failure outside the baseline's tests is a fix task, as in step 4, then the suite run again; or the owner's.
+A failure outside the baseline's tests is a fix task, or the owner's. A fix task is a builder run at `work/<slug>`, as in step 4, with its own task review and fix rounds, merged by `factory-merge <run-id>`; then, at the work branch's new head, a scoped security re-review and a fresh suite run at `work/<slug>` (the re-review only where step 4's review runs). The landing reads every merged builder head: each needs its task review, and the security review and the suite run at a base that holds it.
 
 ## 6. The merge
 
 By the `gates.merge` gate and the steps of [final-and-merge.md](final-and-merge.md), with the task review where the final review would be:
 
-- `owner`: bring them what was built, the task review's verdict, the suite run's results, what is parked, and the rulings. Wait for their yes.
-- `coordinator`: merge only when the task review's last verdict approves the task, nothing is open but findings parked with rulings, and the suite run at the head being merged passed in full, apart from the baseline's tests. The merge is a ruling.
+- `owner`: bring them what was built, the task review's verdict, the security review's findings and what was decided on each, the suite run's results, what is parked, and the rulings. Wait for their yes.
+- `coordinator`: merge only when the task review's last verdict approves the task, nothing at an owner's severity is open in the security review, nothing is open but findings parked with rulings, and the suite run at the head being merged passed in full, apart from the baseline's tests. The merge is a ruling.
 - Anything the gate doesn't cover goes to the owner, as there.
 
-Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again), the fast-forward with `factory-land`, the base words, and the entry `merge: work/<slug> fast-forwarded`. Then its section "A push", the move of the integration worktree off the work branch (the branch's removal is the owner's), and the end-of-work message, with this work's rulings and its parked findings.
+Then final-and-merge.md's steps: the main checkout ready, the main branch brought in if it moved (then the guard above and the suite run again; a conflict builder's head is a merged builder head too, so it gets its own task review, then, after its merge, a scoped security re-review and a fresh suite run at `work/<slug>`, before the landing), the fast-forward with `factory-land` (a `bar-unmet` refusal names what is missing: run it, as [final-and-merge.md](final-and-merge.md) says), the base words, and the entry `merge: work/<slug> fast-forwarded`. Then its section "A push", the move of the integration worktree off the work branch (the branch's removal is the owner's), and the end-of-work message, with this work's rulings and its parked findings.
 
 ## The records
 
 - **The ledger:** each step's entry, with the slug as its `<where>`, as `notesexport: builder done` ([ledger.md](ledger.md)).
+- **`reviews/work-<slug>/`:** the security review's reports, filed as `<run-id>-security-reviewer.md`, and its `triage.md` ([ledger.md](ledger.md)).
 - **`STATUS.md`:** `size: small` first, then the note's lines, as `change-v1: superseded by v2` and `change-v2: approved`.
 - **Metrics:** one row in `metrics.md`, with the slug in its first column in place of a milestone id, and no satisfaction score: the findings, the fix rounds and what was parked at the cap, from the ledger; the runs by role, the limit stops and the worker time, from `factory-metrics --work <slug>` ([ledger.md](ledger.md)).

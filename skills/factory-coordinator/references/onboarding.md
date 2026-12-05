@@ -62,11 +62,11 @@ Onboarding may be scoped to one folder of the repo. A scope narrows only what is
 
 | Size | Tracked files | The flow |
 |---|---|---|
-| small | under 200 | the survey and the baseline at once, with no review of the survey; one revision that folds in the baseline; then the owner |
+| small | under 200 | the survey and the baseline at once; then the survey's review; settling, and revisions until no Blocker or Major is open, folding in the baseline; then the owner |
 | medium | 200 to 1,999 | the survey; then its review and the baseline at once; settling, and revisions until no Blocker or Major is open; then the owner |
 | large | 2,000 or more, or manifests in more than one folder | the scope question, when no scope is set; then medium's flow, on the scope |
 
-State the size in one line that the owner can correct, next to the scope's note. At small, it reads "this repo is small: no separate review of the survey; say if you want one", and a review they ask for gives the onboarding medium's flow. The owner always approves onboarding and reads both drafts, and the baseline runs the build and the tests for real, which is why a small repo's survey needs no review of its own. This size is onboarding's alone: it writes no `size` line, and the factory's design sets the project's ([learning.md](learning.md)).
+State the size in one line that the owner can correct, next to the scope's note. At small, it reads "this repo is small: the baseline starts with the survey". The survey is reviewed at every size: the survey review is the survey lane's one check, and the landing refuses `bar-unmet` without it ([quality-bar.md](quality-bar.md), The lanes). The owner always approves onboarding and reads both drafts. This size is onboarding's alone: it writes no `size` line, and the factory's design sets the project's ([learning.md](learning.md)).
 
 ## The survey
 
@@ -93,7 +93,7 @@ cp runs/<run-id>/output/conventions.md proposals/onboarding/conventions-v1.md
 
 ## The review and the baseline
 
-At medium and large, start both at once, once the survey's drafts are copied. At small, there is no survey review, and the baseline started with the survey.
+The survey is reviewed at every size. At medium and large, start both at once, once the survey's drafts are copied. At small, the baseline started with the survey, so start the review once the drafts are copied.
 
 ```sh
 factory-run design-reviewer --brief briefs/onboarding-survey-review.md --base <base> --work onboarding --input proposals/onboarding/current-system-v1.md --input proposals/onboarding/conventions-v1.md
@@ -106,11 +106,10 @@ factory-run builder --brief briefs/onboarding-baseline.md --base <base> --work o
   - under `## Toolchain`, the command exactly as it ran it, and one of four results: it worked; it worked with the flags or environment given; the sandbox refused it, with the operation and the path; or it needs a service outside the sandbox. Under each refusal, the ways around it that the builder tried, and what came of each.
 
   With a scope, it runs the folder's tests where the repo's tooling can select them, and the whole suite otherwise.
-- **Without a design reviewer** (a profile that turns it off), there is no review: the drafts go to the owner unreviewed, after the revision that folds in the baseline, and you say so when you show them.
 
 ## Settling
 
-Settle the review's findings and questions as in steps 3 and 4 of [design-phase.md](design-phase.md)'s Design, with rulings; at small, the survey's own questions are settled the same way. A question about the code that the repo can't answer, such as whether a module is still used, goes to the owner.
+Settle the review's findings and questions as in steps 3 and 4 of [design-phase.md](design-phase.md)'s Design, with rulings, the survey's own questions too. A question about the code that the repo can't answer, such as whether a module is still used, goes to the owner.
 
 **The revision always comes,** since it folds in the baseline. Its brief asks the architect to "revise" the survey, lists the decisions in your words, with no finding's id, reviewer or wording, and names the drafts. Its inputs are both drafts and the builder's `runs/<run-id>/report.md`. It writes the baseline into the current-system draft, and the toolchain check's findings into the conventions draft: under building and testing, each command that worked, with the exact flags or environment it needed; and under `## Host-only checks`, the exact command of each check that can't run in the sandbox. A cache the check found must persist between runs is not the draft's: it is a `sandbox.writable` proposal to the owner ([learning.md](learning.md)).
 
@@ -236,7 +235,7 @@ By [final-and-merge.md](final-and-merge.md)'s rules for the merge, with no run g
    factory-land onboarding
    ```
 
-   If it refuses `not-fast-forward`, the main branch moved again: back to step 1. Its other refusals are read as there. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
+   If it refuses `not-fast-forward`, the main branch moved again: back to step 1. If it refuses `bar-unmet`, it names what is missing, the survey review at its head most likely: run it, and never propose a waiver. Its other refusals are read as there. The words the landing brings are listed at the first merge of a piece of work, with what else is new by then.
 5. **Ledger the landing,** `onboarding: work/onboarding fast-forwarded`, with the main branch's new head in the result line. Then move the integration worktree off the branch, so the owner can delete it; don't delete it yourself, since a branch delete asks the owner and an unattended run doesn't wait for one. `work/onboarding` goes in the end-of-work message's list of branches for the owner to delete:
 
    ```sh

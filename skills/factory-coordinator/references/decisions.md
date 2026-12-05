@@ -21,7 +21,7 @@ Every decision made for the project is one line in `ledger/rulings.md`, with an 
 - **Shown at once,** at `all-decisions`: as you make a minor decision, tell the owner in one line its id, what you chose and the main option you didn't, as "D0014: the export keeps each note's own timestamps, over stamping the export time; say if you'd rather the other." The work goes on.
 - **A reversed decision** is a new decision of the owner's, whose line says `replaces D<NNNN>` (Reopening, below). When work already builds on the old one, the reversal is a change of course ([changing-course.md](changing-course.md)).
 - **Waits for the owner:** ask it as a question to the owner, in the ledger's form ([ledger.md](ledger.md)), with the options and each one's cost if wrong. The work that doesn't depend on it goes on.
-- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and `preferences.md` answer. The rest go by their class: a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner.
+- **`gates.intent: decide`** at `autonomous`: answer what the design, the intake and the memory answer. The rest go by their class: a minor one is yours, as a decision; a major one goes to the board; a question about direction waits for the owner.
 - The old names `guided` and `balanced` still work until 1.0, with the same meaning.
 
 ## What makes a decision major
@@ -72,6 +72,8 @@ At every level, `autonomous` and any window included, a change of the platform, 
 
 At `autonomous`, such an item pauses: ask it as a question to the owner, go on with the work that doesn't depend on it, and leave the rest waiting until they answer. What depends on it is your judgment, recorded as a decision; when unsure, the work waits. The board never takes a floor item.
 
+**The bar too.** The board may rule whether a finding is real; it never accepts a real one, and never rules on a waiver, which is the owner's alone ([quality-bar.md](quality-bar.md)). A real finding at an owner's severity is fixed, or goes to the owner.
+
 ## The decision board
 
 **When.** At `autonomous`, whether it is the factory's level or a window's, each major decision you would otherwise make alone goes to the board. It never takes a floor item, a minor decision, or a step that already passed its own review: a design that passed its design review, a plan that passed its plan review, a task that passed its task review.
@@ -80,7 +82,7 @@ At `autonomous`, such an item pauses: ask it as a question to the owner, go on w
 
 **One board per review.** The contested Blocker and Major findings of one review may go to one board as one decision, with one id. The seats vote on each finding, and the tally has a table for each.
 
-**The seats.** `board-product` weighs what the owner wants for the product (the intake, the design and `preferences.md`), `board-architecture` the architecture and how easy each option is to undo, and `board-risk` security, data and cost. They judge and never implement. How many sit:
+**The seats.** `board-product` weighs what the owner wants for the product (the intake, the design, and the owner's entries in its notes), `board-architecture` the architecture and how easy each option is to undo, and `board-risk` security, data and cost. They judge and never implement. How many sit:
 
 ```sh
 factory-config get board.size
@@ -96,7 +98,7 @@ Take the decision's id (The decision log, below), and make its folder at once, s
 mkdir -p reviews/decisions/<decision-id>
 ```
 
-Ledger the board's start with the id, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned, and `preferences.md`. Every seat gets the same brief and the same inputs.
+Ledger the board's start with the id, and write the brief, `briefs/decision-<decision-id>.md` ([briefs.md](briefs.md)): the id, the question, two to four options labelled `A`, `B`, `C`, `D`, each with its cost if wrong, the major criteria it meets, the context as paths in the repo, and your leaning with its reason. The inputs are what the decision is about: the one current proposal file concerned, the filed reports concerned; the memory section comes in the brief (`factory-memory brief --role board-<seat>`), so each seat's brief ends with its own notes. Every seat gets the same brief and the same inputs.
 
 ### 2. Round 1
 

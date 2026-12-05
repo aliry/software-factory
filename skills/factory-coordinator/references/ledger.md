@@ -86,6 +86,17 @@ factory-run --close <run-id> --replaced-by <new-run-id>
 factory-run --close <run-id> --abandoned
 ```
 
+**A live run you watch** gets an entry of its own for what you did while it ran ([supervision.md](supervision.md)):
+- **`<run-id> stalled: <what>`:** the briefing flagged it silent, and you peeked at it; the result line says what you found and whether you stopped it.
+- **`<run-id> steered: <why>`:** you sent it a steer, by `factory-run --steer`; the result line gives the steer's file and its mark (`sent`, `late` or refused). The steer's own words are in `runs/<id>/steer/`, written by `factory-run --steer` and committed with the run, as a brief is; never copy them into the ledger.
+
+```text
+## 2026-12-03 14:10 — M2 T3: r0219 steered: M2-T1 renamed the function its brief names
+- run: r0219 builder
+- result: steer 1 sent, briefs/M2-T3-builder-2-steer1.md
+- next: wait for r0219
+```
+
 Before acting on a run the briefing lists, look it up: a `replaced by` or `abandoned` match was dealt with, and only needs its close; a `stopped:` match alone is a stop you sent, still waiting for one of the two.
 
 ```sh
@@ -105,6 +116,14 @@ grep -nE '<run-id> (replaced by|abandoned|stopped:)' ledger/progress.md
 - result: keep each note's own timestamps
 - next: the size of notesexport
 ```
+
+**A waiver** is the owner's, made by `factory-bar waive`, which they run at their prompt ([quality-bar.md](quality-bar.md), Waivers). The tool writes its ledger entry itself, under the waivers' lock, once the waiver is written; never write it yourself, and never one for a waiver the owner didn't give:
+
+```text
+## 2026-12-03 09:40 — waiver: notesexport security-review "it's a doc fix, skip it"
+```
+
+Its heading is `waiver: <slug> <items> "<words>"`, the owner's words as they said them. The waiver itself is outside the workspace, in `~/.config/software-factory/waivers/<project>/<slug>.md`, where no worker and no write of yours reaches it; `factory-bar show --work <slug>` prints it.
 
 ## `ledger/rulings.md`
 
@@ -205,15 +224,18 @@ The folders:
 One row per milestone, and one per piece of work of the light lane, with this header:
 
 ```text
-| milestone or work | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | worker time | date |
-|---|---|---|---|---|---|---|---|---|---|
-| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 6h40m | 2026-11-24 |
-| notesexport | — | task review 0C 1I 2m | 1/1 | 0 | 0 | architect 1, builder 3, task-reviewer 2 | 0 | 1h05m | 2026-12-02 |
+| milestone or work | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | worker time | lessons applied | stalled / budget / steered / continued | date |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 6h40m | mem-4 builder 3; mem-7 architect 1 | 1 / 0 / 1 / 2 | 2026-11-24 |
+| notesexport | — | task review 0C 1I 2m; SEC 0H 1L | 1/1 | 0 | 0 | architect 1, builder 3, task-reviewer 2, security-reviewer 1 | 0 | 1h05m | — | 0 / 0 / 0 / 0 | 2026-12-02 |
 ```
 
 - `factory-metrics --milestone <milestone>` counts a milestone's runs, by role and state, and their worker time, from the run records; `factory-metrics --work <slug>` counts a piece of work's ([small-work.md](small-work.md)). The rest comes from the ledger and the triage.
 - A light-lane row puts its slug in the first column, where a milestone's id goes, and `—` for its satisfaction: it has no scenarios.
 - `worker time` is the `worker time:` line of `factory-metrics`, the sum of the runs' durations.
+- `lessons applied` is the `lessons applied:` line of `factory-metrics --work <slug>`: each memory id its runs' briefs held, by role, or `—`. It counts what the briefs carried, not what it changed ([learning.md](learning.md)).
+- `stalled / budget / steered / continued` is its `supervision:` line: the runs that went silent, that stopped at their budget, that were steered, and that a later run continued ([supervision.md](supervision.md)).
+- Rows from before 0.5.0 hold `—` in the two columns the upgrade added.
 - An escaped bug, a problem found after the merge, is added to the row of the milestone that shipped it.
 
 ## `proposals/<slug>/STATUS.md`
@@ -254,22 +276,13 @@ conventions-v2: promoted 1a2b3c4
 - A design or plan amended mid-build is a new version, promoted with its own commit, as `design-v3: promoted 5d6e7f8` after `design-v2: promoted 1a2b3c4`: the last promoted line is the text in force. A piece of work the owner stops ends with a `stopped` line, as `stopped: by the owner, 2026-12-04`, and each version still under review gets one too, as `plan-v2: stopped` ([changing-course.md](changing-course.md)).
 - A superseded or rejected version stays in the folder, and is never given to a worker. The one exception is the design reviewer's re-review, which compares the version it reviewed with the revision ([design-phase.md](design-phase.md)).
 
-## `preferences.md`
+## `memory/memory.md`
 
-One entry per preference, newest last:
+The factory's memory: what it learned and what the owner wants, in entries written only by `factory-memory`, append-only ([memory.md](memory.md)). Never edit it by hand: its folder is denied to every write but the tool's. Commit it with the ledger, as you commit the workspace after any record.
 
-```text
-## 2026-11-23 — don't ask about naming
-- said: "don't ask me about naming, just pick something sensible"
-- stage: building
-- status: confirmed
-- replaces: none
-```
-
-- **`said:`** the owner's own words. For an inferred preference, write **`inferred from:`** instead: what it was inferred from, as "deferred every Minor naming finding in M1 and M2".
-- **`stage:`** the stage it applies to, or `all`.
-- **`status:`** `confirmed` when the owner said it, or confirmed it by their behaviour or in answer to a summary's question. `tentative` while it is only inferred.
-- **`replaces:`** the date and heading of the entry it replaces, or `none`. The older entry stays as it was.
+- **The owner's entries** are theirs: a confirmed one only by `factory-memory owner add`, at their prompt, with their words in `said`. An inference of yours is `tentative`, and is never rendered into a brief until they confirm it in their words.
+- **Lessons, what works, and facts** are yours, in your own words, each with its source; `factory-memory list` and `factory-memory show <id>` read them.
+- **Before 0.5.0** the owner's wishes were kept in a file of their own: migration 0003 imported the old `preferences.md` into `memory/memory.md`, each entry as an imported preference, not confirmed, until the owner confirms it. Nothing reads or writes that file now.
 
 ## `factory-changes.md`
 
