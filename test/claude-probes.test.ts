@@ -3526,14 +3526,14 @@ test("docs/verified-cli.md holds Q30 to Q34, with their recorded verdicts, betwe
     ["## Q34.", "## Consequences, by task", ["- reading: PASS", "- account: FAIL", "- method: FAIL", "- utilization-falls: yes", "- api-auth-methods: none"]],
   ];
   const owed: Record<string, string[]> = {
-    "## Q32.": ["- denies (cp -l, ln): NOT YET RUN", "- lease (cp -l, ln): NOT YET RUN"],
-    "## Q33.": ["- cd-compound: NOT YET RUN"],
+    "## Q32.": ["- denies (cp -l, ln): PASS", "- lease (cp -l, ln): PASS"],
+    "## Q33.": ["- cd-compound: PASS"],
   };
   for (const [h, next, lines] of recorded) {
     const text = section(h, next);
     assert.match(text, /\*\*Verdict \(2026-12-03, Claude Code 2\.1\.33[56]\):\*\*/, h);
     for (const l of lines) assert.ok(text.includes(l), `${h} ${l}`);
-    // Only the parts owed before milestone 6 (task p6) read NOT YET RUN, each after the recorded verdict, never in it.
+    // Task p6's parts, run before milestone 6, are recorded after the 2026-12-03 verdict, never in it; nothing reads NOT YET RUN.
     let rest = text;
     for (const l of owed[h] ?? []) {
       assert.ok(text.indexOf(`\n${l}\n`) > text.indexOf("**Verdict"), `${h} ${l}`);
