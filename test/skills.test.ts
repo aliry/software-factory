@@ -2971,7 +2971,7 @@ test("0.4.0 is released: the changelog dates it, starting with its Upgrade line 
   const section = sectionOf(changelog, heading[0]).trimStart();
   assert.ok(section.startsWith("- **Upgrade**"), "the 0.4.0 section doesn't start with its Upgrade line");
   assert.ok((section.split("\n")[0] ?? "").includes("`0002-merge-tool`"), "the 0.4.0 Upgrade line doesn't name 0002-merge-tool");
-  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts"], "a migration other than 0001 and 0002 was added: its release needs its Upgrade line");
+  assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts", "0003-quality-and-memory.ts"], "a migration other than 0001, 0002 and 0003 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
   assert.ok(status.startsWith("Version 0.4.0."), "the README's Status doesn't start `Version 0.4.0.`");
   assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.4.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");

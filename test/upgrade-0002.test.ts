@@ -20,6 +20,7 @@ import { pluginVersion } from "../src/lib/version.ts";
 import { main as upgradeMain } from "../src/upgrade/cli.ts";
 import type { UpgradeContext } from "../src/upgrade/migration.ts";
 import migration from "../src/upgrade/migrations/0002-merge-tool.ts";
+import quality0003, { RESERVE_NOTE } from "../src/upgrade/migrations/0003-quality-and-memory.ts";
 import { writeFactoryVersion } from "../src/upgrade/state.ts";
 import { PROJECT, factory, sink } from "./helpers/factory.ts";
 import type { Ran } from "./helpers/factory.ts";
@@ -42,6 +43,23 @@ const IN_FLIGHT_OF = (...lines: string[]): string =>
   `migration ${ID}: can't run while a piece of work is in flight: ${lines.join("; ")}`;
 const IN_FLIGHT = IN_FLIGHT_OF(inFlight("unitconv"));
 const NOTES = migration.notes.map((n) => `note: ${n}`);
+/**
+ * 0003's lines in a dry run on `w`, a 0.3.0 workspace: its settings hold 0.5.0's rules already
+ * (`coordinatorRules` and `coordinatorDeny` are the current ones), so it has no merge; the owner's
+ * folders are yet to be made and there is no `.gitignore`.
+ */
+function plan0003(w: W): string[] {
+  return [
+    `migration ${quality0003.id}: ${quality0003.summary}`,
+    "  write memory/",
+    ...["memory", "waivers", `waivers/${PROJECT}`, "gate"].map((f) => `  write ${w.p.config}/${f}/`),
+    "  add-lines .gitignore",
+    ...quality0003.notes.map((n) => `note: ${n}`),
+    `note: ${RESERVE_NOTE}`,
+  ];
+}
+/** The upgrade's output when it applies 0002 and 0003. */
+const APPLIED = `migration ${ID}: applied\nmigration ${quality0003.id}: applied\n`;
 
 /** 0.3.0's `coordinatorRules`: no `factory-merge`, and the integration worktree's raw `merge` before its `add`. */
 function rules030(p: CoordinatorPaths): string[] {
@@ -169,7 +187,7 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.stderr, "");
   assert.equal(dry.code, 0);
-  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ...plan0003(w), ""].join("\n"));
   assert.ok(
     dry.stdout.split("\n").some((line) => line.startsWith("note: ") && line.includes("your user settings (~/.claude/settings.json) aren't read")),
     "a note says the user settings aren't read",
@@ -180,7 +198,7 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const r = await w.upgrade([]);
   assert.equal(r.stderr, "");
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
   // A new workspace's settings and an upgraded one's agree (Review Focus 5), rule for rule and in order.
   assert.deepEqual(w.settings(), initSettings(w.p, coordinatorRules(w.p)));
   assert.notEqual(statSync(file).ino, ino, "written through a temp file and a rename");
@@ -188,7 +206,7 @@ test("0002 on a 0.3.0 workspace: the raw merge rule out, factory-merge's in, as 
   const v = pluginVersion(root);
   assert.equal(
     readFileSync(join(w.ws, "factory-version"), "utf8"),
-    `made-by: 0.3.0\nupgraded-by: ${v}\nmigration: 0001-coordinator-settings\nmigration: ${ID}\n`,
+    `made-by: 0.3.0\nupgraded-by: ${v}\nmigration: 0001-coordinator-settings\nmigration: ${ID}\nmigration: ${quality0003.id}\n`,
   );
   assert.equal(w.git("status", "--porcelain"), "");
   assert.equal(w.git("log", "-1", "--format=%s"), `upgrade: 0.3.0 → ${v}`);
@@ -211,10 +229,10 @@ test("0002 takes out 0.3.0's raw merge rule whose paths are in another case than
   assert.ok(w.settings().permissions.allow.includes(raw), "the fixture holds 0.3.0's rule, so spelled");
   const dry = await w.upgrade(["--dry-run"]);
   assert.equal(dry.code, 0, dry.stderr);
-  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ""].join("\n"));
+  assert.equal(dry.stdout, [`migration ${ID}: ${migration.summary}`, `  merge ${SETTINGS}`, ...NOTES, ...plan0003(w), ""].join("\n"));
   const r = await w.upgrade([]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
   assert.deepEqual(w.settings(), initSettings(w.p, coordinatorRules(w.p)), "a new workspace's settings, but for spelling");
   assert.deepEqual(await w.upgrade([]), { code: 0, stdout: "nothing to do\n", stderr: "" });
 
@@ -264,6 +282,7 @@ test("0002 keeps every other rule, the owner's included, in place and in order, 
       ...said(LOCAL),
       "note: work/halted is marked stopped but still has 1 commit(s) main lacks: its merges made before 0.4.0 have no " +
         "records, so it lands only after each of them is adopted (factory-merge)",
+      ...plan0003(w),
       "",
     ].join("\n"),
   );
@@ -285,6 +304,7 @@ test("0002 with no covering rule and no stopped work gives no owner note; a sett
   assert.deepEqual(dry.stdout.split("\n").filter((l) => l.startsWith("note: ")), [
     ...NOTES,
     `note: ${LOCAL} isn't JSON, so 0002 can't tell whether it allows a raw git merge: check it by hand`,
+    ...plan0003(w).filter((l) => l.startsWith("note: ")),
   ]);
 });
 
@@ -295,7 +315,11 @@ test("a settings.json that won't parse is refused settings-unreadable, 65, with 
   const why = "the workspace's .claude/settings.json isn't JSON; mend it by hand, then run again";
   await refused(w, 65, `factory-upgrade: settings-unreadable: migration ${ID}: ${why}\n`);
   const dry = await w.upgrade(["--dry-run"]);
-  assert.equal(dry.stdout, `migration ${ID}: ${migration.summary}\nrefused: settings-unreadable: ${why}\n`);
+  assert.equal(
+    dry.stdout,
+    `migration ${ID}: ${migration.summary}\nrefused: settings-unreadable: ${why}\n` +
+      `migration ${quality0003.id}: ${quality0003.summary}\nrefused: settings-unreadable: ${why}\n`,
+  );
 });
 
 test("blockedByWork: a work branch with commits main lacks and no stopped: line is in flight, and the upgrade is refused with nothing written", async (t) => {
@@ -435,5 +459,5 @@ test("blockedByWork lets the upgrade through for a landed work and a stopped one
   assert.deepEqual(migration.blockedByWork?.(w.ctx()), []);
   const r = await w.upgrade([]);
   assert.equal(r.code, 0, r.stderr);
-  assert.equal(r.stdout, `migration ${ID}: applied\n`);
+  assert.equal(r.stdout, APPLIED);
 });

@@ -1,12 +1,16 @@
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { checkRecordedProject, checkRecordedRepo, recordedRepo } from "../config/repo-record.ts";
-import { PROJECT_NAME } from "../config/resolve.ts";
+import { PROJECT_NAME, isReservedMainBranch, reservedMainBranchMessage } from "../config/resolve.ts";
 import { repoCommonDir } from "../init/permissions.ts";
 import type { CoordinatorPaths } from "../init/permissions.ts";
 import { tooWide, widthOf } from "../init/plan.ts";
 import { FactoryError } from "../lib/errors.ts";
+import { escapeControls } from "../lib/escape.ts";
 import { canonicalLoose, realpathLoose, repoPlacement } from "../lib/paths.ts";
+import { gitFailed, pinnedGit } from "../lib/pinned-git.ts";
+import { WORK_SLUG } from "../run/args.ts";
+import { isStopped, readStatus } from "../work/status-file.ts";
 import type { UpgradeContext } from "./migration.ts";
 
 /*
@@ -110,4 +114,72 @@ export function coordinatorPaths(
   const common = repoCommonDir(repo, u.env);
   const config = realpathLoose(u.l.configRoot);
   return { workspace: u.workspace, repo, integration, common, hooks: join(common, "hooks"), config };
+}
+
+/** A work branch, the count of its commits the main branch lacks, and whether its `STATUS.md` has a `stopped:` line. */
+export interface WorkBranch {
+  ref: string;
+  ahead: number;
+  stopped: boolean;
+}
+
+const WORK = "refs/heads/work/";
+
+/**
+ * The workspace's `main-branch`, read raw (the upgrade never validates the settings): `bad-config`
+ * (65) when it is empty, or names a factory branch (`isReservedMainBranch`), under which a work
+ * branch would read as landed. `who` names the migration in the refusal.
+ */
+export function mainBranchOf(u: UpgradeContext, who: string): string {
+  const main = u.c.values.get("main-branch")?.value ?? "";
+  if (main === "") throw refuse("bad-config", `main-branch is not set: ${who} can't tell which work has landed`);
+  if (isReservedMainBranch(main)) throw refuse("bad-config", reservedMainBranchMessage(main));
+  return main;
+}
+
+/**
+ * Every `work/*` branch of the product repo, with the count of its commits the main branch lacks
+ * (0002's call 24, shared with 0003). The repo is `productRepo`'s, so git never runs in one 0001
+ * refuses (R144); its git is `pinnedGit`'s, with the caller's GIT_* variables dropped. A branch with
+ * commits to land counts as stopped only when its name is `work/<slug>` with a slug `WORK_SLUG`
+ * takes and its `proposals/<slug>/STATUS.md`, a regular file (`readStatus`), has a `stopped:` line
+ * (`isStopped`). Fails closed: a `main-branch` `mainBranchOf` refuses is `bad-config` (65), a git
+ * command that fails is `git-failed` (70), a `STATUS.md` it can't read is `work-in-flight` (65).
+ */
+export function workBranches(u: UpgradeContext, who: string): WorkBranch[] {
+  const { repo } = productRepo(u);
+  const main = mainBranchOf(u, who);
+  const git = pinnedGit(repo, u.env);
+  const listed = git.read(repo, ["for-each-ref", "--format=%(refname)", WORK]);
+  if (listed.status !== 0) throw gitFailed("git can't list the work branches", listed);
+  const out: WorkBranch[] = [];
+  for (const ref of listed.stdout.split("\n").filter((line) => line !== "")) {
+    const counted = git.read(repo, ["rev-list", "--count", "--end-of-options", ref, `^refs/heads/${main}`]);
+    const said = counted.stdout.trim();
+    if (counted.status !== 0 || !/^\d+$/.test(said)) {
+      throw gitFailed(`git can't count the commits of ${ref} that ${main} lacks`, counted);
+    }
+    const ahead = Number(said);
+    const slug = ref.slice(WORK.length);
+    const status = ahead > 0 && WORK_SLUG.test(slug) ? readStatus(u.workspace, slug, "work-in-flight") : undefined;
+    out.push({ ref, ahead, stopped: status !== undefined && isStopped(status) });
+  }
+  return out;
+}
+
+/**
+ * What a migration says of `w`, a work in flight against `main` (escaped): land it under `version`,
+ * the release before the migration's, or stop it. A branch whose name `WORK_SLUG` refuses has no
+ * `STATUS.md` to stop it.
+ */
+export function inFlightLine(w: WorkBranch, main: string, version: string): string {
+  const name = escapeControls(w.ref.slice("refs/heads/".length));
+  const slug = w.ref.slice(WORK.length);
+  const land = `land it under ${version} (install ${version} again; no upgrade commit was made)`;
+  if (!WORK_SLUG.test(slug)) {
+    const why = "and its name holds no work's slug, so no `STATUS.md` can mark it stopped";
+    return `\`${name}\` has commits \`${main}\` lacks, ${why}: ${land}, then upgrade`;
+  }
+  const why = `no \`stopped:\` line in \`proposals/${slug}/STATUS.md\``;
+  return `\`${name}\` has commits \`${main}\` lacks and ${why}: ${land}, or mark it stopped, then upgrade`;
 }

@@ -14,3 +14,15 @@ runs/.lock*
 
 # The local deploys' output (factory-deploy): what the product's own commands printed.
 runs/deploy-*.log
+
+# The memory's lock, which factory-memory holds while it writes, and its temp files while one takes it.
+memory/.lock*
+
+# The memory store's temp file while factory-memory writes it.
+memory/.memory.md.*
+
+# A steer's temp file while factory-run --steer writes it.
+runs/*/steer/*.tmp
+
+# The reserve's last reading of the coordinator's usage, and its temp file: it changes with every reading.
+runs/reserve.json*
