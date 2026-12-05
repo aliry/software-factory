@@ -293,7 +293,7 @@ The run's `--work`, `--milestone` and `--task` go on the new run too, those it h
 
 ## stopped, and "process gone"
 
-A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
+A process gone, `stopped`, a `failed` run's one retry and a NEEDS_CONTEXT answer aren't limit restarts: they follow this file at either setting of `auto-resume`. At `off`, only the moment you see them changes: at the run's completion notice, in the session that started it; at a check-in, for a flagged run (the coordinator skill, step 4); at the next session's briefing; or when the owner asks where things stand, when you run `factory-briefing`.
 
 - **`stopped`** (exit 4): read `reason` in `run.json`.
   - **A signal:** a stop you sent ("Stopping a live run", below) is handled as its ledger entry says: a run you stopped for running past its time limit, as after a timeout; one whose work is no longer wanted, closed as `abandoned`. Any other signal: start it again ("Starting a run again", above).

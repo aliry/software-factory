@@ -594,6 +594,7 @@ test("one check-in at both auto-resume settings: it supervises at off, starts no
         "### At `auto-resume: off`",
         "nothing restarts until",
         "when the owner asks where things stand",
+        "at a check-in, for a flagged run (the coordinator skill, step 4)",
         "lasts while any run is live or limit-stopped, at both settings of `auto-resume`",
         "At `off` it handles each flagged run as this file says, recovering a stuck run of the same task included",
         "No one-shot at the reset",
