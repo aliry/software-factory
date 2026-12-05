@@ -374,7 +374,7 @@ describe("the reading", () => {
     assert.equal(rec.reserve?.reason, "five-hour");
     assert.deepEqual(rec.reserve?.windows, { fiveHour: 85, sevenDay: 20 });
     const file = fileOf(w);
-    assert.equal(file?.readFrom, "reading-run");
+    assert.equal(file?.readFrom, "reading");
     assert.ok(file?.reading !== undefined && file.reading !== "unknown" && file.reading.fiveHour.utilization === 0.85);
     const copies = readdirSync(w.workersDir).filter((n) => n.startsWith("reading-"));
     assert.equal(copies.length, 1);

@@ -723,7 +723,7 @@ export function decide(o: DecideOptions): PlanReserve | undefined {
   if (wanted && !dryRun && needsReading(file, at, nowMs)) {
     reading = readingRun(o.l, io.env, o.readingIo());
     readAt = iso((io.nowMs ?? Date.now)());
-    const got = { reading, readAt, readFrom: "reading-run" };
+    const got = { reading, readAt, readFrom: "reading" };
     fresh = got;
     // Written at once, under the lock, if newer: a start refused after it still keeps its reading.
     // One try, never a wait: a stop is not heard while this start is synchronous.

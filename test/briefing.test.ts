@@ -1706,7 +1706,7 @@ function reserveFile(over: Record<string, unknown> = {}): Record<string, unknown
       sevenDay: { utilization: 0.31, resetsAt: now + 3 * 86400, status: "allowed" },
     },
     readAt: new Date(Date.now() - 6.5 * 60_000).toISOString(),
-    readFrom: "reading-run",
+    readFrom: "reading",
     line: 80,
     sharing: "shared",
     account: { verdict: "shared", at: new Date(Date.now() - 6 * 60_000).toISOString() },
