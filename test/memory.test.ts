@@ -906,7 +906,7 @@ test("brief: the section's form, memory.brief-entries and memory.brief-bytes, wh
   // The functions agree with the tool.
   const { entries } = readStore(b.dir, "memory");
   assert.equal(renderSection({ notes: ordered([...entries.values()], []), entries: 8, bytes: 500 }), capped);
-  assert.equal(noteLine(entries.get("mem-3") as Entry, "local"), `- [mem-3 · lesson] ${"c".repeat(50)}`);
+  assert.equal(noteLine(entries.get("mem-3") as Entry), `- [mem-3 · lesson] ${"c".repeat(50)}`);
 });
 
 test("brief: --work adds the work's lane as a tag; a bad slug is 64; no candidate prints nothing", (t) => {

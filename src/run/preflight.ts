@@ -185,7 +185,7 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
     const entry = MEMORY_ID.test(id) ? entriesOf(shared ? "shared" : "mem").get(id) : undefined;
     const named = MEMORY_ID.test(id) ? id : "no entry's id";
     if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
-    else if (line !== noteLine(entry, shared ? "shared" : "local")) out.push({ n: i + 1, id: named, line, kind: "edited" });
+    else if (line !== noteLine(entry)) out.push({ n: i + 1, id: named, line, kind: "edited" });
   }
   return out;
 }

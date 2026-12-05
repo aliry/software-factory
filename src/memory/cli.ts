@@ -562,9 +562,7 @@ function briefs(c: Ctx): { id: string; day: string; brief: string }[] {
 }
 
 function due(c: Ctx, out: (s: string) => void): void {
-  const raw = c.ctx.c.values.get("memory.fact-days")?.value ?? "";
-  const days = memoryNumber("memory.fact-days", raw);
-  if (days === undefined) throw new FactoryError("bad-config", `memory.fact-days is not a whole number from 1 to 90: ${escapeControls(raw)}`, 65);
+  const days = memorySetting(c, "memory.fact-days");
   const { entries } = load(c.local);
   const today = localDate(c.now);
   let runs: { id: string; day: string; brief: string }[] | undefined;

@@ -44,8 +44,7 @@ function label(e: Entry): string {
 }
 
 /** `- [<id> · <label>] <body>`, on one line: the body's line breaks become spaces. */
-export function noteLine(e: Entry, store: "local" | "shared"): string {
-  void store;
+export function noteLine(e: Entry): string {
   return `- [${e.id} · ${label(e)}] ${e.body.replace(/\n+/g, " ")}`;
 }
 
@@ -134,7 +133,7 @@ const HEAD = `${SECTION_HEADING}\n\n${FRAMING}\n\n`;
  */
 export function renderSection(o: { notes: Entry[]; entries: number; bytes: number }): string {
   if (o.notes.length === 0) return "";
-  const lines = o.notes.map((e) => `${noteLine(e, storeOf(e))}\n`);
+  const lines = o.notes.map((e) => `${noteLine(e)}\n`);
   const size = (taken: string[]): number => Buffer.byteLength(HEAD) + taken.reduce((n, l) => n + Buffer.byteLength(l), 0);
   if (lines.length <= o.entries && size(lines) <= o.bytes) return `${HEAD}${lines.join("")}`;
   // Room for the last line at its longest, so the section with it stays within the cap.

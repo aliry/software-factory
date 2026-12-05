@@ -244,7 +244,7 @@ describe("factory-run", { skip: process.platform !== "darwin" }, () => {
     writeFileSync(join(shared, "memory.md"), store);
     const entry = parseStore(store, "memory.md").entries.get("shared-1");
     assert.ok(entry);
-    writeFileSync(f.brief, `# Task 1\n\nAdd a synthetic greeting.\n\n${noteLine(entry, "shared")}\n`);
+    writeFileSync(f.brief, `# Task 1\n\nAdd a synthetic greeting.\n\n${noteLine(entry)}\n`);
     // The process's own HOME holds no store: a run that read it would find no shared-1.
     const home = process.env.HOME;
     process.env.HOME = tempHome(t);

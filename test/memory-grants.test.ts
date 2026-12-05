@@ -190,7 +190,7 @@ test("factory-metrics' copied note-line form counts every note line renderSectio
   const local = one(text("mem", "lesson", "Name every new flag in the help text."), "local");
   const shared = one(text("shared", "owner", "Every web front end uses React."), "shared");
   const section = renderSection({ notes: [shared, local], entries: 8, bytes: 4000 });
-  assert.ok(section.includes(`${noteLine(local, "local")}\n`) && section.includes(`${noteLine(shared, "shared")}\n`));
+  assert.ok(section.includes(`${noteLine(local)}\n`) && section.includes(`${noteLine(shared)}\n`));
 
   writeRun(fa.workspace, { id: "r0003", role: "architect", work: SLUG });
   writeFileSync(join(fa.workspace, "runs/r0003/brief.md"), `# Design\n\nDesign the export.\n\n${section}`);
