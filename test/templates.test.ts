@@ -50,3 +50,9 @@ test("0001's copy of 0.1.0's metrics.md is the fixture's, and its new header add
   const then = cells(METRICS_HEADER_0_1);
   assert.deepEqual(cells(METRICS_HEADER), ["milestone or work", ...then.slice(1, -1), "worker time", "date"]);
 });
+
+test("0.5.0 ships no preferences.md template; 0003 names it, so a workspace's copy is handled (spec 5.1.4)", async () => {
+  assert.equal(existsSync(join(CURRENT, "preferences.md")), false);
+  const m0003 = (await loadMigrations(root)).find((m) => m.id.startsWith("0003"));
+  assert.ok(m0003?.templates.includes("preferences.md"));
+});

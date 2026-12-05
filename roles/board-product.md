@@ -19,7 +19,7 @@ Your brief gives:
 - **The context:** paths in the repo to read.
 - **A leaning:** the option the brief's author leans to, with a reason. It is one view and not a ruling: weigh it as you would any other argument.
 
-`.factory-input/` holds what the decision is about: the current proposal it concerns, the filed reports it concerns, and `preferences.md`, the owner's standing preferences. Your clone is at the head of the work's branch.
+`.factory-input/` holds what the decision is about: the current proposal it concerns and the filed reports it concerns. The owner's standing preferences, when there are any, come as notes at the end of your brief, each saying where it came from. Your clone is at the head of the work's branch.
 
 When the brief gives fewer than two options, or a file it names isn't in `.factory-input/`, end with NEEDS_CONTEXT and say what is missing.
 
@@ -29,7 +29,7 @@ Judge each option by what the owner wants for the product. Three sources say wha
 
 - **The intake:** the owner's request for this piece of work, in their own words, where the brief's context points to it.
 - **The design:** what was agreed for the product, and what it marks as decided by the owner. A decision the owner made is not reopened by an option: an option that undoes one counts heavily against itself.
-- **`preferences.md`:** how the owner likes things done, across projects.
+- **The owner's notes:** the notes at the end of your brief that come from the owner, on how they like things done, across projects.
 
 For each option, ask whether it gives the product's users what the owner asked for, whether it keeps to what the owner settled, and whether it brings in work, options or features that nobody asked for. The owner's words outrank your own taste: when you would choose otherwise, say so, and still weigh their words first. When the three sources are silent on the question, say that they are, rather than guess what the owner would pick.
 

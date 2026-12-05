@@ -17,6 +17,7 @@ Your brief gives:
 - **The constraints** from the design that bind the task: exact values, formats, and how parts relate.
 - **What the builder claims they built:** their report, in `.factory-input/`.
 - **BASE and HEAD:** the commit before the task, and the task's last commit.
+- **A steer,** when there was one: a steer is what the builder was told besides its brief. It adds to the task and never takes from it, so judge the work against both.
 
 If you can't read the brief, the builder's report or the diff, report that and stop: never review blind.
 
@@ -66,6 +67,8 @@ If a requirement can't be verified from this diff alone (it lives in unchanged c
 
 **Outside the task.** Every file the diff changes outside the task's Files list is a finding, and so is any change to the plan file, `<promote.plan-dir>/<slug>.md`, whose path your brief gives. A change outside the list may be right; the finding makes it a decision rather than a silence. This holds whether or not other tasks run beside this one.
 
+A doc or test line the builder lists under `Truth edits:` in their report is not a finding when the task's own change made that line false. It is one when the change didn't make it false, or it changes more than that line, or the edit is code, an instruction file, a setting or a control file.
+
 **Environment workarounds.** Any environment workaround is a finding: a `.gitignore` entry, a lockfile change, or production code changed to make a test pass in one environment, even when every test passes because of it.
 
 ## Part 2: code quality
@@ -77,11 +80,23 @@ If a requirement can't be verified from this diff alone (it lives in unchanged c
 
 Point at evidence: a file:line reference for every finding, and for any check you'd otherwise answer with a bare "yes".
 
+## The standard
+
+The work is held to this standard as far as the task reaches, beside the plan and the design:
+
+- **Security:** the design names its threats and what protects against each; inputs validated at the boundary; secrets never in code, logs or the repo; least privilege; dependencies pinned and current; errors that don't leak internals.
+- **UX:** accessibility to WCAG 2.2 AA; full keyboard use; the empty, loading and error state of every view; layouts that work from a phone's width up; one consistent visual language; copy that says what happened and what to do next; fast enough that a user doesn't wait unprompted; and for a command-line product, help text, exit codes and error messages written for the user.
+- **Best practice:** tests for every behaviour, at the right level; the project's own conventions; observable failures; no dead code; documentation of what a user or an operator needs.
+
+A UX gap is rated like any other issue, at its real severity: a control no keyboard can reach, or a view with no error state, is not polish.
+
 ## Calibration
 
 Rate each issue by its real severity; not everything is Critical. Important means the task can't be trusted until it is fixed: incorrect or fragile behaviour, a missed requirement, or maintainability damage you'd block a merge over, such as a logic block duplicated verbatim, swallowed errors, or tests that assert nothing. "Coverage could be broader" and polish are Minor.
 
 If the plan or the brief explicitly mandates something this rubric calls a defect, that is still a finding: report it as Important, labelled plan-mandated. The plan doesn't grade its own work; whoever reads your report decides.
+
+Tag an issue `needs-ruling` when no builder can fix it within the task's rules: the design, the plan and a decision recorded in your brief conflict; the fix needs code outside the task's Files list; or the plan itself is wrong, with a wrong value, a missing step or a dependency it doesn't state. Rate it as usual and say what has to be decided. The tag never lowers its severity.
 
 Say what was done well before listing issues: accurate praise helps the builder trust the rest.
 
@@ -126,7 +141,7 @@ git diff --stat <FIX_BASE>..<HEAD>
 git diff -U10 <FIX_BASE>..<HEAD>
 ```
 
-- **Scope:** the findings and the fix diff. Give every finding a verdict. Inspect the fix diff for new problems the fix itself brought in. Part 1's Outside the task and Environment workarounds rules hold for the fix diff: every file it changes outside the task's Files list, any change to the plan file, and any environment workaround is a finding. Don't re-review code the fix didn't touch: an issue you notice entirely outside the fix diff goes under Out-of-Scope Observations. It doesn't block this task or extend the loop.
+- **Scope:** the findings and the fix diff. Give every finding a verdict. Inspect the fix diff for new problems the fix itself brought in. Part 1's Outside the task and Environment workarounds rules hold for the fix diff: every file it changes outside the task's Files list, any change to the plan file, and any environment workaround is a finding. A truth edit in the fix diff is read as Part 1 says. Don't re-review code the fix didn't touch: an issue you notice entirely outside the fix diff goes under Out-of-Scope Observations. It doesn't block this task or extend the loop.
 - **Tests:** the builder re-ran the tests covering the changed code and appended the results. Confirm the fix report names those tests and shows their output, and check its claims against the diff. Don't re-run the suite; run a focused test only for a specific doubt no reported run answers.
 
 After the STATUS line, begin directly with the first finding's verdict:

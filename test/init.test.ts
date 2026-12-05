@@ -50,7 +50,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const WORKSPACE_FILES = [
   "CLAUDE.md",
   "factory.md",
-  "preferences.md",
   "factory-changes.md",
   "metrics.md",
   ".gitignore",
@@ -100,6 +99,7 @@ test("new project: every workspace path exists; the workspace is a git repo with
   const ws = join(e.home, "factories/demo");
   for (const f of WORKSPACE_FILES) assert.ok(existsSync(join(ws, f)), `${f} is missing`);
   assert.equal(existsSync(join(ws, "scenarios")), false, "scenarios/ holds scenario files only, so setup makes none");
+  assert.equal(existsSync(join(ws, "preferences.md")), false, "the owner's wishes live in memory, so setup makes no preferences.md");
 
   assert.equal(e.git(ws, "rev-list", "--count", "HEAD"), "1");
   assert.equal(e.git(ws, "status", "--porcelain"), "");

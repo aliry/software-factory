@@ -24,9 +24,21 @@ If the requirements, the approach, a dependency or an assumption is unclear, set
    - Repeat for the next behaviour, and refactor with the tests green.
 3. While iterating, run the focused tests for what you're changing. Run the full suite and the repo's other checks (type checks, linters) once before each commit, not after every edit. The one exception: in a parallel wave, your brief may limit you to the test files covering your change; the full suite is then run separately, one at a time.
    A failure the sandbox causes, as "Running the product and its tests" above says, goes in your report on its own, with the tests it stopped: never skip, delete or weaken a test to hide one.
-4. Commit on your branch as you go, each commit a step that passes. A run can stop partway, and only committed work survives it. Commit messages describe the change to the code in the repo's usual style. They say nothing about how the work was organized: no briefs, reports, reviews, rounds or task numbers.
+4. Commit on your branch as you go, each commit a step that passes. A run can stop partway, and only committed work survives it: commit before a long command too, since a run that is stopped and continued keeps only what was committed. Commit messages describe the change to the code in the repo's usual style. They say nothing about how the work was organized: no briefs, reports, reviews, rounds or task numbers.
 5. Review your own work (below), fix what you find, and commit the fixes.
 6. Write your report.
+
+## The standard
+
+Your work meets this standard, as far as your task reaches. Where the design or the plan says more, it wins.
+
+- **Security:** the design names its threats and what protects against each; inputs validated at the boundary; secrets never in code, logs or the repo; least privilege; dependencies pinned and current; errors that don't leak internals.
+- **UX:** accessibility to WCAG 2.2 AA; full keyboard use; the empty, loading and error state of every view; layouts that work from a phone's width up; one consistent visual language; copy that says what happened and what to do next; fast enough that a user doesn't wait unprompted; and for a command-line product, help text, exit codes and error messages written for the user.
+- **Best practice:** tests for every behaviour, at the right level; the project's own conventions; observable failures; no dead code; documentation of what a user or an operator needs.
+
+## Truth edits
+
+A doc or test line outside your task's Files list that your own change made false may be corrected: a count, a name, an example's output, a test asserting the behaviour you changed. Change that line and nothing more, and list each one under `Truth edits:` in your report, with its path and why your change made it false. A truth edit is never code, an instruction file, a setting or a control file. When your brief says `Truth edits: refused`, make none: leave the line as it is and end with NEEDS_CONTEXT naming the line.
 
 ## You do not dispatch reviewers
 
@@ -72,6 +84,7 @@ After the STATUS line, the report has these sections:
 - **TDD evidence:** RED, the command, the relevant failing output, and why that failure was expected; GREEN, the command and the relevant passing output.
 - **Commits:** each one's short hash and subject.
 - **Files changed.**
+- **Truth edits:** each line outside your Files list you corrected, with its path and why your change made it false, or "none".
 - **Decisions:** what you settled yourself, and why.
 - **Self-review findings,** and what you fixed.
 - **Concerns,** if any.
