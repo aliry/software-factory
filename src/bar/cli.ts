@@ -1,4 +1,4 @@
-import { appendFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { recordedProject } from "../config/repo-record.ts";
@@ -268,6 +268,24 @@ function ledgerOf(workspace: string): string {
   return join(dir, "progress.md");
 }
 
+/**
+ * Appends `entry` to the ledger, a blank line before it (and a newline first when the file doesn't
+ * end in one). The open takes `O_NOFOLLOW` and `O_NONBLOCK`, so a link at the name is never followed
+ * and a FIFO never waited on while the waivers' lock is held; anything but a regular file throws.
+ */
+function appendLedger(path: string, entry: string): void {
+  const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o644);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error("not a regular file");
+    const last = Buffer.alloc(1);
+    const ends = st.size === 0 || (readSync(fd, last, 0, 1, st.size - 1) === 1 && last[0] === 0x0a);
+    writeSync(fd, `${ends ? "" : "\n"}\n${entry}\n`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The gate's reads: the real ones, but for those the caller (a test) stands in for. */
 function gateIoOf(env: NodeJS.ProcessEnv, io: BarIo, cwd: string): GateIo {
   const { stdout: _o, stderr: _e, lockWaitMs: _l, ...gate } = io;
@@ -305,7 +323,7 @@ function waive(
         const after = (): void => {
           const line = `waiver: ${a.slug} ${items.join(",")} ${quoteSaid(a.said)}`;
           try {
-            appendFileSync(ledger, `\n## ${at} — ${line}\n`);
+            appendLedger(ledger, `## ${at} — ${line}`);
           } catch (e) {
             const file = join(l.configRoot, "waivers", project, `${a.slug}.md`);
             const why = e instanceof Error ? e.message : String(e);

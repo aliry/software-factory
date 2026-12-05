@@ -651,6 +651,30 @@ describe("the ledger line under the waivers' lock", () => {
     assert.equal(existsSync(join(w.configRoot, "waivers", PROJECT, ".lock")), false);
   });
 
+  test("a ledger that is a link or a FIFO: ledger-unwritten (65), never followed or waited on, the waiver block kept", (t) => {
+    for (const kind of ["link", "fifo"]) {
+      const w = work(t);
+      const elsewhere = join(tempDir(t), "elsewhere.md");
+      writeFileSync(elsewhere, "# Elsewhere\n");
+      rmSync(w.ledger);
+      if (kind === "link") symlinkSync(elsewhere, w.ledger);
+      else assert.equal(spawnSync("/usr/bin/mkfifo", [w.ledger]).status, 0);
+      const r = inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false });
+      assert.equal(r.code, 65, `${kind}: ${r.stderr}`);
+      assert.match(r.stderr, /^factory-bar: ledger-unwritten: the waiver block was written to /, kind);
+      assert.deepEqual(blocks(w), ["waive"], kind);
+      assert.equal(readFileSync(elsewhere, "utf8"), "# Elsewhere\n", kind);
+      assert.equal(existsSync(join(w.configRoot, "waivers", PROJECT, ".lock")), false, kind);
+    }
+  });
+
+  test("a ledger with no final newline gets one before the waiver's heading", (t) => {
+    const w = work(t);
+    writeFileSync(w.ledger, "# Progress");
+    assert.equal(inProcess(w, waiveArgv(), { table: OWN_TERMINAL, tty: new FakeTty("y"), hookShipped: false }).code, 0);
+    assert.match(readFileSync(w.ledger, "utf8"), /^# Progress\n\n## \d{4}-\d\d-\d\d \d\d:\d\d — waiver: notesexport security-review "this export is for me alone"\n$/);
+  });
+
   test("two waives in sequence keep their blocks and their ledger lines in the same order", (t) => {
     const w = work(t);
     assert.equal(inProcess(w, waiveArgv("first words"), { hookShipped: false }).code, 0);
