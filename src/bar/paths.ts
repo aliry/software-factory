@@ -127,8 +127,9 @@ function runnerName(last: string): boolean {
 
 /**
  * `path`'s class (R185, R186), `modes` the diff's two sides (`000000` for an absent one) and
- * `promptFiles` the `security.prompt-files` globs (with R196's link targets as `barState` passes
- * them). A doc or a test needs every side plain (`100644` or absent) and at least one present.
+ * `promptFiles` the `security.prompt-files` globs. A link's target is classed by `instructionLinks`
+ * and `linkedPath` (R196), not through these globs. A doc or a test needs every side plain
+ * (`100644` or absent) and at least one present.
  */
 export function pathClass(path: string, modes: readonly string[], promptFiles: readonly string[]): PathClass {
   // (1) Outside printable ASCII (U+FFFD for a name that isn't UTF-8), or a side that isn't a plain file.

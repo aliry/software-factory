@@ -57,8 +57,9 @@ export type BarState = {
   /** Each check met, with the run that met it and how (`r0212 reviewed builder r0211 (3f4e5d6)`). */
   met: { check: Check; run: string; note: string }[];
   /**
-   * Each check with no counted run (`none`, `none at 3f4e5d6`, `none at or after 9a8b7c6`). For an
-   * ancestry check, `forRun` names the run whose head no counted run's base holds. A full lane whose
+   * Each check with no counted run (`none`, `none at 3f4e5d6`, `none at or after 9a8b7c6`, or
+   * `r0211's head 3f4e5d6 is not in the repo` when a sha it must test isn't there). For an ancestry check,
+   * `forRun` names the run whose head no counted run's base holds, or whose sha is gone. A full lane whose
    * plan can't be read has the entry `plan` first (`none: no plan copy at work/<slug>'s tip`, `none:
    * plan-v<n>'s <sha7> is not a commit of work/<slug> holding it`), which no waiver lifts.
    */
@@ -262,7 +263,7 @@ function planMilestones(o: { workspace: string; c: Effective; g: PinnedGit }, re
     if (last !== String(plan.version)) {
       return { milestones: [], none: `none: plan-v${last ?? "?"}'s promoted line, after plan-v${plan.version}'s, names no <sha7>` };
     }
-    const promoted = commitOf(g, repo, plan.promoted, true);
+    const promoted = commitOf(g, repo, plan.promoted);
     const blob = promoted === undefined || tip === undefined || !isAncestor(g, repo, promoted, tip) ? undefined : fileAt(g, repo, promoted, path);
     if (blob === undefined || blobIdOf(plan.text, blob) !== blob) {
       return { milestones: [], none: `none: plan-v${plan.version}'s ${plan.promoted} is not a commit of work/${ev.slug} holding it` };
@@ -315,11 +316,11 @@ function firstOutside(entries: readonly { path: string; modes: [string, string] 
   return entries.find((e) => !REGULAR.has(e.modes[0]) || !REGULAR.has(e.modes[1]) || !allowed(e.path))?.path;
 }
 
-/** `ref`'s commit, by `rev-parse --verify --quiet`; `undefined` when there is none and `optional`; else `ancestry-unknown`. */
-function commitOf(g: PinnedGit, repo: string, ref: string, optional: boolean): string | undefined {
+/** `ref`'s commit, by `rev-parse --verify --quiet`; `undefined` when there is none; a git failure is `ancestry-unknown`. */
+function commitOf(g: PinnedGit, repo: string, ref: string): string | undefined {
   const r = g.read(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
   const sha = r.stdout.trim();
-  if (optional && r.status === 1 && sha === "") return undefined;
+  if (r.status === 1 && sha === "") return undefined;
   if (r.status !== 0 || !OID.test(sha)) throw unknownAncestry(`git can't read ${ref} (exit ${r.status ?? "signal"})`);
   return sha;
 }

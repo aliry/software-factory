@@ -241,6 +241,13 @@ describe("pathInRange and gatherEvidence's refusals", () => {
     assert.throws(() => pathInRange(f.g, f.repo, "nosuchbranch", "notesexport", "docs/plans/notesexport.md"), isCode("ancestry-unknown"));
   });
 
+  test("a tip given that isn't a commit's full sha is ancestry-unknown, before git reads it", (t) => {
+    const f = barFixture(t, "notesexport");
+    for (const tip of ["main", "abc1234", `${"a".repeat(40)}^`]) {
+      assert.throws(() => pathInRange(f.g, f.repo, "main", "notesexport", "docs/plans/notesexport.md", tip), isCode("ancestry-unknown"), tip);
+    }
+  });
+
   test("a path with a pathspec's magic is read as a path", (t) => {
     const f = barFixture(t, "notesexport");
     f.commit("work/notesexport", { "docs/plans/notesexport.md": "p\n" }, "promote");
