@@ -51,7 +51,7 @@ function plantRun(f: Factory, id: string, more: Record<string, unknown> = {}, js
     kind: "builder",
     clearance: "open",
     steerable: true,
-    base: "main",
+    base: f.git("rev-parse", "main").trim(),
     pid: process.pid,
     state: "running",
     startedAt: new Date().toISOString(),
@@ -140,6 +140,20 @@ describe("factory-run --steer: the tool", { skip: process.platform !== "darwin" 
     plantRun(f, "r0003", { startedAt: "not a time" });
     refused(await steer(f, ["--steer", "r0003", "--message", file]), "run-not-live");
     for (const id of ["r0001", "r0002", "r0003"]) assert.deepEqual(steerFiles(f, id), []);
+  });
+
+  test("bad-run-record for an open role's base that is not a commit id, before any git call", async (t: TestContext) => {
+    const f = factory(t);
+    const file = message(f, MESSAGE);
+    for (const [id, base] of [["r0001", "main"], ["r0002", "--output=x"], ["r0003", 7]] as const) {
+      plantRun(f, id, { base });
+      const r = await steer(f, ["--steer", id, "--message", file]);
+      refused(r, "bad-run-record");
+      assert.match(r.stderr, /base/);
+      assert.deepEqual(steerFiles(f, id), []);
+    }
+    plantRun(f, "r0004", { base: undefined });
+    assert.equal((await steer(f, ["--steer", "r0004", "--message", file])).code, 0);
   });
 
   test("steer-role for every check role, live and on a steerable engine; none for the builder, the architect and a custom writer", async (t: TestContext) => {

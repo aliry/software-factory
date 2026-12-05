@@ -9,6 +9,7 @@ import type { Effective } from "../config/resolve.ts";
 import { BRIEF_PROMPT } from "../engines/engine.ts";
 import type { Engine } from "../engines/engine.ts";
 import { loadPatterns } from "../guard/patterns.ts";
+import { OID } from "../guard/repo.ts";
 import type { PatternSet } from "../guard/patterns.ts";
 import { baseText, scanText, withBase } from "../guard/scan.ts";
 import type { Hit } from "../guard/scan.ts";
@@ -161,12 +162,15 @@ function markOf(dir: string, n: number): { mark: Mark; code?: string } | undefin
   return undefined;
 }
 
-/** The guard's patterns for run `r`'s open role, letting through what its base holds, as preflight's are built. */
+/** The guard's patterns for run `r`'s open role, letting through what its base holds, as preflight's are built; a recorded base that is not an `OID` is `bad-run-record`, before git sees it. */
 function patternsFor(c: Effective, r: RunRecord, env: NodeJS.ProcessEnv): PatternSet {
   const repo = c.values.get("repo")?.value;
   if (repo === undefined || repo === "") throw refuse("bad-config", "repo is not set");
   const recorded = useRecordedRepo(c, repo, env);
-  const base = typeof r.base === "string" ? [r.base] : [];
+  if (r.base !== undefined && (typeof r.base !== "string" || !OID.test(r.base))) {
+    throw refuse("bad-run-record", `run ${r.id}'s recorded base is not a commit id`);
+  }
+  const base = r.base === undefined ? [] : [r.base];
   return withBase(loadPatterns(recorded.c.workspace, recorded.c, env, { writeCache: false }), baseText(recorded.repo, base, env));
 }
 
