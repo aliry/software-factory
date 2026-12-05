@@ -18,7 +18,7 @@ import {
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { recordedProject } from "../../config/repo-record.ts";
-import { ADDS_TO, ROLES, isRoleFile, standingCompromises } from "../../config/resolve.ts";
+import { ADDS_TO, ROLES, isRoleFile, resolveLayers, standingCompromises } from "../../config/resolve.ts";
 import { mergeSettings, rulesAdded050 } from "../../init/permissions.ts";
 import type { CoordinatorPaths } from "../../init/permissions.ts";
 import { FactoryError } from "../../lib/errors.ts";
@@ -247,28 +247,45 @@ const PROJECT_SOURCE = /^(?:project|stage:([^@]+)@project)$/;
 
 /**
  * The keys of the project's lines an effective pair `c` stands on (ruling: remove what the project
- * set): for its model and its effort, each whose source is the project's, both the plain line and the
- * stage line (of the source's stage, or the current one) the project may set, so a line the stage line
- * hid can't raise the pair again. None when `c` isn't a pair or neither line is the project's.
+ * set): for its model and its effort, each whose source is the project's, the one line that source
+ * names (the plain line, or the stage line of its stage). None when `c` isn't a pair or neither is the project's.
  */
-function pairKeys(u: UpgradeContext, c: Compromise): string[] {
+function pairKeys(c: Compromise): string[] {
   const sources = PAIR.exec(c.source);
   if (sources === null) return [];
-  const current = u.c.layers.project.entries.get("stage")?.trim();
   const keys: string[] = [];
   for (const [attr, source] of [["model", sources[1] ?? ""], ["effort", sources[2] ?? ""]] as const) {
     const m = PROJECT_SOURCE.exec(source);
     if (m === null) continue;
-    keys.push(`${c.key}.${attr}`);
-    const stage = m[1] ?? current;
-    if (stage !== undefined && stage !== "") keys.push(`stages.${stage}.${c.key}.${attr}`);
+    keys.push(m[1] === undefined ? `${c.key}.${attr}` : `stages.${m[1]}.${c.key}.${attr}`);
   }
   return keys;
 }
 
+/**
+ * Step 1's plan: the project's keys it removes, and the effective pairs still standing after. The
+ * project's compromise lines, then each pair's project lines; the settings are resolved again without
+ * them, and again while a pair the project sets stands, so a plain line a removed stage line hid is
+ * removed only if it raises the pair again (code review Important 1).
+ */
+function compromisePlan(u: UpgradeContext): { keys: string[]; standing: Compromise[] } {
+  const removed = new Set(compromises(u).flatMap((c) => (c.source === "project" ? [c.key] : [])));
+  const { defaults, profile, project } = u.c.layers;
+  const autonomy = u.c.values.get("autonomy");
+  const window = autonomy?.source === "window" ? autonomy.value : undefined;
+  for (;;) {
+    const entries = new Map([...project.entries].filter(([key]) => !removed.has(key)));
+    const c = resolveLayers({ defaults, profile, project: { ...project, entries } }, u.c.workspace, u.l, undefined, window);
+    const pairs = compromises({ ...u, c }).filter((p) => PAIR.test(p.source));
+    const more = pairs.flatMap(pairKeys).filter((key) => !removed.has(key));
+    if (more.length === 0) return { keys: [...removed], standing: pairs };
+    for (const key of more) removed.add(key);
+  }
+}
+
 /** What step 1 does to `factory.md`: the new text and the lines it removes, each as the dry run shows it; none to remove, nothing. */
 function factoryMdPlan(u: UpgradeContext): { text: string; removed: { line: number; shown: string }[] } | undefined {
-  const keys = compromises(u).flatMap((c) => (c.source === "project" ? [c.key] : pairKeys(u, c)));
+  const { keys } = compromisePlan(u);
   const text = wsText(u, FACTORY_MD);
   if (text === undefined || keys.length === 0) return undefined;
   const found = compromiseLines(text, keys);
@@ -290,7 +307,7 @@ function compromiseEntry(removed: { line: number; shown: string }[]): string {
   );
 }
 
-/** The owner notes for the compromises 0003 leaves: the profile's lines, and an effective pair it can't take out by a line. */
+/** The owner notes for the compromises 0003 leaves: the profile's lines, and each effective pair its removals leave standing. */
 function compromiseNotes(u: UpgradeContext): string[] {
   const notes: string[] = [];
   for (const c of compromises(u)) {
@@ -299,12 +316,13 @@ function compromiseNotes(u: UpgradeContext): string[] {
         `the profile's ${escapeControls(c.key)}: ${escapeControls(c.value)} is a standing compromise 0003 leaves, ` +
           `since the profile is yours: ${"every run is `bad-config` until you remove it from your profile"}`,
       );
-    } else if (PAIR.test(c.source) && pairKeys(u, c).length === 0) {
-      notes.push(
-        `${escapeControls(c.text.slice("standing-compromise: ".length))}: 0003 removes no line for it; every run is ` +
-          "`bad-config` until the role's model or effort line is changed",
-      );
     }
+  }
+  for (const c of compromisePlan(u).standing) {
+    notes.push(
+      `${escapeControls(c.text.slice("standing-compromise: ".length))}: 0003 removes no line for it; every run is ` +
+        "`bad-config` until the role's model or effort line is changed",
+    );
   }
   return notes;
 }

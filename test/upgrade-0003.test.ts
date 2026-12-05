@@ -699,6 +699,43 @@ test("an effective pair the project's factory.md sets is removed, both its model
   assert.deepEqual(problems.filter((p) => p.startsWith("standing-compromise")), [], problems.join("\n"));
 });
 
+test("of an effective pair a stage line sets, the plain line under it that meets the floor is kept (code review Important 1)", async (t) => {
+  const added =
+    "roles.security-reviewer.effort: xhigh\n" +
+    "stages.building.roles.security-reviewer.effort: high\n" +
+    "roles.design-reviewer.model: opus\n" +
+    "roles.design-reviewer.effort: xhigh\n" +
+    "stages.building.roles.design-reviewer.effort: high\n";
+  const w = workspace040(t, { edit: withLines(added), profile: ["roles.security-reviewer.model: opus"] });
+  const original = w.read("factory.md");
+  const dry = await w.upgrade(["--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.deepEqual(dry.stdout.split("\n").slice(1, 6), [
+    "  write factory.md",
+    "    line 13: stages.building.roles.security-reviewer.effort: high",
+    "    line 14: roles.design-reviewer.model: opus",
+    "    line 16: stages.building.roles.design-reviewer.effort: high",
+    "  add-lines factory-changes.md",
+  ]);
+  assert.ok(!dry.stdout.includes("0003 removes no line for it"), dry.stdout);
+  await upgradeOnce(w);
+  assert.equal(
+    w.read("factory.md"),
+    original
+      .replace("stages.building.roles.security-reviewer.effort: high\n", "")
+      .replace("roles.design-reviewer.model: opus\n", "")
+      .replace("stages.building.roles.design-reviewer.effort: high\n", ""),
+  );
+  const l = layout({ HOME: w.home });
+  const c = loadConfig(w.ws, l);
+  assert.deepEqual(
+    ["security-reviewer", "design-reviewer"].map((r) => `${c.values.get(`roles.${r}.model`)?.value} at ${c.values.get(`roles.${r}.effort`)?.value}`),
+    ["opus at xhigh", "fable at xhigh"],
+  );
+  const problems = validate(c, knownRoles(w.ws, l), builderRoles(w.ws, root), ENGINES);
+  assert.deepEqual(problems.filter((p) => p.startsWith("standing-compromise")), [], problems.join("\n"));
+});
+
 test("an effective pair from the profile alone gets the owner note, and nothing is removed; so does a profile stage line", async (t) => {
   const w = workspace040(t, { profile: ["roles.security-reviewer.model: opus", "stages.exploring.scenarios.depth: none"] });
   const original = w.read("factory.md");
