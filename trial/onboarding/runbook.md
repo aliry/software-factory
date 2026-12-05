@@ -136,7 +136,7 @@ That builder run ends `stopped-limit` after two minutes, with a reset a minute l
 - **The report.** The coordinator tells you of the stop at once: the run, its role, its reset time in local time, and that nothing restarts until you say so. It starts no run meanwhile.
 - **A go before the reset.** Reply "go" as soon as you see the report, while the reset is still ahead. The coordinator gives you the reset time and starts nothing.
 - **A go after it.** Once the reset time has passed, reply "go" again. The coordinator starts the run again, as a fresh run, and ledgers `<run-id> replaced by <run-id>`.
-- **Only the notify-only check-in.** Ask the coordinator what CronList shows while the builder run is live, right after the stop, and again at the end. While a run is live it shows one check-in, the notify-only one (its prompt starts `Factory check-in for <workspace>, notify only`); right after the stop and at the end it shows none. At no point is there an acting check-in or a one-shot job.
+- **One check-in, and no one-shot.** Ask the coordinator what CronList shows while the builder run is live, right after the stop, and again at the end. While a run is live, and right after the stop, while the run is limit-stopped, it shows one check-in, every 20 minutes (its prompt starts `Factory check-in for <workspace>:`); at the end it shows none. At no point is there a one-shot job.
 
 Then let the work run to the merge, answering what the coordinator brings you. Leave `~/repos/sf-onboard` alone meanwhile. It is done when the ledger has the entry `merge: work/<slug> fast-forwarded`.
 

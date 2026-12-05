@@ -89,6 +89,7 @@ const SAMPLES: Record<string, string> = {
   size: "small",
   scope: "services/api",
   "decision-id": "D0001",
+  tags: "auth,ui",
 };
 
 /** `bin/factory-briefing`'s usage line, which the mirror below follows (a test holds them equal). */
@@ -518,18 +519,16 @@ const STANDING_RULES = [
   "use they/them for people",
 ];
 
-/** The check-in's prompt, word for word as the plan's ruling R85 has it (review fixes and versioning, spec 5.1). */
+/**
+ * The check-in's prompt, word for word: one form at both `auto-resume` settings (spec 9, For the owner 10b
+ * and 10c), the idle count and the notify-only form gone.
+ */
 const CHECK_IN_PROMPT =
-  'Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", ' +
-  "restarting limit-stopped runs whose reset has passed; continue if nothing waits on the owner. " +
-  "If no run is live or limit-stopped, or this is the third check-in in a row " +
-  "that changed nothing and no run awaits a reset, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
-
-/** The check-in's prompt at `auto-resume: off`: it notifies, and starts, restarts or continues nothing. */
-const NOTIFY_CHECK_IN_PROMPT =
-  "Factory check-in for <workspace>, notify only: run factory-briefing; ledger each run that ended; tell the owner in one line what finished " +
-  "and what you would do next; start, restart or continue nothing. If no run is live, or this is the third check-in in a row at which " +
-  "no run ended, delete this check-in with CronDelete and say so in one line.";
+  'Factory check-in for <workspace>: run factory-briefing; handle what it lists under "Needs attention", silent runs included, ' +
+  "restarting limit-stopped runs whose reset has passed or that moved (a `reserve` in its record), once per task (supervision.md); " +
+  "continue if nothing waits on the owner. At auto-resume off, handle each flagged run as runs.md says, recovering a stuck run of " +
+  "the same task included, start, restart or continue nothing else, and tell the owner in one line what you found and did. " +
+  "If no run is live or limit-stopped, delete this check-in with CronDelete and say so in one line. Otherwise reply in one line.";
 
 /** The decision log's line form (spec 13.5, R76): an id, a class and who decided. */
 const DECISION_FORMAT = "- <date> [<context>] D<NNNN> <class> <who>: <what> — <why> — <cost if wrong>";
@@ -562,29 +561,27 @@ test("the coordinator skill has its trigger, the floor, the standing rules, the 
   assert.equal(body.includes("## Rulings"), false, "SKILL.md still has a Rulings section");
 });
 
-test("the check-in acts at auto-resume: on, only notifies at off, and a limit stop waits for the owner at off", () => {
+test("one check-in at both auto-resume settings: it supervises at off, starts no new work there, and a limit stop waits for the owner", () => {
   const files: [string, string, string[]][] = [
     [
       "SKILL.md",
       coordinatorFile("SKILL.md"),
       [
         CHECK_IN_PROMPT,
-        NOTIFY_CHECK_IN_PROMPT,
         "factory-config get auto-resume",
         "CronList",
         "CronDelete",
-        "check-in-idle",
         "never polled",
-        "while any run is live, make the check-in too, but a notify-only one",
-        "it starts, restarts and continues nothing",
-        "no one-shot at a reset",
-        // At `off` an acting check-in made earlier (at `on`) is deleted, never kept as "the" check-in.
-        "first, when CronList shows this workspace's acting check-in (a check-in whose prompt isn't the notify-only one below), delete it with CronDelete, whether a run is live or not: at `off` it must never fire.",
-        "At `off`, an acting check-in CronList shows is deleted whenever you see it, a run live or not.",
-        "don't add a second check-in of that kind for this workspace; a notify-only one listed is deleted with CronDelete first",
-        "Starting a run makes the check-in when CronList shows none of that kind for this workspace",
-        "A listed check-in of the other kind is deleted with CronDelete first.",
-        "turned `off`, delete the acting check-in with CronDelete",
+        "make the check-in with CronCreate, at both `auto-resume` settings",
+        "`*/20 * * * *`",
+        "don't add a second check-in for this workspace",
+        "A fire while a run is live is the silence watch",
+        "starts, restarts or continues nothing else",
+        "Make no one-shot at a reset",
+        "A usage reset gets a one-shot check-in of its own",
+        "Once no run is live or limit-stopped",
+        "Starting a run makes the check-in when CronList shows none for this workspace.",
+        "the check-in stays as it is, since its prompt reads the setting at each fire",
       ],
     ],
     [
@@ -597,10 +594,10 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
         "### At `auto-resume: off`",
         "nothing restarts until",
         "when the owner asks where things stand",
-        "At `off` it only notifies",
-        "No one-shot, and the check-in only notifies",
-        "Starting a run makes it when CronList shows none of that kind for this workspace",
-        "A listed check-in of the other kind is deleted with CronDelete first: at `off`, an acting one must never fire.",
+        "lasts while any run is live or limit-stopped, at both settings of `auto-resume`",
+        "At `off` it handles each flagged run as this file says, recovering a stuck run of the same task included",
+        "No one-shot at the reset",
+        "Starting a run makes it when CronList shows none for this workspace.",
       ],
     ],
     [
@@ -608,8 +605,9 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
       coordinatorFile("references/learning.md"),
       [
         "A change of `auto-resume`",
-        "a run that hangs",
-        "at `off`, nothing spends the owner's usage pool while they are away, though a notify-only check-in still tells them what finished while a run is live",
+        "The check-in supervises at both settings",
+        "a check-in runs every 20 minutes while a run is live or limit-stopped at both",
+        "at `off`, no new work spends the owner's usage pool while they are away",
       ],
     ],
     ["trial/runbook.md", readFileSync(join(root, "trial/runbook.md"), "utf8"), ["auto-resume: on"]],
@@ -617,14 +615,36 @@ test("the check-in acts at auto-resume: on, only notifies at off, and a limit st
       "trial/onboarding/runbook.md",
       readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8"),
       [
-        "While a run is live it shows one check-in, the notify-only one (its prompt starts `Factory check-in for <workspace>, notify only`); right after the stop and at the end it shows none.",
-        "At no point is there an acting check-in or a one-shot job.",
+        "it shows one check-in, every 20 minutes (its prompt starts `Factory check-in for <workspace>:`); at the end it shows none.",
+        "At no point is there a one-shot job.",
       ],
     ],
     ["README.md", readFileSync(join(root, "README.md"), "utf8"), ["auto-resume"]],
   ];
   for (const [name, text, anchors] of files) {
     for (const anchor of anchors) assert.ok(text.includes(anchor), `${name} doesn't say ${anchor}`);
+  }
+});
+
+test("the notify-only check-in and the idle count are gone from the coordinator skill (For the owner 10c)", () => {
+  const docs: [string, string][] = [
+    ["SKILL.md", coordinatorFile("SKILL.md")],
+    ...readdirSync(join(root, "skills/factory-coordinator/references")).map((f): [string, string] => [f, coordinatorFile(`references/${f}`)]),
+    ["trial/onboarding/runbook.md", readFileSync(join(root, "trial/onboarding/runbook.md"), "utf8")],
+  ];
+  for (const [name, text] of docs) {
+    for (const gone of ["notify-only", "notify only", "check-in-idle", "third check-in in a row", "it only notifies"]) {
+      assert.ok(!text.includes(gone), `${name} still says ${gone}`);
+    }
+  }
+});
+
+test("SKILL.md's tools line names factory-bar and factory-memory, and factory-run's --peek, --continues and --steer", () => {
+  const tools = coordinatorFile("SKILL.md")
+    .split("\n")
+    .find((line) => line.startsWith("The factory's tools ("));
+  for (const name of ["`factory-bar`", "`factory-memory`", "`--peek`", "`--continues`", "`--steer`", "[supervision.md](references/supervision.md)"]) {
+    assert.ok(tools?.includes(name), `the tools line doesn't name ${name}`);
   }
 });
 
@@ -877,6 +897,10 @@ test("the coordinator's references for runs, briefs and the ledger exist and are
 
 /** The lifecycle references, each with words it must hold (plan Tasks 18 and 19). */
 const LIFECYCLE: [ref: string, anchors: string[]][] = [
+  // The 0.5.0 references (spec 9); their rulings are pinned in test/skill-bar.test.ts.
+  ["quality-bar.md", ["## The standard", "## The lanes", "## Waivers", "## Severities and triage"]],
+  ["memory.md", ["## The kinds and sources", "## Clearance", "## What memory can't do"]],
+  ["supervision.md", ["## A silent run", "## Budgets", "## Steering", "## Continuing", "## The reserve"]],
   [
     "design-phase.md",
     [
@@ -1215,10 +1239,10 @@ test("learning.md lets raises follow autonomy, with no step limit, and gives hid
   }
 });
 
-test("the model rule says only the owner lowers a model, and a raise is a small change (Task 37 fix round 1)", () => {
+test("the model rule says only the owner's waiver lowers a model, and a raise is a small change (Task 37 fix round 1; spec 9)", () => {
   const link = "[learning.md]";
   const skill = coordinatorFile("SKILL.md");
-  for (const anchor of ["Only the owner lowers a model", "a raise is a small change", `${link}(references/learning.md)`]) {
+  for (const anchor of ["Only the owner's waiver, for one work, lowers a model or an effort", "a raise is a small change", `${link}(references/learning.md)`]) {
     assert.ok(skill.includes(anchor), `SKILL.md doesn't say ${anchor}`);
   }
   const runs = coordinatorFile("references/runs.md");
