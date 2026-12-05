@@ -6,7 +6,7 @@ import { RUN_ID_FORM } from "./args.ts";
 import type { Clearance, RoleKind } from "./roles.ts";
 import type { BudgetUnit, UsageKey } from "../engines/engine.ts";
 
-/** R9: the design's four states, plus `stopped` for a runner a signal or the time cap interrupted. */
+/** R9: the design's four states, plus `stopped` for a runner a signal, the time cap or its budget interrupted. */
 export type RunState = "running" | "done" | "failed" | "stopped-limit" | "stopped";
 export type WorkerStatus = "DONE" | "DONE_WITH_CONCERNS" | "NEEDS_CONTEXT" | "BLOCKED" | "missing";
 
