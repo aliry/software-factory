@@ -151,8 +151,11 @@ interface EditedLine {
   n: number;
   id: string;
   line: string;
-  /** `edited`: a rendered note of an entry, changed; `made`: a line that is no entry's rendering. */
-  kind: "edited" | "made";
+  /**
+   * `edited`: a rendered note of an entry, changed; `made`: a line that is no entry's rendering;
+   * `hidden`: a hidden entry's note, as rendered, in an open role's brief.
+   */
+  kind: "edited" | "made" | "hidden";
 }
 
 /**
@@ -162,11 +165,11 @@ interface EditedLine {
  * ruling). A line is what a `\r?\n` split gives, read whole: a lone `\r`, `\v`, `\f`, U+0085,
  * U+2028 or U+2029 in it neither ends a head nor starts a line (no note's body holds one). An
  * entry is compared whatever its state now (R169): a retired entry's line, or a stale fact's, as
- * rendered, passes. A store is read only for a line in a note's form that names one of
- * its ids (`mem-` the workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`,
- * `bad-memory`.
+ * rendered, passes; but for an `open` role, a hidden entry's line, as rendered, is `hidden`.
+ * A store is read only for a line in a note's form that names one of its ids (`mem-` the
+ * workspace's, `shared-` the owner's, from `l()`): `memory-unreadable`, `bad-memory`.
  */
-function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">): EditedLine[] {
+function editedLines(briefText: string, workspace: string, l: () => Pick<Layout, "configRoot">, open: boolean): EditedLine[] {
   const stores = new Map<string, Map<string, Entry>>();
   const entriesOf = (prefix: "mem" | "shared"): Map<string, Entry> => {
     let entries = stores.get(prefix);
@@ -186,6 +189,7 @@ function editedLines(briefText: string, workspace: string, l: () => Pick<Layout,
     const named = MEMORY_ID.test(id) ? id : "no entry's id";
     if (entry === undefined) out.push({ n: i + 1, id: named, line, kind: "made" });
     else if (line !== noteLine(entry)) out.push({ n: i + 1, id: named, line, kind: "edited" });
+    else if (open && entry.clearance === "hidden") out.push({ n: i + 1, id: named, line, kind: "hidden" });
   }
   return out;
 }
@@ -199,7 +203,7 @@ const SHOWN = 10;
  * (`editedLines`). A line is a `\r?\n` line, returned whole.
  */
 export function memoryEdited(briefText: string, workspace: string, l: Pick<Layout, "configRoot">): string[] {
-  return editedLines(briefText, workspace, () => l).map((e) => e.line);
+  return editedLines(briefText, workspace, () => l, false).map((e) => e.line);
 }
 
 function refuse(code: string, message: string): FactoryError {
@@ -367,8 +371,9 @@ export function openInputs(o: { inputs: string[]; workspace: string; repo: strin
  *   `factory-memory` renders for the entry it names, or that names no entry (`memoryEdited`, read
  *   from the stores of `workspace` and of `l`, `layout()` when not given). The refusal names the
  *   first `SHOWN` lines' numbers and ids, then how many more, never their text, and the remedy: an
- *   edited rendering is removed or rendered again (`factory-memory brief --append`), any other line
- *   is removed or reworded; and last, that a bracketed note id must be a whole rendered note, an id
+ *   edited rendering is removed or rendered again (`factory-memory brief --append`), a hidden
+ *   entry's line in an open role's brief is rendered again for the role (`factory-memory brief
+ *   --role <role>`), any other line is removed or reworded; and last, that a bracketed note id must be a whole rendered note, an id
  *   in prose written without brackets
  * - `prompt-leak`: the role's composed prompt holds hidden material (`briefPatterns`, with the
  *   brief-only phrases, `withBriefPhrases`) or a hidden role file's prose (`hiddenRoleShingles`,
@@ -399,7 +404,7 @@ export function preflight(o: {
   set?: PatternSet;
   l?: Pick<Layout, "configRoot">;
 }): string[] {
-  const edited = editedLines(o.briefText, o.workspace, () => o.l ?? layout());
+  const edited = editedLines(o.briefText, o.workspace, () => o.l ?? layout(), o.role.clearance === "open");
   if (edited.length > 0) {
     const where = (es: EditedLine[]): string => es.map((e) => `line ${e.n} (${e.id})`).join(", ");
     const shown = edited.slice(0, SHOWN);
@@ -411,6 +416,12 @@ export function preflight(o: {
       const why = changed.length === 1 ? "isn't what factory-memory renders for its entry" : "aren't what factory-memory renders for their entries";
       const it = changed.length === 1 ? "it" : "them";
       says.push(`the brief's ${what} ${where(changed)} ${why}: a note is dropped from a brief, never edited, so remove ${it} or render the section again with factory-memory brief --append`);
+    }
+    const hidden = shown.filter((e) => e.kind === "hidden");
+    if (hidden.length > 0) {
+      const what = hidden.length === 1 ? "note line at" : "note lines at";
+      const why = hidden.length === 1 ? "is a hidden entry's" : "are hidden entries'";
+      says.push(`the brief's ${what} ${where(hidden)} ${why}, which an open role never gets: render the section with factory-memory brief --role ${o.role.name}`);
     }
     if (made.length > 0) {
       const why = made.length === 1 ? "holds a note's form but is no rendered note: remove or reword it" : "hold a note's form but are no rendered notes: remove or reword them";

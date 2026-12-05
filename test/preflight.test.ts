@@ -866,6 +866,22 @@ describe("preflight: memory-edited (drop, never edit)", () => {
     }
   });
 
+  test("a hidden entry's note line, exactly as rendered, is memory-edited for an open role and passes for a hidden one", (t) => {
+    const p = setup(t);
+    withMemory(p);
+    const store = join(p.workspace, "memory/memory.md");
+    writeFileSync(store, readFileSync(store, "utf8") + addBlock("mem-4", "lesson", "Pin the token's expiry.", { clearance: "hidden" }));
+    const hidden = parseStore(readFileSync(store, "utf8"), store).entries.get("mem-4");
+    assert.ok(hidden);
+    const brief = `${BRIEF}\n${renderSection({ notes: [hidden], entries: 8, bytes: 4000 })}`;
+    assert.equal(p.roles.builder.clearance, "open");
+    refused(() => p.check(p.roles.builder, brief), "memory-edited", /line \d+ \(mem-4\) is a hidden entry's.*factory-memory brief --role ios-builder/, ["expiry"]);
+    for (const role of [p.roles.verifier, p.roles.security]) {
+      assert.equal(role.clearance, "hidden");
+      p.check(role, brief);
+    }
+  });
+
   test("a capped section, with its line saying how many notes were left out, passes, for an open role and a hidden one", (t) => {
     const p = setup(t);
     const m = withMemory(p);
