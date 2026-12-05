@@ -63,7 +63,7 @@ function slugOf(s: string): string {
 
 /**
  * The command line, read with no file touched: `waive` must come first (`requireGatedFirst`), each
- * subcommand takes exactly its own words, and `waive`'s items and `--said` are checked here, the
+ * subcommand takes exactly its own words, each option at most once, and `waive`'s items and `--said` are checked here, the
  * builder roles not yet known (`main` checks the items again with them). A usage error is 64.
  */
 export function parseBarArgs(argv: string[], cwd: string): BarArgs {
@@ -75,9 +75,17 @@ export function parseBarArgs(argv: string[], cwd: string): BarArgs {
       options: { work: { type: "string" }, said: { type: "string" }, workspace: { type: "string" } },
       strict: true,
       allowPositionals: true,
+      tokens: true,
     });
   } catch (e) {
     throw usage(e instanceof Error ? e.message : String(e));
+  }
+  // parseArgs keeps an option's last value; the owner may have read only its first.
+  const seen = new Set<string>();
+  for (const t of parsed.tokens) {
+    if (t.kind !== "option") continue;
+    if (seen.has(t.name)) throw usage(`--${t.name} is given twice: give each option once`);
+    seen.add(t.name);
   }
   const v = parsed.values;
   const [command, slug, items, ...extra] = parsed.positionals;

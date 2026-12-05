@@ -482,6 +482,20 @@ describe("waive: refused before the gate (64), nothing written", () => {
     nothingWritten(w);
   });
 
+  test("a repeated option: the owner may have read only its first value", (t) => {
+    const w = work(t);
+    for (const argv of [
+      [...waiveArgv(), "--said", "something else"],
+      [...waiveArgv(), "--workspace", w.workspace, "--workspace", w.workspace],
+      ["show", "--work", SLUG, "--work", SLUG],
+    ]) {
+      const r = bar(w, argv);
+      assert.equal(r.status, 64, argv.join(" "));
+      assert.match(r.stderr, /^factory-bar: usage: --(said|workspace|work) is given twice: give each option once/, argv.join(" "));
+    }
+    nothingWritten(w);
+  });
+
   test("a bad item is bad-waiver-item; the task review is never one", (t) => {
     const w = work(t);
     for (const item of ["security-reviews", "task-review", "model:builder=fable", "security-review,"]) {
