@@ -362,7 +362,12 @@ test("the standard's three lists are the same bytes in quality-bar.md as in role
 
 test("milestones.md: --milestone and --task on every builder run, triage at the bar, eager start and docs and tests (spec 9; 5.7 items 1, 4, 5)", () => {
   const ms = "references/milestones.md";
-  ruled(ms, ["**Every builder run names `--milestone <m>` and `--task`**"]);
+  ruled(ms, [
+    "**Every builder run names `--milestone <m>` and `--task`**",
+    "a merged full-lane builder run without one is `bar-unmet` until after the final review",
+    "The bar finds a builder run's task review by the review's base, the builder's head",
+    "the landing refuses `in-work` while a task is still in work",
+  ]);
   ruledIn(ms, "## Triage", [
     "A real finding at an owner's severity is fixed, or goes to the owner (`ask the owner`): never `won't fix`, never parked at the fix-round cap, and never deferred past the work",
     "**Rulings at once.**",
@@ -392,6 +397,7 @@ test("small-work.md: the security review after the task review, its records, the
     "the builder, the task re-review, and the security reviewer's scoped re-review at the new head",
     "rule on each at once and run no fix round for them",
     "every path the work's builder runs changed is a doc or a test",
+    "(`security review: not required: docs and tests only (<n> paths)`)",
   ]);
   ruledIn(sw, "## 5. One suite run", ["a scoped security re-review and a fresh suite run at `work/<slug>`"]);
   ruledIn(sw, "## 6. The merge", ["its own task review, then, after its merge, a scoped security re-review and a fresh suite run at `work/<slug>`"]);

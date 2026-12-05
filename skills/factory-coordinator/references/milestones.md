@@ -7,7 +7,7 @@ Each milestone of the promoted plan runs as below, on the work branch `work/<slu
 - **`M1`, `M2`, …** in the plan's order. An id is never used twice in the workspace: `reviews/<m>/`, `scenarios/<m>.md` and the metrics are keyed by it. So a later piece of work goes on counting: after `M3`, its plan's first milestone is `M4`.
 - **Never `design` or `final`:** those folders of `reviews/` hold the reviews that have no milestone, and the runner refuses both as milestone ids.
 - **Every run of the milestone passes `--milestone <m>`**, the scenario writer's, the checks' and the fixes' included, and `--work <slug>`, as every run of the work does: `factory-metrics` counts the runs by both.
-- **Every builder run names `--milestone <m>` and `--task`** (`--task <n>`, or `--task F<n>` for a fix task): the bar reads each merged builder head's task review by them, and the landing refuses `bar-unmet` for a builder run it can't place ([quality-bar.md](quality-bar.md)).
+- **Every builder run names `--milestone <m>` and `--task`** (`--task <n>`, or `--task F<n>` for a fix task). `--milestone` places the run under its milestone's checks: a merged full-lane builder run without one is `bar-unmet` until after the final review ([quality-bar.md](quality-bar.md)). The bar finds a builder run's task review by the review's base, the builder's head. `--task` gives the run's task, which the work's state and the merge read, and the landing refuses `in-work` while a task is still in work.
 
 ## Starting a milestone
 
