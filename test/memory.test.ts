@@ -697,7 +697,7 @@ test("memory-leak: an open body with a brief phrase, a finding id or a review's 
   const cases: [string[], string, string][] = [
     [open("Ask for a security review before the design is final."), "a phrase an open brief never holds", "security"],
     [["add", ...LESSON, "--from", "r0007", "--open-rewrite-of", "mem-4", "--body", "Do not repeat SEC-notesexport-1 again."], "a finding id", "SEC"],
-    [open(`Remember: ${REVIEW_PROSE}`), "a hidden review's wording", "cookie"],
+    [open(`Remember: ${REVIEW_PROSE}`), "a hidden review's or hidden memory entry's wording", "cookie"],
   ];
   for (const [args, kind, word] of cases) {
     const r = refused(m, args, "memory-leak", 65);
@@ -717,7 +717,7 @@ test("an open add whose body quotes a hidden entry of the store is refused memor
   const words = "Rotate the signing keys every ninety days and keep each old key for one more week.";
   assert.match(ok(m, ["add", ...LESSON, "--from", "r0007", "--body", words]), /, hidden, /);
   const r = refused(m, ["add", ...LESSON, "--from", "r0008", "--body", `Remember: ${words}`], "memory-leak", 65);
-  assert.ok(r.stderr.includes("a hidden review's wording"), r.stderr);
+  assert.ok(r.stderr.includes("a hidden review's or hidden memory entry's wording"), r.stderr);
 });
 
 test("add prints an open lesson's line", (t) => {
