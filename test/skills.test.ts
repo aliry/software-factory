@@ -3272,7 +3272,7 @@ test("the README covers parallel workers: the keys, the waves, the plan's lines,
     "- **Per workspace.** The caps and the count of live runs are one workspace's",
     "two factories on one Mac double the runs and share its CPU",
     "- **CPU.** ",
-    "the suite run that closes a wave runs with no other builder of the workspace live",
+    "the quiet suite run, at a wave's end with `parallel.start: wave` or at the milestone's last head with `eager`, runs with no other builder of the workspace live",
     "- **Disk.** Each live builder holds a clone, its installed dependencies and its caches",
     "a disk that fills fails a run",
   ]) {
@@ -3455,7 +3455,13 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`prototype`, `tool` and `exploring` turn nothing off",
     "That is five runs",
     "the survey is reviewed at every size",
+    "`critical` adds deeper scenarios and a board of five",
+    "every shape gets a security review of each design",
+    // The waves under each `parallel.start`.
+    "with `parallel.start: wave`, the wave closes once a suite run at its final head passes with no other builder live",
+    "with `eager`, the default, a task starts once every task it depends on has merged and that head's suite run passed, and the quiet suite run is at the milestone's last head",
   ]);
+  assert.ok(!flat(how).includes("adds a security review of every design"), "How it works still says only critical has a design's security review");
   assert.ok(!flat(how).includes("turn some of those off"), "How it works still says a shape turns checks off");
   assert.ok(!flat(how).includes("in `preferences.md`"), "How it works still keeps preferences in preferences.md");
 
@@ -3584,7 +3590,10 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "**A hard link.**",
     "**A declined command's token.**",
     "**The `factory-gate` deny is a text match.**",
+    "once more at each wave's end with `parallel.start: wave`, or at the milestone's last head with `eager`, with no other builder live",
+    "that head's suite run passed. The quiet suite run is at the milestone's last head.",
   ]);
+  assert.ok(!flat(security).includes("once more at each wave's end, with no other builder live"), "S33 still has a wave's end under every start");
   says("Workers on Copilot", under(readme, "### Workers on Copilot"), [
     "gives the reserve somewhere to move runs",
     "a budget in a unit Copilot doesn't meter keeps that role's runs on Claude",
@@ -3661,5 +3670,10 @@ test("the README, the changelog and the design say what 0.5.0 adds", () => {
     "`parallel.start`",
     "`security.review-docs-and-tests`",
     "`security.prompt-files`",
+    "`refuse` stops a builder correcting a doc or test line outside its Files list",
+    "`wave` keeps 0.4.0's barrier, the next wave starting once every task of this one is merged",
+    "`true` keeps the security review of a range of only docs and tests",
+    "`product`, plus deeper scenarios and a board of five",
   ]);
+  assert.ok(!readRepo("defaults/factory.md").includes("plus a security review of every design"), "defaults/factory.md still says only critical has a design's security review");
 });

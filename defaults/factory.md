@@ -59,7 +59,7 @@ Any layer may set these:
 - `roles.<role>.stall-minutes`: the same limit for one role's runs, over `stall.minutes` (1 to 999).
 - `roles.<role>.run-budget`, `engines.<engine>.run-budget`: a run's budget, `none` or `<n> <unit>`, in its engine's units, `tokens` or `premium-requests`; the role's line wins over its engine's, and none is set here. A budget counts from the owner's profile: a project's `factory.md` or a stage line may only lower it (`budget-outside-profile`), and a unit the role's engine doesn't meter is `budget-unmetered`. A run that reaches its budget is stopped (exit 4).
 - `reserve.at`, `reserve.engines`, `engines.claude.account`: the coordinator's reserve, how far the coordinator's Claude subscription may be spent before new runs move elsewhere (`off`, or a whole percent from `50%` to `95%`), where they may move (`all`, or engine names separated by `,`), and whether the workers' Claude login shares that subscription (`auto`, `shared` or `separate`; `auto` counts as shared). Each is honoured only from the owner's profile, never a project's `factory.md` or a stage line (`reserve-outside-profile`).
-- `builders.truth-edits` (`allow` or `refuse`), `parallel.start` (`eager` or `wave`), `security.review-docs-and-tests` (`false` or `true`), `security.prompt-files` (`none`, or repo-relative globs separated by `,`): the pace defaults, each with a stricter setting. Any layer may set them, and a stricter value at any layer wins: `refuse`, `wave` and `true` hold from wherever they are set, and `security.prompt-files` is every layer's globs together, each naming files the bar takes as instruction files, whose change always gets its security review.
+- `builders.truth-edits` (`allow` or `refuse`), `parallel.start` (`eager` or `wave`), `security.review-docs-and-tests` (`false` or `true`), `security.prompt-files` (`none`, or repo-relative globs separated by `,`): the pace defaults, each with a stricter setting. Any layer may set them, and a stricter value at any layer wins: `refuse`, `wave` and `true` hold from wherever they are set: `refuse` stops a builder correcting a doc or test line outside its Files list that its own change made false, `wave` keeps 0.4.0's barrier, the next wave starting once every task of this one is merged, and `true` keeps the security review of a range of only docs and tests; and `security.prompt-files` is every layer's globs together, each naming files the bar takes as instruction files, whose change always gets its security review.
 - `budget.design-lines`: the most lines a design should have (1 to 99999).
 - `budget.plan-lines`: the most lines a plan should have (1 to 99999).
 - `budget.review-rounds`: the most full review rounds each document gets, the design and the plan each counted on its own (1 to 9).
@@ -109,7 +109,7 @@ A project starts from the nearest shape, and its own lines adjust from there.
 | `prototype` | learning or throwaway | every role, scenarios, stand-ins, as `product`: since 0.5.0 a shape turns no check off |
 | `tool` | small, for the owner | every role, scenarios, stand-ins, as `product` |
 | `product` | for others, or long-lived | every role, scenarios, stand-ins |
-| `critical` | money, health, personal data | `product`, plus a security review of every design and deeper scenarios |
+| `critical` | money, health, personal data | `product`, plus deeper scenarios and a board of five |
 
 ## The sizes
 
