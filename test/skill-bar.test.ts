@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatLessons } from "../src/metrics/cli.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const COORDINATOR = "skills/factory-coordinator";
@@ -569,6 +570,10 @@ test("ledger.md, design-phase.md and decisions.md: the memory, waivers, stalls a
     "`lessons applied`",
     "`stalled / budget / steered / continued`",
   ]);
+  // The example row's `lessons applied` cell is the tool's own line, less its label (R181).
+  const lessons = formatLessons({ byRole: [["architect", ["mem-7"]], ["builder", ["mem-4"]]], unreadable: 0 });
+  const m1 = skillFile("references/ledger.md").split("\n").find((l) => l.startsWith("| M1 |"));
+  assert.ok(m1?.includes(` | ${lessons.replace("lessons applied: ", "")} | `), `ledger.md's M1 row doesn't hold: ${lessons}`);
   ruled("references/design-phase.md", [
     "answered by the intake, the repo, the memory or the settings",
     "`## User experience`",

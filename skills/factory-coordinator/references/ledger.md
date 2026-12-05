@@ -226,7 +226,7 @@ One row per milestone, and one per piece of work of the light lane, with this he
 ```text
 | milestone or work | satisfaction | findings by reviewer and severity | fix rounds per task (avg/max) | parked at cap | escaped bugs | runs by role | limit stops | worker time | lessons applied | stalled / budget / steered / continued | date |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 6h40m | mem-4 builder 3; mem-7 architect 1 | 1 / 0 / 1 / 2 | 2026-11-24 |
+| M1 | 7/8 (88%) | ARCH 0B 1M 3m; SEC 0H 2L; VER 1 | 1.4/3 | 0 | 0 | builder 9, task-reviewer 12, architecture-reviewer 1, security-reviewer 1, verifier 2 | 1 | 6h40m | architect mem-7; builder mem-4 | 1 / 0 / 1 / 2 | 2026-11-24 |
 | notesexport | — | task review 0C 1I 2m; SEC 0H 1L | 1/1 | 0 | 0 | architect 1, builder 3, task-reviewer 2, security-reviewer 1 | 0 | 1h05m | — | 0 / 0 / 0 / 0 | 2026-12-02 |
 ```
 
