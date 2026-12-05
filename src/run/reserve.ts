@@ -378,8 +378,9 @@ function budgetOn(o: AlternativesOptions, engine: Engine): { budget?: Budget; bu
   values.set(`roles.${role}.engine`, { value: engine.name, source: "reserve" });
   const budget = roleBudget({ ...o.c, values }, role);
   if (budget !== undefined && !engine.metered.includes(budget.unit)) {
-    const [key = "", source = ""] = budget.from.split("@");
-    return { test: "budget", key, source };
+    // `<key>@<source>`, and a stage line's source holds an `@` of its own (`stage:<s>@<layer>`).
+    const at = budget.from.indexOf("@");
+    return { test: "budget", key: at < 0 ? budget.from : budget.from.slice(0, at), source: at < 0 ? "" : budget.from.slice(at + 1) };
   }
   const before = own ? undefined : roleBudget(o.c, role);
   return { ...(budget !== undefined ? { budget } : {}), budgetNone: before !== undefined && budget === undefined };

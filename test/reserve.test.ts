@@ -702,6 +702,13 @@ describe("the four tests and usage-reserved (fix 1)", () => {
     assert.equal(JSON.stringify(fileOf(project)).includes("4000000"), false, "the value is never on file");
   });
 
+  test("a stage line's budget in a unit Copilot doesn't meter is named with its stage and its layer", async (t) => {
+    const staged = world(t, { profile: ["stages.building.roles.builder.run-budget: 4000000 tokens"], lines: ["stage: building"] });
+    seed(staged, { reading: reading(0.9), readAt: ago(1) });
+    const { line } = await dryLine(staged);
+    assert.match(line, /no alternative \(copilot: roles\.builder\.run-budget = 4000000 tokens \(stage:building@profile\) isn't metered there\)$/);
+  });
+
   test("Known residual 20's project lines leave the role no alternative, named by key and source", async (t) => {
     const fullName = world(t, { lines: ["roles.builder.model: claude-sonnet-4-5"] });
     seed(fullName, { reading: reading(0.9), readAt: ago(1) });
