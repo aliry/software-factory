@@ -331,6 +331,7 @@ test("learning.md and memory.md: guard.allow's carve-out as withoutShingles appl
     always[0],
     [
       "turns `security.review-designs` off (`security.review-designs: false`)",
+      "but for a phrase of a retired hidden entry of the memory, which is a small change (below)",
       // src/guard/patterns.ts: `addSeq` skips an allowed phrase, id or guard value; `withoutShingles` drops its shingles from every set.
       "an entry lets through a hidden phrase, a scenario's id or guard value, or a finding id that is the entry itself, and every run of ten words the entry holds, from a scenario, a review, a hidden entry of the memory or a role prompt alike",
     ],
