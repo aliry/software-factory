@@ -98,6 +98,22 @@
 # unreadable, or not in the form factory-bar writes. The project is the `project` line of the
 # `[factory]` section of the workspace's own .git/config, read as text, never by git and never from
 # factory.md; with none in the project-name form, no waived line is printed.
+#
+# The reserve's line (spec 5.6.7, S65; My call 56), after "Still running", from runs/reserve.json,
+# which the runner alone writes (JSON.stringify with an indent of 2), read as run.json is: a regular
+# file and no link, at most 256 KB, every line in that form and every field through a strict
+# pattern (the reader's fixed statuses, numbers, ISO times, names, and a failed test's key and its
+# source from fixed lists), or no line at all and nothing of it printed. It shows while the line in
+# force at the last start isn't `off`, that start found Claude `shared`, the reading is past that
+# line (a window's utilization at it or over, or a `rejected` status) or unknown (or missing), and
+# no window past the line has reached its resetsAt: `Reserve: Claude, the coordinator's
+# subscription, is at 84% of its five-hour window (read 6 min ago): new runs start on copilot where
+# a role can`, naming the first window past the line, five-hour first (a top-level `rejected` is
+# the five-hour's, and a rejected window adds `, rejected`), or `Reserve: Claude usage unknown (read
+# 3 min ago): …`. It ends `nothing to move to (<each engine's first failed test>); runs stay on
+# claude` when no role's last start found an alternative, else names each role that found none,
+# `; builder stays on claude: copilot: roles.builder.model (project) isn't in its table`; a model's
+# or a budget's test is named by its key and source, never a value.
 
 usage='usage: factory-briefing [--hook | --take-lease] [--workspace <dir>]'
 hook=0
@@ -213,6 +229,29 @@ re_git_project='^[[:space:]]*project[[:space:]]*=[[:space:]]*([^[:space:]]*)[[:s
 # The most an additions file may hold (src/config/resolve.ts's ADDITIONS_MAX).
 ADDITIONS_MAX=16384
 re_front_matter=$'^(\xef\xbb\xbf)?---[ \t]*\r?(\n|$)'
+# runs/reserve.json (src/run/reserve.ts): the most read (its SIZE_CAP), the form of its lines, and
+# each field's pattern. A path joins keys with "." and an array's elements are "#".
+RESERVE_LIMIT=262144
+re_rs_line='^( *)("([A-Za-z0-9][A-Za-z0-9-]{0,63})": )?(.*)$'
+rs_name='[a-z0-9][a-z0-9-]{0,63}'
+rs_layer='(defaults|profile|project)'
+re_rs_name="^\"($rs_name)\"\$"
+re_rs_time='^"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})\.[0-9]{3}Z"$'
+re_rs_status='^"(allowed|allowed_warning|rejected)"$'
+re_rs_util='^(0|1|0\.[0-9]{1,20}|[1-9](\.[0-9]{1,20})?e-[0-9]{1,3})$'
+re_rs_reset='^(0|[1-9][0-9]{0,11})(\.[0-9]{1,20})?$'
+re_rs_at='^([1-9][0-9]?|100)$'
+re_rs_test='^"(login|model|budget|spent)"$'
+re_rs_code='^"(limit|login|login-failed)"$'
+re_rs_ex_code='^"(limit|login|login-failed|ran)"$'
+re_rs_key="^\"(--model|--effort|roles\\.$rs_name\\.(model|effort|run-budget)|engines\\.$rs_name\\.(fable|run-budget|models\\.[a-z0-9][a-z0-9.-]{0,63}))\"\$"
+re_rs_source="^\"(defaults|profile|project|command line|(engine|engines\\.$rs_name\\.fable)@$rs_layer|stage:(exploring|building|hardening|maintaining)(@$rs_layer)?|shape:(prototype|tool|product|critical))\"\$"
+re_rs_role="^roles\\.($rs_name)\$"
+re_rs_role_field="^roles\\.($rs_name)\\.(engine|failed)\$"
+re_rs_fail="^roles\\.($rs_name)\\.failed\\.($rs_name)\$"
+re_rs_fail_field="^roles\\.($rs_name)\\.failed\\.($rs_name)\\.(test|key|source|code|until)\$"
+re_rs_ex="^exclusions\\.($rs_name)\$"
+re_rs_ex_field="^exclusions\\.($rs_name)\\.(code|endedAt|until)\$"
 
 # Sets `v` to the value of the byte at $1 in `s` (the caller's), 0 to 255.
 byte() {
@@ -920,6 +959,310 @@ waiver_lines() {
   done
 }
 
+# Takes field $1 (its path) of runs/reserve.json with value $2 (the raw JSON: a scalar, `{`, `[`, `{}`
+# or `[]`) into the rs_* state read_reserve set up. Returns 1 for a path or a value outside the
+# file's form (parseReserve in src/run/reserve.ts).
+reserve_field() {
+  local path=$1 v=$2 i
+  case $path in
+    reading)
+      if [ "$v" = '"unknown"' ]; then rs_reading=unknown; elif [ "$v" = '{' ]; then rs_reading=read; else return 1; fi
+      ;;
+    reading.status) [ "$rs_reading" = read ] && [[ $v =~ $re_rs_status ]] || return 1; rs_status=${BASH_REMATCH[1]} ;;
+    reading.fiveHour | reading.sevenDay) [ "$rs_reading" = read ] && [ "$v" = '{' ] || return 1 ;;
+    reading.fiveHour.utilization) [[ $v =~ $re_rs_util ]] || return 1; rs_u5=$v ;;
+    reading.sevenDay.utilization) [[ $v =~ $re_rs_util ]] || return 1; rs_u7=$v ;;
+    reading.fiveHour.resetsAt) [[ $v =~ $re_rs_reset ]] || return 1; rs_r5=${BASH_REMATCH[1]} ;;
+    reading.sevenDay.resetsAt) [[ $v =~ $re_rs_reset ]] || return 1; rs_r7=${BASH_REMATCH[1]} ;;
+    reading.fiveHour.status) [[ $v =~ $re_rs_status ]] || return 1; rs_s5=${BASH_REMATCH[1]} ;;
+    reading.sevenDay.status) [[ $v =~ $re_rs_status ]] || return 1; rs_s7=${BASH_REMATCH[1]} ;;
+    readAt) [[ $v =~ $re_rs_time ]] || return 1; rs_read_at=${BASH_REMATCH[1]} ;;
+    readFrom) [[ $v =~ $re_rs_name ]] || return 1 ;;
+    line)
+      if [ "$v" = '"off"' ]; then rs_at=off; elif [[ $v =~ $re_rs_at ]]; then rs_at=$v; else return 1; fi
+      ;;
+    sharing)
+      case $v in '"shared"') rs_sharing=shared ;; '"separate"') rs_sharing=separate ;; *) return 1 ;; esac
+      ;;
+    account) [ "$v" = '{' ] || return 1 ;;
+    account.verdict) [[ $v =~ ^\"(shared|separate|unknown)\"$ ]] || return 1 ;;
+    account.at) [[ $v =~ $re_rs_time ]] || return 1 ;;
+    loggedIn) [ "$v" = '[' ] || [ "$v" = '[]' ] || return 1; rs_seen+=l ;;
+    loggedIn.#) [[ $v =~ $re_rs_name ]] || return 1 ;;
+    exclusions) [ "$v" = '{' ] || [ "$v" = '{}' ] || return 1; rs_seen+=e ;;
+    roles) [ "$v" = '{' ] || [ "$v" = '{}' ] || return 1; rs_seen+=r ;;
+    *)
+      if [[ $path =~ $re_rs_role ]]; then
+        [ "$v" = '{' ] || return 1
+        rs_role[rs_nr]=${BASH_REMATCH[1]} rs_role_engine[rs_nr]='' rs_role_failed[rs_nr]=0
+        rs_nr=$((rs_nr + 1))
+      elif [[ $path =~ $re_rs_role_field ]]; then
+        i=$((rs_nr - 1))
+        [ $i -ge 0 ] && [ "${rs_role[i]}" = "${BASH_REMATCH[1]}" ] || return 1
+        [ -z "${rs_role_engine[i]}" ] && [ "${rs_role_failed[i]}" = 0 ] || return 1
+        if [ "${BASH_REMATCH[2]}" = engine ]; then
+          [[ $v =~ $re_rs_name ]] || return 1
+          rs_role_engine[i]=${BASH_REMATCH[1]}
+        else
+          [ "$v" = '{' ] || [ "$v" = '{}' ] || return 1
+          rs_role_failed[i]=1
+        fi
+      elif [[ $path =~ $re_rs_fail ]]; then
+        [ "$v" = '{' ] && [ $rs_nr -gt 0 ] || return 1
+        rs_fail_role[rs_nf]=$((rs_nr - 1)) rs_fail_engine[rs_nf]=${BASH_REMATCH[2]}
+        rs_fail_test[rs_nf]='' rs_fail_key[rs_nf]='' rs_fail_source[rs_nf]='' rs_fail_code[rs_nf]='' rs_fail_until[rs_nf]=''
+        rs_nf=$((rs_nf + 1))
+      elif [[ $path =~ $re_rs_fail_field ]]; then
+        i=$((rs_nf - 1))
+        [ $i -ge 0 ] && [ "${rs_fail_engine[i]}" = "${BASH_REMATCH[2]}" ] || return 1
+        case ${BASH_REMATCH[3]} in
+          test) [[ $v =~ $re_rs_test ]] || return 1; rs_fail_test[i]=${BASH_REMATCH[1]} ;;
+          key) [[ $v =~ $re_rs_key ]] || return 1; rs_fail_key[i]=${BASH_REMATCH[1]} ;;
+          source) [[ $v =~ $re_rs_source ]] || return 1; rs_fail_source[i]=${BASH_REMATCH[1]} ;;
+          code) [[ $v =~ $re_rs_code ]] || return 1; rs_fail_code[i]=${BASH_REMATCH[1]} ;;
+          until) [[ $v =~ $re_rs_time ]] || return 1; rs_fail_until[i]=${BASH_REMATCH[1]} ;;
+        esac
+      elif [[ $path =~ $re_rs_ex ]]; then
+        [ "$v" = '{' ] || return 1
+        rs_ex+=.
+      elif [[ $path =~ $re_rs_ex_field ]]; then
+        case ${BASH_REMATCH[2]} in
+          code) [[ $v =~ $re_rs_ex_code ]] || return 1; rs_ex+=c ;;
+          endedAt) [[ $v =~ $re_rs_time ]] || return 1; rs_ex+=e ;;
+          until) [[ $v =~ $re_rs_time ]] || return 1 ;;
+        esac
+      else
+        return 1
+      fi
+      ;;
+  esac
+}
+
+# Reads runs/reserve.json (in the current folder) into the rs_* variables (the caller's locals):
+# a regular file and no link, at most RESERVE_LIMIT bytes, in the form the runner writes it
+# (JSON.stringify with an indent of 2: each line indented two spaces a level, a comma after every
+# member but the last), each field through reserve_field, with every field the runner always
+# writes there. Returns 1 for anything else, or when there is no file.
+read_reserve() {
+  local content rest line ind keyed key v path depth=0 comma=0 n i
+  local -a kind name first ls
+  read_plain runs/reserve.json $RESERVE_LIMIT || return 1
+  # The runner writes no blank line, and ends with one newline.
+  [[ $content == *"}$nl" ]] && [[ $content != *"$nl$nl"* ]] || return 1
+  local IFS=$nl
+  set -f
+  ls=($content)
+  set +f
+  n=${#ls[@]}
+  [ "$n" -gt 0 ] && [ "${ls[0]}" = '{' ] || return 1
+  depth=1 kind[1]=o name[1]='' first[1]=1
+  i=1
+  while [ $i -lt "$n" ]; do
+    line=${ls[i]}
+    i=$((i + 1))
+    [ $depth -gt 0 ] || return 1
+    [[ $line =~ $re_rs_line ]] || return 1
+    ind=${#BASH_REMATCH[1]}
+    keyed=${BASH_REMATCH[2]-}
+    key=${BASH_REMATCH[3]-}
+    v=${BASH_REMATCH[4]}
+    if [ -z "$keyed" ] && [[ $v =~ ^[]}],?$ ]]; then
+      [ $ind = $(((depth - 1) * 2)) ] && [ $comma = 0 ] || return 1
+      case ${kind[depth]}${v:0:1} in o} | a]) ;; *) return 1 ;; esac
+      comma=0
+      [ "${v:1}" != , ] || comma=1
+      depth=$((depth - 1))
+      continue
+    fi
+    [ $ind = $((depth * 2)) ] || return 1
+    if [ "${first[depth]}" = 1 ]; then [ $comma = 0 ] || return 1; else [ $comma = 1 ] || return 1; fi
+    first[depth]=0
+    if [ "${kind[depth]}" = o ]; then
+      [ -n "$keyed" ] || return 1
+      path=${name[depth]}.$key
+    else
+      [ -z "$keyed" ] || return 1
+      path=${name[depth]}.#
+    fi
+    path=${path#.}
+    comma=0
+    case $v in *,) comma=1 v=${v%,} ;; esac
+    if [ "$v" = '{' ] || [ "$v" = '[' ]; then
+      [ $comma = 0 ] || return 1
+      reserve_field "$path" "$v" || return 1
+      depth=$((depth + 1))
+      name[depth]=$path first[depth]=1
+      if [ "$v" = '{' ]; then kind[depth]=o; else kind[depth]=a; fi
+      continue
+    fi
+    [ "$v" = '{}' ] || [ "$v" = '[]' ] || [[ $v =~ $re_member_scalar ]] || return 1
+    reserve_field "$path" "$v" || return 1
+  done
+  [ $depth = 0 ] && [ $comma = 0 ] || return 1
+  # The fields the runner always writes: the file's, a reading's, a role's verdict, a failed test's and an exclusion's.
+  [ -n "$rs_at" ] && [ -n "$rs_sharing" ] && [ "$rs_seen" = ler ] || return 1
+  if [ "$rs_reading" = read ]; then
+    [ -n "$rs_status" ] && [ -n "$rs_u5" ] && [ -n "$rs_r5" ] && [ -n "$rs_s5" ] || return 1
+    [ -n "$rs_u7" ] && [ -n "$rs_r7" ] && [ -n "$rs_s7" ] || return 1
+  fi
+  i=0
+  while [ $i -lt $rs_nr ]; do
+    [ -n "${rs_role_engine[i]}" ] || [ "${rs_role_failed[i]}" = 1 ] || return 1
+    i=$((i + 1))
+  done
+  i=0
+  while [ $i -lt $rs_nf ]; do
+    [ -n "${rs_fail_test[i]}" ] || return 1
+    i=$((i + 1))
+  done
+  rest=$rs_ex.
+  while [ -n "$rest" ]; do
+    case ${rest%%.*} in '' | ce | ec) ;; *) return 1 ;; esac
+    [[ $rest == *.* ]] || break
+    rest=${rest#*.}
+  done
+}
+
+# Sets `pct_floor` and `pct` to a utilization $1 (re_rs_util) in whole percent: the floor, which is
+# what the line compares, and the nearest, which is what it prints (as the dry run's Math.round).
+utilization_pct() {
+  local d
+  case $1 in
+    1) pct_floor=100 pct=100 ;;
+    0.*)
+      d=${1#0.}000
+      pct_floor=$((10#${d:0:2}))
+      pct=$pct_floor
+      [ "${d:2:1}" -lt 5 ] || pct=$((pct + 1))
+      ;;
+    *) pct_floor=0 pct=0 ;;
+  esac
+}
+
+# Sets `epoch` to $1, a UTC `YYYY-MM-DDTHH:MM:SS`, in epoch seconds. Returns 1 when date can't read it.
+utc_epoch() {
+  epoch=$(/bin/date -j -u -f '%Y-%m-%dT%H:%M:%S' "$1" +%s) || return 1
+  [[ $epoch =~ $re_epoch ]]
+}
+
+# Sets `ft` to failed test $1 (an index of rs_fail_*) as the dry run says it (failedText in
+# src/run/reserve.ts), a model's or a budget's by its key and source, never a value.
+failed_text() {
+  local k=$1 at='?' key
+  ft="${rs_fail_engine[k]}: "
+  if [ -n "${rs_fail_until[k]}" ] && utc_epoch "${rs_fail_until[k]}"; then
+    at=$(/bin/date -r "$epoch" +%H:%M) || at='?'
+  fi
+  case ${rs_fail_test[k]} in
+    login) ft+='no login' ;;
+    spent)
+      case ${rs_fail_code[k]} in
+        login) ft+="login refused until $at" ;;
+        login-failed) ft+="login failed until $at" ;;
+        *) ft+="limit until $at" ;;
+      esac
+      ;;
+    budget) ft+="${rs_fail_key[k]:-run-budget} (${rs_fail_source[k]:-?}) isn't metered there" ;;
+    model)
+      key=${rs_fail_key[k]:-model}
+      case $key in
+        *effort) ft+="$key (${rs_fail_source[k]:-?}) isn't taken there" ;;
+        engines.*.models.*) ft+="$key (${rs_fail_source[k]:-?}) is below the floor there" ;;
+        *) ft+="$key (${rs_fail_source[k]:-?}) isn't in its table" ;;
+      esac
+      ;;
+  esac
+}
+
+# Sets `failed` to role $1's (an index of rs_role) failed tests, ", "-joined, or the dry run's
+# words for none.
+role_failed() {
+  local k=0
+  failed=''
+  while [ $k -lt $rs_nf ]; do
+    if [ "${rs_fail_role[k]}" = "$1" ]; then
+      failed_text $k
+      failed+=", $ft"
+    fi
+    k=$((k + 1))
+  done
+  failed=${failed#, }
+  [ -n "$failed" ] || failed='reserve.engines names no other engine'
+}
+
+# Sets `reserve` to the briefing's reserve line (spec 5.6.7, My call 56) from runs/reserve.json (in
+# the current folder), or empty when it doesn't show or the file can't be read as read_reserve reads it.
+reserve_line() {
+  local rs_at='' rs_sharing='' rs_reading='' rs_read_at='' rs_seen='' rs_ex='' rs_status='' rs_nr=0 rs_nf=0
+  local rs_u5='' rs_r5='' rs_s5='' rs_u7='' rs_r7='' rs_s7='' pct_floor pct epoch now
+  local -a rs_role rs_role_engine rs_role_failed rs_fail_role rs_fail_engine rs_fail_test rs_fail_key rs_fail_source
+  local -a rs_fail_code rs_fail_until
+  local head read='' past5=0 past7=0 p5 p7 i engines='' stays='' all='' failed ft
+  reserve=''
+  read_reserve || return 0
+  [ "$rs_at" != off ] && [ "$rs_sharing" = shared ] || return 0
+  now=$(/bin/date +%s) || return 0
+  [[ $now =~ $re_epoch ]] || return 0
+  if [ -n "$rs_read_at" ]; then
+    utc_epoch "$rs_read_at" || return 0
+    i=$(((now - epoch) / 60))
+    [ $i -ge 0 ] || i=0
+    read=" (read $i min ago)"
+  fi
+  if [ "$rs_reading" = read ]; then
+    utilization_pct "$rs_u5"
+    p5=$pct
+    [ "$pct_floor" -lt "$rs_at" ] && [ "$rs_s5" != rejected ] || past5=1
+    utilization_pct "$rs_u7"
+    p7=$pct
+    [ "$pct_floor" -lt "$rs_at" ] && [ "$rs_s7" != rejected ] || past7=1
+    # A top-level rejected is the five-hour window's when no window is past on its own.
+    [ $past5 = 1 ] || [ $past7 = 1 ] || [ "$rs_status" != rejected ] || past5=1
+    [ $past5 = 1 ] || [ $past7 = 1 ] || return 0
+    # A window past the line that has reached its resetsAt: the reading is old, and the line goes.
+    [ $past5 = 0 ] || [ "$rs_r5" -gt "$now" ] || return 0
+    [ $past7 = 0 ] || [ "$rs_r7" -gt "$now" ] || return 0
+    if [ $past5 = 1 ]; then
+      head="is at $p5% of its five-hour window"
+      [ "$rs_s5" != rejected ] && [ "$rs_status" != rejected ] || head+=', rejected'
+    else
+      head="is at $p7% of its weekly window"
+      [ "$rs_s7" != rejected ] && [ "$rs_status" != rejected ] || head+=', rejected'
+    fi
+    head="Reserve: Claude, the coordinator's subscription, $head$read: "
+  else
+    head="Reserve: Claude usage unknown$read: "
+  fi
+  i=0
+  while [ $i -lt $rs_nr ]; do
+    if [ -n "${rs_role_engine[i]}" ]; then
+      case " $engines " in *" ${rs_role_engine[i]} "*) ;; *) engines+=" ${rs_role_engine[i]}" ;; esac
+    else
+      role_failed $i
+      stays+="; ${rs_role[i]} stays on claude: $failed"
+      # Each failed test once, for "nothing to move to".
+      set -f
+      local IFS=,
+      for ft in $failed; do
+        ft=${ft# }
+        case "$nl$all" in *"$nl$ft$nl"*) ;; *) all+="$ft$nl" ;; esac
+      done
+      unset IFS
+      set +f
+    fi
+    i=$((i + 1))
+  done
+  if [ -n "$engines" ]; then
+    engines=${engines# }
+    reserve="${head}new runs start on ${engines// / or } where a role can$stays"
+  else
+    all=${all%$nl}
+    if [ -n "$all" ]; then all=" (${all//$nl/, })"; fi
+    reserve="${head}nothing to move to$all; runs stay on claude"
+  fi
+  return 0
+}
+
 # True when $1 is a line of ~/.config/software-factory/workspaces, the workspaces factory-init
 # made, exactly. A list that isn't the user's, or that its group or others can write, counts for nothing.
 registered() {
@@ -938,7 +1281,7 @@ registered() {
 briefing() {
   set -u
   local h1='' h2='' h3='' ledger_n=0 next='' ledger folders='' sorted='' len min=100000 max=0 f role state named task
-  local attention='' running='' run_secs age version upgrade window notes='' project waived silent
+  local attention='' running='' run_secs age version upgrade window notes='' project waived silent reserve
   local s_pid='' s_start='' l_pid='' l_start='' l_since='' sid held=''
   cd -P -- "$workspace" >/dev/null || return 0
   [ -f factory.md ] && [ -f ledger/progress.md ] || return 0
@@ -970,6 +1313,7 @@ briefing() {
   additions_lines
   recorded_project
   waiver_lines
+  reserve_line
 
   [ -r ledger/progress.md ] || return 1
   ledger=$(/usr/bin/tail -c $((LIMIT + 1)) ledger/progress.md && printf .) || return 1
@@ -1085,6 +1429,7 @@ briefing() {
     text+=$attention
   fi
   [ -z "$running" ] || emit "Still running: ${running#, }"
+  [ -z "$reserve" ] || emit "$reserve"
   if [ -n "$next" ]; then
     emit 'Next step, quoted from the workspace ledger:'
     quote "$next"

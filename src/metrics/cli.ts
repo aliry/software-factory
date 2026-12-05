@@ -260,6 +260,8 @@ export interface Supervision {
   stalled: number;
   /** A run some record `continues`. */
   continued: number;
+  /** A run moved off the coordinator's subscription past its reserve (a `reserve` in its record; spec 5.6.7). */
+  moved: number;
   /** Over the runs that ended `done`: what each spent, per unit, and its longest silence. */
   spent: Record<BudgetUnit, number[]>;
   silenceS: number[];
@@ -291,7 +293,7 @@ function spentIn(r: RunRecord, unit: BudgetUnit): number | undefined {
 function noSupervision(): Supervision {
   const spent = {} as Record<BudgetUnit, number[]>;
   for (const unit of BUDGET_UNITS) spent[unit] = [];
-  return { runs: 0, cap: 0, budget: 0, signal: 0, stalled: 0, continued: 0, spent, silenceS: [] };
+  return { runs: 0, cap: 0, budget: 0, signal: 0, stalled: 0, continued: 0, moved: 0, spent, silenceS: [] };
 }
 
 /** Adds `r` to `s`; `continued` holds the ids some record continues (`continuedIds`). */
@@ -304,6 +306,7 @@ function addSupervision(s: Supervision, r: RunRecord, continued: Set<string>): v
   }
   if (stalled(r)) s.stalled++;
   if (continued.has(r.id)) s.continued++;
+  if (r.reserve !== undefined) s.moved++;
   if (r.state !== "done") return;
   for (const unit of BUDGET_UNITS) {
     const n = spentIn(r, unit);
@@ -359,17 +362,17 @@ function largest(ns: number[]): number | undefined {
 }
 
 /**
- * The supervision table (spec 5.6.6): a header, then a row per role and engine, the cells
- * left-aligned in columns two spaces apart. A median or a maximum over no `done` run, or of a unit
- * no `done` run spent, is `—`.
+ * The supervision table (spec 5.6.6, 5.6.7): a header, then a row per role and engine (a moved run's
+ * is the engine it moved to), the cells left-aligned in columns two spaces apart. A median or a
+ * maximum over no `done` run, or of a unit no `done` run spent, is `—`.
  */
 export function supervisionTable(rows: [string, string, Supervision][]): string[] {
-  const header = ["role", "engine", "runs", "cap", "budget", "signal", "stalled", "continued"];
+  const header = ["role", "engine", "runs", "cap", "budget", "signal", "stalled", "continued", "moved"];
   for (const unit of BUDGET_UNITS) header.push(`done ${unit} median`, `done ${unit} max`);
   header.push("done silence s median", "done silence s max");
   const cells = [header];
   for (const [role, engine, s] of rows) {
-    const row = [role, engine, ...[s.runs, s.cap, s.budget, s.signal, s.stalled, s.continued].map(String)];
+    const row = [role, engine, ...[s.runs, s.cap, s.budget, s.signal, s.stalled, s.continued, s.moved].map(String)];
     for (const unit of BUDGET_UNITS) row.push(figure(median(s.spent[unit])), figure(largest(s.spent[unit])));
     row.push(figure(median(s.silenceS)), figure(largest(s.silenceS)));
     cells.push(row);

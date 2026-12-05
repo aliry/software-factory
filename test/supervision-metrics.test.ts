@@ -57,6 +57,7 @@ const HEADER = [
   "signal",
   "stalled",
   "continued",
+  "moved",
   "done tokens median",
   "done tokens max",
   "done premium-requests median",
@@ -108,9 +109,9 @@ test("--supervision --work: a row per role and engine, counted from the records"
   assert.deepEqual(table(r.stdout), [
     HEADER,
     // r0001..r0010; stalled r0001 and r0004; continued r0004 and r0005; tokens over done r0001, r0002, r0003, r0010.
-    ["builder", "claude", "10", "1", "1", "2", "2", "2", "2000", "4000", "—", "—", "900", "5000"],
-    ["builder", "copilot", "2", "0", "0", "0", "0", "0", "—", "—", "4.5", "6", "15", "20"],
-    ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "—", "—", "—", "—", "—", "—"],
+    ["builder", "claude", "10", "1", "1", "2", "2", "2", "0", "2000", "4000", "—", "—", "900", "5000"],
+    ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0", "—", "—", "4.5", "6", "15", "20"],
+    ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0", "—", "—", "—", "—", "—", "—"],
   ]);
   // The columns line up: every row is as wide as the header at each cell's start.
   const lines = r.stdout.split("\n").filter((l) => l !== "");
@@ -123,13 +124,13 @@ test("--supervision without --work counts every run; no runs prints no runs", (t
   const rows = table(metrics(t, ["--supervision", "--workspace", ws]).stdout);
   assert.deepEqual(rows[0], HEADER);
   assert.deepEqual(
-    rows.map((row) => row.slice(0, 8)),
+    rows.map((row) => row.slice(0, 9)),
     [
-      HEADER.slice(0, 8),
-      ["architect", "claude", "1", "0", "0", "0", "1", "0"],
-      ["builder", "claude", "11", "1", "1", "2", "2", "2"],
-      ["builder", "copilot", "2", "0", "0", "0", "0", "0"],
-      ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0"],
+      HEADER.slice(0, 9),
+      ["architect", "claude", "1", "0", "0", "0", "1", "0", "0"],
+      ["builder", "claude", "11", "1", "1", "2", "2", "2", "0"],
+      ["builder", "copilot", "2", "0", "0", "0", "0", "0", "0"],
+      ["task-reviewer", "claude", "1", "0", "0", "0", "0", "0", "0"],
     ],
   );
   const empty = workspace(t);
@@ -146,6 +147,37 @@ test("--supervision reads only the records: the same output with every log.jsonl
   assert.deepEqual(metrics(t, ["--work", "alpha", "--workspace", ws]), work);
 });
 
+/** A record's `reserve`: moved off Claude past its reserve. */
+const MOVED = { from: "claude", reason: "five-hour", windows: { fiveHour: 84, sevenDay: 31 }, readAt: "2026-11-22T09:54:00.000Z" };
+
+test("--supervision counts the runs moved off the reserve per role, under the engine they ran on", (t) => {
+  const ws = workspace(t);
+  addRun(ws, "r0001", { work: "alpha", engine: "copilot", reserve: MOVED });
+  addRun(ws, "r0002", { work: "alpha", engine: "copilot", state: "stopped-limit", reserve: { ...MOVED, reason: "unknown", windows: {} } });
+  addRun(ws, "r0003", { work: "alpha", engine: "copilot" });
+  addRun(ws, "r0004", { work: "alpha" });
+  addRun(ws, "r0005", { work: "alpha", role: "task-reviewer", engine: "copilot", reserve: { ...MOVED, reason: "weekly" } });
+  addRun(ws, "r0006", { work: "alpha", role: "architect" });
+  // The reserve's own file is never read for the count.
+  writeFileSync(join(ws, "runs/reserve.json"), '{"line": 80}\n');
+  const moved = (out: string): string[][] => table(out).map((row) => row.slice(0, 3).concat(row[8] ?? ""));
+  const expected = [
+    ["role", "engine", "runs", "moved"],
+    ["architect", "claude", "1", "0"],
+    ["builder", "claude", "1", "0"],
+    ["builder", "copilot", "3", "2"],
+    ["task-reviewer", "copilot", "1", "1"],
+  ];
+  const before = metrics(t, ["--supervision", "--workspace", ws]);
+  assert.equal(before.stderr, "");
+  assert.deepEqual(moved(before.stdout), expected);
+  assert.deepEqual(moved(metrics(t, ["--supervision", "--work", "alpha", "--workspace", ws]).stdout), expected);
+  // The same with every log.jsonl and runs/reserve.json deleted: the records alone.
+  for (let n = 1; n <= 6; n++) rmSync(join(ws, "runs", `r000${n}`, "log.jsonl"));
+  rmSync(join(ws, "runs/reserve.json"));
+  assert.deepEqual(metrics(t, ["--supervision", "--workspace", ws]), before);
+});
+
 test("--supervision: an unreadable record is still reported, a bad figure counts as none", (t) => {
   const ws = workspace(t);
   addRun(ws, "r0001", { stallMinutes: "15", continues: 7, longestSilenceS: 900, spent: { tokens: -5 } });
@@ -155,7 +187,7 @@ test("--supervision: an unreadable record is still reported, a bad figure counts
   const lines = r.stdout.split("\n");
   assert.deepEqual(table(lines.slice(0, 2).join("\n")), [
     HEADER,
-    ["builder", "claude", "2", "0", "0", "0", "1", "0", "—", "—", "—", "—", "950", "1000"],
+    ["builder", "claude", "2", "0", "0", "0", "1", "0", "0", "—", "—", "—", "—", "950", "1000"],
   ]);
   assert.equal(lines.slice(2).join("\n"), "unreadable records (all milestones): 1\n");
 });
