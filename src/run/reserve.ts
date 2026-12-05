@@ -5,7 +5,7 @@ import { Writable } from "node:stream";
 import { RATE_LIMIT_STATUSES, readRateLimit, workerLoggedIn } from "../engines/claude.ts";
 import type { ClaudeAccountIo, RateLimitReading, Window } from "../engines/claude.ts";
 import type { Engine } from "../engines/engine.ts";
-import { FABLE_MODEL, reserveSettings, roleBudget } from "../config/resolve.ts";
+import { reserveSettings, roleBudget } from "../config/resolve.ts";
 import type { Budget, Effective, Effort } from "../config/resolve.ts";
 import { toFactoryError } from "../lib/errors.ts";
 import type { Layout } from "../lib/paths.ts";
@@ -349,8 +349,9 @@ function modelFailure(c: Effective, args: RunArgs, role: string, engine: Engine,
   if (args.model !== undefined) return { test: "model", key: "--model", source: "command line" };
   const fable = `engines.${engine.name}.fable`;
   const kept = c.values.get(fable);
-  // The engine's line keeping Fable there is what left the role's Fable model unmapped.
-  if (FABLE_MODEL.test(model) && kept !== undefined && kept.value !== "none") return { test: "model", key: fable, source: kept.source };
+  // The engine's line keeping Fable there is what left the role's `fable` unmapped; a full
+  // `claude-fable-*` name is the role's own line, which the table doesn't map.
+  if (model === "fable" && kept !== undefined && kept.value !== "none") return { test: "model", key: fable, source: kept.source };
   const key = `roles.${role}.model`;
   return { test: "model", key, source: c.values.get(key)?.source ?? "defaults" };
 }

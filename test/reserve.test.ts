@@ -711,6 +711,19 @@ describe("the four tests and usage-reserved (fix 1)", () => {
     assert.deepEqual([failed.failed.copilot?.key, failed.failed.copilot?.source], ["engines.copilot.fable", "project"]);
   });
 
+  test("a full-name Fable model the table doesn't map names roles.<role>.model and its source, never the owner's engines.copilot.fable line", async (t) => {
+    const w = world(t, {
+      profile: ["engines.copilot.fable: available", "engines.copilot.models.fable: claude-fable-9"],
+      lines: ["roles.security-reviewer.model: claude-fable-5"],
+    });
+    seed(w, { reading: reading(0.9), readAt: ago(1) });
+    assert.match((await dryLine(w, [], "security-reviewer")).line, /no alternative \(copilot: roles\.security-reviewer\.model \(project\) isn't in its table\)$/);
+    assert.equal((await runIn(w.f, "security-reviewer")).code, 0);
+    const failed = fileOf(w)?.roles["security-reviewer"];
+    assert.ok(failed !== undefined && "failed" in failed, JSON.stringify(failed));
+    assert.deepEqual([failed.failed.copilot?.key, failed.failed.copilot?.source], ["roles.security-reviewer.model", "project"]);
+  });
+
   // A Copilot table line below its model's floor is `bad-config`: no run ever moves to one.
   test("a Fable role moved under engines.copilot.fable: none runs Opus at xhigh, not below its floor", async (t) => {
     const w = world(t, { profile: ["engines.copilot.fable: none"] });
