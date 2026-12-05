@@ -16,16 +16,22 @@ export const NOTE_LINE = /^- \[((?:mem|shared)-[1-9][0-9]{0,5}) · /;
 /** The line that says how many notes were left out. */
 const MORE_LINE = /^[1-9][0-9]* more notes? matched and (?:was|were) left out \(memory\.brief-entries [0-9]+, memory\.brief-bytes [0-9]+\)\.$/;
 
+/**
+ * A fact's class (5.3.6): `from the repo's <path>@<sha7>` or `reported by <run-id>`; undefined for
+ * any other source, which `add` never writes for a fact (5.3.4), so such a fact never renders.
+ */
+function factClass(source: string): string | undefined {
+  const repo = /^repo (.+@[0-9a-f]+)$/.exec(source);
+  if (repo) return `from the repo's ${repo[1] ?? ""}`;
+  const worker = /^worker (\S+)$/.exec(source);
+  if (worker) return `reported by ${worker[1] ?? ""}`;
+  return undefined;
+}
+
 /** The label a fact carries: its class and how it was last checked. */
 function factLabel(e: Entry): string {
   const check = e.verified === undefined ? "never checked" : `checked ${e.verified.date}: ${e.verified.how}`;
-  const repo = /^repo (.+@[0-9a-f]+)$/.exec(e.source);
-  if (repo) return `fact from the repo's ${repo[1] ?? ""}, ${check}`;
-  const worker = /^worker (\S+)$/.exec(e.source);
-  if (worker) return `fact reported by ${worker[1] ?? ""}, ${check}`;
-  const inferred = /^coordinator \(inferred from (.+)\)$/.exec(e.source);
-  if (inferred) return `fact the coordinator inferred from ${inferred[1] ?? ""}, ${check}`;
-  return `fact from ${e.source}, ${check}`;
+  return `fact ${factClass(e.source) ?? "of no known source"}, ${check}`;
 }
 
 function label(e: Entry): string {
@@ -55,9 +61,9 @@ function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 }
 
-/** Whether `e`'s kind lets it render now (5.3.3): a fact only while checked within `factDays`, an owner's entry only confirmed or imported. */
+/** Whether `e`'s kind lets it render now (5.3.3): a fact only from the repo or a worker and while checked within `factDays`, an owner's entry only confirmed or imported. */
 function renderable(e: Entry, today: string, factDays: number): boolean {
-  if (e.kind === "fact") return e.verified !== undefined && daysBetween(e.verified.date, today) <= factDays;
+  if (e.kind === "fact") return factClass(e.source) !== undefined && e.verified !== undefined && daysBetween(e.verified.date, today) <= factDays;
   if (e.kind === "owner") return e.status === "confirmed" || e.status === "imported";
   return true;
 }

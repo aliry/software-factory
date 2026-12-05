@@ -188,6 +188,7 @@ test("add's refusals each write nothing", (t) => {
   refused(m, ["add", "--kind", "lesson", "--roles", "architect", "--inferred", "x", "--from", "r0001", "--baseline", "b", ...body], "memory-kind", 64);
   refused(m, ["add", "--kind", "lesson", "--roles", "architect", "--inferred", "x", "--from", "r0001", "--measure", "m", ...body], "memory-kind", 64);
   refused(m, ["add", "--kind", "owner", "--roles", "all", "--inferred", "x", ...body], "memory-kind", 64);
+  refused(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", ...body], "memory-kind", 64);
   // memory-from-required.
   refused(m, ["add", ...LESSON, ...body], "memory-from-required", 64);
   refused(m, ["add", "--kind", "works", "--roles", "verifier", "--inferred", "x", ...body], "memory-from-required", 64);
@@ -231,7 +232,7 @@ test("add writes clearance from its sources, every fact verified: no, a lesson's
     "mem-6 added: fact, open, for builder, verifier\n",
   );
   ok(m, ["add", "--kind", "fact", "--roles", "all", "--worker", "r0001", "--body", "Port 5433."], at(NOW));
-  ok(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."], at(NOW));
+  ok(m, ["add", "--kind", "fact", "--roles", "all", "--repo", `README.md@${main7}`, "--body", "Docker is needed."], at(NOW));
   assert.equal(ok(m, ["add", ...LESSON, "--from", "r0001, mem-3", "--body", "State the session's lifetime."], at(NOW)), "mem-9 added: lesson, hidden, for architect\n");
   const { entries } = readStore(m.dir, "memory");
   const six = entries.get("mem-6");
@@ -239,7 +240,7 @@ test("add writes clearance from its sources, every fact verified: no, a lesson's
   assert.deepEqual(six?.tags, ["db", "setup"]);
   assert.equal(entries.get("mem-7")?.source, "worker r0001");
   assert.deepEqual(entries.get("mem-7")?.from, ["r0001"]);
-  assert.equal(entries.get("mem-8")?.source, "coordinator (inferred from the compose file)");
+  assert.equal(entries.get("mem-8")?.source, `repo README.md@${main7}`);
   for (const id of ["mem-6", "mem-7", "mem-8"]) assert.equal(entries.get(id)?.verified, undefined, id);
   assert.match(read(m), /## mem-6 · add · 2026-12-10\n- kind: fact\n(?:- .*\n)*- verified: no\n/);
   const nine = entries.get("mem-9");
@@ -365,7 +366,7 @@ test("due: a fact past memory.fact-days and a lesson a later run's brief carried
   };
   writeRun(m.workspace, { id: "r0001", role: "architect" });
   const lesson = (body: string, now: Date): void => void ok(m, ["add", ...LESSON, "--from", "r0001", "--body", body], at(now));
-  const fact = (body: string, now: Date): void => void ok(m, ["add", "--kind", "fact", "--roles", "all", "--inferred", "x", "--body", body], at(now));
+  const fact = (body: string, now: Date): void => void ok(m, ["add", "--kind", "fact", "--roles", "all", "--worker", "r0001", "--body", body], at(now));
   fact("checked long ago", new Date(2026, 9, 1, 12)); // mem-1
   ok(m, ["verify", "mem-1", "--how", "read it"], at(new Date(2026, 10, 19, 12))); // 21 days before NOW
   fact("checked lately", new Date(2026, 9, 1, 12)); // mem-2
@@ -656,7 +657,7 @@ test("clearance: hidden from each hidden source the coordinator names, open from
     ["an imported preference", lesson("memory/imported-preferences.md")],
     ["an open run's folder", lesson("runs/r0008/report.md")],
     ["an open entry", lesson("mem-3")],
-    ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--inferred", "the compose file", "--body", "Docker is needed."]],
+    ["a fact with no --from", ["add", "--kind", "fact", "--roles", "all", "--repo", `README.md@${m.git("rev-parse", "main").slice(0, 7)}`, "--body", "Docker is needed."]],
   ];
   for (const [what, args] of open) {
     assert.match(ok(m, args), /^mem-\d+ added: \w+, open, for /, what);
@@ -837,6 +838,9 @@ test("brief: labels by kind, source and check; owner add --replaces turns an imp
       block("mem-20", "verify", "2026-12-04", { verified: "2026-12-04 (read the file)" }),
       block("mem-21", "add", "2026-12-01", fields("fact", { source: "worker r0203", from: "r0203" }), "Port 5433."),
       block("mem-21", "verify", "2026-12-04", { verified: "2026-12-04 (r0207's suite used it)" }),
+      // A fact `add` can't write (its source is neither the repo nor a worker): never rendered.
+      block("mem-23", "add", "2026-12-01", fields("fact", { source: "coordinator (inferred from the compose file)" }), "Docker is needed."),
+      block("mem-23", "verify", "2026-12-04", { verified: "2026-12-04 (read it)" }),
     ),
   );
   writeShared(m, storeText(block("shared-3", "add", "2026-12-01", fields("owner"), "Every web front end uses React.")));
@@ -851,6 +855,7 @@ test("brief: labels by kind, source and check; owner add --replaces turns an imp
     assert.ok(lines.includes(line), line);
   }
   assert.match(lines.find((l) => l.startsWith("- [mem-2 ")) ?? "", /^- \[mem-2 · \S[^\]]*\] Lists first\.$/);
+  assert.ok(!lines.some((l) => l.startsWith("- [mem-23 ")), "a fact of no known source");
   // factory-memory owner add --replaces mem-3, as Task 17's tool writes it: one write, the add then the retire.
   writeFileSync(
     m.store,

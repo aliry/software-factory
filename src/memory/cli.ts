@@ -214,6 +214,7 @@ function parseAdd(v: Values, workspace: string): MemoryArgs {
   if (v["owner-inferred"] !== undefined && k !== "owner") throw memoryKind("--owner-inferred goes with --kind owner only");
   if (v.worker !== undefined && k !== "fact") throw memoryKind("--worker goes with --kind fact only");
   if (v.repo !== undefined && k !== "fact") throw memoryKind("--repo goes with --kind fact only");
+  if (v.inferred !== undefined && k === "fact") throw memoryKind("a fact's source is --worker <run-id> or --repo <path>@<sha7>, never --inferred");
   if ((v.measure !== undefined || v.baseline !== undefined) && k !== "lesson") throw memoryKind("--measure and --baseline go with --kind lesson only");
   if (k === "lesson" && (v.measure === undefined || v.baseline === undefined)) throw memoryKind("a lesson needs --measure and --baseline");
   if (k === "owner" && v["owner-inferred"] === undefined) {
