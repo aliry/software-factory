@@ -1,7 +1,8 @@
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FactoryError } from "../src/lib/errors.ts";
 import { pinnedGit } from "../src/lib/pinned-git.ts";
@@ -260,6 +261,18 @@ describe("the shared records", { skip: process.platform !== "darwin" }, () => {
       writeFileSync(join(dir, OWN_COMMITS), `${SHA}\n${line}\n`);
       assert.throws(() => readOwnCommits(dir), isCode("bad-run-record"), JSON.stringify(line));
     }
+  });
+
+  test("readOwnCommits refuses an own-commits file that is a link or a pipe as record-unreadable, never reading through it (S64)", (t) => {
+    const dir = tempDir(t);
+    const elsewhere = join(tempDir(t), "forged");
+    writeFileSync(elsewhere, `${SHA}\n`);
+    symlinkSync(elsewhere, join(dir, OWN_COMMITS));
+    assert.throws(() => readOwnCommits(dir), isCode("record-unreadable"));
+    rmSync(join(dir, OWN_COMMITS));
+    const made = spawnSync("mkfifo", [join(dir, OWN_COMMITS)]);
+    assert.equal(made.status, 0, String(made.stderr));
+    assert.throws(() => readOwnCommits(dir), isCode("record-unreadable"));
   });
 
   test("batchCheck: a present commit, a pruned one missing, a broken repo ancestry-unknown", (t) => {

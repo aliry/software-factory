@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { OID } from "../guard/repo.ts";
 import { FactoryError } from "../lib/errors.ts";
@@ -124,16 +124,13 @@ export function readRecords(runsDir: string): RunRecord[] {
 
 /**
  * Run folder `runDir`'s own commits, from its `own-commits` file: each line a full sha (`OID`),
- * else `bad-run-record`; `undefined` when there is no file.
+ * else `bad-run-record`; `undefined` when there is no file. A file that is a link, a pipe or
+ * anything but a regular file with one name is `record-unreadable` (65, S64), never read through
+ * (`readNoFollow`).
  */
 export function readOwnCommits(runDir: string): string[] | undefined {
-  let text: string;
-  try {
-    text = readFileSync(join(runDir, OWN_COMMITS), "utf8");
-  } catch (e) {
-    if (absent(e)) return undefined;
-    throw badRecord(`${join(runDir, OWN_COMMITS)} can't be read (${errCode(e)})`);
-  }
+  const text = readNoFollow(join(runDir, OWN_COMMITS), "record-unreadable");
+  if (text === undefined) return undefined;
   if (text === "") return [];
   const lines = linesOf(text);
   if (!lines.every((line) => OID.test(line))) throw badRecord(`${join(runDir, OWN_COMMITS)} holds a line that isn't a sha`);
