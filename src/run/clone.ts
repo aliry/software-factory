@@ -74,7 +74,9 @@ const GONE = Object.freeze({}) as WorkerGone;
  * shows the environment of the caller's own processes. A command line that holds the marker's
  * text counts too, which errs on the side of waiting. macOS
  * shows no environment for Apple's own binaries (`/bin/sleep`, `/usr/bin/perl`), so one of those
- * that left the group goes unseen: a net for a worker's stray server or tool, not a proof.
+ * that left the group goes unseen; so does any process that left the group with a new environment
+ * of its own, without the marker (a worker's own `claude` session, started in a session of its
+ * own), which can outlive the run's stop. A net for a worker's stray server or tool, not a proof.
  */
 export function runProcesses(runId: string): number[] {
   if (!RUN_ID.test(runId)) throw new FactoryError("bad-run-id", `not a project and run id: ${runId}`);

@@ -504,7 +504,7 @@ What 0.5.0 doesn't stop:
 - **`bar-unmet` checks that the checks ran.** It checks that they ran, finished and counted, not what they found; and a work with no plan, design, milestone or full-lane role lands as light, with its lane printed for you.
 - **A shared owner entry reaches every factory.** Including one it doesn't fit; this factory's own entry renders first, and you retire one.
 - **A budget holds per run.** A continue gets a fresh one, so a chain of continues can spend several times it; a task's second stop comes to you.
-- **A budget is overshot.** By what a worker spends between two usage events, plus the 10 seconds a stop gives it, and a line over 1 MiB counts only in the final account.
+- **A budget is overshot.** By what a worker spends between two usage events, plus the 10 seconds a stop gives it, and a line over 1 MiB counts only in the final account. A budget counts only the worker's own session. A worker that starts its own `claude`, or calls the API with the workers' login, spends outside it, up to the time cap. Such a process, started in a session of its own with a new environment, can outlive the run's stop.
 - **A busy loop isn't silence.** A worker that repeats a failing command keeps its log fresh; only the budget, where set, and the time cap stop it.
 - **A stop loses uncommitted work.** A continue starts from the last commit, and a role that doesn't commit starts again.
 - **A steer's weight is its words.** A worker may ignore or misread one; a steer that narrows a builder's task is seen by its task review, which gets the steer as an input.
