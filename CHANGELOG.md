@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 (2026-12-10)
 
 - **Fixed: steerable runs hung after their result when Claude Code's result line didn't start with its type.** A Claude run of the builder, the architect or a custom builder or writer wrote its report and its `result`, then waited on its input with no output until `factory-run --stop` or the time cap, so it ended `stopped`, counted toward nothing, and `factory-land` refused `bar-unmet`. The installed Claude Code writes the result's `type` thousands of bytes into the line, and the runner looked only at its first 64 bytes. It now parses each whole line and ends the input at a top-level `type` of `result`, sending a steer first if one is waiting. A line over 1 MiB is still judged by its start alone: a result line that long, with its `type` later, would run to the time cap.
 

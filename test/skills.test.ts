@@ -3021,8 +3021,12 @@ test("the final tail's docs say only what the evidence shows", () => {
   assert.ok(c17.includes(`Re-run it after a Copilot CLI upgrade, before a Copilot role runs on the new version; a FAIL triggers the stop rule. ${PASS_COVERS}`), "C17's consequence doesn't confine a PASS to Copilot workers");
 });
 
-test("0.5.0 is released: the changelog dates it, starting with its Upgrade line for 0003-quality-and-memory, and the README's Status names it, with the trial the owner's", () => {
+test("0.5.1 is released: the changelog dates it with its fix, keeps 0.5.0's entry starting with its Upgrade line for 0003-quality-and-memory, and the README's Status names 0.5.1, with the trial the owner's", () => {
   const changelog = readRepo("CHANGELOG.md");
+  const patch = /^## 0\.5\.1 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
+  assert.ok(patch, "the changelog has no `## 0.5.1 (<YYYY-MM-DD>)` heading");
+  assert.ok(changelog.indexOf(patch[0]) < changelog.indexOf("## 0.5.0 ("), "0.5.1's entry isn't above 0.5.0's");
+  assert.ok(sectionOf(changelog, patch[0]).trimStart().startsWith("- **Fixed: steerable runs hung after their result"), "the 0.5.1 section doesn't start with its fix");
   const heading = /^## 0\.5\.0 \((\d{4}-\d{2}-\d{2})\)$/m.exec(changelog);
   assert.ok(heading, "the changelog has no `## 0.5.0 (<YYYY-MM-DD>)` heading");
   assert.equal(/^## Unreleased$/m.test(changelog), false, "the changelog still has a `## Unreleased` section");
@@ -3035,9 +3039,9 @@ test("0.5.0 is released: the changelog dates it, starting with its Upgrade line 
   }
   assert.deepEqual(readdirSync(join(root, "src/upgrade/migrations")).filter((name) => name.endsWith(".ts")), ["0001-coordinator-settings.ts", "0002-merge-tool.ts", "0003-quality-and-memory.ts"], "a migration other than 0001, 0002 and 0003 was added: its release needs its Upgrade line");
   const status = sectionOf(readRepo("README.md"), "## Status").trimStart();
-  assert.ok(status.startsWith("Version 0.5.0."), "the README's Status doesn't start `Version 0.5.0.`");
-  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.5.0"), "the README's Status doesn't make the trial the owner's, on this release candidate");
-  assert.equal(status.includes("to run on this release candidate, 0.4.0"), false, "the README's Status still names 0.4.0 as the release candidate");
+  assert.ok(status.startsWith("Version 0.5.1."), "the README's Status doesn't start `Version 0.5.1.`");
+  assert.ok(status.includes("the trial is the owner's, to run on this release candidate, 0.5.1"), "the README's Status doesn't make the trial the owner's, on this release candidate");
+  for (const old of ["0.4.0", "0.5.0"]) assert.equal(status.includes(`to run on this release candidate, ${old}`), false, `the README's Status still names ${old} as the release candidate`);
   assert.ok(status.includes("as the learning and capabilities design, section 10.4, sets it up and judges it ([docs/design/2026-12-01-learning-and-capabilities.md](docs/design/2026-12-01-learning-and-capabilities.md))"), "the README's Status doesn't point to section 10.4 for the owner's trial");
 });
 
