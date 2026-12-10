@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { CHECK_ROLES } from "../src/config/resolve.ts";
@@ -14,8 +15,9 @@ import { FactoryError } from "../src/lib/errors.ts";
 import { withLock } from "../src/run/lock.ts";
 import { factoryRun } from "../src/run/main.ts";
 import type { RunIo } from "../src/run/main.ts";
-import { BRIEF_LINE, checkSteer, framed, inputLine, STEER_CAP, STEER_FRAME, STEER_MAX, steerableRun } from "../src/run/steer.ts";
-import { LINE_MAX } from "../src/run/worker.ts";
+import { BRIEF_LINE, checkSteer, framed, inputLine, relay, STEER_CAP, STEER_FRAME, STEER_MAX, steerableRun } from "../src/run/steer.ts";
+import type { Relay } from "../src/run/steer.ts";
+import { HEAD_BYTES, LINE_MAX } from "../src/run/worker.ts";
 import { alive, factory, record, runDir, runIn, sink, until } from "./helpers/factory.ts";
 import type { Factory, Ran } from "./helpers/factory.ts";
 import type { FakeRecord } from "./helpers/fake-claude.ts";
@@ -348,6 +350,80 @@ async function started(f: Factory, id: string): Promise<void> {
   await until(() => existsSync(join(f.clone(id), ".factory-output/fake-record.json")));
 }
 
+/** A real result line's start (Claude Code 2.1.3xx): `type` comes thousands of bytes in. */
+const LATE_TYPE_RESULT = JSON.stringify({
+  duration_api_ms: 24040,
+  stop_reason: "end_turn",
+  session_id: "0f4e-stand-in",
+  total_cost_usd: 0.5,
+  result: "Done. ".repeat(600),
+  subtype: "success",
+  is_error: false,
+  type: "result",
+  duration_ms: 25000,
+});
+
+/** A relay on a pipe that nothing reads, with no timer look before the test's own lines. */
+function quietRelay(t: TestContext): { r: Relay; stdin: PassThrough; dir: string; written: () => string } {
+  const runDir = tempDir(t);
+  const dir = join(runDir, "steer");
+  mkdirSync(dir);
+  const stdin = new PassThrough();
+  const chunks: Buffer[] = [];
+  stdin.on("data", (c: Buffer) => chunks.push(c));
+  const r = relay({ runDir, id: "r0001", stdin, open: false, set: undefined, note: () => undefined, everyMs: 3_600_000 });
+  t.after(() => r.close());
+  return { r, stdin, dir, written: () => Buffer.concat(chunks).toString("utf8") };
+}
+
+const headOf = (line: string): string => Buffer.from(line).subarray(0, HEAD_BYTES).toString("utf8");
+const nextTick = (): Promise<void> => new Promise((done) => setImmediate(done));
+
+describe("the relay's result check", () => {
+  test("a whole result line whose type comes past the head ends the input when no steer waits", async (t: TestContext) => {
+    assert.ok(LATE_TYPE_RESULT.indexOf('"type":"result"') > HEAD_BYTES);
+    const { r, stdin } = quietRelay(t);
+    r.line(LATE_TYPE_RESULT, headOf(LATE_TYPE_RESULT));
+    await nextTick();
+    assert.equal(stdin.writableEnded, true);
+  });
+
+  test("the same line with a steer already waiting sends it, marks it sent and keeps the input open", async (t: TestContext) => {
+    const { r, stdin, dir, written } = quietRelay(t);
+    writeFileSync(join(dir, "1.md"), "Use writeExport.\n");
+    r.line(LATE_TYPE_RESULT, headOf(LATE_TYPE_RESULT));
+    await nextTick();
+    assert.equal(stdin.writableEnded, false);
+    assert.equal(written(), BRIEF_LINE + inputLine(framed(1, "Use writeExport.\n")));
+    assert.ok(existsSync(join(dir, "1.sent")));
+    assert.deepEqual(r.steers().map((s) => [s.n, s.outcome]), [[1, "sent"]]);
+  });
+
+  test("a type of result only nested in an object or a string never ends the input", async (t: TestContext) => {
+    const { r, stdin } = quietRelay(t);
+    const nested = [
+      JSON.stringify({ duration_api_ms: 1, payload: { type: "result" }, type: "assistant" }),
+      JSON.stringify({ note: '"type":"result"', type: "user" }),
+      JSON.stringify([{ type: "result" }]),
+      '{"type":"result"',
+    ];
+    for (const line of nested) r.line(line, headOf(line));
+    await nextTick();
+    assert.equal(stdin.writableEnded, false);
+  });
+
+  test("a line too long to read whole is judged by its head: a result only when it starts with its type", async (t: TestContext) => {
+    const late = quietRelay(t);
+    late.r.line(undefined, headOf(LATE_TYPE_RESULT));
+    await nextTick();
+    assert.equal(late.stdin.writableEnded, false, "a long result line in another order falls back to the time cap");
+    const first = quietRelay(t);
+    first.r.line(undefined, '{"type":"result","subtype":"success","is_error":false,"result":"xx');
+    await nextTick();
+    assert.equal(first.stdin.writableEnded, true);
+  });
+});
+
 describe("the runner's relay", { skip: process.platform !== "darwin" }, () => {
   test("a builder takes its prompt on its input: --input-format stream-json, no positional prompt, the brief's line first", async (t: TestContext) => {
     const { f, go } = steered(t);
@@ -431,6 +507,16 @@ describe("the runner's relay", { skip: process.platform !== "darwin" }, () => {
     assert.equal(done.code, 0, done.stderr);
     assert.deepEqual(stdinOf(f, "r0001").lines, [BRIEF_LINE.trimEnd()]);
     assert.deepEqual((record(f, "r0001").steers ?? []).map((s) => [s.n, s.outcome]), [[1, "late"]]);
+  });
+
+  test("a builder whose result line puts its type past the head ends by itself, done", { timeout: 60_000 }, async (t: TestContext) => {
+    const { f, go } = steered(t, { resultTypeLast: true });
+    writeFileSync(go, "");
+    const r = await runIn(f, "builder", [], { steerLookMs: 50 });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(record(f, "r0001").state, "done");
+    const last = readFileSync(join(runDir(f, "r0001"), "log.jsonl"), "utf8").trimEnd().split("\n").at(-1) ?? "";
+    assert.ok(last.indexOf('"type":"result"') > HEAD_BYTES, "the stand-in's result line puts its type past the head");
   });
 
   test("a result line over 1 MiB still ends the input", async (t: TestContext) => {

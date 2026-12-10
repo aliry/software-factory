@@ -135,8 +135,11 @@ export async function runWorker(
      * wait, and a stop it wants goes through the `Stopper` (the budget's, spec 5.6.3).
      */
     onLine?: (line: string, atMs: number) => void;
-    /** Given each line's first `HEAD_BYTES` bytes, a line over `LINE_MAX` included; as `onLine`, it must neither throw nor wait. */
-    onHead?: (head: string) => void;
+    /**
+     * Given each line's first `HEAD_BYTES` bytes and the whole line, which is undefined for a line
+     * over `LINE_MAX`; as `onLine`, it must neither throw nor wait.
+     */
+    onHead?: (head: string, line: string | undefined) => void;
     /** With it, the worker's stdin is a pipe, given here once the worker is spawned; without it, ignored. */
     input?: (stdin: Writable) => void;
   },
@@ -167,7 +170,7 @@ export async function runWorker(
     longestMs = Math.max(longestMs, nowMs - lastMs);
     lastMs = nowMs;
     if (line !== undefined) o.onLine?.(line, atMs);
-    o.onHead?.(head);
+    o.onHead?.(head, line);
   });
   const open = new Set(["log.jsonl", "stderr.log"]);
   const pipe = (src: Readable, dst: WriteStream, name: string): Promise<void> =>

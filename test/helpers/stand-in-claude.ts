@@ -67,6 +67,11 @@ export interface StandInClaude extends FakeBehavior {
   inputEnded?: boolean;
   /** A file it waits for once its input has ended, before it exits (a stream-json run). */
   afterInput?: string;
+  /**
+   * Its first `result` line in the key order the installed Claude Code writes (2026-12): long
+   * fields first, `type` thousands of bytes in, as in a real run's log.
+   */
+  resultTypeLast?: boolean;
 }
 
 function sleepForever(): never {
@@ -228,6 +233,12 @@ const RESULT = {
   duration_ms: 1000,
 };
 
+/** `event` with `type` moved past a long `result`, as Claude Code 2.1.3xx writes its result line. */
+function typeLast(event: Record<string, unknown>): Record<string, unknown> {
+  const { type, ...rest } = event;
+  return { duration_api_ms: 24040, stop_reason: "end_turn", session_id: SESSION, ...rest, result: "Done. ".repeat(600), type };
+}
+
 const claude: CliOutput<StandInClaude> = {
   command(argv, b) {
     if (argv[0] === "auth" && argv[1] === "status" && b.accounts !== undefined) accountStatus(b.accounts);
@@ -290,7 +301,7 @@ const claude: CliOutput<StandInClaude> = {
     if (b.result !== null) {
       const base = RESULT;
       const n = Number(process.env.STAND_IN_RESULTS ?? "");
-      if (!Number.isInteger(n) || n < 1) line({ ...base, ...b.result });
+      if (!Number.isInteger(n) || n < 1) line(b.resultTypeLast === true ? typeLast({ ...base, ...b.result }) : { ...base, ...b.result });
       else {
         // The messages split in order across the results; each result's part is its share.
         const messages = largest(entries());

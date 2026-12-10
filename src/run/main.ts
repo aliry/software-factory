@@ -405,7 +405,7 @@ async function claimed(
             });
             forgetSteer = stopper.onStop(() => steered?.close());
           },
-          onHead: (head: string): void => steered?.head(head),
+          onHead: (head: string, line: string | undefined): void => steered?.line(line, head),
         }
       : {};
     try {
